@@ -7,16 +7,16 @@
 </script>
 
 <section class="flex h-full min-w-0 flex-col" aria-label="Panel" data-panel-home>
-  <header class="flex h-[52px] shrink-0 items-center gap-1 bg-canvas px-2.5">
+  <header class="flex h-12 shrink-0 items-center gap-2 bg-canvas px-2">
     {@render tabs()}
   </header>
   <div class="grid min-h-0 flex-1 place-items-center overflow-y-auto bg-canvas p-6">
     <div class="w-full max-w-[320px]">
-      <div class="mb-4 text-center">
-        <div class="font-display text-[22px] font-light tracking-[-0.02em]">Nothing open</div>
-        <p class="mt-1 text-[13px] text-fg-3">Open the browser, or an artifact from this chat.</p>
+      <div class="mb-6 text-center">
+        <div class="t-title">Nothing open</div>
+        <p class="mt-1 text-body text-fg-3">Open the browser, or an artifact from this chat.</p>
       </div>
-      <div class="rounded-[14px] bg-card p-1 shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)]">
+      <div class="tcard p-2">
         <PanelChoices role={undefined} />
       </div>
     </div>

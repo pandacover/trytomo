@@ -10,7 +10,7 @@
   import Composer from './Composer.svelte'
   import AskCard from './AskCard.svelte'
   import ComputerWaitCard from './ComputerWaitCard.svelte'
-  import JobBar from './JobBar.svelte'
+  import JobCard, { CARD_ROOM, MIN_CHAT, insideCard, jobCard } from './JobCard.svelte'
   import Mascot from './Mascot.svelte'
   import Icon from './Icon.svelte'
   import MessageItem from './MessageItem.svelte'
@@ -306,17 +306,49 @@
     ring.addEventListener('animationend', () => ring.remove())
   })
 
+  /**
+   * The job card, in a job's thread (or a bot's own thread on it). With room the chat moves aside
+   * for it (the thread's scroller and the composer get padding at the right, so the scrollbar stays
+   * at the window's edge and the card covers nothing); without it the card floats over the chat and
+   * closes when you click or tab away, or press Esc.
+   */
+  let chatW = $state(0)
+  const cardShown = $derived(jobCard.open && !!view && !app.isPrimary)
+  const docked = $derived(chatW - CARD_ROOM >= MIN_CHAT)
+  const room = $derived(cardShown && docked ? CARD_ROOM : 0)
+  $effect(() => {
+    if (!cardShown || docked) return
+    const away = (e: Event) => {
+      if (!insideCard(e.target)) jobCard.open = false
+    }
+    const esc = (e: KeyboardEvent) => {
+      // Esc with a dialog open (the card's instructions) closes the dialog only.
+      if (e.key === 'Escape' && !jobCard.editing && !document.querySelector('[role="dialog"][aria-modal="true"]')) jobCard.open = false
+    }
+    document.addEventListener('pointerdown', away, true)
+    document.addEventListener('focusin', away)
+    window.addEventListener('keydown', esc)
+    return () => {
+      document.removeEventListener('pointerdown', away, true)
+      document.removeEventListener('focusin', away)
+      window.removeEventListener('keydown', esc)
+    }
+  })
+
   const mascotState = $derived(voice.phase === 'recording' || voice.phase === 'starting' ? 'listening' : voice.phase === 'transcribing' ? 'thinking' : '')
   const homeVoice = $derived(empty)
 </script>
 
+<!-- The chat fills the window to its top, right and bottom edges; a hairline divides it from the
+     sidebar (and the panel's own hairline from the panel). The bar's controls sit on its canvas. -->
 <section
   bind:this={canvas}
-  class="canvas relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--r-card)] shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)]"
+  bind:clientWidth={chatW}
+  class="canvas relative flex min-w-0 flex-1 flex-col overflow-hidden shadow-[inset_1px_0_0_var(--line)]"
   style="background: var(--canvas-glow), var(--canvas)"
   class:voice={stage}
+  data-chat
 >
-  {#if (app.team || (app.jobDetail?.schedules.length ?? 0) > 0) && !app.isPrimary && view}<JobBar />{/if}
 
   {#if empty}
     <div class="min-h-0 flex-1"></div>
@@ -324,8 +356,8 @@
     <div class="hero flex w-full flex-col items-center px-8 text-center {stage ? 'pointer-events-none absolute inset-x-0 top-[30%]' : ''}" in:fade={{ duration: 260 }}>
       <div bind:this={heroSlot} class="size-[88px]"></div>
       <div class="fadeable">
-        <h1 class="mt-[26px] mb-2.5 font-display text-[42px] leading-[1.05] font-light tracking-[-0.035em] text-balance">What are we working on?</h1>
-        <p class="mb-7 text-[15.5px] text-fg-3">
+        <h1 class="t-display mt-4 mb-4 text-balance">What are we working on?</h1>
+        <p class="t-body mb-8 text-fg-3">
           Type, talk, or let Tomo use your browser{app.computerSupported ? ' and computer' : ''}.
           {#if app.settings && app.settings.settings.auth === 'apiKey' && !app.settings.hasOpenAIKey}
             <button class="ml-1 text-fg-2 underline decoration-fg-4 underline-offset-4 hover:decoration-fg" onclick={() => (app.settingsOpen = true)}>
@@ -339,8 +371,8 @@
     <!-- Another chat is being opened: this one steps back at once, until the other's messages load. -->
     <div class="relative min-h-0 flex-1 transition-opacity duration-150 {app.opening !== null && app.opening !== view.session.id ? 'opacity-50' : ''}" data-opening={app.opening !== null && app.opening !== view.session.id ? '' : undefined}>
       <!-- The thread runs on under the composer's glass, and fades out in the strip below it. -->
-      <div bind:this={scroller} {onscroll} class="h-full overflow-y-auto thread-fade">
-        <div bind:this={thread} class="mx-auto flex max-w-[760px] flex-col gap-6 px-8 pt-6" style="padding-bottom: {dockH + 24}px">
+      <div bind:this={scroller} {onscroll} class="thread h-full overflow-y-auto thread-fade" style="padding-right: {room}px">
+        <div bind:this={thread} class="mx-auto flex max-w-[720px] flex-col gap-8 px-8 pt-16" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
           {#each shown as node, i (node.message.id)}
             <!-- The last few always render, so a chat opens at its true end. -->
             <MessageItem
@@ -362,35 +394,40 @@
       {#if !pinned}
         <!-- Centred by a wrapper so the fly transition's transform doesn't fight the centring. -->
         <!-- Under the composer's layer, so the composer's popovers (the model list) cover it. -->
-        <div class="pointer-events-none absolute inset-x-0 z-[2] flex justify-center" style="bottom: {dockH + 12}px" transition:fly={{ y: 6, duration: 160 }}>
+        <div class="pointer-events-none absolute inset-x-0 z-[2] flex justify-center" style="bottom: {dockH + 16}px; padding-right: {room}px" transition:fly={{ y: 6, duration: 160 }}>
           <button class="btn glass-float pointer-events-auto !shadow-[inset_0_1px_0_var(--glass-edge),0_0_0_1px_var(--glass-ring),var(--shadow-float)]" onclick={scrollToEnd}>
-            <Icon name="arrowDown" size={14} /> Scroll to end
+            <Icon name="arrowDown" size={16} /> Scroll to end
           </button>
         </div>
       {/if}
     </div>
+    <!-- The thread fades out under the bar's controls. -->
+    <div class="topfade pointer-events-none absolute inset-x-0 top-0 z-[2]" aria-hidden="true"></div>
   {/if}
 
+  <!-- Full width, so only its contents move aside for the job card. -->
   <div
     bind:this={dock}
     bind:clientHeight={dockH}
-    class="z-[3] mx-auto w-full max-w-[824px] shrink-0 px-8 {empty ? 'relative' : 'absolute inset-x-0 bottom-0'} {empty && !stage ? '' : 'pb-[18px]'}"
+    class="dock z-[3] w-full shrink-0 pl-8 {empty ? 'relative' : 'absolute inset-x-0 bottom-0'} {empty && !stage ? '' : 'pb-6'}"
+    style="padding-right: {room + 32}px"
   >
+   <div class="mx-auto w-full {empty ? 'max-w-[720px]' : 'max-w-[656px]'}">
     {#if askElsewhere && !elsewhere}
-      <div class="mb-2.5" data-ask-elsewhere>
+      <div class="mb-2" data-ask-elsewhere>
         {#if askFrom}
-          <button class="mb-1.5 inline-flex max-w-full items-center gap-1 px-1 text-[12.5px] text-fg-3 transition-colors hover:text-fg" onclick={() => app.open(askFrom.id)}>
-            <span class="truncate">From {askFrom.label}</span><Icon name="chevronRight" size={12} class="shrink-0" />
+          <button class="t-caption mb-2 inline-flex h-6 max-w-full items-center gap-1 px-2 text-fg-3 transition-colors hover:text-fg" onclick={() => app.open(askFrom.id)}>
+            <span class="truncate">From {askFrom.label}</span><Icon name="chevronRight" size={16} class="shrink-0" />
           </button>
         {/if}
         {#key askElsewhere.id}<AskCard ask={askElsewhere} focus={askElsewhere.kind === 'secret'} />{/key}
       </div>
     {/if}
     {#if elsewhere}
-      <div class="mb-2.5" data-approval-elsewhere>
+      <div class="mb-2" data-approval-elsewhere>
         {#if elsewhereFrom}
-          <button class="mb-1.5 inline-flex max-w-full items-center gap-1 px-1 text-[12.5px] text-fg-3 transition-colors hover:text-fg" onclick={() => app.open(elsewhereFrom.id)}>
-            <span class="truncate">From {elsewhereFrom.label}</span><Icon name="chevronRight" size={12} class="shrink-0" />
+          <button class="t-caption mb-2 inline-flex h-6 max-w-full items-center gap-1 px-2 text-fg-3 transition-colors hover:text-fg" onclick={() => app.open(elsewhereFrom.id)}>
+            <span class="truncate">From {elsewhereFrom.label}</span><Icon name="chevronRight" size={16} class="shrink-0" />
           </button>
         {/if}
         <ComputerWaitCard wait={elsewhere} />
@@ -404,25 +441,33 @@
       {model}
       onmodel={(id) => app.updateSession({ model: id })}
     />
+   </div>
   </div>
+
+  {#if cardShown}
+    <!-- The job card: a popover card under its toggle at the top right of the chat. -->
+    <div class="absolute right-2 z-30" style="top: calc(var(--bar-h) + 4px)">
+      <JobCard floating={!docked} />
+    </div>
+  {/if}
 
   {#if empty}
     <div class="min-h-0 transition-[flex-grow] duration-500 {stage ? 'flex-[0]' : 'flex-1'}"></div>
 
     <!-- The voice stage on a new chat. -->
     <div
-      class="vstage pointer-events-none absolute inset-x-0 top-[52px] bottom-[150px] flex flex-col items-center justify-center transition-opacity duration-[400ms] ease-out {stage ? 'opacity-100' : 'opacity-0'}"
+      class="vstage pointer-events-none absolute inset-x-0 top-14 bottom-[152px] flex flex-col items-center justify-center transition-opacity duration-[400ms] ease-out {stage ? 'opacity-100' : 'opacity-0'}"
       aria-hidden={!stage}
     >
       <div bind:this={stageSlot} class="size-[176px]"></div>
-      <div class="mt-[34px] h-[30px] font-display text-[26px] leading-[1.1] font-light tracking-[-0.02em]" aria-live="polite">
+      <div class="t-display mt-8 h-10" aria-live="polite">
         {#if voice.home === 'ready' && voice.phase === 'idle'}Ready when you are{:else if voice.phase === 'transcribing'}<span class="thinking">Transcribing</span>{:else}<span class="thinking">Listening</span>{/if}
       </div>
-      <div class="mt-2.5 flex h-[18px] items-center gap-2.5 text-[13px] text-fg-3">
+      <div class="t-body mt-2 flex h-5 items-center gap-2 text-fg-3">
         {#if voice.home === 'ready' && voice.phase === 'idle'}
           <span>Enter to send · {shortcut('M')} to keep talking · Esc to start over</span>
         {:else if voice.phase !== 'transcribing'}
-          <span class="font-label text-[12.5px] font-medium text-fg-2 tabular-nums">{clock(voice.elapsed)}</span>
+          <span class="t-mono text-fg-2">{clock(voice.elapsed)}</span>
           <span>{voice.held ? 'Release to transcribe' : `${shortcut('M')} or the mic to finish · Esc to cancel`}</span>
         {/if}
       </div>
@@ -458,6 +503,16 @@
   /* Lines that scroll past the composer fade out in the strip below it. */
   .thread-fade {
     mask-image: linear-gradient(to bottom, #000 calc(100% - 46px), transparent calc(100% - 16px));
+  }
+  /* The thread fades out under the app bar's controls. */
+  .topfade {
+    height: calc(var(--bar-h) + 16px);
+    background: linear-gradient(var(--canvas) 50%, transparent);
+  }
+  /* The chat moves aside for the job card, and back. */
+  .thread,
+  .dock {
+    transition: padding-right 300ms var(--ease-studio);
   }
   .mascot-glide {
     transition:

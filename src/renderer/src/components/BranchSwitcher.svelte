@@ -13,18 +13,18 @@
 </script>
 
 {#if node.siblingIds.length > 1}
-  <div class="mr-1 flex items-center font-label text-[11.5px] text-fg-3 tabular-nums" use:tip={'Branches'}>
-    <button class="icon-btn size-[26px] !rounded-lg" aria-label="Previous branch" disabled={disabled || node.siblingIndex === 0} onclick={() => go(-1)}>
-      <Icon name="chevronLeft" size={13} />
+  <div class="mr-2 flex items-center font-label text-caption text-fg-3 tabular-nums" use:tip={'Branches'}>
+    <button class="icon-btn xs" aria-label="Previous branch" disabled={disabled || node.siblingIndex === 0} onclick={() => go(-1)}>
+      <Icon name="chevronLeft" size={16} />
     </button>
     <span class="min-w-6 text-center">{node.siblingIndex + 1}/{node.siblingIds.length}</span>
     <button
-      class="icon-btn size-[26px] !rounded-lg"
+      class="icon-btn xs"
       aria-label="Next branch"
       disabled={disabled || node.siblingIndex === node.siblingIds.length - 1}
       onclick={() => go(1)}
     >
-      <Icon name="chevronRight" size={13} />
+      <Icon name="chevronRight" size={16} />
     </button>
   </div>
 {/if}

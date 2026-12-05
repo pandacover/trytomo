@@ -31,7 +31,10 @@
   const avatar = $derived(bot ? avatarOf(bot.avatar) : ({ kind: 'mascot' } as const))
   // The fox thinks along while its bot does.
   const mascotState = $derived<MascotState>(state || (presence === 'thinking' || presence === 'working' ? 'thinking' : ''))
-  const dot = $derived(Math.max(6, Math.round(size * 0.32)))
+  // The letter takes a step of the type scale, not a fraction of the size: caption up to 28, body to 40.
+  const letter = $derived(size <= 28 ? 'var(--t-caption)' : size <= 40 ? 'var(--t-body)' : 'var(--t-title)')
+  // The presence dot: 8 (6 on the smallest avatars), cut out of the avatar by a 2px ring.
+  const dot = $derived(size < 16 ? 6 : 8)
 </script>
 
 <span class="relative inline-grid shrink-0 {klass}" style="width: {size}px; height: {size}px" data-presence={presence ?? undefined}>
@@ -44,7 +47,7 @@
   {:else}
     <span
       class="bot-avatar tint-{avatar.tint} grid size-full place-items-center rounded-full font-medium select-none"
-      style="font-size: {Math.round(size * 0.5)}px"
+      style="font-size: {letter}; line-height: 1"
       role="img"
       aria-label={bot!.name}>{bot!.name.slice(0, 1).toUpperCase()}</span
     >
@@ -78,13 +81,14 @@
     background: var(--thumb);
     color: var(--fg-2);
   }
-  /* The presence dot sits on the avatar's foot, cut out of it by a ring in the page's colour. */
+  /* The presence dot sits on the avatar's foot, cut out of it by a ring in the colour behind it
+     (--presence-ring: the sidebar sets its own). */
   .presence {
     position: absolute;
-    right: -1px;
-    bottom: -1px;
+    right: -2px;
+    bottom: -2px;
     border-radius: 9999px;
-    box-shadow: 0 0 0 1.5px var(--canvas);
+    box-shadow: 0 0 0 2px var(--presence-ring, var(--canvas));
   }
   .presence.thinking {
     background: var(--blue);
@@ -97,10 +101,10 @@
     background: var(--danger);
   }
   .presence.stuck {
-    background: var(--canvas);
+    background: var(--presence-ring, var(--canvas));
     box-shadow:
-      inset 0 0 0 1.5px var(--danger),
-      0 0 0 1.5px var(--canvas);
+      inset 0 0 0 2px var(--danger),
+      0 0 0 2px var(--presence-ring, var(--canvas));
   }
   .presence.done {
     background: var(--ok);

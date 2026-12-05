@@ -84,6 +84,7 @@ try {
   // There is no mode control: each message is read for doing or showing.
   // Computer use is Tomo's (Settings › Bots), not a switch of the chat: the composer's tools open it there.
   await page.locator('button[data-tools]').click()
+  await page.locator('[data-tools-settings]').click()
   await page.locator('[data-bot]').waitFor()
   await page.getByRole('switch', { name: 'Computer' }).click()
   await page.getByRole('switch', { name: 'Computer', checked: true }).waitFor()
@@ -93,7 +94,8 @@ try {
 
   // Point before any computer reply: the overlay window is made for it, and its page still hears Point.
   ok(!app.windows().some((w) => w.url().includes('computer-overlay.html')), 'no overlay window before computer use has run')
-  await page.getByRole('button', { name: 'Point', exact: true }).click()
+  await page.locator('[data-add-menu] > button').click()
+  await page.locator('[data-add=point]').click()
   await until(() => app.windows().some((w) => w.url().includes('computer-overlay.html')), 'Point makes the overlay window')
   const early = app.windows().find((w) => w.url().includes('computer-overlay.html'))
   await early.locator('[data-point]').waitFor({ timeout: 5000 })
@@ -315,7 +317,22 @@ try {
     const b = screen.getPrimaryDisplay().bounds
     globalThis.e2ePointer = { x: b.x + 300, y: b.y + 200 }
   })
-  const pointButton = page.getByRole('button', { name: 'Point', exact: true })
+  // Point is a row in the composer's + menu; the + itself shows while Point is on (data-pointing).
+  const addButton = page.locator('[data-add-menu] > button')
+  const pointButton = {
+    count: async () => {
+      await addButton.click()
+      const n = await page.locator('[data-add=point]').count()
+      await page.keyboard.press('Escape')
+      return n
+    },
+    hover: () => addButton.hover(),
+    click: async () => {
+      await addButton.click()
+      await page.locator('[data-add=point]').click()
+    },
+    getAttribute: async () => String((await addButton.getAttribute('data-pointing')) === 'true')
+  }
   // Clicks the scripted replies made before; Point must add none.
   const clicksBeforePoint = fake('click').length
   ok((await pointButton.count()) === 1, 'the composer has a Point button while computer use is on')

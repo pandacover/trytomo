@@ -88,7 +88,7 @@
 {#if status === 'available' || status === 'downloading' || status === 'downloaded' || status === 'installing'}
   <button
     bind:this={button}
-    class="mb-1 flex h-[34px] w-full shrink-0 items-center gap-2 rounded-[10px] bg-blue-wash px-2.5 text-[13px] font-medium whitespace-nowrap text-blue-fg transition-colors hover:bg-[color-mix(in_srgb,var(--blue)_18%,transparent)] aria-disabled:cursor-default"
+    class="update-row"
     aria-label={label}
     aria-busy={status === 'downloading' || status === 'installing'}
     aria-disabled={!['available', 'downloaded'].includes(status)}
@@ -99,7 +99,29 @@
     onblur={hide}
     transition:fade={{ duration: 160 }}
   >
-    <i class="size-1.5 shrink-0 rounded-full bg-blue"></i>
+    <span class="grid size-4 shrink-0 place-items-center">
+      {#if status === 'available'}
+        <Icon name="download" size={16} />
+      {:else if status === 'downloading'}
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="12" cy="12" r="9" stroke="color-mix(in srgb, currentColor 25%, transparent)" stroke-width="3" />
+          <circle
+            cx="12"
+            cy="12"
+            r="9"
+            stroke="currentColor"
+            stroke-width="3"
+            stroke-linecap="round"
+            stroke-dasharray={RING}
+            stroke-dashoffset={dash}
+            transform="rotate(-90 12 12)"
+            class="transition-[stroke-dashoffset] duration-300 ease-out"
+          />
+        </svg>
+      {:else}
+        <span class="grid place-items-center {status === 'installing' ? 'animate-spin' : ''}"><Icon name="refresh" size={16} /></span>
+      {/if}
+    </span>
     <span class="min-w-0 flex-1 truncate text-left">
       {status === 'available'
         ? `Tomo ${u?.next} is out`
@@ -109,42 +131,21 @@
             ? 'Restarting…'
             : 'Update ready'}
     </span>
-    {#if status === 'available'}
-      <Icon name="download" size={15} />
-    {:else if status === 'downloading'}
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-        <circle cx="12" cy="12" r="9" stroke="color-mix(in srgb, currentColor 25%, transparent)" stroke-width="3" />
-        <circle
-          cx="12"
-          cy="12"
-          r="9"
-          stroke="currentColor"
-          stroke-width="3"
-          stroke-linecap="round"
-          stroke-dasharray={RING}
-          stroke-dashoffset={dash}
-          transform="rotate(-90 12 12)"
-          class="transition-[stroke-dashoffset] duration-300 ease-out"
-        />
-      </svg>
-    {:else}
-      <span class="grid place-items-center {status === 'installing' ? 'animate-spin' : ''}"><Icon name="refresh" size={15} /></span>
-    {/if}
   </button>
 {/if}
 
 {#if open && u}
   <div
     role="tooltip"
-    class="popover-surface fixed z-[100] rounded-[14px] px-3.5 py-3 text-[12.5px] leading-snug text-fg-2"
+    class="popover-surface fixed z-[100] rounded-lg p-4 text-caption text-fg-2"
     style="left: {pos.left}px; bottom: {pos.bottom}px; width: {WIDTH}px"
   >
     {#key tick}
       {#if status === 'unsupported'}
-        <div class="font-medium text-fg">Tomo {u.current}</div>
-        <div class="mt-0.5 text-muted">Development build. Updates apply to installed versions.</div>
+        <div class="text-body font-medium text-fg">Tomo {u.current}</div>
+        <div class="mt-1 text-fg-3">Development build. Updates apply to installed versions.</div>
       {:else if status === 'available' || status === 'downloading' || status === 'downloaded' || status === 'installing'}
-        <div class="font-medium text-fg">
+        <div class="text-body font-medium text-fg">
           {status === 'available'
             ? `Version ${u.next} is available`
             : status === 'downloading'
@@ -154,9 +155,9 @@
                 : `Restart to install ${u.next}`}
         </div>
         {#if u.notes}
-          <p class="mt-1.5 line-clamp-6 whitespace-pre-line text-fg-2">{u.notes}</p>
+          <p class="mt-2 line-clamp-6 whitespace-pre-line text-fg-2">{u.notes}</p>
         {/if}
-        <div class="mt-1.5 text-[11.5px] text-muted">
+        <div class="mt-2 text-fg-3">
           {status === 'available'
             ? `You have ${u.current}. Click to download.`
             : status === 'downloaded'
@@ -164,7 +165,7 @@
               : `You have ${u.current}.`}
         </div>
       {:else}
-        <div class="font-medium text-fg">
+        <div class="text-body font-medium text-fg">
           {status === 'checking'
             ? 'Checking for updates…'
             : u.error
@@ -173,14 +174,41 @@
                 ? `Tomo ${u.current} is up to date`
                 : `Tomo ${u.current}`}
         </div>
-        <div class="mt-0.5 text-[11.5px] text-muted">
+        <div class="mt-1 text-fg-3">
           {u.error ? `You have ${u.current}. ` : ''}{u.checkedAt ? `Last ${u.error ? 'successful check' : 'checked'} ${ago(u.checkedAt)}.` : 'Not checked yet.'}
           {status === 'idle' ? ' Click to check now.' : ''}
         </div>
       {/if}
       {#if u.error}
-        <div class="mt-1.5 flex items-start gap-1.5 text-danger"><span class="mt-px shrink-0"><Icon name="alert" size={12} /></span>{u.error}</div>
+        <div class="mt-2 flex items-start gap-2 text-danger"><span class="shrink-0"><Icon name="alert" size={16} /></span>{u.error}</div>
       {/if}
     {/key}
   </div>
 {/if}
+
+<style>
+  /* One 32 row in the update's blue: what it would do, its icon first as the other rows'. */
+  .update-row {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: var(--h-sm);
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    background: var(--blue-wash);
+    color: var(--blue-fg);
+    font-size: var(--t-body);
+    line-height: var(--lh-body);
+    font-weight: 500;
+    white-space: nowrap;
+    transition: color 120ms;
+  }
+  .update-row:hover:not([aria-disabled='true']) {
+    color: var(--blue);
+  }
+  .update-row[aria-disabled='true'] {
+    cursor: default;
+  }
+</style>

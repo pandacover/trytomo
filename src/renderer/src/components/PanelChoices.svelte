@@ -24,40 +24,21 @@
   }
 </script>
 
-<button type="button" {role} class="item" data-panel-choice="browser" onclick={browser}>
-  <Icon name="globe" size={15} class="shrink-0 text-fg-3" />
+<button type="button" {role} class="menu-item" data-panel-choice="browser" onclick={browser}>
+  <Icon name="globe" size={16} />
   <span class="min-w-0 flex-1 truncate">Browser</span>
-  {#if isOpen('browser')}<Icon name="check" size={15} class="shrink-0" />{/if}
+  {#if isOpen('browser')}<Icon name="check" size={16} />{/if}
 </button>
-<div class="mono-label px-2.5 pt-3 pb-1.5">Artifacts in this chat</div>
+<div class="menu-label mt-2">Artifacts in this chat</div>
 {#each artifacts as a (a.identifier)}
-  <button type="button" {role} class="item" data-panel-choice="artifact:{a.identifier}" onclick={() => artifact(a)}>
-    <Icon name="window" size={15} class="shrink-0 text-fg-3" />
+  <button type="button" {role} class="menu-item {a.versions.length > 1 ? '!h-12' : ''}" data-panel-choice="artifact:{a.identifier}" onclick={() => artifact(a)}>
+    <Icon name="window" size={16} />
     <span class="min-w-0 flex-1">
       <span class="block truncate">{a.title}</span>
-      {#if a.versions.length > 1}<span class="block text-[12px] text-fg-3">{a.versions.length} versions</span>{/if}
+      {#if a.versions.length > 1}<span class="block text-caption text-fg-3">{a.versions.length} versions</span>{/if}
     </span>
-    {#if isOpen(`artifact:${a.identifier}`)}<Icon name="check" size={15} class="shrink-0" />{/if}
+    {#if isOpen(`artifact:${a.identifier}`)}<Icon name="check" size={16} />{/if}
   </button>
 {:else}
-  <p class="px-2.5 pb-2 text-[12.5px] text-fg-3">None yet. What Tomo makes in this chat shows up here.</p>
+  <p class="px-2 pb-2 text-caption text-fg-3">None yet. What Tomo makes in this chat shows up here.</p>
 {/each}
-
-<style>
-  .item {
-    display: flex;
-    width: 100%;
-    align-items: center;
-    gap: 10px;
-    border-radius: 10px;
-    padding: 7px 10px;
-    text-align: left;
-    font-size: 13.5px;
-    color: var(--fg);
-    outline: none;
-  }
-  .item:hover,
-  .item:focus-visible {
-    background: var(--wash);
-  }
-</style>

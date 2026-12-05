@@ -12,11 +12,9 @@
   import Icon from './Icon.svelte'
   import Mascot from './Mascot.svelte'
   import ModelPicker from './ModelPicker.svelte'
-  import PointButton from './PointButton.svelte'
-  import ApprovalToggle from './ApprovalToggle.svelte'
   import ComposerAddMenu from './ComposerAddMenu.svelte'
   import RecordingStrip from './RecordingStrip.svelte'
-  import { openSettingsAt } from '@/lib/settingsNav'
+  import ToolsChip from './ToolsChip.svelte'
 
   let {
     placeholder = 'Message',
@@ -61,17 +59,6 @@
   // While a Show-me step waits, a message answers it (the reply goes on); attachments stay in the draft.
   const answering = $derived(app.teaching && hasText)
   const computerOn = $derived(app.chat.computerEnabled && app.computerSupported)
-  // The bot's tools, shown, not switched: they are set in Settings › Bots.
-  const botName = $derived(app.currentBot?.name ?? 'Tomo')
-  const tools = $derived([
-    ...(app.chat.browserEnabled ? [{ id: 'browser', icon: 'globe' as const, label: 'the browser' }] : []),
-    ...(computerOn ? [{ id: 'computer', icon: 'monitor' as const, label: 'your computer' }] : [])
-  ])
-  const toolsTip = $derived(
-    tools.length > 0
-      ? `${botName} can use ${tools.map((t) => t.label).join(' and ')}. Change in Settings › Bots`
-      : `${botName} has no tools on. Turn on the browser or computer in Settings › Bots`
-  )
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
 
@@ -238,7 +225,7 @@
     if (!host || !untrack(() => listenLine) || untrack(() => voice.spikes) === 0) return
     const ring = document.createElement('span')
     ring.className = 'ripple'
-    ring.style.setProperty('--rs', '30px')
+    ring.style.setProperty('--rs', '32px')
     ring.style.setProperty('--rg', '1.9')
     host.append(ring)
     ring.addEventListener('animationend', () => ring.remove())
@@ -266,32 +253,32 @@
 />
 
 {#if dragging}
-  <div class="pointer-events-none fixed inset-3 z-40 grid place-items-center rounded-lg bg-bg/85 shadow-[inset_0_0_0_1.5px_var(--fg-2)]" transition:fade={{ duration: 120 }}>
+  <div class="pointer-events-none fixed inset-2 z-40 grid place-items-center rounded-2xl bg-bg/85 shadow-[inset_0_0_0_1px_var(--fg-2)]" transition:fade={{ duration: 120 }}>
     <div class="text-center">
-      <div class="font-serif text-[22px]">Drop to attach</div>
-      <div class="mt-1 text-[13px] text-muted">Images, PDFs, text and code</div>
+      <div class="font-serif text-title">Drop to attach</div>
+      <div class="mt-1 text-body text-muted">Images, PDFs, text and code</div>
     </div>
   </div>
 {/if}
 
-<div class="composer @container relative z-0 w-full rounded-[20px] text-left transition-shadow duration-200" class:focused>
+<div class="composer @container relative z-0 w-full rounded-2xl text-left transition-shadow duration-200" class:focused>
   {#if app.recordingHere || app.draftingSkill}
     <div transition:slide={{ duration: 200 }}><RecordingStrip /></div>
   {/if}
   {#if app.draftAttachments.length > 0 || uploading > 0}
-    <div class="flex flex-wrap items-center gap-1.5 px-3 pt-3">
+    <div class="flex flex-wrap items-center gap-2 px-2 pt-2">
       {#each app.draftAttachments as a (a.id)}<AttachmentChip attachment={a} onremove={() => removeAttachment(a)} />{/each}
       {#each uploads as u (u.key)}
         <!-- A file on its way in: its chip, by name, at once; the stored file takes its place. -->
-        <div class="flex h-11 items-center gap-2.5 rounded-xl bg-card pr-3 pl-1.5 shadow-[0_0_0_1px_var(--ring)]" data-uploading in:pop>
-          <div class="grid size-8 animate-pulse place-items-center rounded-lg bg-bubble text-fg-3" aria-hidden="true"><Icon name="paperclip" size={14} /></div>
-          <div class="min-w-0 leading-tight">
-            <div class="max-w-36 truncate text-[12.5px] text-fg-2">{u.name}</div>
-            <div class="thinking text-[11px]">Uploading…</div>
+        <div class="flex h-12 items-center gap-2 rounded-lg bg-card pr-4 pl-2 shadow-[0_0_0_1px_var(--ring)]" data-uploading in:pop>
+          <div class="grid size-8 animate-pulse place-items-center rounded-sm bg-bubble text-fg-3" aria-hidden="true"><Icon name="paperclip" size={16} /></div>
+          <div class="min-w-0">
+            <div class="max-w-36 truncate text-caption text-fg-2">{u.name}</div>
+            <div class="thinking text-caption">Uploading…</div>
           </div>
         </div>
       {/each}
-      {#if app.analyzing.size > 0}<span class="thinking px-1 text-[12px]" in:fade>Finding the beat…</span>{/if}
+      {#if app.analyzing.size > 0}<span class="thinking px-2 text-caption" in:fade>Finding the beat…</span>{/if}
     </div>
   {/if}
 
@@ -306,24 +293,24 @@
       onblur={() => (focused = false)}
       rows="1"
       placeholder={app.teaching ? 'Tell it what happened, or press Done' : placeholder}
-      class="fit block max-h-[220px] w-full resize-none bg-transparent px-[18px] pt-[15px] pb-1 text-[15px] leading-normal outline-none placeholder:text-fg-4 {tall ? 'min-h-[78px]' : 'min-h-[52px]'} {listenLine
+      class="fit block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listenLine
         ? 'invisible'
         : ''}"
     ></textarea>
     {#if listenLine}
       <!-- Voice in a chat: the mascot takes the mic's place, and this line the text's. -->
-      <div class="absolute inset-0 flex items-start gap-2.5 px-[18px] pt-[15px] text-[15px]" in:fade={{ duration: 120 }}>
+      <div class="listen absolute inset-x-0 top-0 flex items-center gap-2 px-4 pt-4 text-reading" in:fade={{ duration: 120 }}>
         <span class="thinking">{voice.phase === 'transcribing' ? 'Transcribing' : 'Listening'}</span>
         {#if voice.phase !== 'transcribing'}
-          <span class="font-label text-[12.5px] leading-[22px] font-medium text-fg-3 tabular-nums">{clock(voice.elapsed)}</span>
-          <kbd class="studio-kbd ml-auto leading-[22px]">{voice.held ? 'Release to transcribe' : 'Esc to cancel'}</kbd>
+          <span class="font-label text-caption font-medium text-fg-3 tabular-nums">{clock(voice.elapsed)}</span>
+          <kbd class="studio-kbd ml-auto">{voice.held ? 'Release to transcribe' : 'Esc to cancel'}</kbd>
         {/if}
       </div>
     {/if}
   </div>
 
   <!-- A container, so the row can drop labels when the composer itself is narrow. -->
-  <div class="@container flex items-center gap-1 pt-1.5 pr-2 pb-2 pl-2.5">
+  <div class="@container flex items-center gap-1 p-2">
     <input
       bind:this={fileInput}
       type="file"
@@ -334,20 +321,15 @@
         void addFiles([...(input.files ?? [])]).then(() => (input.value = ''))
       }}
     />
-    <!-- Left: what to add or start (+), then what this chat's bot may do. -->
-    <ComposerAddMenu onattach={() => fileInput?.click()} />
-    {#if computerOn}<PointButton onadded={() => textarea?.focus()} />{/if}
-    <span class="mx-1 h-4 w-px shrink-0 bg-[var(--line-2)]" aria-hidden="true"></span>
-    <!-- Its tools, set in Settings › Bots, not switched per chat. -->
-    <button class="tools" aria-label="{botName}'s tools" data-tools={tools.map((t) => t.id).join(' ') || 'none'} use:tip={toolsTip} onclick={() => openSettingsAt('bots')}>
-      {#each tools as t (t.id)}<Icon name={t.icon} size={14} />{:else}<Icon name="sliders" size={14} />{/each}
-    </button>
-    <ApprovalToggle />
+    <!-- Left: what to add or start (+, Point among them), then what this chat's bot may do and
+         whether Tomo answers its approvals. Space alone groups them apart from the right. -->
+    <ComposerAddMenu onattach={() => fileInput?.click()} point={computerOn} onpointadded={() => textarea?.focus()} />
+    <ToolsChip />
     <span class="ml-auto"></span>
     <ModelPicker placement="up" value={model} onchange={onmodel} />
     <button
       bind:this={micButton}
-      class="relative grid size-[34px] shrink-0 place-items-center rounded-full text-fg-2 transition-colors select-none hover:bg-wash {!inChat && listening
+      class="relative grid size-10 shrink-0 place-items-center rounded-full text-fg-2 transition-colors select-none hover:bg-wash {!inChat && listening
         ? '!bg-solid !text-on-solid'
         : ''}"
       aria-label={voice.recording ? 'Finish talking' : 'Talk'}
@@ -359,13 +341,13 @@
       onpointerleave={micUp}
     >
       {#if listenLine}
-        <Mascot size={30} state={voice.phase === 'transcribing' ? 'thinking' : 'listening'} level={voice.recording ? voice.level : undefined} />
+        <Mascot size={32} state={voice.phase === 'transcribing' ? 'thinking' : 'listening'} level={voice.recording ? voice.level : undefined} />
       {:else}
-        <Icon name="mic" size={18} />
+        <Icon name="mic" size={16} />
       {/if}
     </button>
     <button
-      class="ml-0.5 grid size-[34px] shrink-0 place-items-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] {(stopping && !app.stoppingHere) || canSend || answering
+      class="grid size-10 shrink-0 place-items-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] {(stopping && !app.stoppingHere) || canSend || answering
         ? 'bg-solid text-on-solid hover:bg-solid-hover'
         : 'bg-wash text-fg-4'}"
       aria-busy={stopping && app.stoppingHere}
@@ -380,7 +362,7 @@
       onclick={() => (stopping ? app.stop() : submit())}
     >
       {#key stopping}
-        <span in:pop={{ duration: 160 }} class={stopping && app.stoppingHere ? 'animate-pulse' : ''}><Icon name={stopping ? 'stop' : 'arrowUp'} size={17} stroke={2} /></span>
+        <span in:pop={{ duration: 160 }} class={stopping && app.stoppingHere ? 'animate-pulse' : ''}><Icon name={stopping ? 'stop' : 'arrowUp'} size={16} stroke={2} filled={stopping} /></span>
       {/key}
       <span class="sr-only">{stopping ? 'Stop' : 'Send'}</span>
     </button>
@@ -424,23 +406,8 @@
   .fit {
     field-sizing: content;
   }
-  /* The bot's tools: quiet icons, read-only here. */
-  .tools {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    gap: 5px;
-    height: 28px;
-    margin-left: 2px;
-    padding: 0 9px;
-    border-radius: 999px;
-    color: var(--fg-4);
-    transition:
-      background-color 150ms,
-      color 150ms;
-  }
-  .tools:hover {
-    background: var(--wash);
-    color: var(--fg-2);
+  /* The listening line sits on the textarea's first line, at its height. */
+  .listen {
+    height: calc(var(--reading-lh) + 16px);
   }
 </style>

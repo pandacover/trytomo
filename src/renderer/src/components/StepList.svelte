@@ -107,32 +107,31 @@
   {#if tone === 'live'}
     <span class="cu-dot small"></span>
   {:else}
-    <span
-      class="size-1.5 shrink-0 rounded-full {tone === 'failed' ? 'bg-danger' : tone === 'denied' ? 'shadow-[inset_0_0_0_1.25px_var(--fg-3)]' : 'bg-fg-4'}"
-    ></span>
+    <span class="size-1 shrink-0 rounded-full {tone === 'failed' ? 'bg-danger' : tone === 'denied' ? 'shadow-[inset_0_0_0_1px_var(--fg-3)]' : 'bg-fg-4'}"></span>
   {/if}
 {/snippet}
 
-<div class="flex flex-col overflow-hidden rounded-[14px] bg-card shadow-[0_0_0_1px_var(--ring)]">
-  <div class="flex h-10 items-center gap-2 px-3.5 text-[13px] text-fg-2">
-    <button class="flex h-10 min-w-0 flex-1 items-center gap-2.5 text-left transition-colors hover:text-fg" aria-expanded={open} onclick={() => (toggled = !open)}>
+<!-- The thread's card anatomy (app.css .tcard): a 40 header line that folds the list, then 24 rows. -->
+<div class="tcard flex flex-col overflow-hidden">
+  <div class="flex h-10 items-center gap-2 px-4 text-body text-fg-2">
+    <button class="flex h-10 min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-fg" aria-expanded={open} onclick={() => (toggled = !open)}>
       <Icon name={desktop ? 'monitor' : memory ? 'brain' : team ? 'chat' : video ? 'video' : mcp ? 'plug' : own ? own.icon : 'globe'} size={16} class="shrink-0 text-fg-3" />
-      <span class="shrink-0">{desktop ? 'Computer' : memory ? 'Memory' : team ? 'Bots' : video ? 'Video' : mcp ? (mcp.length === 1 ? mcp[0] : 'Connections') : own ? own.name : 'Browser'}</span>
+      <span class="shrink-0 font-medium">{desktop ? 'Computer' : memory ? 'Memory' : team ? 'Bots' : video ? 'Video' : mcp ? (mcp.length === 1 ? mcp[0] : 'Connections') : own ? own.name : 'Browser'}</span>
       <!-- Slot: each new line rolls in from below as the previous one rolls out above. The summary
-           (once the reply is over) rolls in the same way. -->
-      <span class="ml-1.5 grid h-[1lh] min-w-0 flex-1 overflow-hidden text-[13px] leading-snug" aria-live="polite" data-step-line={shown?.tone === 'live' || shown?.tone === 'quiet' ? 'now' : shown?.tone === 'summary' ? 'summary' : 'last'}>
+           (once the reply is over) rolls in the same way, at the end of the line. -->
+      <span class="grid h-5 min-w-0 flex-1 overflow-hidden" aria-live="polite" data-step-line={shown?.tone === 'live' || shown?.tone === 'quiet' ? 'now' : shown?.tone === 'summary' ? 'summary' : 'last'}>
         {#if shown && (!open || shown.tone === 'summary')}
           {#key shown.key}
-            <span class="flex min-w-0 items-center gap-2 [grid-area:1/1]" in:fly={{ y: 14, duration: ROLL }} out:fly={{ y: -14, duration: ROLL }}>
+            <span class="flex min-w-0 items-center gap-2 [grid-area:1/1] {shown.tone === 'summary' ? 'justify-self-end' : ''}" in:fly={{ y: 16, duration: ROLL }} out:fly={{ y: -16, duration: ROLL }}>
               {#if shown.tone === 'summary'}
-                <span class="font-label text-[11.5px] text-fg-4 tabular-nums"
+                <span class="text-caption text-fg-3 tabular-nums"
                   >{steps.length} {steps.length === 1 ? 'step' : 'steps'}{#if failed}<span class="text-danger">, {failed} failed</span>{/if}</span
                 >
               {:else}
                 {@render dot(shown.tone)}
                 <!-- What it did and to what; the target is cut first when the line is short of room. -->
                 <span class="truncate transition-colors duration-200 {shown.tone === 'failed' ? 'text-danger' : shown.tone === 'quiet' ? 'text-fg-3' : shown.tone === 'live' ? 'text-fg' : 'text-fg-2'}"
-                  >{shown.label}{#if shown.detail}<span class="text-fg-3"><span class="px-1.5" aria-hidden="true">·</span>{shown.detail}</span>{/if}</span
+                  >{shown.label}{#if shown.detail}<span class="text-fg-3"><span class="px-2" aria-hidden="true">·</span>{shown.detail}</span>{/if}</span
                 >
               {/if}
             </span>
@@ -140,32 +139,30 @@
         {/if}
       </span>
       <!-- Always there (hidden until there is a list), so the line never narrows when the first step lands. -->
-      <Icon name="chevronDown" size={16} class="shrink-0 text-fg-4 transition-[transform,opacity] duration-200 {open ? 'rotate-180' : ''} {steps.length > 0 || done ? '' : 'opacity-0'}" />
+      <Icon name="chevronDown" size={16} class="shrink-0 text-fg-3 transition-[transform,opacity] duration-200 {open ? 'rotate-180' : ''} {steps.length > 0 || done ? '' : 'opacity-0'}" />
     </button>
     {#if open && hidden > 0}
-      <button class="btn quiet sm ml-auto !h-6 !px-2" onclick={() => (expanded = true)}>Show {hidden} earlier</button>
+      <button class="btn quiet sm ml-auto" onclick={() => (expanded = true)}>Show {hidden} earlier</button>
     {:else if open && expanded && steps.length > COLLAPSED}
-      <button class="btn quiet sm ml-auto !h-6 !px-2" onclick={() => (expanded = false)}>Show fewer</button>
+      <button class="btn quiet sm ml-auto" onclick={() => (expanded = false)}>Show fewer</button>
     {/if}
   </div>
   {#if open}
-    <div class="flex flex-col border-t border-line px-3.5 pt-1 pb-3" transition:slide>
+    <div class="flex flex-col px-4 pb-4" transition:slide>
       {#each shownSteps as step, i (hidden + i)}
         <!-- A step that just stood live in the row below takes its place without moving. -->
-        <div class="flex items-start gap-2.5 py-[5px] text-[13px] leading-snug" in:fly={{ y: 4, duration: live && hidden + i !== since.count ? 200 : 0 }}>
-          <span class="grid h-[1lh] w-4 shrink-0 place-items-center">{@render dot(step.denied ? 'denied' : step.ok ? 'done' : 'failed')}</span>
-          <span class="min-w-0 {step.ok ? (step.denied ? 'text-fg-3' : 'text-fg-2') : 'text-danger'}">
-            {step.label}
-            {#if step.detail}<span class="block text-[12px] break-words text-fg-3">{step.detail}</span>{/if}
+        <div class="flex items-start gap-2 text-body/6" in:fly={{ y: 4, duration: live && hidden + i !== since.count ? 200 : 0 }}>
+          <span class="grid h-6 w-4 shrink-0 place-items-center">{@render dot(step.denied ? 'denied' : step.ok ? 'done' : 'failed')}</span>
+          <span class="min-w-0 break-words {step.ok ? (step.denied ? 'text-fg-3' : 'text-fg-2') : 'text-danger'}">
+            {step.label}{#if step.detail}{' '}<span class="text-fg-3">{step.detail}</span>{/if}
           </span>
         </div>
       {/each}
       {#if now}
-        <div class="flex items-start gap-2.5 py-[5px] text-[13px] leading-snug" in:fly={{ y: 4, duration: 200 }} data-step-now>
-          <span class="grid h-[1lh] w-4 shrink-0 place-items-center">{@render dot(now.quiet ? 'quiet' : 'live')}</span>
-          <span class="min-w-0 {now.quiet ? 'text-fg-3' : 'text-fg'}">
-            {now.label}
-            {#if now.detail}<span class="block text-[12px] break-words text-fg-3">{now.detail}</span>{/if}
+        <div class="flex items-start gap-2 text-body/6" in:fly={{ y: 4, duration: 200 }} data-step-now>
+          <span class="grid h-6 w-4 shrink-0 place-items-center">{@render dot(now.quiet ? 'quiet' : 'live')}</span>
+          <span class="min-w-0 break-words {now.quiet ? 'text-fg-3' : 'text-fg'}">
+            {now.label}{#if now.detail}{' '}<span class="text-fg-3">{now.detail}</span>{/if}
           </span>
         </div>
       {/if}

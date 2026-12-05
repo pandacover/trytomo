@@ -1,44 +1,70 @@
 <script lang="ts">
   // The app bar's right end: what acts on the open conversation and the window, in the same row as
-  // the sidebar toggle at the left. Export log, the job's own instructions (in a job's thread),
-  // keeping the window on top, and the right panel's toggle, always last, mirroring the sidebar's.
-  // The row is anchored at its right end, so the buttons that come and go (Export log, the
-  // instructions) are first: they move nothing to their right. On Windows the row stops short of the window's buttons
-  // (--bar-right); a Mac has its traffic lights at the left, so it runs to the edge.
+  // the sidebar toggle at the left. The job card's toggle (in a job's thread) or Export log (in
+  // Tomo's conversation; a job's is in the job menu), keeping the window on top, and the right
+  // panel's toggle, always last, mirroring the sidebar's. The row is anchored at its right end, so
+  // the buttons that come and go are first: they move nothing to their right. On Windows the row
+  // stops short of the window's buttons (--bar-right); a Mac has its traffic lights at the left, so
+  // it runs to the edge. The controls sit on the chat's canvas, centred in the bar.
+  import { untrack } from 'svelte'
   import { tip } from '@/lib/tooltip'
   import { dimsBar } from '@/lib/theme.svelte'
   import { fade, pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { voice } from '@/lib/voice.svelte'
   import Icon from './Icon.svelte'
+  import { jobCard } from './JobCard.svelte'
 
   /** Voice on a new chat clears the stage: the bar's actions step back, as the chat's header did. */
   const stage = $derived((!app.view || app.view.path.length === 0) && app.pending.length === 0 && voice.home !== 'off')
   const hasOverride = $derived(app.chat.systemPrompt != null)
+  const inJob = $derived(!!app.view && !app.isPrimary)
 
-  let promptOpen = $state(false)
+  // The job's instructions: opened from the job card's Instructions line. The dialog lives here,
+  // not in the card, so a card floating over the chat can close without taking it along.
   let promptDraft = $state('')
-  const openPrompt = () => {
-    promptDraft = app.chat.systemPrompt ?? app.primaryBot?.instructions ?? app.settings?.settings.systemPrompt ?? ''
-    promptOpen = true
-  }
+  $effect(() => {
+    if (jobCard.editing) promptDraft = untrack(() => app.chat.systemPrompt ?? app.primaryBot?.instructions ?? app.settings?.settings.systemPrompt ?? '')
+  })
+  // Another conversation: the dialog was about the one before.
+  $effect(() => {
+    void app.view?.session.id
+    jobCard.editing = false
+  })
+  const close = () => (jobCard.editing = false)
   const savePrompt = async (value: string | null) => {
-    promptOpen = false
+    jobCard.editing = false
     await app.updateSession({ systemPrompt: value })
   }
 </script>
 
+<svelte:window onkeydown={(e) => e.key === 'Escape' && jobCard.editing && close()} />
+
 <div
-  class="app-no-drag bar-controls fixed top-0.5 z-[45] flex gap-0.5 transition-opacity duration-300 ease-out {stage ? 'pointer-events-none opacity-0' : ''}"
-  style="right: calc(var(--bar-right) + 10px)"
+  class="app-no-drag bar-controls fixed top-0 z-[45] flex h-[var(--bar-h)] items-center transition-opacity duration-300 ease-out {stage ? 'pointer-events-none opacity-0' : ''}"
+  style="right: calc(var(--bar-right) + 8px)"
   data-bar-actions
 >
-  <!-- Export log: the open thread's job, for the user to send with an issue. Once it has a message. -->
-  {#if app.view && app.view.path.length > 0}
+  {#if inJob}
+    <!-- The job card: its bots, usage, schedules, notes and instructions. -->
+    <button
+      class="icon-btn"
+      aria-expanded={jobCard.open}
+      aria-label="Job details"
+      data-jobcard-toggle
+      use:tip={jobCard.open ? 'Hide job details' : 'Job details: bots, usage, schedules, notes, instructions'}
+      onclick={() => jobCard.toggle()}
+      in:fade={{ duration: 160 }}
+    >
+      <Icon name="jobCard" size={16} />
+    </button>
+  {:else if app.view && app.view.path.length > 0}
+    <!-- Export log: Tomo's conversation, for the user to send with an issue. A job's is in its menu. -->
     {@const id = app.view.session.id}
     <button
-      class="icon-btn size-8"
+      class="icon-btn"
       data-export-log
+      aria-label="Export log"
       disabled={app.exporting !== null}
       use:tip={app.exporting === id ? 'Exporting the log…' : 'Export log, to send with an issue'}
       onclick={() => app.exportLog(id)}
@@ -47,18 +73,12 @@
       <Icon name="download" size={16} />
     </button>
   {/if}
-  <!-- The primary's instructions are its bot's, in Settings; a job's thread can have its own. -->
-  {#if app.view && !app.isPrimary}
-    <button class="icon-btn relative size-8 {hasOverride ? '!text-fg' : ''}" use:tip={'Instructions for this job'} onclick={openPrompt} in:fade={{ duration: 160 }}>
-      <Icon name="settings" size={16} />
-      {#if hasOverride}<span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-fg"></span>{/if}
-    </button>
-  {/if}
   {#if app.settings}
     {@const onTop = app.settings.settings.alwaysOnTop}
     <button
-      class="icon-btn size-8 {onTop ? '!text-fg' : ''}"
+      class="icon-btn {onTop ? '!text-fg' : ''}"
       aria-pressed={onTop}
+      aria-label="Keep on top"
       use:tip={onTop ? 'Unpin window' : 'Keep on top of other apps'}
       onclick={() => app.setPinned(!onTop)}
     >
@@ -68,39 +88,54 @@
   <!-- The right panel's one toggle, mirroring the sidebar's: it shows or hides the panel, its tabs
        kept. The browser and the chat's artifacts open from the + in the panel's tab strip. -->
   <button
-    class="icon-btn relative size-8 {app.panelOpen ? '!text-fg' : ''}"
+    class="icon-btn relative {app.panelOpen ? '!text-fg' : ''}"
     aria-pressed={app.panelOpen}
+    aria-label="Panel"
     data-panel-toggle
     use:tip={app.panelOpen ? 'Hide panel' : 'Show panel'}
     onclick={() => app.togglePanel()}
   >
     <Icon name="sidebar" size={16} class="-scale-x-100" />
     <!-- The assistant is using the browser while the panel is hidden. -->
-    {#if app.browsingHere && !app.panelOpen}<span class="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-blue"></span>{/if}
+    {#if app.browsingHere && !app.panelOpen}<span class="dot"></span>{/if}
   </button>
 </div>
 
-{#if promptOpen}
-  <div class="fixed inset-0 z-50 grid place-items-center p-6" role="dialog" aria-modal="true" aria-label="Chat instructions">
-    <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close" transition:fade={{ duration: 150 }} onclick={() => (promptOpen = false)}></button>
-    <div class="glass-strong relative w-full max-w-lg rounded-[20px] p-6" transition:pop>
-      <h2 class="font-display text-[22px] leading-tight font-normal tracking-[-0.02em]">Instructions for this job</h2>
-      <p class="mt-1 text-[13.5px] text-fg-3">Replace {app.primaryBot?.name ?? 'Tomo'}'s instructions in this job only.</p>
+{#if jobCard.editing && inJob}
+  <div class="fixed inset-0 z-50 grid place-items-center p-6" role="dialog" aria-modal="true" aria-label="Instructions for this job" data-instructions-dialog>
+    <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close" transition:fade={{ duration: 150 }} onclick={close}></button>
+    <div class="glass-strong relative flex w-full max-w-[560px] flex-col gap-4 rounded-2xl p-6" transition:pop>
+      <div class="flex flex-col gap-1">
+        <h2 class="t-title">Instructions for this job</h2>
+        <p class="t-body text-fg-3">Replace {app.primaryBot?.name ?? 'Tomo'}’s instructions in this job only.</p>
+      </div>
       <!-- svelte-ignore a11y_autofocus -->
       <textarea
         autofocus
         bind:value={promptDraft}
         rows="9"
-        class="mt-4 w-full resize-y rounded-[10px] bg-[var(--glass-bg)] px-3 py-2.5 font-mono text-[12.5px] leading-relaxed shadow-[inset_0_0_0_1px_var(--line)] outline-none focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
-        onkeydown={(e) => e.key === 'Escape' && (promptOpen = false)}
+        class="w-full resize-y rounded-md bg-[var(--glass-bg)] px-4 py-2 font-mono text-caption shadow-[inset_0_0_0_1px_var(--line)] outline-none focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
       ></textarea>
-      <div class="mt-4 flex items-center gap-2">
+      <div class="flex items-center gap-2">
         {#if hasOverride}
-          <button class="btn quiet" onclick={() => savePrompt(null)}>Use {app.primaryBot?.name ?? 'Tomo'}'s</button>
+          <button class="btn quiet" onclick={() => savePrompt(null)}>Use {app.primaryBot?.name ?? 'Tomo'}’s</button>
         {/if}
-        <button class="btn ml-auto" onclick={() => (promptOpen = false)}>Cancel</button>
+        <button class="btn quiet ml-auto" onclick={close}>Cancel</button>
         <button class="btn solid" onclick={() => savePrompt(promptDraft)}>Save</button>
       </div>
     </div>
   </div>
 {/if}
+
+<style>
+  /* The bar's buttons sit near the window's edge; their state dot at the top right corner. */
+  .dot {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--blue);
+  }
+</style>

@@ -394,28 +394,28 @@
 
 <section class="flex h-full min-w-0 flex-col" aria-label="Browser">
   <!-- The panel toggle at the right of the app bar closes it. -->
-  <header class="flex h-[52px] shrink-0 items-center gap-0.5 bg-canvas pr-2.5 pl-2.5">
+  <header class="flex h-12 shrink-0 items-center gap-2 bg-canvas px-2">
     {@render tabs()}
   </header>
 
   <!-- The address, then what you can do with the page: capture it, or point at part of it. -->
-  <div class="flex shrink-0 items-center gap-0.5 bg-canvas px-3 pt-1 pb-2" data-browser-bar>
+  <div class="flex shrink-0 items-center gap-2 bg-canvas px-2 pb-2" data-browser-bar>
     <form
-      class="flex h-9 min-w-0 flex-1 items-center gap-0.5 pr-3 pl-1"
+      class="flex h-10 min-w-0 flex-1 items-center pr-4"
       onsubmit={(e) => {
         e.preventDefault()
         go()
       }}
     >
-      <button type="button" class="icon-btn size-7" use:tip={'Back'} disabled={!app.browser.canBack || app.control.active} onclick={() => view?.goBack()}><Icon name="chevronLeft" size={15} /></button>
-      <button type="button" class="icon-btn size-7" use:tip={'Forward'} disabled={!app.browser.canForward || app.control.active} onclick={() => view?.goForward()}><Icon name="chevronRight" size={15} /></button>
-      <button type="button" class="icon-btn size-7" use:tip={app.browser.loading ? 'Stop loading' : 'Reload'} disabled={app.control.active} onclick={() => (app.browser.loading ? view?.stop() : view?.reload())}>
-        <Icon name={app.browser.loading ? 'x' : 'refresh'} size={14} />
+      <button type="button" class="icon-btn" use:tip={'Back'} disabled={!app.browser.canBack || app.control.active} onclick={() => view?.goBack()}><Icon name="chevronLeft" size={16} /></button>
+      <button type="button" class="icon-btn" use:tip={'Forward'} disabled={!app.browser.canForward || app.control.active} onclick={() => view?.goForward()}><Icon name="chevronRight" size={16} /></button>
+      <button type="button" class="icon-btn" use:tip={app.browser.loading ? 'Stop loading' : 'Reload'} disabled={app.control.active} onclick={() => (app.browser.loading ? view?.stop() : view?.reload())}>
+        <Icon name={app.browser.loading ? 'x' : 'refresh'} size={16} />
       </button>
       {#if app.browser.loading}
-        <span class="mx-1.5 size-1.5 shrink-0 animate-pulse rounded-full bg-fg-3"></span>
+        <span class="mx-2 size-2 shrink-0 animate-pulse rounded-full bg-fg-3"></span>
       {:else if app.browser.url.startsWith('https:')}
-        <span class="mx-1 grid shrink-0 place-items-center text-ok"><Icon name="lock" size={13} /></span>
+        <span class="mx-2 grid shrink-0 place-items-center text-ok"><Icon name="lock" size={16} /></span>
       {/if}
       <input
         bind:value={address}
@@ -428,57 +428,57 @@
         placeholder="Search or enter address"
         aria-label="Address"
         spellcheck="false"
-        class="min-w-0 flex-1 bg-transparent font-label text-[12.5px] text-fg-2 outline-none placeholder:text-fg-4"
+        class="ml-2 min-w-0 flex-1 bg-transparent font-mono text-caption text-fg-2 outline-none placeholder:text-fg-4"
       />
       {#if app.control.active}
-        <span class="ml-1 inline-flex shrink-0 items-center gap-1.5 text-[12.5px] font-medium text-blue-fg"><i class="size-1.5 rounded-full bg-blue [animation:rec-pulse_1.2s_infinite]"></i>Tomo is browsing</span>
+        <span class="ml-2 inline-flex shrink-0 items-center gap-2 text-caption font-medium text-blue-fg"><i class="size-2 rounded-full bg-blue [animation:rec-pulse_1.2s_infinite]"></i>Tomo is browsing</span>
       {/if}
     </form>
-    <div class="ml-1.5 flex shrink-0 items-center gap-0.5">
-      <button class="icon-btn size-[26px] shrink-0 !rounded-lg {mode === 'select' ? '!bg-wash !text-fg' : ''}" use:tip={'Comment on an element'} disabled={isBlank || app.control.active} onclick={() => setMode('select')}>
-        <Icon name="pointer" size={15} />
+    <div class="flex shrink-0 items-center">
+      <button class="icon-btn {mode === 'select' ? '!bg-wash !text-fg' : ''}" aria-pressed={mode === 'select'} use:tip={'Comment on an element'} disabled={isBlank || app.control.active} onclick={() => setMode('select')}>
+        <Icon name="pointer" size={16} />
       </button>
-      <button class="icon-btn size-[26px] shrink-0 !rounded-lg {mode === 'draw' ? '!bg-wash !text-fg' : ''}" use:tip={'Draw to comment'} disabled={isBlank || app.control.active} onclick={() => setMode('draw')}>
-        <Icon name="pen" size={15} />
+      <button class="icon-btn {mode === 'draw' ? '!bg-wash !text-fg' : ''}" aria-pressed={mode === 'draw'} use:tip={'Draw to comment'} disabled={isBlank || app.control.active} onclick={() => setMode('draw')}>
+        <Icon name="pen" size={16} />
       </button>
-      <button class="icon-btn size-[26px] shrink-0 !rounded-lg" use:tip={'Screenshot to message'} disabled={isBlank || busyCapture} onclick={screenshot}><Icon name="camera" size={15} /></button>
+      <button class="icon-btn" use:tip={'Screenshot to message'} disabled={isBlank || busyCapture} onclick={screenshot}><Icon name="camera" size={16} /></button>
       <button
-        class="icon-btn size-[26px] shrink-0 !rounded-lg {recording ? '!bg-danger !text-white' : ''}"
+        class="icon-btn {recording ? '!bg-danger !text-white' : ''}"
         use:tip={recording ? 'Stop recording' : 'Record video'}
         disabled={isBlank && !recording}
         onclick={() => (recording ? stopRecording() : startRecording())}
       >
-        <Icon name={recording ? 'stop' : 'record'} size={15} />
+        <Icon name={recording ? 'stop' : 'record'} size={16} />
       </button>
-      {#if recording}<span class="pl-0.5 font-label text-[11.5px] text-fg-2 tabular-nums" in:fade>{clock}</span>{/if}
+      {#if recording}<span class="pl-2 font-mono text-caption text-fg-2 tabular-nums" in:fade>{clock}</span>{/if}
     </div>
   </div>
 
   {#if app.control.active}
-    <div class="flex bg-canvas px-3 pb-2" transition:fly={{ y: -4, duration: 180 }}>
-      <div class="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-blue-wash py-1 pr-1 pl-3.5 text-[12.5px]">
+    <div class="flex bg-canvas px-2 pb-2" transition:fly={{ y: -4, duration: 180 }}>
+      <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-blue-wash pr-1 pl-4 text-body">
         <span class="min-w-0 flex-1 truncate text-fg">{app.control.label || 'The assistant is using the browser'}</span>
-        <button class="btn solid sm !h-6" onclick={() => app.takeOverBrowser()}>Take over</button>
+        <button class="btn solid sm" onclick={() => app.takeOverBrowser()}>Take over</button>
       </div>
     </div>
   {:else if mode !== 'none'}
-    <div class="flex bg-canvas px-3 pb-2" transition:fly={{ y: -4, duration: 160 }}>
-      <div class="flex min-w-0 flex-1 items-center gap-2 rounded-full bg-wash py-1 pr-1 pl-3.5 text-[12.5px] text-fg-2">
+    <div class="flex bg-canvas px-2 pb-2" transition:fly={{ y: -4, duration: 160 }}>
+      <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-wash pr-1 pl-4 text-body text-fg-2">
         <span class="min-w-0 flex-1 truncate">{mode === 'draw' ? 'Draw around what you want to point at.' : 'Click an element to comment on it.'}</span>
-        <button class="btn sm !h-6" onclick={() => setMode('none')}>Done</button>
+        <button class="btn sm" onclick={() => setMode('none')}>Done</button>
       </div>
     </div>
   {/if}
 
-  <div class="relative min-h-0 flex-1 bg-canvas px-3 pb-3">
-    <div bind:this={stage} class="relative h-full overflow-hidden rounded-[14px] {isBlank ? '' : 'bg-white'}">
+  <div class="relative min-h-0 flex-1 bg-canvas px-2 pb-2">
+    <div bind:this={stage} class="relative h-full overflow-hidden rounded-lg {isBlank ? '' : 'bg-white'}">
       <webview bind:this={view} src={initialSrc} partition="persist:browser" class="absolute inset-0 size-full"></webview>
 
       {#if isBlank && !app.control.active}
         <div class="absolute inset-0 grid place-items-center bg-canvas" transition:fade={{ duration: 150 }}>
           <div class="text-center">
-            <div class="font-display text-[22px] font-light tracking-[-0.02em]">Browser</div>
-            <p class="mt-1 max-w-[30ch] text-[13px] text-fg-3">Enter an address above, or turn on Browser in the composer to let the assistant use it.</p>
+            <div class="t-title">Browser</div>
+            <p class="mt-1 max-w-[30ch] text-body text-fg-3">Enter an address above, or turn on Browser in the composer to let the assistant use it.</p>
           </div>
         </div>
       {/if}
@@ -517,7 +517,7 @@
             {@const r = (pending?.kind === 'select' ? pending.element : hovered)!.rect}
             <div class="pointer-events-none absolute rounded-sm bg-accent-wash shadow-[0_0_0_1.5px_var(--accent)] transition-[transform,width,height] duration-75" style="transform: translate({r.x}px, {r.y}px); width: {r.width}px; height: {r.height}px"></div>
             {#if !pending && hovered}
-              <div class="pointer-events-none absolute rounded-sm bg-fg px-1.5 py-0.5 font-mono text-[11px] text-bg" style="transform: translate({r.x}px, {Math.max(0, r.y - 22)}px)">{hovered.tag}</div>
+              <div class="pointer-events-none absolute rounded-sm bg-fg px-1 font-mono text-caption text-bg" style="transform: translate({r.x}px, {Math.max(0, r.y - 22)}px)">{hovered.tag}</div>
             {/if}
           {/if}
         </div>
@@ -525,12 +525,12 @@
 
       {#if pending && popoverAt}
         <div
-          class="absolute z-10 rounded-lg bg-surface p-3 shadow-[0_0_0_1px_var(--line),var(--shadow)]"
+          class="tcard absolute z-10 p-4"
           style="left: {popoverAt.left}px; top: {popoverAt.top}px; width: {popoverAt.width}px"
           transition:pop={{ duration: 150 }}
         >
           {#if pending.kind === 'select'}
-            <div class="mb-2 truncate font-mono text-[11.5px] text-muted" use:tip={pending.element.selector}>{pending.element.selector}</div>
+            <div class="mb-2 truncate font-mono text-caption text-muted" use:tip={pending.element.selector}>{pending.element.selector}</div>
           {/if}
           <!-- svelte-ignore a11y_autofocus -->
           <textarea
@@ -538,7 +538,7 @@
             bind:value={note}
             rows="2"
             placeholder="Add a comment (optional)"
-            class="w-full resize-none rounded-md bg-bg px-2.5 py-2 text-[13px] outline-none placeholder:text-muted focus:shadow-[0_0_0_1px_var(--muted)]"
+            class="w-full resize-none rounded-sm bg-bg px-2 py-2 text-body outline-none placeholder:text-muted focus:shadow-[0_0_0_1px_var(--muted)]"
             onkeydown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
@@ -546,9 +546,9 @@
               }
             }}
           ></textarea>
-          <div class="mt-2 flex items-center justify-end gap-1 text-[12.5px]">
-            <button class="rounded-md px-2.5 py-1 text-fg-2 hover:bg-hover hover:text-fg" onclick={() => ((pending = null), (strokes = []), (note = ''))}>Discard</button>
-            <button class="rounded-md bg-fg px-3 py-1 font-medium text-bg disabled:opacity-50" disabled={busyCapture} onclick={attachAnnotation}>
+          <div class="mt-2 flex items-center justify-end gap-2">
+            <button class="btn quiet" onclick={() => ((pending = null), (strokes = []), (note = ''))}>Discard</button>
+            <button class="btn solid" disabled={busyCapture} onclick={attachAnnotation}>
               {busyCapture ? 'Adding…' : 'Add to message'}
             </button>
           </div>

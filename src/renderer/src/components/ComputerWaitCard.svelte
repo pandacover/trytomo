@@ -3,6 +3,9 @@
   import { modKey, shortcut } from '@/lib/keys'
   import { fly, slide } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
+  import BotAvatar from './BotAvatar.svelte'
+  import Icon from './Icon.svelte'
+  import NeedsLabel from './NeedsLabel.svelte'
 
   /** What computer use waits on in this reply: an approval, or a Show-me step for the user to do. */
   let { wait, held = false }: { wait: NonNullable<ComputerWait>; held?: boolean } = $props()
@@ -50,6 +53,11 @@
       })
     }
   }
+  /** Whose reply waits: the bot of the thread the approval came from (the primary when none is set). */
+  const bot = $derived.by(() => {
+    const id = app.sessions.find((t) => t.id === wait.sessionId)?.botId
+    return (id ? app.bots.find((b) => b.id === id) : null) ?? app.primaryBot
+  })
   /** A shortcut as key chips: "Ctrl ↵" → Ctrl, ↵. */
   const keys = (s: string) => s.split(' ').filter(Boolean)
   /** Past this many steps the dashes would crowd the line; the count alone says it (as on the overlay's callout). */
@@ -58,11 +66,10 @@
 
 <svelte:window onkeydown={onwindowkey} />
 
-<!-- It folds away when the wait is over (an outro; Svelte makes it inert meanwhile). -->
+<!-- It folds away when the wait is over (an outro; Svelte makes it inert meanwhile). Both kinds wait
+     on the user (a step to do is the sidebar's question glyph too), so both are needs-you cards. -->
 <div
-  class="rounded-[var(--r-card)] bg-card px-4 pt-3.5 pb-4 {wait.kind === 'approval'
-    ? 'shadow-[0_0_0_1px_color-mix(in_srgb,var(--danger)_35%,transparent),var(--shadow-sm)]'
-    : 'shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)]'}"
+  class="tcard needs"
   role={wait.kind === 'approval' ? 'alertdialog' : 'status'}
   aria-labelledby="wait-title"
   data-computer-wait={wait.kind}
@@ -72,45 +79,101 @@
   in:fly={{ y: 4, duration: 220 }}
   out:slide={{ duration: 200 }}
 >
-  <div class="mb-2.5 flex h-4 items-center gap-2">
-    <span class="mono-label inline-flex items-center gap-1.5 {wait.kind === 'approval' ? '!text-danger' : ''}">
-      <i class="size-1.5 rounded-full {wait.kind === 'approval' ? 'bg-danger' : 'bg-fg-3'}"></i>{wait.kind === 'approval' ? 'Needs your OK' : 'Showing you'}
-    </span>
-    {#if wait.kind === 'teach'}
-      <span class="mono-label ml-auto tabular-nums">Step {wait.step} of {wait.total}</span>
-    {/if}
-  </div>
-  <p id="wait-title" class="mb-1 font-display text-[18px] leading-[1.3] tracking-[-0.015em] text-pretty text-fg">{wait.kind === 'approval' ? wait.title : wait.instruction}</p>
-  {#if wait.kind === 'approval' && wait.detail}
-    <pre
-      class="mt-2 max-h-24 overflow-auto rounded-[10px] bg-canvas px-3 py-2 font-mono text-[12px] leading-normal break-all whitespace-pre-wrap text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">{wait.detail}</pre>
-  {:else if wait.kind === 'teach'}
-    <p class="text-[13.5px] text-fg-3">Do it on screen, then press Done. Or type what happened, or “just do it”.</p>
-    {#if wait.total <= MAX_DASHES}
-      <div class="mt-3 flex gap-1" aria-hidden="true">{#each Array(wait.total) as _, i (i)}<i class="h-[3px] flex-1 rounded-full {i < wait.step ? 'bg-solid' : 'bg-line'}"></i>{/each}</div>
-    {/if}
-  {/if}
-  <div class="mt-3.5 flex items-center gap-2">
+  <div class="tcard-head">
     {#if wait.kind === 'approval'}
-      {#key wait.id}
-        <button class="cu-btn primary" class:arming={!armed} disabled={!armed} onclick={() => app.approve(wait.id, true)}>
-          <!-- Arming: the pill fills from the left, then takes clicks. -->
-          {#if !armed}<span class="cu-fill" style="--arm:{ARM_MS}ms" aria-hidden="true"></span>{/if}
-          <span class="cu-label">Approve <span class="cu-keys" aria-label={shortcut('↵')}>{#each keys(shortcut('↵')) as k (k)}<kbd class="cu-kbd" aria-hidden="true"
-              >{#if k === '↵'}<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"
-                  ><path d="M13 3.5v4.5a2 2 0 0 1-2 2H3.5" /><path d="M6 7.5 3.5 10 6 12.5" /></svg
-                >{:else}{k}{/if}</kbd
-            >{/each}</span
-          ></span>
-        </button>
-      {/key}
-      <button class="cu-btn line" onclick={() => app.approve(wait.id, false)}>
-        Deny <kbd class="cu-kbd">Esc</kbd>
-      </button>
+      <BotAvatar bot={bot ?? { name: 'Tomo', avatar: null }} size={16} />
+      <span class="truncate">{bot?.name ?? 'Tomo'}</span>
     {:else}
-      <button class="cu-btn primary" onclick={() => app.teachDone(wait.id)}>Done</button>
-      <span class="flex-1"></span>
-      <button class="cu-btn" onclick={() => app.stop()}>Stop lesson</button>
+      <Icon name="monitor" size={16} />
+      <span class="shrink-0">Showing you</span>
+      <span class="shrink-0 tabular-nums">· Step {wait.step} of {wait.total}</span>
     {/if}
+    <span class="end">
+      <NeedsLabel glyph={wait.kind === 'approval' ? 'approval' : 'ask'} label={wait.kind === 'approval' ? 'Needs your OK' : 'A step waits for you'} />
+    </span>
+  </div>
+  <div class="tcard-body">
+    {#if wait.kind === 'approval'}
+      <p id="wait-title" class="t-strong text-pretty text-fg">{wait.title}</p>
+      {#if wait.detail}
+        <pre class="max-h-24 overflow-auto rounded-sm bg-[var(--code-bg)] px-4 py-2 font-mono text-caption break-all whitespace-pre-wrap text-fg-2">{wait.detail}</pre>
+      {/if}
+    {:else}
+      <div>
+        <p id="wait-title" class="t-heading text-pretty text-fg">{wait.instruction}</p>
+        <p class="text-body text-fg-3">Do it on screen, then press Done. Or type what happened, or “just do it”.</p>
+      </div>
+      {#if wait.total <= MAX_DASHES}
+        <div class="flex gap-1" aria-hidden="true">{#each Array(wait.total) as _, i (i)}<i class="h-1 flex-1 rounded-full {i < wait.step ? 'bg-solid' : 'bg-line'}"></i>{/each}</div>
+      {/if}
+    {/if}
+    <!-- Primary last, at the right: Deny before Approve, Stop lesson before Done. Each keeps its key. -->
+    <div class="tcard-actions">
+      {#if wait.kind === 'approval'}
+        <button class="btn quiet" data-deny onclick={() => app.approve(wait.id, false)}>
+          Deny <kbd>Esc</kbd>
+        </button>
+        {#key wait.id}
+          <button class="btn solid arm" class:arming={!armed} disabled={!armed} data-approve onclick={() => app.approve(wait.id, true)}>
+            <!-- Arming: the pill fills from the left, then takes clicks. -->
+            {#if !armed}<span class="cu-fill" style="--arm:{ARM_MS}ms" aria-hidden="true"></span>{/if}
+            <span class="arm-label">Approve <kbd aria-label={shortcut('↵')}
+                >{#each keys(shortcut('↵')) as k (k)}{#if k === '↵'}<svg class="size-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                      ><path d="M13 3.5v4.5a2 2 0 0 1-2 2H3.5" /><path d="M6 7.5 3.5 10 6 12.5" /></svg
+                    >{:else}<span aria-hidden="true">{k}</span>{/if}{/each}</kbd
+              ></span
+            >
+          </button>
+        {/key}
+      {:else}
+        <button class="btn quiet" onclick={() => app.stop()}>Stop lesson</button>
+        <button class="btn solid" onclick={() => app.teachDone(wait.id)}>Done</button>
+      {/if}
+    </div>
   </div>
 </div>
+
+<style>
+  /* Approve's arming: the track is the solid colour at low strength, so the label stays readable,
+     and a fill sweeps it from the left over the beat. Its background eases only into hover: when
+     arming ends the track turns solid in the same frame the fill goes. */
+  .arm {
+    position: relative;
+    overflow: hidden;
+    transition-property: color, box-shadow;
+  }
+  .arm.arming,
+  .arm.arming:disabled {
+    background: color-mix(in oklab, var(--solid) 42%, transparent);
+    opacity: 1;
+  }
+  .cu-fill {
+    position: absolute;
+    inset: 0;
+    background: var(--solid);
+    transform-origin: left;
+    animation: arm var(--arm, 700ms) linear both;
+  }
+  .arm-label {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .arm kbd {
+    gap: 4px;
+  }
+  @keyframes arm {
+    from {
+      transform: scaleX(0);
+    }
+    to {
+      transform: scaleX(1);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .cu-fill {
+      display: none;
+    }
+  }
+</style>

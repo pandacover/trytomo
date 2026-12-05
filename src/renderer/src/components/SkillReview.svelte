@@ -48,43 +48,43 @@
     return () => removeEventListener('keydown', onKey, true)
   })
 
-  const field = 'w-full rounded-[10px] bg-[var(--glass-bg)] px-3 py-2 text-[13.5px] shadow-[inset_0_0_0_1px_var(--line)] outline-none focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
+  const field = 'w-full rounded-sm bg-[var(--glass-bg)] px-4 py-2 text-body shadow-[inset_0_0_0_1px_var(--line)] outline-none focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 </script>
 
 <div class="fixed inset-0 z-[80] grid place-items-center p-6" role="dialog" aria-modal="true" aria-labelledby="skill-review-title" data-skill-review>
   <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close" tabindex="-1" transition:fade={{ duration: 150 }} onclick={close}></button>
-  <div class="glass-strong relative flex max-h-[88vh] w-full max-w-[620px] flex-col rounded-[20px] p-6" transition:pop>
-    <h2 id="skill-review-title" class="font-display text-[22px] leading-tight font-normal tracking-[-0.02em]">
+  <div class="glass-strong relative flex max-h-[88vh] w-full max-w-[624px] flex-col rounded-2xl p-6" transition:pop>
+    <h2 id="skill-review-title" class="t-title">
       {draft.id ? 'Edit skill' : draft.sourceSessionId ? 'Save as a skill' : 'New skill'}
     </h2>
-    <p class="mt-1 text-[13.5px] text-fg-3">
+    <p class="mt-1 text-body text-fg-3">
       {draft.sourceSessionId && !draft.id
         ? 'Drafted from what you recorded. Check the steps: bots follow them for similar tasks.'
         : 'Bots follow these steps when a task like this comes up.'}
     </p>
-    <div class="mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 pb-0.5">
+    <div class="mt-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-1">
       <label class="block">
-        <span class="mono-label mb-1 block">Name</span>
-        <input use:focusFirst bind:value={name} maxlength={SKILL_NAME_CHARS} placeholder="Book a meeting room" class={field} data-skill-name />
+        <span class="mono-label mb-2 block">Name</span>
+        <input use:focusFirst bind:value={name} maxlength={SKILL_NAME_CHARS} placeholder="Book a meeting room" class="{field} h-10" data-skill-name />
       </label>
       <label class="block">
-        <span class="mono-label mb-1 block">When to use it</span>
-        <input bind:value={when} maxlength={SKILL_WHEN_CHARS} placeholder="When I ask to book a room for a meeting" class={field} />
+        <span class="mono-label mb-2 block">When to use it</span>
+        <input bind:value={when} maxlength={SKILL_WHEN_CHARS} placeholder="When I ask to book a room for a meeting" class="{field} h-10" />
       </label>
       <label class="flex min-h-0 flex-1 flex-col">
-        <span class="mono-label mb-1 block">Steps</span>
-        <textarea bind:value={steps} maxlength={SKILL_STEPS_CHARS} rows="12" class="{field} min-h-[180px] flex-1 resize-y font-mono text-[12.5px] leading-relaxed" data-skill-steps></textarea>
+        <span class="mono-label mb-2 block">Steps</span>
+        <textarea bind:value={steps} maxlength={SKILL_STEPS_CHARS} rows="12" class="{field} min-h-48 flex-1 resize-y font-mono !text-caption/5" data-skill-steps></textarea>
       </label>
       <label class="block">
-        <span class="mono-label mb-1 block">For</span>
-        <select bind:value={botId} class="{field} h-9 py-0">
+        <span class="mono-label mb-2 block">For</span>
+        <select bind:value={botId} class="{field} h-10 py-0">
           <option value="">Every bot</option>
           {#each app.bots as b (b.id)}<option value={b.id}>{b.name}{b.isPrimary ? ' (primary)' : ''}</option>{/each}
         </select>
       </label>
     </div>
-    <div class="mt-5 flex items-center gap-2">
-      <span class="text-[12px] text-fg-4">Never keep passwords or codes in a skill.</span>
+    <div class="mt-6 flex items-center gap-2">
+      <span class="text-caption text-fg-4">Never keep passwords or codes in a skill.</span>
       <button class="btn ml-auto" onclick={close}>{draft.id ? 'Cancel' : 'Discard'}</button>
       <button class="btn solid" disabled={!canSave} onclick={save} data-skill-save>{saving ? 'Saving…' : 'Save skill'}</button>
     </div>
