@@ -22,7 +22,7 @@
   import Markdown from './Markdown.svelte'
   import Mascot from './Mascot.svelte'
   import PostCard from './PostCard.svelte'
-  import { usageDetail, usageShort } from '@/lib/usage'
+  import { formatCost, usageDetail } from '@/lib/usage'
   import { listEditing } from '@/lib/textarea'
 
   let {
@@ -197,6 +197,11 @@
     error: 'Something went wrong.'
   }
 
+  /** Under a reply: "Model · cost". Tokens and model calls are in its tooltip (usageDetail). */
+  const stat = $derived(
+    [message.model ? modelName(message.model) : '', message.usage && message.usage.cost !== null ? formatCost(message.usage.cost) : ''].filter(Boolean).join(' · ')
+  )
+
   // Counted, not split: an artifact being written is counted again on every line.
   const lines = (s: string) => {
     let n = 1
@@ -207,8 +212,8 @@
 
 {#snippet queuedNote(pad: string)}
   <!-- Quiet: it goes as soon as the reply it waits for ends and its own starts. -->
-  <div class="mono-label flex h-4 items-center gap-1.5 {pad}" data-queued use:tip={'Sent while a reply was running: answered as soon as it ends'} in:fade={{ duration: 160 }} out:fade={{ duration: 120 }}>
-    <Icon name="clock" size={11} />Queued
+  <div class="mono-label flex h-4 items-center gap-1 {pad}" data-queued use:tip={'Sent while a reply was running: answered as soon as it ends'} in:fade={{ duration: 160 }} out:fade={{ duration: 120 }}>
+    <Icon name="clock" size={16} />Queued
   </div>
 {/snippet}
 
@@ -216,7 +221,7 @@
   <!-- Tomo started afresh by itself here: never shown, the chat reads as one. -->
 {:else if message.post?.kind === 'topic'}
   <!-- New topic: Tomo starts afresh from here; nothing above is carried into its next reply. -->
-  <div class="msg flex items-center gap-3 {far ? 'far' : ''}" role="separator" aria-label="New topic" data-topic in:fade={{ duration: fresh ? 200 : 0 }}>
+  <div class="msg flex items-center gap-4 {far ? 'far' : ''}" role="separator" aria-label="New topic" data-topic in:fade={{ duration: fresh ? 200 : 0 }}>
     <span class="flex-1 border-t border-line"></span>
     <span class="mono-label shrink-0" use:tip={`${app.primaryBot?.name ?? 'Tomo'} starts afresh from here`}>New topic</span>
     <span class="flex-1 border-t border-line"></span>
@@ -225,12 +230,12 @@
   <!-- A bot's post (a task, message or report), or what a bot sent this bot's own thread. -->
   <div class="msg {far ? 'far' : ''}">
     <PostCard {message} job={primary ? job : null} {fresh} />
-    {#if queued}{@render queuedNote('mt-2 pl-1')}{/if}
+    {#if queued}{@render queuedNote('mt-2 pl-2')}{/if}
   </div>
 {:else if message.role === 'user'}
-  <div class="msg user group flex flex-col items-end gap-1.5 {far ? 'far' : ''}" in:fly={{ y: 8, duration: fresh ? 240 : 0 }}>
+  <div class="msg user group flex flex-col items-end gap-2 {far ? 'far' : ''}" in:fly={{ y: 8, duration: fresh ? 240 : 0 }}>
     {#if message.attachments.length > 0}
-      <div class="flex flex-wrap justify-end gap-1.5">
+      <div class="flex flex-wrap justify-end gap-2">
         {#each editing ? message.attachments.filter((a) => keptAttachments.includes(a.id)) : message.attachments as a (a.id)}
           <AttachmentChip
             attachment={a}
@@ -240,11 +245,12 @@
       </div>
     {/if}
 
-    <div class="flex w-full flex-row-reverse items-end gap-1">
+    <!-- The bubble at the right, its actions beside it on the left (on hover), so they add no line under it. -->
+    <div class="flex w-full flex-row-reverse items-start gap-2">
     {#if message.content || editing}
       <!-- The same box switches between text and textarea, so editing does not move anything. -->
       <div
-        class="min-w-0 rounded-[18px_18px_6px_18px] bg-bubble transition-shadow duration-150 {editing ? 'w-full shadow-[0_0_0_1px_var(--ring-2)]' : 'max-w-[80%]'}"
+        class="min-w-0 rounded-lg bg-bubble transition-shadow duration-150 {editing ? 'w-full shadow-[0_0_0_1px_var(--ring-2)]' : 'max-w-[80%]'}"
       >
         {#if editing}
           <textarea
@@ -253,7 +259,7 @@
             rows="1"
             bind:value={draft}
             aria-label="Edit message"
-            class="block w-full resize-none bg-transparent px-4 py-2.5 text-[15px] leading-normal text-fg outline-none"
+            class="block w-full resize-none bg-transparent px-4 py-2 text-reading text-fg outline-none"
             onkeydown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
                 e.preventDefault()
@@ -273,27 +279,27 @@
           ></textarea>
         {:else}
           <!-- Plain text: editing is the Edit button beside it, never a click on the bubble. -->
-          <div class="px-4 py-2.5 text-[15px] leading-normal break-words whitespace-pre-wrap text-fg" data-user-text>{message.content}</div>
+          <div class="px-4 py-2 text-reading break-words whitespace-pre-wrap text-fg" data-user-text>{message.content}</div>
         {/if}
       </div>
     {/if}
 
     {#if !editing}
-      <div class="flex h-[26px] shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100">
+      <div class="flex h-8 shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100" data-user-actions>
         {#if !primary}
           <BranchSwitcher {node} disabled={busy} />
-          <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Edit · makes a branch'} disabled={busy} onclick={startEdit}><Icon name="edit" size={14} /></button>
+          <button class="icon-btn" use:tip={'Edit · makes a branch'} disabled={busy} onclick={startEdit}><Icon name="edit" size={16} /></button>
         {/if}
-        <button class="icon-btn size-[26px] !rounded-lg" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}><Icon name={copied ? 'check' : 'copy'} size={14} /></button>
+        <button class="icon-btn" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}><Icon name={copied ? 'check' : 'copy'} size={16} /></button>
       </div>
     {/if}
     </div>
 
-    {#if queued && !editing}{@render queuedNote('pr-1')}{/if}
+    {#if queued && !editing}{@render queuedNote('pr-2')}{/if}
 
     {#if editing}
-      <div class="flex items-center gap-1.5" data-edit-actions in:fade={{ duration: 120 }}>
-        <span class="mr-1.5 text-[12.5px] text-fg-3">Sends as a new branch</span>
+      <div class="flex items-center gap-2" data-edit-actions in:fade={{ duration: 120 }}>
+        <span class="mr-2 text-caption text-fg-3">Sends as a new branch</span>
         <button class="btn sm" onclick={() => (editing = false)}>Cancel</button>
         <button class="btn solid sm" disabled={busy} onclick={submitEdit}>Send</button>
       </div>
@@ -301,11 +307,11 @@
   </div>
 {:else if message.role === 'assistant'}
   <!-- data-reply-scope: text selected in here can be quoted in a reply (SelectionReply). -->
-  <div class="msg group flex flex-col gap-3 {far ? 'far' : ''}" data-reply-scope in:fade={{ duration: fresh ? 200 : 0 }}>
+  <div class="msg group flex flex-col gap-4 {far ? 'far' : ''}" data-reply-scope in:fade={{ duration: fresh ? 200 : 0 }}>
     {#if author}
       <!-- Who answered, and in which job: the primary's conversation runs across jobs. -->
-      <div class="-mb-1 flex h-6 min-w-0 items-center gap-2 text-[13px]" data-reply-author>
-        <BotAvatar bot={author} size={22} state={streaming ? 'thinking' : ''} presence={showAuthor && streaming ? (app.presence[author.id] ?? null) : null} />
+      <div class="flex h-6 min-w-0 items-center gap-2 text-body" data-reply-author>
+        <BotAvatar bot={author} size={24} state={streaming ? 'thinking' : ''} presence={showAuthor && streaming ? (app.presence[author.id] ?? null) : null} />
         <span class="shrink-0 font-medium text-fg">{author.name}</span>
         {#if job}
           <span class="text-fg-4">·</span>
@@ -321,14 +327,12 @@
       {:else}
         {@const active = app.artifact?.identifier === block.identifier && app.artifact?.messageId === message.id}
         <button
-          class="group/card relative flex w-full max-w-[400px] items-center gap-3 overflow-hidden rounded-[14px] bg-card py-[7px] pr-3 pl-[7px] text-left transition-shadow duration-150 {active
-            ? 'shadow-[0_0_0_1px_var(--ring-2),var(--shadow-sm)]'
-            : 'shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)] hover:shadow-[0_0_0_1px_var(--ring-2),0_6px_18px_-8px_rgb(0_0_0/0.2)]'}"
+          class="tcard group/card relative flex w-full max-w-[400px] items-center gap-4 overflow-hidden p-2 pr-4 text-left"
           disabled={!block.complete}
           aria-current={active || undefined}
           onclick={() => app.showArtifact({ identifier: block.identifier, messageId: message.id })}
         >
-          <span class="grid size-10 shrink-0 place-items-center rounded-[10px] text-fg-2" style="background: var(--thumb)"><Icon name="window" size={17} /></span>
+          <span class="grid size-12 shrink-0 place-items-center rounded-sm text-fg-2" style="background: var(--thumb)"><Icon name="window" size={16} /></span>
           <span class="min-w-0 flex-1">
             <span class="block truncate text-body font-medium text-fg">{block.title}</span>
             <span class="block text-caption text-fg-3">
@@ -349,7 +353,7 @@
       <div class="flex flex-wrap gap-2">
         {#each message.attachments as a (a.id)}
           {#if a.kind === 'image'}
-            <div class="group/shot relative max-w-md overflow-hidden rounded-[14px] shadow-[0_0_0_1px_var(--ring)]" in:fade={{ duration: live ? 200 : 0 }}>
+            <div class="group/shot relative max-w-md overflow-hidden rounded-lg shadow-[0_0_0_1px_var(--ring)]" in:fade={{ duration: live ? 200 : 0 }}>
               <img src={window.api.attachments.url(a.id)} alt={a.name} class="block max-h-80 w-auto" />
               <button
                 class="btn solid sm absolute top-2 right-2 opacity-0 transition-opacity group-hover/shot:opacity-100 focus-visible:opacity-100"
@@ -365,20 +369,20 @@
     {/if}
 
     {#if asked}
-      <div class="mt-1"><AskCard ask={asked} focus /></div>
+      <AskCard ask={asked} focus />
     {:else if shownWait}
       <ComputerWaitCard wait={shownWait} held={waitHeld} />
     {:else if placeholder}
       <StepList steps={[]} live running {doing} {browsing} />
     {:else if streaming && blocks.length === 0 && !reconnecting}
-      <div class="flex h-[26px] items-center gap-2.5 text-body" aria-live="polite">
-        <Mascot size={20} state="thinking" /><span class="thinking">Thinking</span>
+      <div class="flex h-6 items-center gap-2 text-body" aria-live="polite">
+        <Mascot size={24} state="thinking" /><span class="thinking">Thinking</span>
       </div>
     {/if}
     {#if reconnecting}
       <!-- The model call dropped and is being retried: what streamed so far stays, and the reply goes on by itself. -->
-      <div class="flex h-[26px] items-center gap-2 text-[13px] text-fg-3" aria-live="polite" data-reconnecting in:fade={{ duration: 160 }}>
-        <span class="size-1.5 animate-pulse rounded-full bg-current"></span>
+      <div class="flex h-6 items-center gap-2 text-body text-fg-3" aria-live="polite" data-reconnecting in:fade={{ duration: 160 }}>
+        <span class="size-2 animate-pulse rounded-full bg-current"></span>
         Connection dropped. Reconnecting{reconnecting > 1 ? ` (try ${reconnecting})` : ''}…
       </div>
     {/if}
@@ -387,12 +391,12 @@
            reply works in, which a click switches for the rest of the reply. The chip sits at the far
            end, so it can arrive a moment later without moving the line. It folds away with its gap
            when the reply ends, so the reply's text glides up rather than jumping. -->
-      <div class="-mt-1 flex h-6 items-center gap-2 text-caption text-fg-3" in:fade={{ duration: 200 }} out:collapse>
+      <div class="-mt-2 flex h-6 items-center gap-2 text-caption text-fg-3" in:fade={{ duration: 200 }} out:collapse>
         <span class="cu-keys text-fg-2" aria-label={stopShortcutLabel(isMac)}>{#each stopShortcutLabel(isMac).split(' ') as k (k)}<kbd class="cu-kbd">{k}</kbd>{/each}</span>
         <span>stops it from any app</span>
         {#if mode}
           <button
-            class="cu-btn small line ml-auto"
+            class="btn sm ml-auto"
             data-computer-mode={mode}
             use:tip={mode === 'do' ? 'Show me how instead' : 'Do it for me instead'}
             in:fade={{ duration: 160 }}
@@ -409,42 +413,44 @@
     {:else if message.status === 'paused'}
       <PauseCard messageId={message.id} reason={message.error} {busy} />
     {:else if message.status === 'interrupted' || message.status === 'stopped' || message.status === 'error'}
-      <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] {message.status === 'error' ? 'text-danger' : 'text-fg-3'}" in:fade>
-        <span class="flex items-center gap-1.5">
-          {#if message.status === 'error'}<Icon name="alert" size={14} />{/if}
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-body {message.status === 'error' ? 'text-danger' : 'text-fg-3'}" in:fade>
+        <span class="flex items-center gap-2">
+          {#if message.status === 'error'}<Icon name="alert" size={16} />{/if}
           {notice[message.status]}
           {#if message.error}<span class="text-fg-2">{message.error}</span>{/if}
         </span>
-        <span class="flex items-center gap-1">
+        <!-- Primary last. -->
+        <span class="flex items-center gap-2">
+          <button class="btn sm" disabled={busy} onclick={() => app.regenerate(message.id)}>Retry</button>
           {#if message.status !== 'error' || message.content}
             <button class="btn solid sm" disabled={busy} data-resume={message.status === 'interrupted' || undefined} onclick={() => app.continueReply(message.id)}
               >{message.status === 'interrupted' ? 'Resume' : 'Continue'}</button
             >
           {/if}
-          <button class="btn sm" disabled={busy} onclick={() => app.regenerate(message.id)}>Retry</button>
         </span>
       </div>
     {/if}
 
     {#if !streaming}
       <div
-        class="-ml-1.5 flex h-[26px] min-w-0 items-center transition-opacity duration-150 select-none {last
+        class="-ml-2 flex h-8 min-w-0 items-center transition-opacity duration-150 select-none {last
           ? 'opacity-100'
           : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}"
       >
         {#if !primary}<BranchSwitcher {node} disabled={busy} />{/if}
-        <button class="icon-btn size-[26px] !rounded-lg" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}><Icon name={copied ? 'check' : 'copy'} size={14} /></button>
+        <button class="icon-btn" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}><Icon name={copied ? 'check' : 'copy'} size={16} /></button>
         {#if !primary}
-          <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Regenerate · makes a branch'} disabled={busy} onclick={() => app.regenerate(message.id)}>
-            <Icon name="refresh" size={14} />
+          <button class="icon-btn" use:tip={'Regenerate · makes a branch'} disabled={busy} onclick={() => app.regenerate(message.id)}>
+            <Icon name="refresh" size={16} />
           </button>
-          <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Fork into a new job from here'} onclick={() => app.fork(message.id)}>
-            <Icon name="fork" size={14} />
+          <button class="icon-btn" use:tip={'Fork into a new job from here'} onclick={() => app.fork(message.id)}>
+            <Icon name="fork" size={16} />
           </button>
         {/if}
-        {#if message.model || message.usage}
-          <span class="mono-stat ml-2 min-w-0 truncate" use:tip={message.usage ? usageDetail(message.usage) : null} in:fade={{ duration: 200 }}
-            >{[message.model ? modelName(message.model) : '', message.usage ? usageShort(message.usage) : ''].filter(Boolean).join(' · ')}</span
+        {#if stat || message.usage}
+          <!-- Model · cost; the tokens and model calls are in its tooltip. -->
+          <span class="mono-stat ml-2 min-w-0 truncate" use:tip={message.usage ? usageDetail(message.usage) : null} data-reply-stat in:fade={{ duration: 200 }}
+            >{stat || 'Usage'}</span
           >
         {/if}
       </div>

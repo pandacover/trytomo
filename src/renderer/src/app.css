@@ -382,7 +382,8 @@ button:disabled {
   height: var(--h-xs);
 }
 
-/* Rendered assistant prose: an editorial serif at a readable measure. */
+/* Rendered assistant prose at the reader's size. Blocks sit 16 apart; a reply's headings are the
+   reading size in semibold and code blocks the body size in mono, so nothing falls between steps. */
 .prose-chat {
   font-family: var(--font-reading);
   font-size: var(--reading-size);
@@ -404,9 +405,10 @@ button:disabled {
 .prose-chat table {
   margin: 16px 0;
 }
+/* Lists indent 24: a 16 marker column and an 8 gap, items 8 apart. */
 .prose-chat ul {
   list-style: none;
-  padding-left: 1.1em;
+  padding-left: 24px;
 }
 .prose-chat ul > li {
   position: relative;
@@ -414,31 +416,29 @@ button:disabled {
 .prose-chat ul > li::before {
   content: '';
   position: absolute;
-  left: -0.85em;
-  top: 0.78em;
-  width: 0.32em;
+  left: -16px;
+  top: calc(var(--reading-lh) / 2);
+  width: 6px;
   height: 1.5px;
   background: var(--fg-4);
 }
 .prose-chat ol {
   list-style: decimal;
-  padding-left: 1.4em;
+  padding-left: 24px;
 }
 .prose-chat ol > li::marker {
-  color: var(--fg-4);
-  font-family: var(--face-label);
-  font-size: 0.8em;
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
 }
 .prose-chat li {
-  margin: 4px 0;
+  margin: 8px 0;
 }
 .prose-chat h1,
 .prose-chat h2,
 .prose-chat h3,
 .prose-chat h4 {
-  /* A reply's headings are the reading size in semibold, so nothing in a reply falls between steps. */
   font-family: var(--font-reading);
-  font-size: 1em;
+  font-size: var(--reading-size);
   font-weight: 600;
   color: var(--fg);
   line-height: var(--reading-lh);
@@ -470,9 +470,10 @@ button:disabled {
   border-top: 1px solid var(--line);
   margin: 24px 0;
 }
+/* Inline code: mono at the reading size, on a wash. */
 .prose-chat :not(pre) > code {
   font-family: var(--font-code);
-  font-size: 0.875em;
+  font-size: inherit;
   background: var(--code-bg);
   border-radius: 4px;
   padding: 0 4px;
@@ -497,14 +498,14 @@ button:disabled {
 }
 .prose-chat img {
   max-width: 100%;
-  border-radius: var(--radius-md);
+  border-radius: var(--r-sm);
 }
 
+/* A code block: a washed box, a 32 header (language, Copy), then the code in body-size mono. */
 .code-block {
   margin: 16px 0;
   border-radius: var(--r-sm);
-  background: var(--card);
-  box-shadow: 0 0 0 1px var(--ring);
+  background: var(--code-bg);
   overflow: hidden;
 }
 .code-head {
@@ -518,13 +519,13 @@ button:disabled {
   font-family: var(--font-ui);
   font-size: var(--t-caption);
   line-height: var(--lh-caption);
-  color: var(--muted);
+  color: var(--fg-3);
 }
 .copy-code {
   font-family: var(--font-ui);
   font-size: var(--t-caption);
   line-height: var(--lh-caption);
-  color: var(--muted);
+  color: var(--fg-3);
   height: var(--h-xs);
   padding: 0 8px;
   border-radius: var(--r-sm);
@@ -534,7 +535,7 @@ button:disabled {
 }
 .copy-code:hover {
   color: var(--fg);
-  background: var(--hover);
+  background: var(--wash);
 }
 .code-block pre {
   margin: 0;
@@ -628,6 +629,79 @@ code.hljs {
 .msg.far {
   content-visibility: auto;
   overflow-clip-margin: 16px;
+}
+
+/*
+ * Every card in the thread shares one anatomy (asks, approvals, steps, posts, pauses, artifacts):
+ * a 40 header line in caption (avatar or icon, kind, meta, then a status glyph at the end), a
+ * heading or a line of body, the content, then actions at the right with the primary last.
+ * A card that needs the user (.needs) gets a stronger ring and the red "Needs you" label; red only
+ * ever means "you're needed" or an error.
+ */
+.tcard {
+  border-radius: var(--r-md);
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--ring),
+    var(--shadow-sm);
+}
+.tcard.needs {
+  box-shadow:
+    0 0 0 1px var(--ring-2),
+    var(--shadow-float);
+}
+/* A card that is itself a button (an artifact) firms its ring on hover, and while it is open. */
+button.tcard {
+  transition: box-shadow 150ms;
+}
+button.tcard:hover:not(:disabled),
+.tcard[aria-current='true'] {
+  box-shadow:
+    0 0 0 1px var(--ring-2),
+    var(--shadow-sm);
+}
+.tcard-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: var(--h-md);
+  padding: 0 16px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
+  color: var(--fg-3);
+}
+.tcard-head .end {
+  margin-left: auto;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+}
+.tcard-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 0 16px 16px;
+}
+.tcard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* A card's subject follows the reading size up, never below the heading step. */
+.tcard .t-heading {
+  font-size: max(var(--t-heading), var(--reading-size));
+  line-height: max(var(--lh-heading), var(--reading-lh));
+}
+.needs-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--danger);
 }
 
 /* "Thinking" label with a slow light sweep. */

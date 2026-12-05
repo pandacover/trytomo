@@ -166,7 +166,7 @@ await until(() => lastReply().then((t) => t.includes('github-token') && t.includ
 const approval = '[data-computer-wait=approval]'
 const approve = async () => {
   await sleep(900) // Approve arms after a beat.
-  await page.locator(`${approval} .cu-btn.primary`).click()
+  await page.locator(`${approval} [data-approve]`).click()
 }
 await say('make it dark please')
 await until(() => page.locator(approval).count().then((n) => n === 1), 'changing the theme asks first')
@@ -184,7 +184,7 @@ await approve()
 await until(() => lastReply().then((t) => t.includes('Connected github')), 'approved, the server is connected')
 await say('now remove the github server')
 await until(() => page.locator(approval).count().then((n) => n === 1), 'removing it asks too')
-await page.locator(`${approval} .cu-btn.line`).click()
+await page.locator(`${approval} [data-deny]`).click()
 await until(() => lastReply().then((t) => t.includes("didn't approve")), 'denied, nothing changes')
 const mcpFile = readFileSync(join(data, 'mcp.json'), 'utf8')
 ok(mcpFile.includes('"github"') && mcpFile.includes('GITHUB_PERSONAL_ACCESS_TOKEN'), 'mcp.json keeps the server')
