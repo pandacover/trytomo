@@ -93,8 +93,9 @@ try {
   ok((await page.getByRole('switch', { name: 'Computer' }).count()) + (await page.getByRole('switch', { name: 'Browser' }).count()) === 0, 'the composer has no Computer or Browser switch')
   ok((await tools.getAttribute('data-tools')) === 'none', 'a new Tomo has no tools on, as the switches started')
 
-  // Settings › Bots, from the composer's tools.
+  // Settings › Bots, from the composer's tools popover.
   await tools.click()
+  await page.locator('[data-tools-settings]').click()
   await page.locator('[data-bot="tomo"]').waitFor()
   ok((await nav('Bots').getAttribute('aria-current')) === 'page', 'the tools open Settings › Bots')
   ok((await page.getByRole('switch', { name: 'Computer', checked: false }).count()) === 1, 'Computer is off')

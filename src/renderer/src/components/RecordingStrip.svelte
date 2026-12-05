@@ -26,7 +26,7 @@
       <span class="tabular-nums">{clock(elapsed)}</span>
       <span class="count"><span aria-hidden="true">·</span> {actions === 0 ? 'No actions yet' : `${actions} action${actions === 1 ? '' : 's'}`}</span>
     </span>
-    <span class="ml-auto flex shrink-0 items-center gap-1">
+    <span class="ml-auto flex shrink-0 items-center gap-2">
       <button class="btn quiet sm" data-recording-cancel use:tip={'Stop recording and keep nothing'} onclick={() => app.cancelRecording()}>Discard</button>
       <button class="btn solid sm" data-recording-save use:tip={'Stop, and draft the steps for you to check'} onclick={() => void app.finishRecording()}>Save skill</button>
     </span>
@@ -38,20 +38,22 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 44px;
-    margin: 0 6px;
-    padding: 6px 4px 6px 12px;
+    min-height: var(--h-lg);
+    margin: 0 8px;
+    padding: 8px 0 8px 8px;
     border-bottom: 1px solid var(--line);
-    font-size: 13px;
+    font-size: var(--t-body);
+    line-height: var(--lh-body);
     white-space: nowrap;
   }
   .meta {
     display: inline-flex;
     flex: 0 1 auto;
     min-width: 0;
-    gap: 6px;
+    gap: 4px;
     color: var(--fg-3);
-    font-size: 12.5px;
+    font-size: var(--t-caption);
+    line-height: var(--lh-caption);
   }
   .count {
     overflow: hidden;
