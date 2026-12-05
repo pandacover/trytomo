@@ -82,15 +82,17 @@
     name,
     size = 16,
     stroke = 1.6,
+    /** A solid shape (the send button's Stop square), filled as well as stroked. */
+    filled = false,
     class: klass = ''
-  }: { name: IconName; size?: number; stroke?: number; class?: string } = $props()
+  }: { name: IconName; size?: number; stroke?: number; filled?: boolean; class?: string } = $props()
 </script>
 
 <svg
   width={size}
   height={size}
   viewBox="0 0 24 24"
-  fill="none"
+  fill={filled ? 'currentColor' : 'none'}
   stroke="currentColor"
   stroke-width={stroke}
   stroke-linecap="round"

@@ -362,7 +362,7 @@
       onclick={() => (stopping ? app.stop() : submit())}
     >
       {#key stopping}
-        <span in:pop={{ duration: 160 }} class={stopping && app.stoppingHere ? 'animate-pulse' : ''}><Icon name={stopping ? 'stop' : 'arrowUp'} size={16} stroke={2} /></span>
+        <span in:pop={{ duration: 160 }} class={stopping && app.stoppingHere ? 'animate-pulse' : ''}><Icon name={stopping ? 'stop' : 'arrowUp'} size={16} stroke={2} filled={stopping} /></span>
       {/key}
       <span class="sr-only">{stopping ? 'Stop' : 'Send'}</span>
     </button>
