@@ -62,10 +62,14 @@
     else if (e.key === 'End') go(-1)
   }
 
-  /** Runs an item and shuts the menu, focus back on what opened it. */
+  /**
+   * Runs an item, then shuts the menu, focus back on what opened it. In that order: what the item
+   * acts on (the job, its thread) is read from the open menu, which closing clears.
+   */
   const run = (fn: () => unknown) => () => {
+    const done = fn()
     jobMenu.close(true)
-    void fn()
+    void done
   }
   // Focus goes to the rename field, not back to the trigger.
   const rename = () => {
