@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import { MODELS, modelName } from '@shared/models'
-  import { pop } from '@/lib/motion'
   import Icon from './Icon.svelte'
 
   let {
@@ -63,43 +62,91 @@
 <div class="relative {block ? 'w-full' : 'min-w-0'}" bind:this={root} data-model-picker>
   <button
     type="button"
-    class="flex max-w-full items-center gap-1.5 text-[13px] font-medium transition-colors {block
-      ? 'h-8 rounded-[10px] bg-card pr-2.5 pl-3 shadow-[inset_0_0_0_1px_var(--line)] hover:bg-wash'
-      : 'h-[30px] rounded-full pr-2 pl-2.5 text-fg-2 hover:bg-wash'} {open ? 'bg-wash text-fg' : ''}"
+    class="picker {block ? 'block-picker' : ''}"
     onclick={toggle}
     aria-haspopup="listbox"
     aria-expanded={open}
   >
     <span class="truncate {block ? 'text-fg' : ''}">{label}</span>
-    <Icon name="chevronDown" size={14} class="text-fg-4 transition-transform duration-200 {open ? 'rotate-180' : ''} {block ? 'ml-auto' : ''}" />
+    <Icon name="chevronDown" size={16} class="flex-none text-fg-3 transition-transform duration-200 {open ? 'rotate-180' : ''} {block ? 'ml-auto' : ''}" />
   </button>
 
   {#if open}
-    <div
-      class="absolute z-50 w-[300px] max-w-[80vw] overflow-hidden {placement === 'up' ? 'bottom-full mb-2 origin-bottom-right' : 'top-full mt-2 origin-top-right'} glass-float rounded-[14px] {block
-        ? 'left-0'
-        : 'right-0'}"
-      transition:pop={{ duration: 150 }}
+    <ul
+      bind:this={list}
+      class="menu pick outline-none {placement === 'up' ? 'up' : 'down'} {block ? 'start' : 'end'}"
+      role="listbox"
+      tabindex="-1"
+      {onkeydown}
     >
-      <ul bind:this={list} class="p-1 outline-none" role="listbox" tabindex="-1" {onkeydown}>
-        {#each choices as m, i (m.id)}
-          <li role="option" aria-selected={m.id === value}>
-            <button
-              type="button"
-              tabindex="-1"
-              class="flex w-full items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left {i === cursor ? 'bg-wash' : ''}"
-              onmouseenter={() => (cursor = i)}
-              onclick={() => pick(m.id)}
-            >
-              <span class="min-w-0 flex-1">
-                <span class="block truncate text-body font-medium {m.id ? 'text-fg' : 'text-fg-2'}">{m.name}</span>
-                {#if m.note}<span class="block truncate text-caption text-fg-3">{m.note}</span>{/if}
-              </span>
-              <Icon name="check" size={15} class={m.id === value ? 'text-fg' : 'opacity-0'} />
-            </button>
-          </li>
-        {/each}
-      </ul>
-    </div>
+      {#each choices as m, i (m.id)}
+        <li role="option" aria-selected={m.id === value}>
+          <button
+            type="button"
+            tabindex="-1"
+            class="menu-item {m.note ? 'tall' : ''} {i === cursor ? 'on' : ''}"
+            onmouseenter={() => (cursor = i)}
+            onclick={() => pick(m.id)}
+          >
+            <span class="min-w-0 flex-1">
+              <span class="block truncate text-body font-medium {m.id ? 'text-fg' : 'text-fg-2'}">{m.name}</span>
+              {#if m.note}<span class="block truncate text-caption text-fg-3">{m.note}</span>{/if}
+            </span>
+            <Icon name="check" size={16} class={m.id === value ? 'text-fg' : 'opacity-0'} />
+          </button>
+        </li>
+      {/each}
+    </ul>
   {/if}
 </div>
+
+<style>
+  /* A 32 pill: the model's name and a chevron. */
+  .picker {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    height: var(--h-sm);
+    padding: 0 8px 0 16px;
+    border-radius: 999px;
+    color: var(--fg-2);
+    font-size: var(--t-body);
+    line-height: var(--lh-body);
+    font-weight: 500;
+    transition:
+      background-color 120ms,
+      color 120ms;
+  }
+  .picker:hover,
+  .picker[aria-expanded='true'] {
+    background: var(--wash);
+    color: var(--fg);
+  }
+  /* In a settings row: full width, with a hairline ring. */
+  .block-picker {
+    width: 100%;
+    box-shadow: inset 0 0 0 1px var(--ring-2);
+  }
+  .menu.pick {
+    position: absolute;
+    z-index: 50;
+    width: 304px;
+    max-width: 80vw;
+  }
+  .pick.up {
+    bottom: calc(100% + 8px);
+  }
+  .pick.down {
+    top: calc(100% + 8px);
+  }
+  .pick.start {
+    left: 0;
+  }
+  .pick.end {
+    right: 0;
+  }
+  .menu-item.tall {
+    height: var(--h-lg);
+  }
+</style>
