@@ -330,8 +330,8 @@
         >
           <span class="grid size-10 shrink-0 place-items-center rounded-[10px] text-fg-2" style="background: var(--thumb)"><Icon name="window" size={17} /></span>
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-[14px] font-medium text-fg">{block.title}</span>
-            <span class="block text-[12px] text-fg-3">
+            <span class="block truncate text-body font-medium text-fg">{block.title}</span>
+            <span class="block text-caption text-fg-3">
               {#if block.complete}Artifact · HTML · {lines(block.content)}{:else}Writing… {lines(block.content)}{/if}
             </span>
           </span>
@@ -371,7 +371,7 @@
     {:else if placeholder}
       <StepList steps={[]} live running {doing} {browsing} />
     {:else if streaming && blocks.length === 0 && !reconnecting}
-      <div class="flex h-[26px] items-center gap-2.5 text-[14px]" aria-live="polite">
+      <div class="flex h-[26px] items-center gap-2.5 text-body" aria-live="polite">
         <Mascot size={20} state="thinking" /><span class="thinking">Thinking</span>
       </div>
     {/if}
@@ -387,7 +387,7 @@
            reply works in, which a click switches for the rest of the reply. The chip sits at the far
            end, so it can arrive a moment later without moving the line. It folds away with its gap
            when the reply ends, so the reply's text glides up rather than jumping. -->
-      <div class="-mt-1 flex h-6 items-center gap-2 text-[12px] text-fg-3" in:fade={{ duration: 200 }} out:collapse>
+      <div class="-mt-1 flex h-6 items-center gap-2 text-caption text-fg-3" in:fade={{ duration: 200 }} out:collapse>
         <span class="cu-keys text-fg-2" aria-label={stopShortcutLabel(isMac)}>{#each stopShortcutLabel(isMac).split(' ') as k (k)}<kbd class="cu-kbd">{k}</kbd>{/each}</span>
         <span>stops it from any app</span>
         {#if mode}

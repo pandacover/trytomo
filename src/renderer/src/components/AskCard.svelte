@@ -108,7 +108,7 @@
               {#if on}<Icon name="check" size={12} />{/if}
             </span>
             <span class="min-w-0 flex-1">
-              <span class="block text-[14px] leading-[1.35] font-medium text-fg">{o.label}</span>
+              <span class="block text-body leading-[1.35] font-medium text-fg">{o.label}</span>
               {#if o.detail}<span class="mt-0.5 block text-[12.5px] leading-[1.4] text-fg-3">{o.detail}</span>{/if}
             </span>
             {#if i < 9}<kbd class="key mt-[1px] shrink-0" aria-hidden="true">{i + 1}</kbd>{/if}
@@ -119,7 +119,7 @@
         <div class="preview min-h-[96px] rounded-[12px] bg-canvas shadow-[inset_0_0_0_1px_var(--line)]" aria-live="polite">
           {#if previewOf?.preview}
             <div class="mono-label px-3 pt-2.5">{previewOf.label}</div>
-            <pre class="max-h-[260px] overflow-auto px-3 pt-1.5 pb-3 font-mono text-[12px] leading-[1.5] whitespace-pre text-fg-2">{previewOf.preview}</pre>
+            <pre class="max-h-[260px] overflow-auto px-3 pt-1.5 pb-3 font-mono text-caption leading-[1.5] whitespace-pre text-fg-2">{previewOf.preview}</pre>
           {:else}
             <div class="grid h-full min-h-[96px] place-items-center px-3 text-[12.5px] text-fg-3">No preview for this one</div>
           {/if}
@@ -127,20 +127,20 @@
       {/if}
     </div>
     <input
-      class="field mt-3 h-9 w-full rounded-[10px] bg-canvas px-3 text-[13.5px] text-fg placeholder:text-fg-3"
+      class="field mt-3 h-9 w-full rounded-[10px] bg-canvas px-3 text-body text-fg placeholder:text-fg-3"
       placeholder={picked.length ? 'Add a note (optional)' : 'Or answer in your own words'}
       bind:value={note}
       data-ask-note
     />
   {:else}
     <p id="ask-{ask.id}" class="font-display text-[18px] leading-[1.3] tracking-[-0.015em] text-fg">{ask.label}</p>
-    {#if ask.reason}<p class="mt-1 text-[13.5px] leading-[1.45] text-pretty text-fg-2">{ask.reason}</p>{/if}
+    {#if ask.reason}<p class="mt-1 text-body leading-[1.45] text-pretty text-fg-2">{ask.reason}</p>{/if}
     <div class="field relative mt-3 flex h-10 items-center rounded-[10px] bg-canvas">
       <input
         bind:this={input}
         bind:value
         type={shown ? 'text' : 'password'}
-        class="h-full min-w-0 flex-1 bg-transparent pr-2 pl-3 font-mono text-[13.5px] text-fg placeholder:font-sans placeholder:text-fg-3"
+        class="h-full min-w-0 flex-1 bg-transparent pr-2 pl-3 font-mono text-body text-fg placeholder:font-sans placeholder:text-fg-3"
         placeholder="Paste or type it here"
         autocomplete="off"
         spellcheck="false"
@@ -151,7 +151,7 @@
         <Icon name={shown ? 'eyeOff' : 'eye'} size={15} />
       </button>
     </div>
-    <p class="mt-2 text-[12px] leading-[1.45] text-fg-3">
+    <p class="mt-2 text-caption leading-[1.45] text-fg-3">
       Saved encrypted on this computer as <span class="font-mono text-fg-2">{ask.name}</span>{ask.replaces ? ', replacing the one saved before' : ''}. Bots type it by
       that name: it stays out of the chat and what they read back, though a screenshot of a field that shows it would show it. Settings › Secrets deletes it.
     </p>

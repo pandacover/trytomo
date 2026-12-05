@@ -31,9 +31,9 @@ export const CODE_FONTS: FontOption[] = [
 ]
 
 export const READING_SIZES = [
-  { id: 'compact', label: '15', px: 15 },
-  { id: 'default', label: '16.5', px: 16.5 },
-  { id: 'large', label: '18', px: 18 }
+  { id: 'compact', label: '15', px: 15, lh: 24 },
+  { id: 'default', label: '16.5', px: 16.5, lh: 28 },
+  { id: 'large', label: '18', px: 18, lh: 32 }
 ] as const
 
 export type ReadingSize = (typeof READING_SIZES)[number]['id']
@@ -89,7 +89,10 @@ class Appearance {
     root.setProperty('--font-reading', pick(READING_FONTS, this.prefs.reading).stack)
     root.setProperty('--font-ui', pick(UI_FONTS, this.prefs.ui).stack)
     root.setProperty('--font-code', pick(CODE_FONTS, this.prefs.code).stack)
-    root.setProperty('--reading-size', `${(READING_SIZES.find((s) => s.id === this.prefs.size) ?? READING_SIZES[0]).px}px`)
+    const size = READING_SIZES.find((s) => s.id === this.prefs.size) ?? READING_SIZES[0]
+    root.setProperty('--reading-size', `${size.px}px`)
+    // Each reading size has its own line-height on the 4pt grid (24, 28, 32).
+    root.setProperty('--reading-lh', `${size.lh}px`)
   }
 }
 

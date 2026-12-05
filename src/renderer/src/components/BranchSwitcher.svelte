@@ -13,7 +13,7 @@
 </script>
 
 {#if node.siblingIds.length > 1}
-  <div class="mr-1 flex items-center font-label text-[11.5px] text-fg-3 tabular-nums" use:tip={'Branches'}>
+  <div class="mr-1 flex items-center font-label text-caption text-fg-3 tabular-nums" use:tip={'Branches'}>
     <button class="icon-btn size-[26px] !rounded-lg" aria-label="Previous branch" disabled={disabled || node.siblingIndex === 0} onclick={() => go(-1)}>
       <Icon name="chevronLeft" size={13} />
     </button>

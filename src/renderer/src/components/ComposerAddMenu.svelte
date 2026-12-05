@@ -85,8 +85,8 @@
             >
               <span class="grid size-8 shrink-0 place-items-center rounded-[9px] bg-[var(--wash)] text-fg-2"><Icon name={item.icon} size={16} /></span>
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[13.5px] font-medium text-fg">{item.title}</span>
-                <span class="block truncate text-[12px] text-fg-3">{item.note}</span>
+                <span class="block truncate text-body font-medium text-fg">{item.title}</span>
+                <span class="block truncate text-caption text-fg-3">{item.note}</span>
               </span>
             </button>
           </li>

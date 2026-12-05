@@ -324,7 +324,7 @@
     <div class="hero flex w-full flex-col items-center px-8 text-center {stage ? 'pointer-events-none absolute inset-x-0 top-[30%]' : ''}" in:fade={{ duration: 260 }}>
       <div bind:this={heroSlot} class="size-[88px]"></div>
       <div class="fadeable">
-        <h1 class="mt-[26px] mb-2.5 font-display text-[42px] leading-[1.05] font-light tracking-[-0.035em] text-balance">What are we working on?</h1>
+        <h1 class="mt-[26px] mb-2.5 font-display text-display leading-[1.05] font-light tracking-[-0.035em] text-balance">What are we working on?</h1>
         <p class="mb-7 text-[15.5px] text-fg-3">
           Type, talk, or let Tomo use your browser{app.computerSupported ? ' and computer' : ''}.
           {#if app.settings && app.settings.settings.auth === 'apiKey' && !app.settings.hasOpenAIKey}
@@ -415,7 +415,7 @@
       aria-hidden={!stage}
     >
       <div bind:this={stageSlot} class="size-[176px]"></div>
-      <div class="mt-[34px] h-[30px] font-display text-[26px] leading-[1.1] font-light tracking-[-0.02em]" aria-live="polite">
+      <div class="mt-[34px] h-[30px] font-display text-display leading-[1.1] font-light tracking-[-0.02em]" aria-live="polite">
         {#if voice.home === 'ready' && voice.phase === 'idle'}Ready when you are{:else if voice.phase === 'transcribing'}<span class="thinking">Transcribing</span>{:else}<span class="thinking">Listening</span>{/if}
       </div>
       <div class="mt-2.5 flex h-[18px] items-center gap-2.5 text-[13px] text-fg-3">

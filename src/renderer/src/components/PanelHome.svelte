@@ -13,7 +13,7 @@
   <div class="grid min-h-0 flex-1 place-items-center overflow-y-auto bg-canvas p-6">
     <div class="w-full max-w-[320px]">
       <div class="mb-4 text-center">
-        <div class="font-display text-[22px] font-light tracking-[-0.02em]">Nothing open</div>
+        <div class="font-display text-title font-light tracking-[-0.02em]">Nothing open</div>
         <p class="mt-1 text-[13px] text-fg-3">Open the browser, or an artifact from this chat.</p>
       </div>
       <div class="rounded-[14px] bg-card p-1 shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)]">

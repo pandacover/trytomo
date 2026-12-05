@@ -166,13 +166,104 @@
   --reading-size: 15px;
 }
 
+/*
+ * The system (design-system pass, Dec 2026). Every font size, padding, margin and gap comes from
+ * these scales; raw px left are 1px hairlines and a few fixed widths, all multiples of 8.
+ *
+ * Type: six steps, three weights (400, 500, 600), line-heights on the 4pt half-step. As Tailwind
+ * utilities: text-caption, text-body, text-heading, text-title, text-display, text-reading.
+ *   caption 12/16  meta, section labels, stats, keys
+ *   body    14/20  the interface
+ *   heading 16/24  a card's or a section's subject
+ *   title   20/28  a page or modal title (display face)
+ *   display 32/40  one per screen at most (display face)
+ *   reading        the user's setting (Settings › Appearance): 15/24, 16.5/28, 18/32
+ *
+ * Space: an 8pt grid. 4 is the one half-step, only inside a control (icon to label, a chip's inset).
+ * In Tailwind steps: 1 (4), 2 (8), 4 (16), 6 (24), 8 (32), 10 (40), 12 (48), 16 (64); nothing else.
+ * Groups are told apart by space alone: 4–8 inside a group, 16 between related groups, 24–32 between
+ * unrelated ones. Rows of a list touch: their pitch is their height.
+ *
+ * Heights: 24 inline (key chips, tags, row actions), 32 default (rows, buttons, icon buttons),
+ * 40 inputs (and the composer's send and mic), 48 rich rows. Radii: 8 controls, 16 cards and
+ * popovers, 24 the composer and modals, full for pills. Icons 16 in a 24 or 32 box.
+ */
+:root {
+  --t-caption: 12px;
+  --lh-caption: 16px;
+  --t-body: 14px;
+  --lh-body: 20px;
+  --t-heading: 16px;
+  --lh-heading: 24px;
+  --t-title: 20px;
+  --lh-title: 28px;
+  --t-display: 32px;
+  --lh-display: 40px;
+  --reading-lh: 24px;
+  --h-xs: 24px;
+  --h-sm: 32px;
+  --h-md: 40px;
+  --h-lg: 48px;
+  --r-sm: 8px;
+  --r-md: 16px;
+  --r-lg: 24px;
+}
+
 @theme {
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-sm: 8px;
+  --radius-md: 8px;
+  --radius-lg: 16px;
   --radius-xl: 16px;
-  --radius-2xl: 20px;
+  --radius-2xl: 24px;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --text-caption: 12px;
+  --text-caption--line-height: 16px;
+  --text-body: 14px;
+  --text-body--line-height: 20px;
+  --text-heading: 16px;
+  --text-heading--line-height: 24px;
+  --text-title: 20px;
+  --text-title--line-height: 28px;
+  --text-display: 32px;
+  --text-display--line-height: 40px;
+}
+@theme inline {
+  --text-reading: var(--reading-size);
+  --text-reading--line-height: var(--reading-lh);
+}
+
+/* The type roles as classes, for markup that isn't Tailwind. */
+.t-display {
+  font: 400 var(--t-display) / var(--lh-display) var(--face-display);
+  letter-spacing: -0.02em;
+}
+.t-title {
+  font: 500 var(--t-title) / var(--lh-title) var(--face-display);
+  letter-spacing: -0.01em;
+}
+.t-heading {
+  font: 600 var(--t-heading) / var(--lh-heading) var(--font-ui);
+  letter-spacing: -0.005em;
+}
+.t-body {
+  font: 400 var(--t-body) / var(--lh-body) var(--font-ui);
+}
+.t-strong {
+  font: 500 var(--t-body) / var(--lh-body) var(--font-ui);
+}
+.t-caption {
+  font: 400 var(--t-caption) / var(--lh-caption) var(--font-ui);
+}
+.t-label {
+  font: 600 var(--t-caption) / var(--lh-caption) var(--font-ui);
+  color: var(--fg-3);
+}
+.t-mono {
+  font: 400 var(--t-caption) / var(--lh-caption) var(--font-code);
+  font-variant-numeric: tabular-nums;
+}
+.t-reading {
+  font: 400 var(--reading-size) / var(--reading-lh) var(--font-reading);
 }
 
 html,
@@ -186,7 +277,8 @@ body {
   background: var(--side);
   color: var(--fg);
   font-family: var(--font-ui);
-  font-size: 14px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
   font-optical-sizing: auto;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
@@ -263,9 +355,12 @@ button:disabled {
 .icon-btn {
   display: inline-grid;
   place-items: center;
-  border-radius: 999px;
+  width: var(--h-sm);
+  height: var(--h-sm);
+  flex: none;
+  border-radius: var(--r-sm);
   color: var(--fg-3);
-  padding: 5px;
+  padding: 0;
   transition:
     color 120ms var(--ease-out),
     background-color 120ms var(--ease-out);
@@ -277,12 +372,21 @@ button:disabled {
 .icon-btn:disabled {
   opacity: 0.35;
 }
+.icon-btn[aria-expanded='true'] {
+  color: var(--fg);
+  background: var(--wash);
+}
+/* Inside a row: 24 square. */
+.icon-btn.xs {
+  width: var(--h-xs);
+  height: var(--h-xs);
+}
 
 /* Rendered assistant prose: an editorial serif at a readable measure. */
 .prose-chat {
   font-family: var(--font-reading);
   font-size: var(--reading-size);
-  line-height: 1.65;
+  line-height: var(--reading-lh);
   color: var(--fg-2);
   overflow-wrap: anywhere;
   font-optical-sizing: auto;
@@ -298,7 +402,7 @@ button:disabled {
 .prose-chat ol,
 .prose-chat blockquote,
 .prose-chat table {
-  margin: 0.75em 0;
+  margin: 16px 0;
 }
 .prose-chat ul {
   list-style: none;
@@ -326,27 +430,19 @@ button:disabled {
   font-size: 0.8em;
 }
 .prose-chat li {
-  margin: 0.3em 0;
+  margin: 4px 0;
 }
 .prose-chat h1,
 .prose-chat h2,
 .prose-chat h3,
 .prose-chat h4 {
-  font-family: var(--face-display);
-  font-weight: 500;
+  /* A reply's headings are the reading size in semibold, so nothing in a reply falls between steps. */
+  font-family: var(--font-reading);
+  font-size: 1em;
+  font-weight: 600;
   color: var(--fg);
-  letter-spacing: -0.015em;
-  line-height: 1.25;
-  margin: 1.4em 0 0.45em;
-}
-.prose-chat h1 {
-  font-size: 1.5em;
-}
-.prose-chat h2 {
-  font-size: 1.28em;
-}
-.prose-chat h3 {
-  font-size: 1.1em;
+  line-height: var(--reading-lh);
+  margin: 24px 0 8px;
 }
 .prose-chat strong {
   color: var(--fg);
@@ -365,25 +461,26 @@ button:disabled {
 }
 .prose-chat blockquote {
   border-left: 2px solid var(--line);
-  padding-left: 1em;
+  padding-left: 16px;
   color: var(--fg-2);
   font-style: italic;
 }
 .prose-chat hr {
   border: 0;
   border-top: 1px solid var(--line);
-  margin: 1.6em 0;
+  margin: 24px 0;
 }
 .prose-chat :not(pre) > code {
   font-family: var(--font-code);
-  font-size: 0.8em;
+  font-size: 0.875em;
   background: var(--code-bg);
   border-radius: 4px;
-  padding: 0.12em 0.36em;
+  padding: 0 4px;
 }
 .prose-chat table {
   font-family: var(--font-ui);
-  font-size: 13.5px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
   border-collapse: collapse;
   display: block;
   overflow-x: auto;
@@ -391,7 +488,7 @@ button:disabled {
 .prose-chat th,
 .prose-chat td {
   border-bottom: 1px solid var(--line);
-  padding: 0.5em 1em 0.5em 0;
+  padding: 8px 16px 8px 0;
   text-align: left;
 }
 .prose-chat th {
@@ -404,8 +501,8 @@ button:disabled {
 }
 
 .code-block {
-  margin: 1em 0;
-  border-radius: 14px;
+  margin: 16px 0;
+  border-radius: var(--r-sm);
   background: var(--card);
   box-shadow: 0 0 0 1px var(--ring);
   overflow: hidden;
@@ -416,17 +513,21 @@ button:disabled {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 6px 8px 0 14px;
+  height: var(--h-sm);
+  padding: 0 4px 0 16px;
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
   color: var(--muted);
 }
 .copy-code {
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
   color: var(--muted);
-  padding: 2px 8px;
-  border-radius: var(--radius-sm);
+  height: var(--h-xs);
+  padding: 0 8px;
+  border-radius: var(--r-sm);
   transition:
     color 120ms,
     background-color 120ms;
@@ -437,10 +538,10 @@ button:disabled {
 }
 .code-block pre {
   margin: 0;
-  padding: 8px 14px 14px;
+  padding: 0 16px 16px;
   overflow-x: auto;
-  font-size: 12.5px;
-  line-height: 1.6;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
 }
 .code-block code.hljs,
 code.hljs {
@@ -587,15 +688,16 @@ code.hljs {
   box-sizing: border-box;
   width: max-content;
   max-width: min(300px, calc(100vw - 12px));
-  padding: 5px 9px;
-  border-radius: 8px;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
   background: var(--pop-bg);
-  color: var(--fg);
-  border: 1px solid var(--pop-edge);
-  box-shadow: var(--pop-shadow);
+  color: var(--fg-2);
+  box-shadow:
+    0 0 0 1px var(--pop-edge),
+    var(--pop-shadow);
   font-family: var(--font-ui);
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
   overflow-wrap: anywhere;
   text-wrap: pretty;
   opacity: 0;
@@ -614,11 +716,11 @@ code.hljs {
 /* The shortcut follows the text, and moves to a line of its own whole rather than splitting. */
 .app-tooltip kbd {
   display: inline-block;
-  margin-left: 6px;
+  margin-left: 8px;
   white-space: nowrap;
-  font-family: var(--face-label);
-  font-size: 11px;
-  opacity: 0.55;
+  font-family: var(--font-code);
+  font-size: var(--t-caption);
+  color: var(--fg-3);
 }
 
 /* Built-in browser: the misty border while the assistant drives, and its cursor. */
@@ -670,37 +772,68 @@ code.hljs {
 /* ------------------------------------------------------------------ Studio components */
 
 /* Small uppercase labels: group names, step counts, costs. */
+/* Section labels: sentence case, caption size, semibold, fg-3 (were mono uppercase). The class
+   keeps its old name so every label follows. */
 .mono-label {
-  font-family: var(--face-label);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-family: var(--font-ui);
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
+  font-weight: 600;
   color: var(--fg-3);
 }
+/* Stats and costs: mono, caption size, tabular. */
 .mono-stat {
-  font-family: var(--face-label);
-  font-size: 11.5px;
+  font-family: var(--font-code);
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
   color: var(--fg-4);
   font-variant-numeric: tabular-nums;
 }
-kbd.studio-kbd {
-  font-family: var(--face-label);
-  font-size: 11px;
+/* A key chip: 24 tall, washed, mono caption. */
+kbd.studio-kbd,
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  height: var(--h-xs);
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  background: var(--wash);
+  font-family: var(--font-code);
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
+  font-weight: 400;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+/* A tag: a state beside a title (Finished, Own). */
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--h-xs);
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
   font-weight: 500;
-  color: var(--fg-4);
+  color: var(--fg-3);
+  box-shadow: inset 0 0 0 1px var(--ring-2);
+  white-space: nowrap;
 }
 
 /* One button vocabulary: hairline pills, solid pills, quiet pills. */
+/* Buttons: one height, three emphases. Primary (.solid) is solid and right-most; the default is a
+   hairline pill; quiet is text on a hover wash; destructive is quiet in red and only after a confirm. */
 .btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 13px;
+  justify-content: center;
+  gap: 8px;
+  height: var(--h-sm);
+  padding: 0 16px;
   border-radius: 999px;
-  font-size: 13px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
   font-weight: 500;
   color: var(--fg-2);
   box-shadow: inset 0 0 0 1px var(--line);
@@ -728,27 +861,57 @@ kbd.studio-kbd {
 }
 .btn.quiet {
   box-shadow: none;
-  color: var(--fg-3);
+  color: var(--fg-2);
+  padding: 0 8px;
 }
 .btn.quiet:hover:not(:disabled) {
   color: var(--fg);
 }
-.btn.sm {
-  height: 28px;
-  padding: 0 11px;
-  font-size: 12.5px;
+.btn.danger {
+  box-shadow: none;
+  color: var(--danger);
+  padding: 0 8px;
 }
+.btn.danger:hover:not(:disabled) {
+  background: var(--danger-wash);
+  color: var(--danger);
+}
+/* Inline (in a row): 24 tall, caption. */
+.btn.sm {
+  height: var(--h-xs);
+  padding: 0 8px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
+}
+/* The key a button answers to: a chip at its right end. */
 .btn kbd {
+  display: inline-flex;
+  align-items: center;
+  height: var(--h-xs);
+  margin-right: -12px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--wash);
   color: inherit;
-  opacity: 0.55;
-  font-family: var(--face-label);
-  font-size: 11px;
+  font-family: var(--font-code);
+  font-size: var(--t-caption);
+  font-weight: 400;
+}
+.btn.solid kbd {
+  background: rgb(255 255 255 / 0.16);
+}
+[data-theme='dark'] .btn.solid kbd {
+  background: rgb(0 0 0 / 0.1);
+}
+.btn.quiet kbd,
+.btn.danger kbd {
+  margin-right: -4px;
 }
 
 /* Cards: white (or raised dark) on the canvas, with a hairline ring. */
 .card {
   background: var(--card);
-  border-radius: 14px;
+  border-radius: var(--r-md);
   box-shadow:
     0 0 0 1px var(--ring),
     var(--shadow-sm);
@@ -758,8 +921,8 @@ kbd.studio-kbd {
 .switch {
   position: relative;
   flex: none;
-  width: 36px;
-  height: 22px;
+  width: 40px;
+  height: var(--h-xs);
   border-radius: 999px;
   background: var(--line-2);
   transition: background-color 200ms;
@@ -767,8 +930,8 @@ kbd.studio-kbd {
 .switch::after {
   content: '';
   position: absolute;
-  left: 3px;
-  top: 3px;
+  left: 4px;
+  top: 4px;
   width: 16px;
   height: 16px;
   border-radius: 50%;
@@ -782,7 +945,7 @@ kbd.studio-kbd {
   background: var(--solid);
 }
 .switch[aria-checked='true']::after {
-  transform: translateX(14px);
+  transform: translateX(16px);
   background: var(--on-solid);
 }
 
@@ -790,15 +953,16 @@ kbd.studio-kbd {
 .seg {
   display: inline-flex;
   flex: none;
-  padding: 3px;
+  padding: 4px;
   border-radius: 999px;
   background: var(--wash);
 }
 .seg button {
-  height: 28px;
-  padding: 0 12px;
+  height: var(--h-xs);
+  padding: 0 16px;
   border-radius: 999px;
-  font-size: 12.5px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
   font-weight: 500;
   color: var(--fg-3);
   white-space: nowrap;
@@ -881,7 +1045,7 @@ kbd.studio-kbd {
 /* The Settings tabs: frosted panes on the frosted modal, a
    lighter glass with the same edge, in rows of a label and its control. */
 .group-card {
-  margin-bottom: 16px;
+  margin-bottom: 32px;
   border-radius: var(--r-card);
   background: var(--glass-bg);
   box-shadow:
@@ -893,11 +1057,12 @@ kbd.studio-kbd {
   display: flex;
   align-items: center;
   gap: 24px;
-  padding: 13px 16px;
-  border-top: 1px solid var(--line);
+  min-height: 64px;
+  padding: 16px;
+  box-shadow: inset 0 1px 0 var(--line);
 }
 .srow:first-child {
-  border-top: 0;
+  box-shadow: none;
 }
 .l {
   display: block;
@@ -910,23 +1075,25 @@ kbd.studio-kbd {
 }
 .l > span {
   display: block;
-  margin-top: 1px;
-  font-size: 12.5px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
   color: var(--fg-3);
 }
 /* A rule's row (Bots, Connections): its label, then Allow, Ask or Block. */
 .rrow {
   display: flex;
   align-items: center;
-  gap: 20px;
+  gap: 16px;
+  min-height: 40px;
 }
 .verdicts button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  height: 24px;
-  padding: 0 10px;
-  font-size: 12px;
+  height: var(--h-xs);
+  padding: 0 8px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
 }
 .verdicts button:disabled {
   color: var(--fg-4);
@@ -934,4 +1101,88 @@ kbd.studio-kbd {
 }
 .verdicts button.block[aria-checked='true'] {
   color: var(--danger);
+}
+
+/* ------------------------------------------------------------------ the one menu */
+/* Every overflow (⋯) and right-click opens this: a popover card of 32px rows. */
+.menu {
+  position: fixed;
+  z-index: 80;
+  min-width: 240px;
+  padding: 8px;
+  border-radius: var(--r-md);
+  background: var(--pop-bg);
+  box-shadow:
+    0 0 0 1px var(--pop-edge),
+    var(--pop-shadow);
+  animation: pop-in 140ms var(--ease-out);
+}
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: var(--h-sm);
+  padding: 0 8px;
+  border-radius: var(--r-sm);
+  color: var(--fg-2);
+  text-align: left;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  white-space: nowrap;
+}
+.menu-item:hover:not(:disabled),
+.menu-item.on {
+  background: var(--wash);
+  color: var(--fg);
+}
+.menu-item:disabled {
+  color: var(--fg-4);
+}
+.menu-item > svg {
+  color: var(--fg-3);
+}
+.menu-item .end,
+.menu-item kbd {
+  margin-left: auto;
+  font-family: var(--font-code);
+  font-size: var(--t-caption);
+  color: var(--fg-4);
+}
+.menu-item.danger,
+.menu-item.danger > svg {
+  color: var(--danger);
+}
+.menu-item.danger:hover:not(:disabled) {
+  background: var(--danger-wash);
+}
+.menu-sep {
+  height: 1px;
+  margin: 8px -8px;
+  background: var(--line);
+}
+.menu-label {
+  padding: 8px 8px 4px;
+  font-size: var(--t-caption);
+  line-height: var(--lh-caption);
+  font-weight: 600;
+  color: var(--fg-3);
+}
+/* A one-item confirm that replaced the menu, where you clicked. */
+.menu-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 8px 0;
+}
+.menu-confirm > div {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
 }

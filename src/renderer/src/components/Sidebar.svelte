@@ -342,7 +342,7 @@
       {@const bot = app.currentBot}
       <span class="app-drag ml-1.5 flex h-8 min-w-0 items-center gap-2 pr-2 select-none" data-bar-bot in:fade={{ duration: 160 }}>
         <BotAvatar {bot} size={20} presence={app.presence[bot.id] ?? null} />
-        <span class="truncate text-[13.5px] font-medium" data-bar-bot-name>{bot.name}</span>
+        <span class="truncate text-body font-medium" data-bar-bot-name>{bot.name}</span>
       </span>
     {/if}
     <!-- And the job, in a job's thread: Tomo › Cat page. -->
@@ -408,7 +408,7 @@
             <BotAvatar bot={b} size={20} {presence} />
             <span class="min-w-0 flex-1 truncate">{b.name}</span>
             {#if presence !== 'idle'}
-              <span class="shrink-0 font-label text-[11.5px] {presence === 'waiting' || presence === 'stuck' ? 'text-danger' : 'text-fg-3'}" data-presence-label>{PRESENCE_LABELS[presence]}</span>
+              <span class="shrink-0 font-label text-caption {presence === 'waiting' || presence === 'stuck' ? 'text-danger' : 'text-fg-3'}" data-presence-label>{PRESENCE_LABELS[presence]}</span>
             {/if}
           </button>
         {/each}
@@ -445,7 +445,7 @@
         <div class="flex items-center gap-1 pr-1">
           {@render head('settled', 'Settled', settledRows.length)}
           {#if quiet.length}
-            <button class="settle ml-auto rounded-lg px-2 py-1 text-[12px] text-fg-3 transition-colors hover:bg-wash hover:text-fg" use:tip={settleTip} data-settle onclick={settle}>
+            <button class="settle ml-auto rounded-lg px-2 py-1 text-caption text-fg-3 transition-colors hover:bg-wash hover:text-fg" use:tip={settleTip} data-settle onclick={settle}>
               Finish {quiet.length}
             </button>
           {/if}
@@ -480,7 +480,7 @@
       <span class="avatar size-[30px] shrink-0 rounded-full"></span>
       <span class="min-w-0 flex-1 leading-[1.25]">
         <b class="block truncate font-medium">{authLabel}</b>
-        <span class="block font-label text-[11.5px] text-fg-3">Settings</span>
+        <span class="block font-label text-caption text-fg-3">Settings</span>
       </span>
       <Icon name="settings" size={15} class="text-fg-3 opacity-0 transition-opacity group-hover:opacity-100" />
     </button>

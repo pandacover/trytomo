@@ -57,7 +57,7 @@
       <Icon name="chevronRight" size={12} class="shrink-0 text-fg-4" />
       <span class="shrink-0 text-fg-2">{to?.name ?? (message.post?.to ? 'A deleted bot' : 'Everyone')}</span>
     {/if}
-    <span class="mono-label shrink-0 !text-[10.5px]">{label}</span>
+    <span class="mono-label shrink-0 !text-caption">{label}</span>
     {#if job}
       <span class="text-fg-4">·</span>
       <button class="min-w-0 truncate text-fg-3 transition-colors hover:text-fg" use:tip={job.summary ?? 'Open this job'} data-post-job onclick={() => app.openJob(job)}>{job.title}</button>
@@ -68,7 +68,7 @@
     </button>
   </div>
   {#if wake}
-    <div class="text-[14.5px]" data-watch-wake>
+    <div class="text-body" data-watch-wake>
       <div class="flex min-w-0 items-center gap-1.5 text-[13px] text-fg-2">
         <Icon name={wake.stopped ? 'alert' : 'eye'} size={13} class="shrink-0 text-fg-3" />
         <a class="min-w-0 truncate underline decoration-line-2 underline-offset-2 hover:text-fg" href={wakeHref} target="_blank" rel="noreferrer" use:tip={wakeHref}>{wake.address}</a>
@@ -91,7 +91,7 @@
       {/if}
     </div>
   {:else}
-    <div class="text-[14.5px]">
+    <div class="text-body">
       <Markdown source={message.content} streaming={false} live={false} />
     </div>
   {/if}

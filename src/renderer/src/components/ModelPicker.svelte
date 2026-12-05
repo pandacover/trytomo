@@ -92,8 +92,8 @@
               onclick={() => pick(m.id)}
             >
               <span class="min-w-0 flex-1">
-                <span class="block truncate text-[13.5px] font-medium {m.id ? 'text-fg' : 'text-fg-2'}">{m.name}</span>
-                {#if m.note}<span class="block truncate text-[12px] text-fg-3">{m.note}</span>{/if}
+                <span class="block truncate text-body font-medium {m.id ? 'text-fg' : 'text-fg-2'}">{m.name}</span>
+                {#if m.note}<span class="block truncate text-caption text-fg-3">{m.note}</span>{/if}
               </span>
               <Icon name="check" size={15} class={m.id === value ? 'text-fg' : 'opacity-0'} />
             </button>

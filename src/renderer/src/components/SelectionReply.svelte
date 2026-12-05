@@ -158,7 +158,7 @@
           bind:value={reply}
           placeholder="Reply to this"
           aria-label="Reply to the selected text"
-          class="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none placeholder:text-muted"
+          class="min-w-0 flex-1 bg-transparent text-body outline-none placeholder:text-muted"
           onkeydown={(e) => {
             if (e.key === 'Enter' && !e.isComposing) {
               e.preventDefault()

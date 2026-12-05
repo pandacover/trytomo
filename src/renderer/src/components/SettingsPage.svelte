@@ -325,7 +325,7 @@
           {#each versions as v (v.id)}
             <li class="text-[12.5px]">
               <div class="flex flex-wrap items-baseline gap-x-2 text-fg-3">
-                <span class="font-label text-[11px] text-fg-4">{when(v.createdAt)}</span>
+                <span class="font-label text-caption text-fg-4">{when(v.createdAt)}</span>
                 <span>
                   {WRITERS[v.writer]}{#if v.sourceSessionId}{' '}{v.writer === 'user' ? 'from' : 'in'}
                     {#if v.sourceTitle}<button class="text-fg-2 underline decoration-fg-4 underline-offset-2 hover:text-fg" use:tip={'Open this job'} onclick={() => openSource(v.sourceSessionId!)}>{v.sourceTitle}</button>{:else}a job that has since been deleted{/if}{:else if v.sourceJobId}{' '}on a job that has since been deleted{/if}
@@ -344,8 +344,8 @@
   {#if confirmPurge === r.id}
     <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
       <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
-      <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
-      <button class="text-[12px] font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
+      <button class="text-caption text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
+      <button class="text-caption font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
     </span>
   {:else}
     <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
@@ -385,8 +385,8 @@
           : 'shadow-[inset_0_0_0_1px_var(--line)] hover:shadow-[inset_0_0_0_1px_var(--line-2)]'}"
         onclick={() => set(f.id)}
       >
-        <span class="text-[20px] leading-none text-fg" style="font-family: {f.stack}">{sample}</span>
-        <span class="text-[12px] text-fg-3">{f.label}</span>
+        <span class="text-title leading-none text-fg" style="font-family: {f.stack}">{sample}</span>
+        <span class="text-caption text-fg-3">{f.label}</span>
       </button>
     {/each}
   </div>
@@ -402,7 +402,7 @@
     transition:pop={{ duration: 300 }}
   >
     <nav class="flex w-[210px] shrink-0 flex-col gap-0.5 overflow-y-auto bg-[var(--glass-side)] px-2.5 py-[18px]" aria-label="Settings sections">
-      <h2 class="mx-2.5 mt-1.5 mb-[18px] font-display text-[26px] leading-none font-light tracking-[-0.03em]">Settings</h2>
+      <h2 class="mx-2.5 mt-1.5 mb-[18px] font-display text-display leading-none font-light tracking-[-0.03em]">Settings</h2>
       {#each tabs as t (t.id)}
         <button
           aria-current={tab === t.id ? 'page' : undefined}
@@ -420,7 +420,7 @@
     <div class="relative min-w-0 flex-1">
       <!-- Outside the scroller, so Close stays put while the page scrolls under it. -->
       <div class="absolute top-3.5 right-5 z-10 flex items-center gap-2" data-settings-close>
-        <span class="text-[12px] text-fg-3" aria-live="polite">
+        <span class="text-caption text-fg-3" aria-live="polite">
           {#if status === 'saving'}<span in:fade>Saving…</span>{:else if status === 'saved'}<span class="flex items-center gap-1" in:fade><Icon name="check" size={12} /> Saved</span>{/if}
         </span>
         <button class="icon-btn size-8 transition-shadow {scrolled ? 'glass-float' : ''}" use:tip={{ text: 'Close', kbd: 'Esc' }} aria-label="Close settings" onclick={close}>
@@ -428,10 +428,10 @@
         </button>
       </div>
 
-    <div bind:this={scroller} class="relative h-full overflow-y-auto px-7 pt-[22px] pb-7 text-[14px]" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
+    <div bind:this={scroller} class="relative h-full overflow-y-auto px-7 pt-[22px] pb-7 text-body" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
       {#if tab === 'account'}
         <section id="settings-account">
-          <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Account</h3>
+          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Account</h3>
           <p class="mb-5 max-w-[60ch] text-fg-3">Replies run on OpenAI's models. Sign in with ChatGPT to use your plan, or use an OpenAI API key.</p>
           <div class="group-card">
             <div class="srow">
@@ -496,7 +496,7 @@
                       class="min-w-0 flex-1 bg-transparent font-label text-[12.5px] text-fg-2 outline-none placeholder:text-fg-4"
                       onkeydown={(e) => e.key === 'Enter' && saveKey(k.id)}
                     />
-                    {#if k.has && !keys[k.id].trim()}<span class="shrink-0 text-[12px] font-medium text-ok">Saved</span>{/if}
+                    {#if k.has && !keys[k.id].trim()}<span class="shrink-0 text-caption font-medium text-ok">Saved</span>{/if}
                   </label>
                   {#if keys[k.id].trim()}
                     <button class="btn solid" in:fade={{ duration: 120 }} onclick={() => saveKey(k.id)}>Save</button>
@@ -536,7 +536,7 @@
 
       {#if tab === 'model'}
         <section id="settings-model">
-          <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Model</h3>
+          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Model</h3>
           <p class="mb-5 text-fg-3">The small model and what replies can make. Each bot's own model is in Bots, and each job can pick its own in the composer.</p>
           <div class="group-card">
             <div class="srow">
@@ -553,7 +553,7 @@
 
       {#if tab === 'memory'}
         <section id="settings-memory">
-          <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Memory</h3>
+          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Memory</h3>
           <p class="mb-5 max-w-[60ch] text-fg-3">
             A model reads each message you send for lasting facts about you, like your name, work or how you like answers, and keeps them on this device. Each new chat starts with them.
             Passwords, keys and account numbers are never kept. Every change is versioned, and forgetting a fact deletes it and its history for good.
@@ -572,10 +572,10 @@
                 <div class="flex items-baseline gap-2">
                   <span class="font-medium text-fg">Last message</span>
                   <span class="min-w-0 flex-1 truncate text-fg-3">“{r.message}”</span>
-                  <span class="shrink-0 font-label text-[11px] text-fg-4">{when(r.at)}</span>
+                  <span class="shrink-0 font-label text-caption text-fg-4">{when(r.at)}</span>
                 </div>
                 <div class="mt-1 {r.outcome === 'error' || r.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{OUTCOMES[r.outcome](r)}</div>
-                {#if r.detail}<div class="mt-0.5 font-mono text-[11.5px] break-words text-fg-3">{r.detail}</div>{/if}
+                {#if r.detail}<div class="mt-0.5 font-mono text-caption break-words text-fg-3">{r.detail}</div>{/if}
                 {@render changes(r.added, r.removed, '')}
                 {#if r.dropped.length > 0}
                   <div class="mt-1 text-fg-3">Not kept, because they name things your message didn't mention: {r.dropped.join(' ')}</div>
@@ -606,7 +606,7 @@
                 <div class="flex items-baseline gap-2">
                   <span class="font-medium text-fg">Last review</span>
                   <span class="min-w-0 flex-1 truncate text-fg-3">{lastReview.trigger === 'manual' ? 'Run from here' : 'Daily, while idle'}{#if lastReview.rev !== null}{' '}· Rev {lastReview.rev}{/if}</span>
-                  <span class="shrink-0 font-label text-[11px] text-fg-4">{when(lastReview.finishedAt ?? lastReview.startedAt)}</span>
+                  <span class="shrink-0 font-label text-caption text-fg-4">{when(lastReview.finishedAt ?? lastReview.startedAt)}</span>
                 </div>
                 <div class="mt-1 {lastReview.outcome === 'error' || lastReview.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{REVIEW[lastReview.outcome](lastReview)}</div>
                 {#if reviewRevision}
@@ -628,10 +628,10 @@
               <span class="ml-auto"></span>
               {#if confirmForget}
                 <span class="text-[12.5px] text-fg-2" in:fade={{ duration: 120 }}>Forget all of it?</span>
-                <button class="text-[12px] text-fg-3 hover:text-fg" onclick={() => (confirmForget = false)}>Keep</button>
-                <button class="text-[12px] font-medium text-danger" onclick={forget}>Forget</button>
+                <button class="text-caption text-fg-3 hover:text-fg" onclick={() => (confirmForget = false)}>Keep</button>
+                <button class="text-caption font-medium text-danger" onclick={forget}>Forget</button>
               {:else}
-                <button class="text-[12px] text-fg-3 hover:text-danger" onclick={() => (confirmForget = true)}>Forget everything</button>
+                <button class="text-caption text-fg-3 hover:text-danger" onclick={() => (confirmForget = true)}>Forget everything</button>
               {/if}
             {/if}
           </div>
@@ -658,7 +658,7 @@
                     <span class="min-w-0 flex-1">
                       <span class="text-fg">{plain(r.body)}</span>
                       {#if r.title || r.aliases.length > 0 || r.links.length > 0}
-                        <span class="mt-0.5 block truncate text-[12px] text-fg-3">
+                        <span class="mt-0.5 block truncate text-caption text-fg-3">
                           {[r.title, ...r.aliases].filter(Boolean).join(' · ')}{#if r.links.length > 0}{r.title || r.aliases.length > 0 ? ' · ' : ''}Links to {r.links.map((l) => l.title).join(', ')}{/if}
                         </span>
                       {/if}
@@ -687,7 +687,7 @@
           {#if app.memory && app.memory.playbooks.length > 0}
             <div class="mx-0.5 mt-[22px] mb-2.5 flex items-baseline gap-2">
               <span class="mono-label">Playbooks</span>
-              <span class="ml-auto text-[12px] text-fg-4">Written by the daily review only</span>
+              <span class="ml-auto text-caption text-fg-4">Written by the daily review only</span>
             </div>
             <ul class="group-card" id="memory-playbooks">
               {#each app.memory.playbooks as p (p.botId)}
@@ -720,7 +720,7 @@
                     <div class="flex items-center gap-2">
                       <span class="mono-label w-[54px] shrink-0 tabular-nums">Rev {r.rev}</span>
                       <span class="min-w-0 flex-1 text-fg-2">{r.note ?? KINDS[r.kind]}</span>
-                      <span class="shrink-0 font-label text-[11px] text-fg-4">{when(r.createdAt)}</span>
+                      <span class="shrink-0 font-label text-caption text-fg-4">{when(r.createdAt)}</span>
                       {#if i > 0}
                         <button class="btn sm" use:tip={'Bring back the facts as they were after this change'} onclick={() => restore(r.rev)}>Restore</button>
                       {:else}
@@ -738,7 +738,7 @@
 
       {#if tab === 'voice'}
         <section id="settings-voice">
-          <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Voice</h3>
+          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Voice</h3>
           <p class="mb-5 text-fg-3">
             Click the mic or press {shortcut('M')} to talk. {form.sttProvider === 'elevenlabs' ? 'ElevenLabs Scribe transcribes it.' : `OpenAI transcribes it, on your ${form.auth === 'apiKey' ? 'API key' : 'ChatGPT sign-in'}.`}
           </p>
@@ -766,7 +766,7 @@
 
       {#if tab === 'appearance'}
         <section id="settings-appearance">
-          <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Appearance</h3>
+          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Appearance</h3>
           <p class="mb-5 text-fg-3">How Tomo looks. Stored on this device.</p>
           <div class="group-card">
             <div class="srow">
@@ -785,7 +785,7 @@
 
           <div class="mx-0.5 mt-[22px] mb-2.5 flex items-baseline">
             <span class="mono-label">Fonts</span>
-            <button class="ml-auto text-[12px] text-fg-3 hover:text-fg" onclick={() => appearance.reset()}>Reset fonts</button>
+            <button class="ml-auto text-caption text-fg-3 hover:text-fg" onclick={() => appearance.reset()}>Reset fonts</button>
           </div>
           <div class="group-card">
             <div class="srow !block">
@@ -810,7 +810,7 @@
       {#if tab === 'about'}
         {@const u = app.update}
         <section id="settings-about">
-          <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">About</h3>
+          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">About</h3>
           <div class="mt-4 mb-5 flex items-center gap-4">
             <img src={mascotUrl} alt="" width="56" height="56" class="size-14 shrink-0 select-none" draggable="false" />
             <p class="text-fg-3">Tomo {u?.current ?? ''}</p>

@@ -98,7 +98,7 @@
       {#if hits.length > 0}
         <span class="mono-label block px-2.5 pt-3 pb-1.5">{q ? 'Jobs' : 'Recent'}</span>
       {:else}
-        <div class="px-4 py-7 text-center text-[13.5px] text-fg-3">{q ? 'No job matches.' : 'Your jobs will show up here.'}</div>
+        <div class="px-4 py-7 text-center text-body text-fg-3">{q ? 'No job matches.' : 'Your jobs will show up here.'}</div>
       {/if}
       {#each hits as e, i (e.key)}
         {@const [a, m, b] = parts(e.title)}
@@ -115,7 +115,7 @@
         </button>
       {/each}
     </div>
-    <div class="flex gap-4 border-t border-line px-[18px] py-2.5 text-[12px] text-fg-4">
+    <div class="flex gap-4 border-t border-line px-[18px] py-2.5 text-caption text-fg-4">
       <span><kbd class="studio-kbd mr-1">↑↓</kbd>Move</span>
       <span><kbd class="studio-kbd mr-1">↵</kbd>Open</span>
       <span class="ml-auto"><kbd class="studio-kbd mr-1">{shortcut('K')}</kbd>Search</span>

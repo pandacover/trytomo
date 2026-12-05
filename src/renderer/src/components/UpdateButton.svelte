@@ -156,7 +156,7 @@
         {#if u.notes}
           <p class="mt-1.5 line-clamp-6 whitespace-pre-line text-fg-2">{u.notes}</p>
         {/if}
-        <div class="mt-1.5 text-[11.5px] text-muted">
+        <div class="mt-1.5 text-caption text-muted">
           {status === 'available'
             ? `You have ${u.current}. Click to download.`
             : status === 'downloaded'
@@ -173,7 +173,7 @@
                 ? `Tomo ${u.current} is up to date`
                 : `Tomo ${u.current}`}
         </div>
-        <div class="mt-0.5 text-[11.5px] text-muted">
+        <div class="mt-0.5 text-caption text-muted">
           {u.error ? `You have ${u.current}. ` : ''}{u.checkedAt ? `Last ${u.error ? 'successful check' : 'checked'} ${ago(u.checkedAt)}.` : 'Not checked yet.'}
           {status === 'idle' ? ' Click to check now.' : ''}
         </div>

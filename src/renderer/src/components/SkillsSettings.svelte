@@ -17,7 +17,7 @@
 
 <section id="settings-skills">
   <div class="mt-1.5 mb-1 flex items-center gap-3">
-    <h3 class="font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Skills</h3>
+    <h3 class="font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Skills</h3>
     <button class="btn sm ml-auto" onclick={() => app.newSkill()} data-skill-new><Icon name="plus" size={13} />New skill</button>
   </div>
   <p class="mb-5 max-w-[60ch] text-fg-3">

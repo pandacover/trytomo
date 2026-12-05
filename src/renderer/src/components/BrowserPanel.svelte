@@ -450,7 +450,7 @@
       >
         <Icon name={recording ? 'stop' : 'record'} size={15} />
       </button>
-      {#if recording}<span class="pl-0.5 font-label text-[11.5px] text-fg-2 tabular-nums" in:fade>{clock}</span>{/if}
+      {#if recording}<span class="pl-0.5 font-label text-caption text-fg-2 tabular-nums" in:fade>{clock}</span>{/if}
     </div>
   </div>
 
@@ -477,7 +477,7 @@
       {#if isBlank && !app.control.active}
         <div class="absolute inset-0 grid place-items-center bg-canvas" transition:fade={{ duration: 150 }}>
           <div class="text-center">
-            <div class="font-display text-[22px] font-light tracking-[-0.02em]">Browser</div>
+            <div class="font-display text-title font-light tracking-[-0.02em]">Browser</div>
             <p class="mt-1 max-w-[30ch] text-[13px] text-fg-3">Enter an address above, or turn on Browser in the composer to let the assistant use it.</p>
           </div>
         </div>
@@ -517,7 +517,7 @@
             {@const r = (pending?.kind === 'select' ? pending.element : hovered)!.rect}
             <div class="pointer-events-none absolute rounded-sm bg-accent-wash shadow-[0_0_0_1.5px_var(--accent)] transition-[transform,width,height] duration-75" style="transform: translate({r.x}px, {r.y}px); width: {r.width}px; height: {r.height}px"></div>
             {#if !pending && hovered}
-              <div class="pointer-events-none absolute rounded-sm bg-fg px-1.5 py-0.5 font-mono text-[11px] text-bg" style="transform: translate({r.x}px, {Math.max(0, r.y - 22)}px)">{hovered.tag}</div>
+              <div class="pointer-events-none absolute rounded-sm bg-fg px-1.5 py-0.5 font-mono text-caption text-bg" style="transform: translate({r.x}px, {Math.max(0, r.y - 22)}px)">{hovered.tag}</div>
             {/if}
           {/if}
         </div>
@@ -530,7 +530,7 @@
           transition:pop={{ duration: 150 }}
         >
           {#if pending.kind === 'select'}
-            <div class="mb-2 truncate font-mono text-[11.5px] text-muted" use:tip={pending.element.selector}>{pending.element.selector}</div>
+            <div class="mb-2 truncate font-mono text-caption text-muted" use:tip={pending.element.selector}>{pending.element.selector}</div>
           {/if}
           <!-- svelte-ignore a11y_autofocus -->
           <textarea

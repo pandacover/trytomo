@@ -240,7 +240,7 @@
           aria-label="{noun} name"
           placeholder={kind === 'env' ? 'NAME' : 'Header'}
           spellcheck="false"
-          class="{field} w-[38%] font-mono !text-[12px]"
+          class="{field} w-[38%] font-mono !text-caption"
         />
         <label class="{field} flex flex-1 items-center gap-2 !px-3 focus-within:shadow-[inset_0_0_0_1px_var(--line-2)]">
           <input
@@ -250,14 +250,14 @@
             placeholder={p.set ? 'Saved · type to replace' : 'Value'}
             spellcheck="false"
             autocomplete="off"
-            class="min-w-0 flex-1 bg-transparent font-mono text-[12px] outline-none placeholder:font-sans placeholder:text-fg-4"
+            class="min-w-0 flex-1 bg-transparent font-mono text-caption outline-none placeholder:font-sans placeholder:text-fg-4"
           />
           {#if p.set && !p.value}<Icon name="lock" size={12} class="text-ok" />{/if}
         </label>
         <button class="icon-btn size-7 !rounded-lg hover:!text-danger" use:tip={`Remove this ${noun}`} onclick={() => list.splice(i, 1)}><Icon name="x" size={13} /></button>
       </div>
     {/each}
-    <button class="self-start text-[12px] text-fg-3 hover:text-fg" onclick={() => list.push({ key: '', value: '', set: false })}>
+    <button class="self-start text-caption text-fg-3 hover:text-fg" onclick={() => list.push({ key: '', value: '', set: false })}>
       <span class="inline-flex items-center gap-1"><Icon name="plus" size={12} />Add {list.length ? 'another' : 'a'} {noun}</span>
     </button>
   </div>
@@ -285,13 +285,13 @@
           spellcheck="false"
           class="{field} w-[180px] font-mono !text-[12.5px]"
         />
-        <span class="min-w-0 truncate text-[12px] text-fg-4">Tools show as <code class="font-mono">mcp__{draft.name || 'name'}__…</code></span>
+        <span class="min-w-0 truncate text-caption text-fg-4">Tools show as <code class="font-mono">mcp__{draft.name || 'name'}__…</code></span>
       </div>
 
       <span class="text-[13px] font-medium">Runs as</span>
       <div class="flex items-center gap-3">
         {@render seg(MCP_TRANSPORTS, draft.transport, 'Runs as', (v) => (draft.transport = v as McpTransport))}
-        <span class="min-w-0 truncate text-[12px] text-fg-4">{MCP_TRANSPORTS.find((t) => t.id === draft.transport)?.hint}</span>
+        <span class="min-w-0 truncate text-caption text-fg-4">{MCP_TRANSPORTS.find((t) => t.id === draft.transport)?.hint}</span>
       </div>
 
       {#if draft.transport === 'stdio'}
@@ -304,7 +304,7 @@
             spellcheck="false"
             class="{field} w-full font-mono !text-[12.5px]"
           />
-          <p class="mt-1 text-[12px] text-fg-3">The whole command line. Quote arguments with spaces. It starts with each reply that uses it, and stops when the reply ends.</p>
+          <p class="mt-1 text-caption text-fg-3">The whole command line. Quote arguments with spaces. It starts with each reply that uses it, and stops when the reply ends.</p>
         </div>
         <span class="self-start pt-1.5 text-[13px] font-medium">Environment</span>
         <div>{@render pairs(draft.env, 'env')}</div>
@@ -314,14 +314,14 @@
         <span class="self-start pt-1.5 text-[13px] font-medium">Headers</span>
         <div>
           {@render pairs(draft.headers, 'headers')}
-          <p class="mt-1 text-[12px] text-fg-3">For a token: <code class="font-mono text-fg-2">Authorization</code> with <code class="font-mono text-fg-2">Bearer …</code>. Servers that need a sign-in in the browser (OAuth) aren't supported yet.</p>
+          <p class="mt-1 text-caption text-fg-3">For a token: <code class="font-mono text-fg-2">Authorization</code> with <code class="font-mono text-fg-2">Bearer …</code>. Servers that need a sign-in in the browser (OAuth) aren't supported yet.</p>
         </div>
       {/if}
 
       <label for="mcp-note" class="self-start pt-1.5 text-[13px] font-medium">What it's for</label>
       <input id="mcp-note" bind:value={draft.note} maxlength="400" placeholder="Optional: “Our team's issue tracker”, told to the bots" class="{field} w-full" />
     </div>
-    <p class="mt-2.5 text-[12px] text-fg-4">Values are encrypted with your system's keychain and stay on this device.</p>
+    <p class="mt-2.5 text-caption text-fg-4">Values are encrypted with your system's keychain and stay on this device.</p>
     <div class="mt-3 flex items-center gap-2">
       {#if triedSave && problem}<span class="mr-auto text-[12.5px] text-danger" in:fade={{ duration: 120 }}>{problem}</span>{:else}<span class="mr-auto"></span>{/if}
       {#if isNew}
@@ -335,7 +335,7 @@
 {/snippet}
 
 <section id="settings-connections">
-  <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Connections</h3>
+  <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Connections</h3>
   <p class="mb-5 max-w-[62ch] text-fg-3">
     MCP servers give your bots tools from other apps and services: your files, GitHub, a database. Bots use them in a job's thread, and each tool asks you first unless you allow it. Changes apply from the next reply.
   </p>
@@ -344,7 +344,7 @@
     <span class="mono-label">Servers</span>
     {#if servers.length > 0}<span class="mono-label !text-fg-4 tabular-nums">{servers.length}</span>{/if}
     <span class="ml-auto"></span>
-    <button class="text-[12px] text-fg-3 hover:text-fg" use:tip={'The file they are kept in, to edit by hand'} onclick={() => window.api.mcp.openFile()}>
+    <button class="text-caption text-fg-3 hover:text-fg" use:tip={'The file they are kept in, to edit by hand'} onclick={() => window.api.mcp.openFile()}>
       <span class="inline-flex items-center gap-1">mcp.json <Icon name="external" size={11} /></span>
     </button>
     <button class="btn quiet sm !h-8 !gap-1.5 !rounded-full !px-3 shadow-[inset_0_0_0_1px_var(--line)]" aria-expanded={importing} data-mcp-import onclick={() => ((importing = !importing), (importSkipped = []))}>
@@ -366,7 +366,7 @@
           spellcheck="false"
           aria-label="Server JSON"
           placeholder={'{\n  "mcpServers": {\n    "memory": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-memory"] }\n  }\n}'}
-          class="mt-2.5 block w-full resize-y rounded-[10px] bg-transparent px-3 py-2.5 font-mono text-[12px] shadow-[inset_0_0_0_1px_var(--line)] outline-none placeholder:text-fg-4 focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
+          class="mt-2.5 block w-full resize-y rounded-[10px] bg-transparent px-3 py-2.5 font-mono text-caption shadow-[inset_0_0_0_1px_var(--line)] outline-none placeholder:text-fg-4 focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
         ></textarea>
         {#each importSkipped as sk (sk.name)}
           <div class="mt-1.5 flex items-start gap-1.5 text-[12.5px] text-danger"><span class="mt-0.5"><Icon name="alert" size={12} /></span><span><b class="!inline font-medium">{sk.name}</b> wasn't added: {sk.reason}</span></div>
@@ -435,7 +435,7 @@
                   {#if testing.includes(s.id)}
                     <span>Starting it the way a reply would{s.transport === 'stdio' ? '. A first run may download it, which can take a while' : ''}.</span>
                   {:else if s.lastCheck?.error}
-                    <span class="!text-danger select-text break-words font-mono !text-[12px]" data-mcp-error>{s.lastCheck.error}</span>
+                    <span class="!text-danger select-text break-words font-mono !text-caption" data-mcp-error>{s.lastCheck.error}</span>
                   {:else if s.lastCheck}
                     <span>Checked {when(s.lastCheck.at)}.</span>
                   {:else}
@@ -480,7 +480,7 @@
                         <span class="truncate font-mono !text-[12.5px]">{t.name}</span>
                         {#if t.readOnly}<span class="tag" use:tip={'The server says it only reads'}>reads</span>{/if}
                         {#if t.destructive}<span class="tag warn" use:tip={'The server says it can change or delete things. Only you can approve it, never Tomo.'}>changes</span>{/if}
-                        {#if s.toolAccess[t.name]}<span class="text-[11px] font-normal text-fg-4">own rule</span>{/if}
+                        {#if s.toolAccess[t.name]}<span class="text-caption font-normal text-fg-4">own rule</span>{/if}
                       </b>
                       {#if t.description}<span class="line-clamp-2">{t.description}</span>{/if}
                     </div>
@@ -488,7 +488,7 @@
                   </div>
                 {/each}
                 {#if s.tools.length > 8}
-                  <button class="mx-4 mt-0.5 mb-3 text-[12px] text-fg-3 hover:text-fg" onclick={() => (showAllTools = !showAllTools)}>
+                  <button class="mx-4 mt-0.5 mb-3 text-caption text-fg-3 hover:text-fg" onclick={() => (showAllTools = !showAllTools)}>
                     {showAllTools ? 'Show fewer' : `Show all ${s.tools.length} tools`}
                   </button>
                 {/if}
@@ -500,7 +500,7 @@
               <div class="srow">
                 <div class="l">
                   <b>{s.transport === 'stdio' ? 'Command' : s.transport === 'sse' ? 'URL (SSE)' : 'URL'}</b>
-                  <span class="truncate font-mono !text-[12px]" use:tip={reach(s)}>{reach(s)}</span>
+                  <span class="truncate font-mono !text-caption" use:tip={reach(s)}>{reach(s)}</span>
                   {#if s.env.length || s.headers.length}
                     <span>{s.transport === 'stdio' ? 'Environment' : 'Headers'}: {(s.transport === 'stdio' ? s.env : s.headers).map((p) => p.key).join(', ')}</span>
                   {/if}

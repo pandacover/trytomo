@@ -125,7 +125,7 @@
           {#key shown.key}
             <span class="flex min-w-0 items-center gap-2 [grid-area:1/1]" in:fly={{ y: 14, duration: ROLL }} out:fly={{ y: -14, duration: ROLL }}>
               {#if shown.tone === 'summary'}
-                <span class="font-label text-[11.5px] text-fg-4 tabular-nums"
+                <span class="font-label text-caption text-fg-4 tabular-nums"
                   >{steps.length} {steps.length === 1 ? 'step' : 'steps'}{#if failed}<span class="text-danger">, {failed} failed</span>{/if}</span
                 >
               {:else}
@@ -156,7 +156,7 @@
           <span class="grid h-[1lh] w-4 shrink-0 place-items-center">{@render dot(step.denied ? 'denied' : step.ok ? 'done' : 'failed')}</span>
           <span class="min-w-0 {step.ok ? (step.denied ? 'text-fg-3' : 'text-fg-2') : 'text-danger'}">
             {step.label}
-            {#if step.detail}<span class="block text-[12px] break-words text-fg-3">{step.detail}</span>{/if}
+            {#if step.detail}<span class="block text-caption break-words text-fg-3">{step.detail}</span>{/if}
           </span>
         </div>
       {/each}
@@ -165,7 +165,7 @@
           <span class="grid h-[1lh] w-4 shrink-0 place-items-center">{@render dot(now.quiet ? 'quiet' : 'live')}</span>
           <span class="min-w-0 {now.quiet ? 'text-fg-3' : 'text-fg'}">
             {now.label}
-            {#if now.detail}<span class="block text-[12px] break-words text-fg-3">{now.detail}</span>{/if}
+            {#if now.detail}<span class="block text-caption break-words text-fg-3">{now.detail}</span>{/if}
           </span>
         </div>
       {/if}

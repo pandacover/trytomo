@@ -28,7 +28,7 @@
 </script>
 
 <section id="settings-scheduled">
-  <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Scheduled</h3>
+  <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Scheduled</h3>
   <p class="mb-5 max-w-[60ch] text-fg-3">
     Work your bots set for later: a wake-up on a job, once or on a rule, a new job on each run, or a watch on a pull request, CI run or web address. A watch is checked by the app itself, with no model, and wakes its bot only when what it watches changes. Runs and checks are at least {MIN_INTERVAL_MINUTES} minutes apart, a bot has at most {MAX_ACTIVE_PER_BOT}, and finishing a job cancels its schedules.
   </p>
@@ -57,7 +57,7 @@
                 {#if readings(s).length}
                   <span class="!mt-1.5 !flex flex-wrap gap-1" data-watch-values>
                     {#each readings(s) as [field, value] (field)}
-                      <span class="inline-flex max-w-full min-w-0 items-baseline gap-1 rounded-md bg-wash px-1.5 py-0.5 font-mono text-[11.5px] leading-[1.45]">
+                      <span class="inline-flex max-w-full min-w-0 items-baseline gap-1 rounded-md bg-wash px-1.5 py-0.5 font-mono text-caption leading-[1.45]">
                         <span class="shrink-0 text-fg-3">{field}</span><span class="truncate text-fg-2">{value}</span>
                       </span>
                     {/each}

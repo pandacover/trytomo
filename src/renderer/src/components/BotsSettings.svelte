@@ -154,7 +154,7 @@
 </script>
 
 <section id="settings-bots">
-  <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Bots</h3>
+  <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Bots</h3>
   <p class="mb-5 max-w-[60ch] text-fg-3">
     Who answers you, and what each may do on its own. {primaryName} hands work to the other bots, and they report back. Anything a rule says to ask about comes to you on an approval card.
   </p>
@@ -256,7 +256,7 @@
         <div class="flex items-baseline gap-2">
           <b>Instructions</b>
           {#if selected?.isPrimary}
-            <button class="ml-auto inline-flex items-center gap-1 text-[12px] text-fg-3 hover:text-fg" use:tip={app.settings!.configPath} onclick={() => window.api.settings.openConfigFile()}>
+            <button class="ml-auto inline-flex items-center gap-1 text-caption text-fg-3 hover:text-fg" use:tip={app.settings!.configPath} onclick={() => window.api.settings.openConfigFile()}>
               Open config.json <Icon name="external" size={11} />
             </button>
           {/if}
@@ -272,7 +272,7 @@
           rows="5"
           aria-label="Instructions"
           placeholder={selected?.isPrimary ? '' : 'Researches questions on the web and reports what it found, with sources.'}
-          class="mt-2.5 block min-h-[84px] w-full resize-y rounded-[10px] bg-transparent px-3 py-2.5 text-[13.5px] shadow-[inset_0_0_0_1px_var(--line)] outline-none placeholder:text-fg-4 focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
+          class="mt-2.5 block min-h-[84px] w-full resize-y rounded-[10px] bg-transparent px-3 py-2.5 text-body shadow-[inset_0_0_0_1px_var(--line)] outline-none placeholder:text-fg-4 focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
         ></textarea>
       </div>
     </div>
@@ -344,7 +344,7 @@
   <div class="mx-0.5 mt-[22px] mb-1 flex items-baseline gap-2">
     <span class="mono-label">Rules</span>
     {#if custom}
-      <button class="ml-auto text-[12px] text-fg-3 hover:text-fg" in:fade={{ duration: 120 }} onclick={() => set('rules', {})}>Reset to defaults</button>
+      <button class="ml-auto text-caption text-fg-3 hover:text-fg" in:fade={{ duration: 120 }} onclick={() => set('rules', {})}>Reset to defaults</button>
     {/if}
   </div>
   <p class="mx-0.5 mb-2.5 text-[12.5px] text-fg-3">
@@ -356,13 +356,13 @@
       <div class="grp" data-rule-group={g.id}>
         <div class="flex items-baseline gap-2 px-4 pt-3 pb-1">
           <span class="mono-label">{g.label}</span>
-          {#if off}<span class="text-[12px] text-fg-4">Turn on {moduleLabel(g.needs!)} to use these</span>{/if}
+          {#if off}<span class="text-caption text-fg-4">Turn on {moduleLabel(g.needs!)} to use these</span>{/if}
         </div>
         {#each g.items as item (item.id)}
           {@const value = ruleValue(draft.rules, item.id)}
           <div class="rrow" class:off data-rule={item.id}>
             <div class="l">
-              <b class="!text-[13.5px]">{item.label}</b>
+              <b class="!text-body">{item.label}</b>
               <span>{item.hint}</span>
             </div>
             <div class="seg verdicts" role="radiogroup" aria-label={item.label}>

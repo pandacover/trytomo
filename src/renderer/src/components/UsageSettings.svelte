@@ -34,7 +34,7 @@
 </script>
 
 <section id="settings-usage">
-  <h3 class="mt-1.5 mb-1 font-display text-[22px] leading-[1.2] font-normal tracking-[-0.02em]">Usage</h3>
+  <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Usage</h3>
   {#if !v}
     <p class="mb-5 text-fg-3">Loading…</p>
   {:else if v.auth === 'apiKey'}
@@ -65,10 +65,10 @@
 
     <div class="mx-0.5 mb-2.5 flex items-baseline gap-2">
       <span class="mono-label">Limits{v.plan ? ` · ${planName(v.plan)} plan` : ''}</span>
-      <span class="ml-auto text-[12px] text-fg-4" aria-live="polite">
+      <span class="ml-auto text-caption text-fg-4" aria-live="polite">
         {#if v.refreshing}Checking…{:else if v.checkedAt}Checked {ago(v.checkedAt)}{/if}
       </span>
-      <button class="text-[12px] text-fg-3 hover:text-fg disabled:opacity-50" disabled={v.refreshing} onclick={() => meter.refresh().then(loadShare)}>Refresh</button>
+      <button class="text-caption text-fg-3 hover:text-fg disabled:opacity-50" disabled={v.refreshing} onclick={() => meter.refresh().then(loadShare)}>Refresh</button>
     </div>
     <div class="group-card">
       {#each v.windows as w (w.id)}

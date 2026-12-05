@@ -48,3 +48,22 @@ export const NEED_LABELS: Record<Need, string> = {
 
 /** Opens a row: its job's thread. */
 export const openEntry = (e: Entry) => app.openJob(e.job)
+
+/**
+ * A job's status as one glyph (components/StatusGlyph.svelte). A job that waits on the user is a
+ * question (an ask, a secret, a computer step to show) or an approval; the label is the glyph's
+ * tooltip and aria-label, never shown as text beside it.
+ */
+export type Glyph = 'ask' | 'approval' | 'paused' | 'failed' | 'unread'
+
+export const glyphOf = (need: Need | null | undefined, jobId: string): { glyph: Glyph; label: string } | null => {
+  if (need === 'paused') return { glyph: 'paused', label: 'Paused: waiting for you to continue' }
+  if (need === 'failed') return { glyph: 'failed', label: 'The last reply failed' }
+  if (need === 'unread') return { glyph: 'unread', label: 'New since you last looked' }
+  if (need !== 'waiting') return null
+  const inJob = (sessionId: string) => app.sessions.find((t) => t.id === sessionId)?.jobId === jobId
+  const asked = app.asks.find((x) => inJob(x.sessionId))
+  if (asked) return { glyph: 'ask', label: asked.kind === 'secret' ? `Asks you for ${asked.label}` : 'A question waits for you' }
+  if (app.computerWait?.kind === 'teach' && inJob(app.computerWait.sessionId)) return { glyph: 'ask', label: 'A step waits for you' }
+  return { glyph: 'approval', label: NEED_LABELS.waiting }
+}

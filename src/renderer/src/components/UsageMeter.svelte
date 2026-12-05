@@ -98,7 +98,7 @@
         <span>Last 7 days</span><span class="mono-stat !text-fg-2">{formatMoney(v.cost.week)}</span>
         <span>This month</span><span class="mono-stat !text-fg-2">{formatMoney(v.cost.month)}</span>
       </div>
-      <div class="mt-2 text-[11.5px] text-muted">Estimated at API prices. Set spend limits in the OpenAI Platform.</div>
+      <div class="mt-2 text-caption text-muted">Estimated at API prices. Set spend limits in the OpenAI Platform.</div>
     {:else}
       <div class="font-medium text-fg">Plan usage{v.plan ? ` · ${v.plan[0]!.toUpperCase()}${v.plan.slice(1)}` : ''}</div>
       <div class="mt-2 flex flex-col gap-2">
@@ -109,12 +109,12 @@
               <span class="mono-stat {tone(w.percent) === 'ok' ? '!text-fg-2' : '!text-danger'}">{formatPercent(w.percent)}</span>
             </div>
             <UsageBar percent={w.percent} class="mt-1" />
-            {#if w.resetsAt}<div class="mt-0.5 text-[11.5px] text-muted">{resetPhrase(w.resetsAt, now)}</div>{/if}
+            {#if w.resetsAt}<div class="mt-0.5 text-caption text-muted">{resetPhrase(w.resetsAt, now)}</div>{/if}
           </div>
         {/each}
       </div>
       {#if v.extra?.enabled}
-        <div class="mt-2 text-[11.5px] text-fg-3">Extra usage: {extraLine(v.extra)}</div>
+        <div class="mt-2 text-caption text-fg-3">Extra usage: {extraLine(v.extra)}</div>
       {/if}
     {/if}
     {#if pause}
@@ -127,6 +127,6 @@
         <span class="mt-px shrink-0"><Icon name="alert" size={12} /></span>{noticeText({ kind: 'overage', ...v.warning }, now)}
       </div>
     {/if}
-    <div class="mt-2 text-[11.5px] text-muted">Click for details in Settings.</div>
+    <div class="mt-2 text-caption text-muted">Click for details in Settings.</div>
   </div>
 {/if}

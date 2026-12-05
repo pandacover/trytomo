@@ -83,9 +83,9 @@
   <p id="wait-title" class="mb-1 font-display text-[18px] leading-[1.3] tracking-[-0.015em] text-pretty text-fg">{wait.kind === 'approval' ? wait.title : wait.instruction}</p>
   {#if wait.kind === 'approval' && wait.detail}
     <pre
-      class="mt-2 max-h-24 overflow-auto rounded-[10px] bg-canvas px-3 py-2 font-mono text-[12px] leading-normal break-all whitespace-pre-wrap text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">{wait.detail}</pre>
+      class="mt-2 max-h-24 overflow-auto rounded-[10px] bg-canvas px-3 py-2 font-mono text-caption leading-normal break-all whitespace-pre-wrap text-fg-2 shadow-[inset_0_0_0_1px_var(--line)]">{wait.detail}</pre>
   {:else if wait.kind === 'teach'}
-    <p class="text-[13.5px] text-fg-3">Do it on screen, then press Done. Or type what happened, or “just do it”.</p>
+    <p class="text-body text-fg-3">Do it on screen, then press Done. Or type what happened, or “just do it”.</p>
     {#if wait.total <= MAX_DASHES}
       <div class="mt-3 flex gap-1" aria-hidden="true">{#each Array(wait.total) as _, i (i)}<i class="h-[3px] flex-1 rounded-full {i < wait.step ? 'bg-solid' : 'bg-line'}"></i>{/each}</div>
     {/if}

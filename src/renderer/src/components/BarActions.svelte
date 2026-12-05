@@ -84,8 +84,8 @@
   <div class="fixed inset-0 z-50 grid place-items-center p-6" role="dialog" aria-modal="true" aria-label="Chat instructions">
     <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close" transition:fade={{ duration: 150 }} onclick={() => (promptOpen = false)}></button>
     <div class="glass-strong relative w-full max-w-lg rounded-[20px] p-6" transition:pop>
-      <h2 class="font-display text-[22px] leading-tight font-normal tracking-[-0.02em]">Instructions for this job</h2>
-      <p class="mt-1 text-[13.5px] text-fg-3">Replace {app.primaryBot?.name ?? 'Tomo'}'s instructions in this job only.</p>
+      <h2 class="font-display text-title leading-tight font-normal tracking-[-0.02em]">Instructions for this job</h2>
+      <p class="mt-1 text-body text-fg-3">Replace {app.primaryBot?.name ?? 'Tomo'}'s instructions in this job only.</p>
       <!-- svelte-ignore a11y_autofocus -->
       <textarea
         autofocus

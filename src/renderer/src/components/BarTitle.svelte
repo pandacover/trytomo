@@ -27,8 +27,8 @@
 {#if !app.isPrimary && app.view}
   <span class="flex h-8 min-w-0 items-center gap-1.5 select-none" in:fade={{ duration: 160 }}>
     {#if after}<Icon name="chevronRight" size={12} class="shrink-0 text-fg-4" />{/if}
-    <span class="app-no-drag min-w-0 truncate text-[13.5px] font-medium" data-chat-title use:tip={jobTip ? { text: jobTip, placement: 'bottom' } : null}>{app.view.session.title}</span>
+    <span class="app-no-drag min-w-0 truncate text-body font-medium" data-chat-title use:tip={jobTip ? { text: jobTip, placement: 'bottom' } : null}>{app.view.session.title}</span>
     <!-- With several bots the job bar says so. -->
-    {#if job?.status === 'done' && !app.team}<span class="mono-label shrink-0 pl-0.5 !text-[10px] !text-fg-4" data-job-finished>Finished</span>{/if}
+    {#if job?.status === 'done' && !app.team}<span class="mono-label shrink-0 pl-0.5 !text-caption !text-fg-4" data-job-finished>Finished</span>{/if}
   </span>
 {/if}

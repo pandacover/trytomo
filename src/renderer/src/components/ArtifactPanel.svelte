@@ -80,7 +80,7 @@
     <header class="flex h-[52px] shrink-0 items-center gap-1 bg-canvas pr-2.5 pl-2.5">
       {@render tabs()}
       {#if versions.length > 1}
-        <div class="flex shrink-0 items-center font-label text-[11.5px] text-fg-3 tabular-nums">
+        <div class="flex shrink-0 items-center font-label text-caption text-fg-3 tabular-nums">
           <button class="icon-btn size-[26px] !rounded-lg" aria-label="Previous version" disabled={index === 0} onclick={() => select(index - 1)}>
             <Icon name="chevronLeft" size={14} />
           </button>

@@ -66,7 +66,7 @@
       {/each}
     </div>
     <span class="flex-1"></span>
-    <span class="mono-label shrink-0 !text-[10.5px]">{job.status === 'open' ? 'Open' : 'Finished'}</span>
+    <span class="mono-label shrink-0 !text-caption">{job.status === 'open' ? 'Open' : 'Finished'}</span>
     {#if used}<span class="mono-stat min-w-0 truncate" use:tip={'What this job has used (shares of your plan are estimates)'}>{used}</span>{/if}
     {#if schedules.length}
       <button
@@ -81,7 +81,7 @@
     {/if}
     {#if scheduledOpen && schedules.length}
       <div class="glass-float absolute top-full right-8 z-40 mt-1 max-h-[min(420px,60vh)] w-[400px] max-w-[80vw] origin-top-right overflow-y-auto rounded-[14px] p-3" transition:pop={{ duration: 150 }} data-job-schedules>
-        <p class="px-1 pb-1.5 text-[12px] text-fg-3">
+        <p class="px-1 pb-1.5 text-caption text-fg-3">
           Work the bots set for later, and what they watch. Each run wakes the bot with its message; a watch wakes it only when what it watches changes. Nothing else runs in between.
         </p>
         {#each schedules as s (s.id)}
@@ -90,22 +90,22 @@
             {#if bot}<BotAvatar {bot} size={20} />{/if}
             <div class="min-w-0 flex-1">
               {#if s.watch}
-                <div class="mono-label mb-0.5 flex min-w-0 items-center gap-1 !text-[10.5px]" data-job-watch>
+                <div class="mono-label mb-0.5 flex min-w-0 items-center gap-1 !text-caption" data-job-watch>
                   <Icon name="eye" size={11} class="shrink-0" /><span class="shrink-0">Watching ·</span><span class="min-w-0 truncate normal-case">{watchAddress(s.watch)}</span>
                 </div>
                 {#if s.watchState?.latest}
-                  <p class="mb-1 line-clamp-2 font-mono text-[11.5px] text-fg-3">
+                  <p class="mb-1 line-clamp-2 font-mono text-caption text-fg-3">
                     {readingsOf(s.watchState.latest).map(([f, v]) => `${f} ${v}`).join(' · ')}
                   </p>
                 {/if}
                 <p class="line-clamp-3 text-[13px] whitespace-pre-wrap text-fg-2">{s.message}</p>
-                <p class="mt-0.5 text-[12px] text-fg-3">Checked {s.rule.kind === 'interval' ? everyText(s.rule.everyMs) : ruleText(s)}</p>
-                {#if s.watchState?.error}<p class="mt-0.5 text-[12px] text-danger">Last check failed: {s.watchState.error}</p>{/if}
+                <p class="mt-0.5 text-caption text-fg-3">Checked {s.rule.kind === 'interval' ? everyText(s.rule.everyMs) : ruleText(s)}</p>
+                {#if s.watchState?.error}<p class="mt-0.5 text-caption text-danger">Last check failed: {s.watchState.error}</p>{/if}
               {:else}
-                <div class="mono-label mb-0.5 !text-[10.5px]">{nextRunText(s.nextRunAt, app.minute)} · {ruleText(s)}</div>
+                <div class="mono-label mb-0.5 !text-caption">{nextRunText(s.nextRunAt, app.minute)} · {ruleText(s)}</div>
                 <p class="line-clamp-3 text-[13px] whitespace-pre-wrap text-fg-2">{s.message}</p>
               {/if}
-              {#if s.lastError}<p class="mt-0.5 text-[12px] text-danger">Last run failed: {s.lastError}</p>{/if}
+              {#if s.lastError}<p class="mt-0.5 text-caption text-danger">Last run failed: {s.lastError}</p>{/if}
             </div>
             <button class="icon-btn size-7 shrink-0 hover:!text-danger" use:tip={s.watch ? 'Stop watching' : 'Cancel this schedule'} aria-label={s.watch ? 'Stop watching' : 'Cancel this schedule'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
               <Icon name="x" size={14} />
@@ -129,7 +129,7 @@
         {:else}
           {#each detail.notes as n (n.id)}
             <div class="px-2 py-2 [&+&]:border-t [&+&]:border-line" data-note={n.type}>
-              <div class="mono-label mb-0.5 !text-[10.5px]">{KIND_LABELS[n.type] ?? n.type}{n.title ? ` · ${n.title}` : ''}</div>
+              <div class="mono-label mb-0.5 !text-caption">{KIND_LABELS[n.type] ?? n.type}{n.title ? ` · ${n.title}` : ''}</div>
               <p class="text-[13px] whitespace-pre-wrap text-fg-2">{n.body}</p>
             </div>
           {/each}

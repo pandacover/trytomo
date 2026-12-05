@@ -50,11 +50,11 @@
     <!-- Point's note (its image is the chip beside it). -->
     <div class="grid size-8 place-items-center rounded-lg bg-bubble text-fg-2" aria-hidden="true"><Icon name="crosshair" size={15} /></div>
   {:else}
-    <div class="grid size-8 place-items-center rounded-lg bg-bubble font-label text-[9.5px] font-medium tracking-wide text-fg-3">{ext}</div>
+    <div class="grid size-8 place-items-center rounded-lg bg-bubble font-label text-caption font-medium tracking-wide text-fg-3">{ext}</div>
   {/if}
   <div class="min-w-0 leading-tight">
     <div class="max-w-36 truncate text-[12.5px] text-fg" use:tip={attachment.name}>{attachment.name}</div>
-    <div class="text-[11px] text-muted tabular-nums {analyzing ? 'thinking' : ''}" use:tip={attachment.kind === 'audio' ? audioTip : attachment.kind === 'video' ? `${size}${video ? '' : ' · its length couldn’t be read'}` : null}>{meta}</div>
+    <div class="text-caption text-muted tabular-nums {analyzing ? 'thinking' : ''}" use:tip={attachment.kind === 'audio' ? audioTip : attachment.kind === 'video' ? `${size}${video ? '' : ' · its length couldn’t be read'}` : null}>{meta}</div>
   </div>
   {#if onremove}
     <button

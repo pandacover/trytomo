@@ -35,7 +35,7 @@
     <Icon name="window" size={15} class="shrink-0 text-fg-3" />
     <span class="min-w-0 flex-1">
       <span class="block truncate">{a.title}</span>
-      {#if a.versions.length > 1}<span class="block text-[12px] text-fg-3">{a.versions.length} versions</span>{/if}
+      {#if a.versions.length > 1}<span class="block text-caption text-fg-3">{a.versions.length} versions</span>{/if}
     </span>
     {#if isOpen(`artifact:${a.identifier}`)}<Icon name="check" size={15} class="shrink-0" />{/if}
   </button>

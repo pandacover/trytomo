@@ -268,7 +268,7 @@
 {#if dragging}
   <div class="pointer-events-none fixed inset-3 z-40 grid place-items-center rounded-lg bg-bg/85 shadow-[inset_0_0_0_1.5px_var(--fg-2)]" transition:fade={{ duration: 120 }}>
     <div class="text-center">
-      <div class="font-serif text-[22px]">Drop to attach</div>
+      <div class="font-serif text-title">Drop to attach</div>
       <div class="mt-1 text-[13px] text-muted">Images, PDFs, text and code</div>
     </div>
   </div>
@@ -287,11 +287,11 @@
           <div class="grid size-8 animate-pulse place-items-center rounded-lg bg-bubble text-fg-3" aria-hidden="true"><Icon name="paperclip" size={14} /></div>
           <div class="min-w-0 leading-tight">
             <div class="max-w-36 truncate text-[12.5px] text-fg-2">{u.name}</div>
-            <div class="thinking text-[11px]">Uploading…</div>
+            <div class="thinking text-caption">Uploading…</div>
           </div>
         </div>
       {/each}
-      {#if app.analyzing.size > 0}<span class="thinking px-1 text-[12px]" in:fade>Finding the beat…</span>{/if}
+      {#if app.analyzing.size > 0}<span class="thinking px-1 text-caption" in:fade>Finding the beat…</span>{/if}
     </div>
   {/if}
 

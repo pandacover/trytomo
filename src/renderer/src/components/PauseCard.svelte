@@ -21,8 +21,8 @@
     <span class="mono-label inline-flex items-center gap-1.5"><i class="size-1.5 rounded-full bg-fg-3"></i>Paused</span>
   </div>
   <p id="pause-title-{messageId}" class="mb-1 font-display text-[18px] leading-[1.3] tracking-[-0.015em] text-pretty text-fg">This looked stuck, so I stopped.</p>
-  {#if reason}<p class="text-[13.5px] text-fg-2" data-pause-reason>{reason}</p>{/if}
-  <p class="mt-1 text-[13.5px] text-fg-3">Everything so far is kept. Continue picks up where it stopped, or tell me what to try instead.</p>
+  {#if reason}<p class="text-body text-fg-2" data-pause-reason>{reason}</p>{/if}
+  <p class="mt-1 text-body text-fg-3">Everything so far is kept. Continue picks up where it stopped, or tell me what to try instead.</p>
   <div class="mt-3.5 flex items-center gap-2">
     <button class="btn solid sm" disabled={busy} onclick={() => app.continueReply(messageId)}>Continue</button>
     <button class="btn sm" disabled={busy} onclick={() => app.regenerate(messageId)}><Icon name="refresh" size={13} />Retry</button>
