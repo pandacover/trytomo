@@ -3,7 +3,9 @@
 // stand-in helper process that never exits on its own and then, once the window has loaded and
 // settled, call app.quit() (src/main/index.ts).
 // Twice: once as is, once with closing the services made to hang forever. Each time the app must
-// exit within the limit, and the stand-in helper must be gone after it.
+// exit within the limit, and the stand-in helper must be gone after it. Off a Mac, a third time:
+// closing the chat window, with a hidden window still open (as the computer-use overlay is once
+// Point or computer use has run), must quit the app too.
 //
 //   bun scripts/quit-smoke.ts
 import { spawn } from 'node:child_process'
@@ -19,7 +21,7 @@ if (!existsSync(join(root, 'out/main/index.js'))) {
 }
 
 /** From app.quit() to the process gone. The hang case waits out DISPOSE_TIMEOUT_MS (3 s) first. */
-const LIMITS = { normal: 4000, hang: 7000 } as const
+const LIMITS = { normal: 4000, hang: 7000, close: 4000 } as const
 
 const alive = (pid: number) => {
   try {
@@ -78,4 +80,5 @@ const run = (mode: keyof typeof LIMITS) =>
 
 await run('normal')
 await run('hang')
+if (process.platform !== 'darwin') await run('close')
 console.log('Quit smoke passed.')

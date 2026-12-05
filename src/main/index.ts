@@ -373,6 +373,12 @@ const createWindow = async () => {
   })
   pinWindow(win, pinned)
   if (!headless) win.once('ready-to-show', () => win.show())
+  // Closing the chat window quits (not on a Mac, where the app stays in the Dock). window-all-closed
+  // alone isn't enough: the computer-use overlay is a hidden window that lives until quit once Point
+  // or computer use has run, so the app used to go on invisibly, holding the single-instance lock.
+  win.on('closed', () => {
+    if (!isMac) app.quit()
+  })
   if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   else void win.loadFile(join(__dirname, '../renderer/index.html'))
 }
@@ -518,7 +524,9 @@ if (process.platform === 'darwin') nativeUpdater.on('before-quit-for-update', ()
 
 /**
  * CHAT_V2_QUIT_TEST (scripts/quit-smoke.ts): starts a stand-in child process that never exits on
- * its own, prints its pid, and quits. `hang` also makes closing the services never finish.
+ * its own, prints its pid, and quits. `hang` also makes closing the services never finish. `close`
+ * (not on a Mac) opens a hidden window, as the computer-use overlay is, and closes the chat window
+ * instead of calling app.quit(): closing it must quit even with another window left.
  */
 const quitTest = () => {
   const child = trackChild(spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e9)'], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'pipe' }))
@@ -527,12 +535,15 @@ const quitTest = () => {
   // (CI), quitting in the first seconds after launch stalls the main thread until startup work
   // drains, on main as well as here (2-5 s, past the test's limit); quitting a few seconds in, it
   // exits in well under a second. That stall isn't what this test is for: a quit that hangs is.
+  const win = BrowserWindow.getAllWindows()[0]
+  const closing = process.env.CHAT_V2_QUIT_TEST === 'close'
+  if (closing) new BrowserWindow({ show: false, skipTaskbar: true })
   const quit = () =>
     setTimeout(() => {
       console.log('[quit-test] quitting')
-      app.quit()
+      if (closing && win) win.close()
+      else app.quit()
     }, SETTLE_MS)
-  const win = BrowserWindow.getAllWindows()[0]
   if (!win || !win.webContents.isLoading()) quit()
   else win.webContents.once('did-finish-load', quit)
 }
