@@ -18,24 +18,26 @@
 </script>
 
 <section id="settings-secrets">
-  <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Secrets</h3>
-  <p class="mb-5 max-w-[60ch] text-fg-3">
+  <header class="pane-head">
+    <h3 class="t-title">Secrets</h3>
+    <p>
     Passwords, keys and tokens you typed into a bot's private card. They're kept encrypted on this computer. Bots type them by name, so they stay out of chats and what bots read back (a screenshot of a field that shows one would still show it).
-  </p>
+    </p>
+  </header>
   {#if app.secrets.length === 0}
     <div class="group-card"><div class="srow"><div class="l"><b>No secrets yet</b><span>When a task needs a password or key, the bot asks for it on a private card.</span></div></div></div>
   {:else}
     <div class="group-card" data-secrets>
       {#each app.secrets as s (s.name)}
         <div class="srow" data-secret={s.name}>
-          <div class="flex min-w-0 flex-1 items-center gap-2.5">
-            <span class="grid size-[22px] shrink-0 place-items-center text-fg-3"><Icon name="lock" size={14} /></span>
+          <div class="flex min-w-0 flex-1 items-center gap-4">
+            <span class="grid size-6 shrink-0 place-items-center text-fg-3"><Icon name="lock" size={16} /></span>
             <div class="l min-w-0">
               <b>{s.label}</b>
               <span><span class="font-mono">{s.name}</span> · {s.usedAt ? `used ${ago(s.usedAt)}` : 'not used yet'}</span>
             </div>
           </div>
-          <button class="icon-btn size-8 hover:!text-danger" use:tip={'Delete'} aria-label="Delete {s.label}" onclick={() => remove(s.name, s.label)}><Icon name="trash" size={14} /></button>
+          <button class="icon-btn hover:!text-danger" use:tip={'Delete'} aria-label="Delete {s.label}" onclick={() => remove(s.name, s.label)}><Icon name="trash" size={16} /></button>
         </div>
       {/each}
     </div>
