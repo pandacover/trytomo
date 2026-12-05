@@ -314,17 +314,18 @@ let runtime: ManagedRuntime.ManagedRuntime<MainServices | AppPaths, unknown> | n
 const headless = process.env.CHAT_V2_HEADLESS === '1'
 
 /**
- * The window has no title bar of its own: the top strip of the page, in the sidebar's colour
- * (app.css --side, --bar-h), is Tomo's app bar. Windows and Linux draw their window buttons over
- * its right end in the same colour, with the theme's text colour (--fg-2), and the page tells the
- * window when the theme changes; a Mac keeps its traffic lights, at the bar's left end.
+ * The window has no title bar of its own: the top strip of the page (app.css --bar-h) is Tomo's
+ * app bar. The chat fills the window to its top and right edges, so Windows and Linux draw their
+ * window buttons over the chat's canvas, in its colour (--canvas), with the theme's text colour
+ * (--fg-2); the page tells the window when the theme changes. A Mac keeps its traffic lights, at
+ * the bar's left end, over the sidebar.
  */
 const BAR_HEIGHT = 36
 /** A colour under black at `alpha`, as a modal's scrim (app.css --scrim) shows it. */
 const dim = (hex: string, alpha: number) =>
   `#${[1, 3, 5].map((i) => Math.round(parseInt(hex.slice(i, i + 2), 16) * (1 - alpha)).toString(16).padStart(2, '0')).join('')}`
 const barOverlay = (dark: boolean, dimmed = false) => {
-  const color = dark ? '#09090a' : '#f5f3f1'
+  const color = dark ? '#0f0f10' : '#fdfcfc'
   const symbolColor = dark ? '#d6d3d1' : '#292524'
   const scrim = dimmed ? (dark ? 0.55 : 0.3) : 0
   return { color: dim(color, scrim), symbolColor: dim(symbolColor, scrim), height: BAR_HEIGHT }

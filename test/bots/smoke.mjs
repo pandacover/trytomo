@@ -52,6 +52,15 @@ const ok = (cond, what) => {
   console.log(`ok: ${what}`)
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** Light or dark, from Settings › Appearance (the theme's only home). */
+const setThemeVia = async (page, name) => {
+  await page.keyboard.press('Control+,')
+  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Appearance' }).click()
+  await page.locator('#settings-appearance').getByRole('radio', { name }).click()
+  await page.keyboard.press('Escape')
+  await page.locator('#settings-appearance').waitFor({ state: 'detached' })
+  await new Promise((r) => setTimeout(r, 300))
+}
 const until = async (f, what, ms = 10_000) => {
   const t0 = Date.now()
   while (!(await f())) {
@@ -62,7 +71,7 @@ const until = async (f, what, ms = 10_000) => {
 }
 /** A capture of the chat window. The hidden window paints only when captured, so this takes a few. */
 const capture = async (name, tries = 3) => {
-  try {
+try {
     const png = await app.evaluate(async ({ BrowserWindow }) => {
       const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
       for (let i = 0; i < 6; i++) {
@@ -191,8 +200,7 @@ try {
   ok((await dividers()) === 0, 'no divider yet')
   await send('What came before?')
   await until(async () => (await lastReply().innerText()).includes('I remember what came before.'), 'before New topic, Tomo carries on its session')
-  await page.locator('[data-primary-entry]').hover()
-  await page.locator('aside [data-primary-entry] ~ .acts [data-new-topic]').click()
+  await page.locator('[data-sidebar-toggle] ~ [data-new-topic]').click()
   await until(async () => (await dividers()) === 1, 'New topic puts a divider in the chat')
   ok((await page.locator('[data-topic]').innerText()).trim().toLowerCase() === 'new topic', 'labelled New topic')
   await send('What came before?')
@@ -244,10 +252,10 @@ try {
   ok((await head('working').count()) === 0, 'and Working is gone with nothing running')
   await sleep(300)
   await capture('5b-unread')
-  await page.getByRole('radio', { name: 'Dark' }).click()
+  await setThemeVia(page, 'Dark')
   await sleep(500)
   await capture('5c-unread-dark')
-  await page.getByRole('radio', { name: 'Light' }).click()
+  await setThemeVia(page, 'Light')
   await sectionRows('main').filter({ hasText: 'Rust lifetimes' }).locator('button').first().click()
   await until(async () => (await page.locator('[data-chat-title]').innerText()) === 'Rust lifetimes', 'the job opens')
   await until(async () => (await inSection('main', 'Rust lifetimes')) && (await needOf('Rust lifetimes')) === null, 'opened, it is new no more, and stays in the main section while recent')
@@ -292,7 +300,7 @@ try {
 
   // Dark.
   await page.locator('[data-primary-entry]').click()
-  await page.getByRole('radio', { name: 'Dark' }).click()
+  await setThemeVia(page, 'Dark')
   await sleep(500)
   await capture('7-dark')
   await page.locator('aside [data-row^="chat:"]', { hasText: 'Cat page' }).locator('button').first().click()
@@ -300,7 +308,7 @@ try {
   await sleep(400)
   await capture('8-dark-own-thread')
   await page.locator('[data-primary-entry]').click()
-  await page.getByRole('radio', { name: 'Light' }).click()
+  await setThemeVia(page, 'Light')
 
   ok(errors.length === 0, `no errors in the page${errors.length ? `: ${errors.join(' | ')}` : ''}`)
 } finally {

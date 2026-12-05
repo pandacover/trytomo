@@ -20,6 +20,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+/** Light or dark, from Settings › Appearance (the theme's only home). */
+const setThemeVia = async (page, name) => {
+  await page.keyboard.press('Control+,')
+  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Appearance' }).click()
+  await page.locator('#settings-appearance').getByRole('radio', { name }).click()
+  await page.keyboard.press('Escape')
+  await page.locator('#settings-appearance').waitFor({ state: 'detached' })
+  await new Promise((r) => setTimeout(r, 300))
+}
 const [pwDir, outDir, theme = 'light', scale = '1'] = process.argv.slice(2)
 if (!pwDir || !outDir) throw new Error('usage: node test/computer/render-chat.mjs <playwright-core dir> <outDir> [light|dark] [scale]')
 const here = dirname(fileURLToPath(import.meta.url))
@@ -137,7 +146,7 @@ try {
     w.webContents.setZoomFactor(k)
   }, Number(scale))
   await sleep(400)
-  await page.getByRole('radiogroup', { name: 'Theme' }).getByRole('radio').nth(theme === 'dark' ? 1 : 0).click()
+  await setThemeVia(page, theme === 'dark' ? 'Dark' : 'Light')
   await sleep(400)
   const footer = page.locator('textarea').locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]')
   await shot('composer-off', footer, 10, { keep: true })

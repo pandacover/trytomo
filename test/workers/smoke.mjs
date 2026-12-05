@@ -85,14 +85,20 @@ const reportWith = (text) => reports.filter({ hasText: text })
 const roster = page.locator('[data-roster] [data-roster-bot]')
 const card = page.locator('[data-approval-elsewhere] [data-computer-wait="approval"]')
 /** A job's row in the sidebar, in whichever section; shut sections are opened first. */
+/** Light or dark, from Settings › Appearance (the theme's only home). */
+const setThemeVia = async (page, name) => {
+  await page.keyboard.press('Control+,')
+  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Appearance' }).click()
+  await page.locator('#settings-appearance').getByRole('radio', { name }).click()
+  await page.keyboard.press('Escape')
+  await page.locator('#settings-appearance').waitFor({ state: 'detached' })
+  await new Promise((r) => setTimeout(r, 300))
+}
 const jobRow = async (title) => {
   for (const head of await page.locator('aside [data-row^="section:"][aria-expanded="false"]').all()) await head.click()
   return page.locator('aside [data-row^="chat:"]', { hasText: title }).first()
 }
-const setTheme = async (name) => {
-  await page.getByRole('radio', { name }).first().click()
-  await sleep(400)
-}
+const setTheme = (name) => setThemeVia(page, name)
 
 try {
   await composer.waitFor({ timeout: 15_000 })
@@ -163,6 +169,7 @@ try {
   await until(async () => (await page.locator('[data-chat-title]').innerText()) === 'Compare the flights', 'the card opens its job')
   await until(async () => (await page.locator('[data-post]').count()) === 2, 'its shared thread holds the task and the report')
   ok((await page.locator('[data-post="task"] [data-post-head]').innerText()).includes('Tomo'), "the task is Tomo's, to Scout")
+  await page.locator('[data-jobcard-toggle]').click()
   await page.locator('[data-job-bar] [data-job-bot="Scout"]').waitFor()
   ok((await page.locator('[data-job-bar] [data-job-bot]').count()) === 2, 'the job bar shows the bots on the job')
   await page.locator('[data-job-notes-toggle]').click()
@@ -190,8 +197,8 @@ try {
   ok(text.includes('Scout asks Builder to do what Scout can’t'), `the card names who asks and who will act (${text.split('\n')[1]})`)
   ok(text.includes('Book the cheaper one'), 'and what will be done')
   ok((await page.locator('[data-approval-elsewhere]').innerText()).includes("From Scout's thread"), 'and says where it is from')
-  await until(async () => (await roster.filter({ hasText: 'Scout' }).innerText()).includes('Waiting for you'), "Scout's presence says it waits for you")
-  ok((await page.locator('[data-wait-badge]').count()) === 1, 'the job shows a badge in the sidebar')
+  await until(async () => ((await roster.filter({ hasText: 'Scout' }).locator('[role=status]').getAttribute('aria-label')) ?? '').includes('Waiting for you'), "Scout's presence says it waits for you")
+  ok((await page.locator('aside [data-row^="chat:"] [data-wait-badge]').count()) === 1, 'the job shows a badge in the sidebar')
   await sleep(900)
   await capture('5-approval-light')
   await page.keyboard.press('Control+Enter')

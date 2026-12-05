@@ -74,6 +74,15 @@ const lastReply = () => page.locator('[data-reply-scope]').last()
 const pauseCard = page.locator('[data-limit-pause]')
 const meterRow = page.locator('[data-usage-meter]')
 
+/** Light or dark, from Settings › Appearance (the theme's only home). */
+const setThemeVia = async (page, name) => {
+  await page.keyboard.press('Control+,')
+  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Appearance' }).click()
+  await page.locator('#settings-appearance').getByRole('radio', { name }).click()
+  await page.keyboard.press('Escape')
+  await page.locator('#settings-appearance').waitFor({ state: 'detached' })
+  await new Promise((r) => setTimeout(r, 300))
+}
 try {
   // The meter: read once at launch, no message sent.
   await meterRow.waitFor({ timeout: 15_000 })
@@ -148,7 +157,8 @@ try {
   ok(/^about \d+% of this 5-hour window$/.test(shareText), `labelled as an estimate (${shareText}; ${await usage.locator('[data-usage-share="seven_day"]').innerText()})`)
   await capture('settings-usage-light')
   await page.keyboard.press('Escape')
-  await page.getByRole('radio', { name: 'Dark' }).click()
+  await page.locator('#settings-usage').waitFor({ state: 'detached' })
+  await setThemeVia(page, 'Dark')
   await sleep(300)
   await capture('paused-cancelled-dark')
   await meterRow.click()

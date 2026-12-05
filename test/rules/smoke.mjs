@@ -76,6 +76,11 @@ const lastReply = () => page.locator('[data-reply-scope]').last()
 const tools = page.locator('button[data-tools]')
 const card = page.locator('[data-computer-wait="approval"]')
 const rule = (id) => page.locator(`[data-rule="${id}"]`)
+/** Rule groups fold (only Computer opens first): open them all. */
+const openGroups = async () => {
+  const folded = page.locator('[data-rule-group] > button[aria-expanded="false"]')
+  while ((await folded.count()) > 0) await folded.first().click()
+}
 const verdictOf = async (id) => (await rule(id).locator('[role="radio"][aria-checked="true"]').innerText()).trim()
 const nav = (name) => page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name })
 /** Light or dark, from Settings › Appearance, back on Bots. */
@@ -84,6 +89,7 @@ const setTheme = async (name) => {
   await page.locator('#settings-appearance').getByRole('radio', { name }).click()
   await nav('Bots').click()
   await sleep(300)
+  await openGroups()
 }
 
 try {
@@ -98,6 +104,7 @@ try {
   await page.locator('[data-tools-settings]').click()
   await page.locator('[data-bot="tomo"]').waitFor()
   ok((await nav('Bots').getAttribute('aria-current')) === 'page', 'the tools open Settings › Bots')
+  await openGroups()
   ok((await page.getByRole('switch', { name: 'Computer', checked: false }).count()) === 1, 'Computer is off')
   ok((await page.locator('[data-rule-group="shell"]').innerText()).includes('Turn on Computer to use these'), 'its groups say what turns them on')
   ok(await rule('shell.run').getByRole('radio', { name: 'Ask' }).isDisabled(), "and can't be set while it is off")
