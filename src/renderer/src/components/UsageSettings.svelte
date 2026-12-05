@@ -58,7 +58,7 @@
       <div class="srow"><div class="l"><b>Last 7 days</b></div><span class="t-mono text-fg-2">{formatMoney(v.cost.week)}</span></div>
       <div class="srow"><div class="l"><b>This month</b></div><span class="t-mono text-fg-2">{formatMoney(v.cost.month)}</span></div>
     </div>
-    <a href="https://platform.openai.com/settings/organization/limits" target="_blank" rel="noreferrer" class="btn quiet -mt-4 mb-8 text-fg-3"
+    <a href="https://platform.openai.com/settings/organization/limits" target="_blank" rel="noreferrer" class="btn quiet -mt-4 mb-8 !text-fg-3"
       >Spend limits on the Platform <Icon name="external" size={16} /></a
     >
   {:else}

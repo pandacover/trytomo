@@ -1055,10 +1055,12 @@ kbd.studio-kbd,
     0 0 0 1px var(--glass-ring),
     var(--shadow-sm);
 }
+/* A row too narrow for both wraps its control under the label. */
 .srow {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
+  gap: 8px 24px;
   min-height: 64px;
   padding: 16px;
   box-shadow: inset 0 1px 0 var(--line);
@@ -1068,7 +1070,7 @@ kbd.studio-kbd,
 }
 .l {
   display: block;
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 0;
 }
 .l b {

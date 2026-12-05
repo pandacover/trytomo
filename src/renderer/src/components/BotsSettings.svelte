@@ -321,13 +321,11 @@
 
   <div class="sec-head">
     <h4 class="t-heading">Tools</h4>
-    <button
-      class="btn quiet sm end"
-      data-open-connections
-      use:tip={app.mcpServers.length ? 'What each server may do is set in Connections' : 'Tools from other apps and services come from MCP servers, added in Connections'}
-      onclick={onconnections}>Connections <Icon name="chevronRight" size={16} /></button
-    >
+    <button class="btn quiet sm end" data-open-connections onclick={onconnections}>Connections <Icon name="chevronRight" size={16} /></button>
   </div>
+  <p class="sec-desc">
+    {app.mcpServers.length ? 'What each server may do is set in Connections.' : 'Tools from other apps and services come from MCP servers, added in Connections.'}
+  </p>
   <div class="group-card" aria-label="Tools">
     {#each MODULES as m (m.id)}
       {@const unsupported = m.id === 'computer' && !app.computerSupported}
@@ -395,7 +393,10 @@
             {#each g.items as item (item.id)}
               {@const value = ruleValue(draft.rules, item.id)}
               <div class="rrow" class:off data-rule={item.id}>
-                <span class="lbl min-w-0 flex-1 text-fg-2" use:tip={item.hint}>{item.label}</span>
+                <div class="l lbl">
+                  <b class="!font-normal text-fg-2">{item.label}</b>
+                  <span>{item.hint}</span>
+                </div>
                 <div class="seg verdicts" role="radiogroup" aria-label={item.label}>
                   {#each verdicts as o (o.id)}
                     {@const lockedOut = item.locked && o.id === 'allow'}

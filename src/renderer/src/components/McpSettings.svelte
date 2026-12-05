@@ -257,7 +257,7 @@
         <button class="icon-btn hover:!text-danger" use:tip={`Remove this ${noun}`} onclick={() => list.splice(i, 1)}><Icon name="x" size={16} /></button>
       </div>
     {/each}
-    <button class="btn quiet sm self-start !px-0 text-fg-3" onclick={() => list.push({ key: '', value: '', set: false })}>
+    <button class="btn quiet sm self-start !px-0 !text-fg-3" onclick={() => list.push({ key: '', value: '', set: false })}>
       <Icon name="plus" size={16} />Add {list.length ? 'another' : 'a'} {noun}
     </button>
   </div>
@@ -475,7 +475,7 @@
                   {@const v = mcpVerdict(s, t.name)}
                   <div class="rrow" data-mcp-tool={t.name}>
                     <div class="l">
-                      <b class="flex items-center gap-2">
+                      <b class="!flex items-center gap-2">
                         <span class="truncate font-mono">{t.name}</span>
                         {#if t.readOnly}<span class="tag" use:tip={'The server says it only reads'}>reads</span>{/if}
                         {#if t.destructive}<span class="tag warn" use:tip={'The server says it can change or delete things. Only you can approve it, never Tomo.'}>changes</span>{/if}
@@ -487,7 +487,7 @@
                   </div>
                 {/each}
                 {#if s.tools.length > 8}
-                  <button class="btn quiet sm mx-2 mb-4 text-fg-3" onclick={() => (showAllTools = !showAllTools)}>
+                  <button class="btn quiet sm mx-2 mb-4 !text-fg-3" onclick={() => (showAllTools = !showAllTools)}>
                     {showAllTools ? 'Show fewer' : `Show all ${s.tools.length} tools`}
                   </button>
                 {/if}
