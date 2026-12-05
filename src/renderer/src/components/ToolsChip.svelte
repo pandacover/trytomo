@@ -73,7 +73,19 @@
   }}
 />
 
-<div class="relative flex-none" bind:this={root}>
+<!-- Esc closes it here first, so the composer's own Esc (cancel voice, start over) never sees it. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div
+  class="relative flex-none"
+  bind:this={root}
+  onkeydown={(e) => {
+    if (open && e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      open = false
+    }
+  }}
+>
   <button
     class="tools"
     class:auto={app.primaryBot && on}

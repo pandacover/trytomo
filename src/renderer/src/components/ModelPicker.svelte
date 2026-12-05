@@ -74,7 +74,7 @@
   {#if open}
     <ul
       bind:this={list}
-      class="menu pick outline-none {placement === 'up' ? 'up' : 'down'} {block ? 'start' : 'end'}"
+      class="menu pick outline-none {placement === 'up' ? 'up' : 'down'}"
       role="listbox"
       tabindex="-1"
       {onkeydown}
@@ -140,10 +140,8 @@
   .pick.down {
     top: calc(100% + 8px);
   }
-  .pick.start {
-    left: 0;
-  }
-  .pick.end {
+  /* Right-aligned to the trigger, so a list wider than a settings picker opens inward. */
+  .menu.pick {
     right: 0;
   }
   .menu-item.tall {
