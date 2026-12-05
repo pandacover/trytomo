@@ -28,10 +28,12 @@
 </script>
 
 <section id="settings-scheduled">
-  <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Scheduled</h3>
-  <p class="mb-5 max-w-[60ch] text-fg-3">
+  <header class="pane-head">
+    <h3 class="t-title">Scheduled</h3>
+    <p>
     Work your bots set for later: a wake-up on a job, once or on a rule, a new job on each run, or a watch on a pull request, CI run or web address. A watch is checked by the app itself, with no model, and wakes its bot only when what it watches changes. Runs and checks are at least {MIN_INTERVAL_MINUTES} minutes apart, a bot has at most {MAX_ACTIVE_PER_BOT}, and finishing a job cancels its schedules.
-  </p>
+    </p>
+  </header>
   {#if app.schedules.length === 0}
     <div class="group-card"><div class="srow"><div class="l"><b>Nothing scheduled</b><span>When a bot schedules its own later work, it shows here.</span></div></div></div>
   {:else}
@@ -42,11 +44,11 @@
         {#if s.watch}
           {@const state = s.watchState}
           <div class="srow !items-start" data-schedule={s.id} data-watch>
-            <div class="flex min-w-0 flex-1 gap-2.5">
-              {#if bot}<span class="mt-0.5 shrink-0"><BotAvatar {bot} size={22} /></span>{/if}
+            <div class="flex min-w-0 flex-1 gap-4">
+              {#if bot}<span class="shrink-0"><BotAvatar {bot} size={24} /></span>{/if}
               <div class="l min-w-0">
-                <b class="!flex min-w-0 items-center gap-1.5">
-                  <Icon name="eye" size={13} class="shrink-0 text-fg-3" />
+                <b class="!flex min-w-0 items-center gap-2">
+                  <Icon name="eye" size={16} class="shrink-0 text-fg-3" />
                   <span class="shrink-0">{bot?.name ?? 'A bot'} watches</span>
                   <a class="min-w-0 truncate font-normal underline decoration-line-2 underline-offset-2 hover:text-fg" href={watchUrl(s)} target="_blank" rel="noreferrer" use:tip={watchUrl(s)}>{watchAddress(s.watch)}</a>
                 </b>
@@ -55,27 +57,27 @@
                   {#if job}<button class="underline decoration-line-2 underline-offset-2 hover:text-fg" onclick={() => openJob(job.id)}>{job.title}</button>{:else}wakes {bot?.name ?? 'it'} in its chat{/if}
                 </span>
                 {#if readings(s).length}
-                  <span class="!mt-1.5 !flex flex-wrap gap-1" data-watch-values>
+                  <span class="!mt-2 !flex flex-wrap gap-1" data-watch-values>
                     {#each readings(s) as [field, value] (field)}
-                      <span class="inline-flex max-w-full min-w-0 items-baseline gap-1 rounded-md bg-wash px-1.5 py-0.5 font-mono text-caption leading-[1.45]">
+                      <span class="inline-flex h-6 max-w-full min-w-0 items-center gap-1 rounded-md bg-wash px-2 font-mono text-caption">
                         <span class="shrink-0 text-fg-3">{field}</span><span class="truncate text-fg-2">{value}</span>
                       </span>
                     {/each}
                   </span>
                 {/if}
-                <span class="!mt-1 line-clamp-2 whitespace-pre-wrap !text-fg-2"><span class="text-fg-3">Then:</span> {s.message}</span>
+                <span class="!mt-2 line-clamp-2 whitespace-pre-wrap !text-fg-2"><span class="text-fg-3">Then:</span> {s.message}</span>
                 {#if state?.error}<span class="!text-danger" data-watch-error>Last check failed: {state.error} · next {nextRunText(s.nextRunAt, app.minute)}</span>{/if}
                 {#if s.lastError}<span class="!text-danger">Last wake failed: {s.lastError}</span>{/if}
               </div>
             </div>
             <button class="btn quiet shrink-0 hover:!text-danger" use:tip={'Stop watching: it won’t check again'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
-              <Icon name="x" size={13} />Stop
+              <Icon name="x" size={16} />Stop
             </button>
           </div>
         {:else}
         <div class="srow !items-start" data-schedule={s.id}>
-          <div class="flex min-w-0 flex-1 gap-2.5">
-            {#if bot}<span class="mt-0.5 shrink-0"><BotAvatar {bot} size={22} /></span>{/if}
+          <div class="flex min-w-0 flex-1 gap-4">
+            {#if bot}<span class="shrink-0"><BotAvatar {bot} size={24} /></span>{/if}
             <div class="l min-w-0">
               <b>{bot?.name ?? 'A bot'} · {nextRunText(s.nextRunAt, app.minute)}</b>
               <span>
@@ -83,12 +85,12 @@
                 {#if s.newJob}a new job each run{#if s.title} (“{s.title}”){/if}{:else if job}
                   <button class="underline decoration-line-2 underline-offset-2 hover:text-fg" onclick={() => openJob(job.id)}>{job.title}</button>{:else}its job{/if}
               </span>
-              <span class="!mt-1 line-clamp-3 whitespace-pre-wrap !text-fg-2">{s.message}</span>
+              <span class="!mt-2 line-clamp-3 whitespace-pre-wrap !text-fg-2">{s.message}</span>
               {#if s.lastError}<span class="!text-danger">Last run failed: {s.lastError}</span>{/if}
             </div>
           </div>
           <button class="btn quiet shrink-0 hover:!text-danger" use:tip={'Stop it: it won’t run again'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
-            <Icon name="x" size={13} />Cancel
+            <Icon name="x" size={16} />Cancel
           </button>
         </div>
         {/if}

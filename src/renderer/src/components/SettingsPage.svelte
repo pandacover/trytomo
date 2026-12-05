@@ -45,6 +45,13 @@
     { id: 'appearance', label: 'Appearance', icon: 'type' },
     { id: 'about', label: 'About', icon: 'info' }
   ]
+  // The same tabs in three labelled groups: who you are, what the bots are and may do, and the app.
+  const groups: Array<{ label: string; ids: Tab[] }> = [
+    { label: 'Account', ids: ['account', 'usage'] },
+    { label: 'Bots', ids: ['bots', 'skills', 'scheduled', 'connections', 'secrets'] },
+    { label: 'App', ids: ['model', 'memory', 'voice', 'appearance', 'about'] }
+  ]
+  const tabOf = (id: Tab) => tabs.find((t) => t.id === id)!
   const asked = takeSettingsTab()
   let tab = $state<Tab>(
     tabs.find((t) => t.id === asked)?.id ?? (meter.takeTab() ? 'usage' : (app.settings!.settings.auth === 'apiKey' ? !app.settings!.hasOpenAIKey : !app.settings!.chatgpt) ? 'account' : 'bots')
@@ -270,7 +277,7 @@
   }
 
   const field =
-    'h-8 w-[200px] shrink-0 rounded-[10px] bg-card px-3 text-[13px] font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow placeholder:text-fg-4 placeholder:font-normal focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
+    'h-10 w-[200px] shrink-0 rounded-md bg-card px-4 text-body font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow placeholder:text-fg-4 placeholder:font-normal focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 
   const auths = [
     { id: 'login', label: 'ChatGPT', hint: '' },
@@ -316,16 +323,16 @@
 {/snippet}
 
 {#snippet whyPanel()}
-    <div class="mt-2 mb-1 rounded-[10px] bg-canvas px-3 py-2.5 shadow-[inset_0_0_0_1px_var(--line)]" transition:fade={{ duration: 120 }}>
+    <div class="mt-2 rounded-md bg-canvas px-4 py-2 shadow-[inset_0_0_0_1px_var(--line)]" transition:fade={{ duration: 120 }}>
       <div class="mono-label mb-2">Why Tomo thinks this</div>
       {#if !versions}
-        <div class="text-[12.5px] text-fg-3">Loading…</div>
+        <div class="text-fg-3">Loading…</div>
       {:else}
         <ol class="flex flex-col gap-2">
           {#each versions as v (v.id)}
-            <li class="text-[12.5px]">
-              <div class="flex flex-wrap items-baseline gap-x-2 text-fg-3">
-                <span class="font-label text-caption text-fg-4">{when(v.createdAt)}</span>
+            <li>
+              <div class="flex flex-wrap items-baseline gap-x-2 text-caption text-fg-3">
+                <span class="font-label text-fg-4">{when(v.createdAt)}</span>
                 <span>
                   {WRITERS[v.writer]}{#if v.sourceSessionId}{' '}{v.writer === 'user' ? 'from' : 'in'}
                     {#if v.sourceTitle}<button class="text-fg-2 underline decoration-fg-4 underline-offset-2 hover:text-fg" use:tip={'Open this job'} onclick={() => openSource(v.sourceSessionId!)}>{v.sourceTitle}</button>{:else}a job that has since been deleted{/if}{:else if v.sourceJobId}{' '}on a job that has since been deleted{/if}
@@ -343,16 +350,16 @@
 {#snippet recordActions(r: MemoryRecord, editable: boolean)}
   {#if confirmPurge === r.id}
     <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
-      <span class="text-[12.5px] text-fg-2">Delete it and its history for good?</span>
-      <button class="text-caption text-fg-3 hover:text-fg" onclick={() => (confirmPurge = null)}>Keep</button>
-      <button class="text-caption font-medium text-danger" onclick={() => purge(r.id)}>Delete</button>
+      <span class="text-fg-2">Delete it and its history for good?</span>
+      <button class="btn quiet sm" onclick={() => (confirmPurge = null)}>Keep</button>
+      <button class="btn danger sm" onclick={() => purge(r.id)}>Delete</button>
     </span>
   {:else}
     <span class="mono-label shrink-0 !text-fg-4">{r.type}</span>
     <span class="flex shrink-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100 {why === r.id ? '' : 'opacity-0'}">
-      {#if editable}<button class="icon-btn size-[26px] !rounded-lg" use:tip={'Edit'} onclick={() => ((editing = r.id), (editDraft = r.body))}><Icon name="edit" size={14} /></button>{/if}
-      <button class="icon-btn size-[26px] !rounded-lg" use:tip={editable ? 'Why does Tomo think this?' : 'Where did this come from?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={14} /></button>
-      <button class="icon-btn size-[26px] !rounded-lg hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={14} /></button>
+      {#if editable}<button class="icon-btn xs" use:tip={'Edit'} onclick={() => ((editing = r.id), (editDraft = r.body))}><Icon name="edit" size={16} /></button>{/if}
+      <button class="icon-btn xs" use:tip={editable ? 'Why does Tomo think this?' : 'Where did this come from?'} aria-expanded={why === r.id} onclick={() => toggleWhy(r.id)}><Icon name="info" size={16} /></button>
+      <button class="icon-btn xs hover:!text-danger" use:tip={'Forget this for good'} onclick={() => (confirmPurge = r.id)}><Icon name="trash" size={16} /></button>
     </span>
   {/if}
 {/snippet}
@@ -364,28 +371,28 @@
 
 {#snippet playbookRow(r: MemoryRecord)}
   <li class="fact group !block">
-    <div class="flex min-h-7 items-center gap-2 pl-7">
+    <div class="flex min-h-8 items-center gap-2 pl-8">
       <span class="min-w-0 flex-1">
         <span class="text-fg">{#if r.title}<span class="text-fg-3">{r.title}:</span>{' '}{/if}{plain(r.body)}</span>
       </span>
       {@render recordActions(r, false)}
     </div>
-    {#if why === r.id}<div class="pl-7">{@render whyPanel()}</div>{/if}
+    {#if why === r.id}<div class="pl-8">{@render whyPanel()}</div>{/if}
   </li>
 {/snippet}
 
 {#snippet fontPicker(options: FontOption[], value: string, set: (id: string) => void, sample: string)}
-  <div class="mt-2.5 grid grid-cols-3 gap-2" role="radiogroup">
+  <div class="mt-4 grid grid-cols-3 gap-2" role="radiogroup">
     {#each options as f (f.id)}
       <button
         role="radio"
         aria-checked={value === f.id}
-        class="flex flex-col items-start gap-1 rounded-[10px] bg-card px-3 py-2.5 text-left transition-shadow duration-150 {value === f.id
+        class="flex flex-col items-start gap-1 rounded-md bg-card px-4 py-2 text-left transition-shadow duration-150 {value === f.id
           ? 'shadow-[inset_0_0_0_1.5px_var(--solid)]'
           : 'shadow-[inset_0_0_0_1px_var(--line)] hover:shadow-[inset_0_0_0_1px_var(--line-2)]'}"
         onclick={() => set(f.id)}
       >
-        <span class="text-title leading-none text-fg" style="font-family: {f.stack}">{sample}</span>
+        <span class="text-title text-fg" style="font-family: {f.stack}">{sample}</span>
         <span class="text-caption text-fg-3">{f.label}</span>
       </button>
     {/each}
@@ -398,41 +405,48 @@
   <section
     use:focusSelf
     tabindex="-1"
-    class="glass-strong relative flex h-[min(600px,86vh)] w-[min(880px,92vw)] overflow-hidden rounded-[20px] outline-none"
+    class="glass-strong relative flex h-[min(720px,calc(100vh-var(--card-top)-24px))] w-[min(960px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none"
     transition:pop={{ duration: 300 }}
   >
-    <nav class="flex w-[210px] shrink-0 flex-col gap-0.5 overflow-y-auto bg-[var(--glass-side)] px-2.5 py-[18px]" aria-label="Settings sections">
-      <h2 class="mx-2.5 mt-1.5 mb-[18px] font-display text-display leading-none font-light tracking-[-0.03em]">Settings</h2>
-      {#each tabs as t (t.id)}
-        <button
-          aria-current={tab === t.id ? 'page' : undefined}
-          class="flex h-[34px] w-full shrink-0 items-center gap-2.5 rounded-[10px] px-2.5 text-left whitespace-nowrap transition-colors {tab === t.id
-            ? 'glass text-fg'
-            : 'text-fg-2 hover:bg-wash'}"
-          onclick={() => show(t.id)}
-        >
-          <Icon name={t.icon} size={16} class={tab === t.id ? 'text-fg' : 'text-fg-3'} />
-          {t.label}
-        </button>
+    <nav class="flex w-[224px] shrink-0 flex-col overflow-y-auto bg-[var(--glass-side)] px-2 py-6" aria-label="Settings sections">
+      <h2 class="t-title px-2 pb-6">Settings</h2>
+      {#each groups as g, gi (g.label)}
+        <div class="flex flex-col {gi > 0 ? 'mt-6' : ''}" role="group" aria-label={g.label}>
+          <div class="t-label px-2 pb-2" aria-hidden="true">{g.label}</div>
+          {#each g.ids.map(tabOf) as t (t.id)}
+            <button
+              aria-current={tab === t.id ? 'page' : undefined}
+              class="flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left whitespace-nowrap transition-colors {tab === t.id
+                ? 'glass text-fg'
+                : 'text-fg-2 hover:bg-wash'}"
+              onclick={() => show(t.id)}
+            >
+              <Icon name={t.icon} size={16} class={tab === t.id ? 'text-fg' : 'text-fg-3'} />
+              {t.label}
+            </button>
+          {/each}
+        </div>
       {/each}
     </nav>
 
     <div class="relative min-w-0 flex-1">
       <!-- Outside the scroller, so Close stays put while the page scrolls under it. -->
-      <div class="absolute top-3.5 right-5 z-10 flex items-center gap-2" data-settings-close>
+      <div class="absolute top-8 right-10 z-10 flex items-center gap-2" data-settings-close>
         <span class="text-caption text-fg-3" aria-live="polite">
-          {#if status === 'saving'}<span in:fade>Saving…</span>{:else if status === 'saved'}<span class="flex items-center gap-1" in:fade><Icon name="check" size={12} /> Saved</span>{/if}
+          {#if status === 'saving'}<span in:fade>Saving…</span>{:else if status === 'saved'}<span class="flex items-center gap-1" in:fade><Icon name="check" size={16} /> Saved</span>{/if}
         </span>
-        <button class="icon-btn size-8 transition-shadow {scrolled ? 'glass-float' : ''}" use:tip={{ text: 'Close', kbd: 'Esc' }} aria-label="Close settings" onclick={close}>
+        <button class="icon-btn transition-shadow {scrolled ? 'glass-float' : ''}" use:tip={{ text: 'Close', kbd: 'Esc' }} aria-label="Close settings" onclick={close}>
           <Icon name="x" size={16} />
         </button>
       </div>
 
-    <div bind:this={scroller} class="relative h-full overflow-y-auto px-7 pt-[22px] pb-7 text-body" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
+    <div bind:this={scroller} class="settings-pane relative h-full overflow-y-auto px-10 pt-8 pb-12 text-body" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
       {#if tab === 'account'}
         <section id="settings-account">
-          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Account</h3>
-          <p class="mb-5 max-w-[60ch] text-fg-3">Replies run on OpenAI's models. Sign in with ChatGPT to use your plan, or use an OpenAI API key.</p>
+          <header class="pane-head">
+            <h3 class="t-title">Account</h3>
+            <p>Replies run on OpenAI's models. Sign in with ChatGPT to use your plan, or use an OpenAI API key.</p>
+          </header>
           <div class="group-card">
             <div class="srow">
               <div class="l">
@@ -474,8 +488,8 @@
             {/if}
           </div>
 
-          <div class="mono-label mx-0.5 mt-[22px] mb-1">API keys</div>
-          <p class="mx-0.5 mb-2.5 text-[12.5px] text-fg-3">Encrypted with your operating system's keychain and stored on this device only.</p>
+          <div class="sec-head"><h4 class="t-heading">API keys</h4></div>
+          <p class="sec-desc">Encrypted with your operating system's keychain and stored on this device only.</p>
           <div class="group-card">
             {#each keyRows as k (k.id)}
               <div class="srow">
@@ -483,17 +497,17 @@
                   <b>{k.label} key</b>
                   <span>
                     For {k.use.replace(/\.$/, '').toLowerCase()}.
-                    <a href={k.link} target="_blank" rel="noreferrer" class="inline-flex items-center gap-1 text-fg-2 hover:text-fg">Get a key <Icon name="external" size={11} /></a>
+                    <a href={k.link} target="_blank" rel="noreferrer" class="inline-flex items-center gap-1 text-fg-2 hover:text-fg">Get a key <Icon name="external" size={12} /></a>
                   </span>
                 </div>
                 <div class="flex shrink-0 items-center gap-2">
-                  <label class="flex h-8 w-[240px] items-center gap-2 rounded-[10px] px-3 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--line-2)]">
+                  <label class="flex h-10 w-[240px] items-center gap-2 rounded-md px-4 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--line-2)]">
                     <input
                       type="password"
                       bind:value={keys[k.id]}
                       aria-label="{k.label} key"
                       placeholder={k.has ? 'Paste to replace' : k.hint}
-                      class="min-w-0 flex-1 bg-transparent font-label text-[12.5px] text-fg-2 outline-none placeholder:text-fg-4"
+                      class="min-w-0 flex-1 bg-transparent text-body text-fg-2 outline-none placeholder:text-fg-4"
                       onkeydown={(e) => e.key === 'Enter' && saveKey(k.id)}
                     />
                     {#if k.has && !keys[k.id].trim()}<span class="shrink-0 text-caption font-medium text-ok">Saved</span>{/if}
@@ -536,8 +550,10 @@
 
       {#if tab === 'model'}
         <section id="settings-model">
-          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Model</h3>
-          <p class="mb-5 text-fg-3">The small model and what replies can make. Each bot's own model is in Bots, and each job can pick its own in the composer.</p>
+          <header class="pane-head">
+            <h3 class="t-title">Model</h3>
+            <p>The small model and what replies can make. Each bot's own model is in Bots, and each job can pick its own in the composer.</p>
+          </header>
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Small model</b><span>Keeps each job's one-line summary up to date. Luna is enough, at a fraction of a cent a call. With none, jobs keep no summary.</span></div>
@@ -553,12 +569,14 @@
 
       {#if tab === 'memory'}
         <section id="settings-memory">
-          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Memory</h3>
-          <p class="mb-5 max-w-[60ch] text-fg-3">
-            A model reads each message you send for lasting facts about you, like your name, work or how you like answers, and keeps them on this device. Each new chat starts with them.
-            Passwords, keys and account numbers are never kept. Every change is versioned, and forgetting a fact deletes it and its history for good.
-          </p>
-          <div class="group-card">
+          <header class="pane-head">
+            <h3 class="t-title">Memory</h3>
+            <p>
+              A model reads each message you send for lasting facts about you, like your name, work or how you like answers, and keeps them on this device. Each new chat starts with them.
+              Passwords, keys and account numbers are never kept. Every change is versioned, and forgetting a fact deletes it and its history for good.
+            </p>
+          </header>
+          <div class="group-card !mb-4">
             <div class="srow">
               <div class="l">
                 <b>Memory model</b>
@@ -568,23 +586,23 @@
             </div>
             {#if app.memory?.lastRun}
               {@const r = app.memory.lastRun}
-              <div class="srow !block text-[12.5px]" aria-live="polite">
+              <div class="srow !block" aria-live="polite">
                 <div class="flex items-baseline gap-2">
                   <span class="font-medium text-fg">Last message</span>
                   <span class="min-w-0 flex-1 truncate text-fg-3">“{r.message}”</span>
                   <span class="shrink-0 font-label text-caption text-fg-4">{when(r.at)}</span>
                 </div>
-                <div class="mt-1 {r.outcome === 'error' || r.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{OUTCOMES[r.outcome](r)}</div>
-                {#if r.detail}<div class="mt-0.5 font-mono text-caption break-words text-fg-3">{r.detail}</div>{/if}
+                <div class={r.outcome === 'error' || r.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}>{OUTCOMES[r.outcome](r)}</div>
+                {#if r.detail}<div class="font-mono text-caption break-words text-fg-3">{r.detail}</div>{/if}
                 {@render changes(r.added, r.removed, '')}
                 {#if r.dropped.length > 0}
-                  <div class="mt-1 text-fg-3">Not kept, because they name things your message didn't mention: {r.dropped.join(' ')}</div>
+                  <div class="text-fg-3">Not kept, because they name things your message didn't mention: {r.dropped.join(' ')}</div>
                 {/if}
               </div>
             {/if}
           </div>
 
-          <div class="group-card mt-3" id="memory-review">
+          <div class="group-card" id="memory-review">
             <div class="srow">
               <div class="l">
                 <b>Daily review</b>
@@ -597,54 +615,55 @@
                   {/if}
                 </span>
               </div>
-              <button class="btn sm shrink-0" disabled={!form.memoryModel || reviewing || app.memory?.reconciler.running} onclick={runReview}>
+              <button class="btn shrink-0" disabled={!form.memoryModel || reviewing || app.memory?.reconciler.running} onclick={runReview}>
                 {reviewing || app.memory?.reconciler.running ? 'Reviewing…' : 'Run now'}
               </button>
             </div>
             {#if lastReview}
-              <div class="srow !block text-[12.5px]" aria-live="polite">
+              <div class="srow !block" aria-live="polite">
                 <div class="flex items-baseline gap-2">
                   <span class="font-medium text-fg">Last review</span>
                   <span class="min-w-0 flex-1 truncate text-fg-3">{lastReview.trigger === 'manual' ? 'Run from here' : 'Daily, while idle'}{#if lastReview.rev !== null}{' '}· Rev {lastReview.rev}{/if}</span>
                   <span class="shrink-0 font-label text-caption text-fg-4">{when(lastReview.finishedAt ?? lastReview.startedAt)}</span>
                 </div>
-                <div class="mt-1 {lastReview.outcome === 'error' || lastReview.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}">{REVIEW[lastReview.outcome](lastReview)}</div>
+                <div class={lastReview.outcome === 'error' || lastReview.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}>{REVIEW[lastReview.outcome](lastReview)}</div>
                 {#if reviewRevision}
                   {@render changes(reviewRevision.added.map(plain), reviewRevision.removed.map(plain), '')}
                 {:else}
                   {#each lastReview.changes as change, j (j)}<div class="text-fg-3">{change}</div>{/each}
                 {/if}
                 {#if lastReview.dropped > 0}
-                  <div class="mt-1 text-fg-3">Left out {lastReview.dropped} proposed change{lastReview.dropped === 1 ? '' : 's'} it couldn't tie to the jobs it read.</div>
+                  <div class="text-fg-3">Left out {lastReview.dropped} proposed change{lastReview.dropped === 1 ? '' : 's'} it couldn't tie to the jobs it read.</div>
                 {/if}
               </div>
             {/if}
           </div>
 
-          <div class="mx-0.5 mt-[22px] mb-2.5 flex items-baseline gap-2">
-            <span class="mono-label">What Tomo knows about you</span>
+          <div class="sec-head">
+            <h4 class="t-heading">What Tomo knows about you</h4>
             {#if app.memory && app.memory.records.length > 0}
-              <span class="mono-label !text-fg-4 tabular-nums">{app.memory.records.length}</span>
-              <span class="ml-auto"></span>
-              {#if confirmForget}
-                <span class="text-[12.5px] text-fg-2" in:fade={{ duration: 120 }}>Forget all of it?</span>
-                <button class="text-caption text-fg-3 hover:text-fg" onclick={() => (confirmForget = false)}>Keep</button>
-                <button class="text-caption font-medium text-danger" onclick={forget}>Forget</button>
-              {:else}
-                <button class="text-caption text-fg-3 hover:text-danger" onclick={() => (confirmForget = true)}>Forget everything</button>
-              {/if}
+              <span class="mono-stat">{app.memory.records.length}</span>
+              <span class="end flex items-center gap-2">
+                {#if confirmForget}
+                  <span class="text-fg-2" in:fade={{ duration: 120 }}>Forget all of it?</span>
+                  <button class="btn quiet sm" onclick={() => (confirmForget = false)}>Keep</button>
+                  <button class="btn danger sm" onclick={forget}>Forget</button>
+                {:else}
+                  <button class="btn quiet sm hover:!text-danger" onclick={() => (confirmForget = true)}>Forget everything</button>
+                {/if}
+              </span>
             {/if}
           </div>
           <ul class="group-card">
             {#each app.memory?.records ?? [] as r (r.id)}
               <li class="fact group !block">
-                <div class="flex min-h-7 items-center gap-2">
+                <div class="flex min-h-8 items-center gap-2">
                   {#if editing === r.id}
                     <input
                       use:focusSelect
                       bind:value={editDraft}
                       aria-label="Edit fact"
-                      class="h-7 min-w-0 flex-1 rounded-md bg-canvas px-2 outline-none"
+                      class="h-8 min-w-0 flex-1 rounded-md bg-canvas px-2 outline-none"
                       onkeydown={(e) => {
                         if (e.key === 'Enter') void saveEdit()
                         if (e.key === 'Escape') {
@@ -658,7 +677,7 @@
                     <span class="min-w-0 flex-1">
                       <span class="text-fg">{plain(r.body)}</span>
                       {#if r.title || r.aliases.length > 0 || r.links.length > 0}
-                        <span class="mt-0.5 block truncate text-caption text-fg-3">
+                        <span class="block truncate text-caption text-fg-3">
                           {[r.title, ...r.aliases].filter(Boolean).join(' · ')}{#if r.links.length > 0}{r.title || r.aliases.length > 0 ? ' · ' : ''}Links to {r.links.map((l) => l.title).join(', ')}{/if}
                         </span>
                       {/if}
@@ -672,12 +691,12 @@
               <li class="fact text-fg-3">{app.memory ? 'Nothing yet. Tell it about yourself in any chat, or add a fact below.' : 'Loading…'}</li>
             {/each}
             <li class="fact">
-              <Icon name="plus" size={14} class="shrink-0 text-fg-3" />
+              <Icon name="plus" size={16} class="shrink-0 text-fg-3" />
               <input
                 bind:value={newFact}
                 aria-label="Add a fact"
                 placeholder="Add a fact, e.g. Prefers metric units."
-                class="h-7 min-w-0 flex-1 bg-transparent outline-none placeholder:text-fg-4"
+                class="h-8 min-w-0 flex-1 bg-transparent outline-none placeholder:text-fg-4"
                 onkeydown={(e) => e.key === 'Enter' && addFact()}
               />
               {#if newFact.trim()}<button class="btn solid sm" in:fade={{ duration: 120 }} onclick={addFact}>Add</button>{/if}
@@ -685,20 +704,20 @@
           </ul>
 
           {#if app.memory && app.memory.playbooks.length > 0}
-            <div class="mx-0.5 mt-[22px] mb-2.5 flex items-baseline gap-2">
-              <span class="mono-label">Playbooks</span>
-              <span class="ml-auto text-caption text-fg-4">Written by the daily review only</span>
+            <div class="sec-head">
+              <h4 class="t-heading">Playbooks</h4>
+              <span class="end text-caption text-fg-4">Written by the daily review only</span>
             </div>
             <ul class="group-card" id="memory-playbooks">
               {#each app.memory.playbooks as p (p.botId)}
                 <li class="fact !block" data-playbook={p.botId}>
-                  <div class="flex min-h-7 items-center gap-2">
-                    <BotAvatar bot={{ name: p.botName, avatar: p.avatar }} size={20} />
+                  <div class="flex min-h-8 items-center gap-2">
+                    <BotAvatar bot={{ name: p.botName, avatar: p.avatar }} size={24} />
                     <span class="font-medium text-fg">{p.botName}</span>
-                    <span class="mono-label !text-fg-4 tabular-nums">{p.records.length}</span>
+                    <span class="mono-stat">{p.records.length}</span>
                   </div>
                   {#if p.records.length === 0}
-                    <div class="pl-7 text-[12.5px] text-fg-3">No lessons yet. They come from the jobs you finish with {p.botName}, and how you corrected it there.</div>
+                    <div class="pl-8 text-fg-3">No lessons yet. They come from the jobs you finish with {p.botName}, and how you corrected it there.</div>
                   {/if}
                 </li>
                 {#each p.records as r (r.id)}
@@ -709,25 +728,28 @@
           {/if}
 
           {#if app.memory && app.memory.revisions.length > 0}
-            <button class="mono-label mx-0.5 mt-[22px] mb-2.5 flex items-center gap-1 hover:text-fg" aria-expanded={showHistory} onclick={() => (showHistory = !showHistory)}>
-              History <span class="!text-fg-4 tabular-nums">({app.memory.revisions.length})</span>
-              <Icon name="chevronDown" size={12} class="transition-transform duration-200 {showHistory ? '' : '-rotate-90'}" />
-            </button>
+            <div class="sec-head">
+              <button class="flex items-center gap-2 rounded-md text-fg hover:text-fg-2" aria-expanded={showHistory} onclick={() => (showHistory = !showHistory)}>
+                <span class="t-heading">History</span>
+                <span class="mono-stat">{app.memory.revisions.length}</span>
+                <Icon name="chevronDown" size={16} class="text-fg-3 transition-transform duration-200 {showHistory ? '' : '-rotate-90'}" />
+              </button>
+            </div>
             {#if showHistory}
               <ol class="group-card" transition:fade={{ duration: 120 }}>
                 {#each app.memory.revisions as r, i (r.rev)}
                   <li class="fact !block">
                     <div class="flex items-center gap-2">
-                      <span class="mono-label w-[54px] shrink-0 tabular-nums">Rev {r.rev}</span>
+                      <span class="mono-label w-14 shrink-0 tabular-nums">Rev {r.rev}</span>
                       <span class="min-w-0 flex-1 text-fg-2">{r.note ?? KINDS[r.kind]}</span>
                       <span class="shrink-0 font-label text-caption text-fg-4">{when(r.createdAt)}</span>
                       {#if i > 0}
                         <button class="btn sm" use:tip={'Bring back the facts as they were after this change'} onclick={() => restore(r.rev)}>Restore</button>
                       {:else}
-                        <span class="mono-label shrink-0 pr-1.5">Current</span>
+                        <span class="mono-label shrink-0 pr-2">Current</span>
                       {/if}
                     </div>
-                    {@render changes(r.added, r.removed, 'pl-[62px] text-[12.5px] ')}
+                    {@render changes(r.added, r.removed, 'pl-16 ')}
                   </li>
                 {/each}
               </ol>
@@ -738,10 +760,12 @@
 
       {#if tab === 'voice'}
         <section id="settings-voice">
-          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Voice</h3>
-          <p class="mb-5 text-fg-3">
-            Click the mic or press {shortcut('M')} to talk. {form.sttProvider === 'elevenlabs' ? 'ElevenLabs Scribe transcribes it.' : `OpenAI transcribes it, on your ${form.auth === 'apiKey' ? 'API key' : 'ChatGPT sign-in'}.`}
-          </p>
+          <header class="pane-head">
+            <h3 class="t-title">Voice</h3>
+            <p>
+              Click the mic or press {shortcut('M')} to talk. {form.sttProvider === 'elevenlabs' ? 'ElevenLabs Scribe transcribes it.' : `OpenAI transcribes it, on your ${form.auth === 'apiKey' ? 'API key' : 'ChatGPT sign-in'}.`}
+            </p>
+          </header>
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Transcribed by</b><span>OpenAI uses the account replies use. Video transcripts always use ElevenLabs</span></div>
@@ -766,8 +790,11 @@
 
       {#if tab === 'appearance'}
         <section id="settings-appearance">
-          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">Appearance</h3>
-          <p class="mb-5 text-fg-3">How Tomo looks. Stored on this device.</p>
+          <header class="pane-head">
+            <h3 class="t-title">Appearance</h3>
+            <p>How Tomo looks. Stored on this device.</p>
+          </header>
+          <div class="sec-head"><h4 class="t-heading">Look</h4></div>
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Theme</b><span>Dark uses the near-black Agents palette</span></div>
@@ -783,15 +810,15 @@
             </div>
           </div>
 
-          <div class="mx-0.5 mt-[22px] mb-2.5 flex items-baseline">
-            <span class="mono-label">Fonts</span>
-            <button class="ml-auto text-caption text-fg-3 hover:text-fg" onclick={() => appearance.reset()}>Reset fonts</button>
+          <div class="sec-head">
+            <h4 class="t-heading">Fonts</h4>
+            <button class="btn quiet sm end" onclick={() => appearance.reset()}>Reset fonts</button>
           </div>
           <div class="group-card">
             <div class="srow !block">
               <div class="l"><b>Reading font</b><span>For replies</span></div>
               {@render fontPicker(READING_FONTS, appearance.prefs.reading, (id) => appearance.set('reading', id), 'Ag')}
-              <p class="prose-chat mt-3 rounded-[10px] bg-canvas px-4 py-3 shadow-[inset_0_0_0_1px_var(--line)]">
+              <p class="prose-chat mt-4 rounded-md bg-canvas px-4 py-2 shadow-[inset_0_0_0_1px_var(--line)]">
                 Replies are set like this. A sentence with <em>emphasis</em>, some <strong>weight</strong>, and <code>inline code</code>.
               </p>
             </div>
@@ -810,8 +837,10 @@
       {#if tab === 'about'}
         {@const u = app.update}
         <section id="settings-about">
-          <h3 class="mt-1.5 mb-1 font-display text-title leading-[1.2] font-normal tracking-[-0.02em]">About</h3>
-          <div class="mt-4 mb-5 flex items-center gap-4">
+          <header class="pane-head">
+            <h3 class="t-title">About</h3>
+          </header>
+          <div class="mb-8 flex items-center gap-4">
             <img src={mascotUrl} alt="" width="56" height="56" class="size-14 shrink-0 select-none" draggable="false" />
             <p class="text-fg-3">Tomo {u?.current ?? ''}</p>
           </div>
@@ -830,7 +859,7 @@
                   <b>{u.status === 'checking' ? 'Checking for updates…' : u.error ? "Couldn't check for updates" : u.checkedAt ? `Tomo ${u.current} is up to date` : `Tomo ${u.current}`}</b>
                   <span>{u.checkedAt ? `Last ${u.error ? 'successful check' : 'checked'} ${when(u.checkedAt)}.` : 'Not checked yet.'} Updates are checked every 30 minutes.</span>
                 {/if}
-                {#if u?.error}<span class="!mt-1 flex items-start gap-1.5 !text-danger"><span class="mt-0.5 shrink-0"><Icon name="alert" size={12} /></span>{u.error}</span>{/if}
+                {#if u?.error}<span class="!mt-1 flex items-start gap-1 !text-danger"><span class="shrink-0"><Icon name="alert" size={16} /></span>{u.error}</span>{/if}
               </div>
               {#if u?.status === 'idle' || u?.status === 'checking'}
                 <button class="btn" disabled={u.status === 'checking'} onclick={() => updateAction(window.api.updates.check)}>Check for updates</button>
@@ -843,7 +872,7 @@
             {#if u?.notes && (u.status === 'available' || u.status === 'downloading' || u.status === 'downloaded')}
               <div class="srow !block">
                 <div class="l"><b>What's new</b></div>
-                <p class="mt-1 line-clamp-6 text-[13px] whitespace-pre-line text-fg-2">{u.notes}</p>
+                <p class="line-clamp-6 text-body whitespace-pre-line text-fg-2">{u.notes}</p>
               </div>
             {/if}
           </div>
@@ -855,16 +884,49 @@
 </div>
 
 <style>
+  /*
+   * One page anatomy for every tab (the tabs in their own components use these classes too): the
+   * title, its description under it, then sections, each a heading and one card of rows
+   * (.group-card, .srow, .l in app.css). Sections sit 32 apart (the card's margin).
+   */
+  .settings-pane :global(.pane-head) {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-bottom: 32px;
+    /* Room for Saved and Close, which stay put at the top right. */
+    padding-right: 96px;
+  }
+  .settings-pane :global(.pane-head > p) {
+    max-width: 60ch;
+    color: var(--fg-3);
+  }
+  .settings-pane :global(.sec-head) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: var(--h-sm);
+    margin-bottom: 8px;
+  }
+  .settings-pane :global(.sec-head .end) {
+    margin-left: auto;
+  }
+  .settings-pane :global(.sec-desc) {
+    max-width: 60ch;
+    margin-bottom: 8px;
+    font-size: var(--t-caption);
+    line-height: var(--lh-caption);
+    color: var(--fg-3);
+  }
   .fact {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 44px;
-    padding: 8px 10px 8px 16px;
-    border-top: 1px solid var(--line);
-    font-size: 13.5px;
+    min-height: var(--h-lg);
+    padding: 8px 8px 8px 16px;
+    box-shadow: inset 0 1px 0 var(--line);
   }
   .fact:first-child {
-    border-top: 0;
+    box-shadow: none;
   }
 </style>
