@@ -3,25 +3,23 @@
   import { untrack } from 'svelte'
   import type { Bot, Session } from '@shared/types'
   import { openBotSettings } from '@/lib/settingsNav'
-  import { entries, NEED_LABELS, openEntry, sections, type Entry, type Need } from '@/lib/chats.svelte'
+  import { botWaitGlyph, entries, glyphOf, openEntry, sections, type Entry, type Need } from '@/lib/chats.svelte'
   import type { Section } from '@/lib/sections'
   import { fade } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
   import { app } from '@/lib/store.svelte'
   import { confirmAction } from '@/lib/confirm.svelte'
-  import { theme, type ThemePref } from '@/lib/theme.svelte'
+  import { jobMenu } from '@/lib/jobMenu.svelte'
   import BarTitle from './BarTitle.svelte'
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
-  import Icon, { type IconName } from './Icon.svelte'
+  import Icon from './Icon.svelte'
+  import JobMenu from './JobMenu.svelte'
+  import StatusGlyph from './StatusGlyph.svelte'
   import UpdateButton from './UpdateButton.svelte'
   import UsageMeter from './UsageMeter.svelte'
 
   /** What the bar keeps free at its right end for its actions (BarActions: up to four buttons). */
   const BAR_ACTIONS_ROOM = 160
-
-  let renaming = $state<string | null>(null)
-  let confirming = $state<string | null>(null)
-  let draft = $state('')
 
   /**
    * Settled holds open jobs that went quiet beside finished ones: Finish N marks the quiet ones
@@ -155,30 +153,13 @@
     }
   })
 
-  const startRename = (s: Session) => {
-    confirming = null
-    renaming = s.id
-    draft = s.title
-  }
-
-  const commitRename = async () => {
-    const id = renaming
-    renaming = null
-    if (id && draft.trim()) await app.rename(id, draft.trim())
-  }
+  /** Renames a row in place (a double-click, or Rename in its menu). */
+  const startRename = (s: Session, key: string) => jobMenu.startRename(s.id, 'row', key, s.title)
 
   const focusSelect = (el: HTMLInputElement) => {
     el.focus()
     el.select()
   }
-
-  const themes: Array<{ id: ThemePref; icon: IconName; label: string }> = [
-    { id: 'light', icon: 'sun', label: 'Light' },
-    { id: 'dark', icon: 'moon', label: 'Dark' },
-    { id: 'system', icon: 'monitor', label: 'System' }
-  ]
-
-  const authLabel = $derived(app.settings?.settings.auth === 'apiKey' ? 'API key' : 'ChatGPT sign-in')
 
   // Drag the right edge to resize; the width is kept across launches. Double-click resets it.
   const DEFAULT_WIDTH = 256
@@ -215,134 +196,114 @@
 
 <svelte:window onresize={() => (app.sidebarWidth = clampWidth(app.sidebarWidth))} />
 
-<!-- A section's label, as the old group labels were, with its count and a chevron that turns as it folds. -->
+<!-- A section's label: its count, and a chevron that is always there and turns as it folds. -->
 {#snippet head(id: Folding, label: string, count: number)}
-  <button
-    class="group/label mono-label flex shrink-0 items-center gap-1.5 self-start rounded-lg px-2.5 py-1.5 whitespace-nowrap transition-colors hover:text-fg"
-    aria-expanded={unfolded[id]}
-    data-row="section:{id}"
-    onclick={() => toggle(id)}
-  >
+  <button class="side-head mono-label" aria-expanded={unfolded[id]} data-row="section:{id}" onclick={() => toggle(id)}>
     {label}<span class="text-fg-4 tabular-nums" data-count>{count}</span>
-    <Icon
-      name="chevronDown"
-      size={12}
-      class="-ml-0.5 transition-[transform,opacity] duration-200 {unfolded[id] ? 'opacity-0 group-hover/label:opacity-100 group-focus-visible/label:opacity-100' : '-rotate-90'}"
-    />
+    <Icon name="chevronDown" size={16} class="transition-transform duration-200 {unfolded[id] ? '' : '-rotate-90'}" />
   </button>
 {/snippet}
 
 {#snippet list(id: Section, items: Row[])}
+  <!-- The inset keeps room for the open row's ring inside the list's scroll clip. -->
   <div class="relative -mx-1 min-h-0 overflow-y-auto px-1 pb-1 [scrollbar-width:none]" data-list={id}>
     {#each items as row (row.key)}
       <!-- A row that goes leaves at once, so the rows after it glide up in its place. -->
-      <div class="row mt-[3px]" data-row={row.key} data-need={row.need ?? undefined} in:fade={{ duration: 120 }}>
-        {@render item(row)}
+      <div class="row" data-row={row.key} data-need={row.need ?? undefined} in:fade={{ duration: 120 }}>
+        {@render item(row, id)}
       </div>
     {/each}
   </div>
 {/snippet}
 
-{#snippet item({ entry: e, need }: Row)}
+{#snippet item({ entry: e, need }: Row, list: Section)}
   {@const s = e.session}
+  {@const key = `${list}/${e.key}`}
   {@const active = app.shownId === e.key || (app.shownId !== '' && app.shownId === app.ownThreadOf(e.job)?.id)}
   {@const owner = app.team ? (app.bots.find((b) => b.id === e.job.ownerBotId) ?? app.primaryBot) : null}
-  <div class="chat-row group relative">
-    {#if renaming === s.id}
+  {@const status = glyphOf(need, e.job.id)}
+  {@const where = { jobId: e.job.id, threadId: s.id, from: 'row' as const, key }}
+  {@const menuOpen = jobMenu.isOpen(e.job.id, 'row', key)}
+  <!-- Right-click opens the job menu, as the ⋯ does. -->
+  <div
+    class="chat-row relative {active ? 'on' : ''}"
+    role="presentation"
+    data-job-row
+    oncontextmenu={(ev) => {
+      if (!jobMenu.isRenaming(s.id, 'row', key)) jobMenu.openAt(ev, ev.currentTarget, where)
+    }}
+  >
+    {#if jobMenu.isRenaming(s.id, 'row', key) && jobMenu.renaming}
       <div class="nav-item on">
         <input
           use:focusSelect
-          bind:value={draft}
+          bind:value={jobMenu.renaming.draft}
           aria-label="Chat title"
-          class="h-6 min-w-0 flex-1 bg-transparent text-fg outline-none"
-          onkeydown={(e) => {
-            if (e.key === 'Enter') commitRename()
-            if (e.key === 'Escape') {
-              e.preventDefault()
-              renaming = null
+          class="min-w-0 flex-1 bg-transparent text-fg outline-none"
+          onkeydown={(ev) => {
+            if (ev.key === 'Enter') void jobMenu.commitRename()
+            if (ev.key === 'Escape') {
+              ev.preventDefault()
+              jobMenu.cancelRename()
             }
           }}
-          onblur={commitRename}
+          onblur={() => void jobMenu.commitRename()}
         />
       </div>
-    {:else if confirming === s.id}
-      <div class="nav-item on !pr-1" in:fade={{ duration: 120 }}>
-        <span class="min-w-0 flex-1 truncate text-fg">Delete this job?</span>
-        <button class="btn quiet sm !h-6 !px-2" onclick={() => (confirming = null)}>Keep</button>
-        <button class="btn quiet sm !h-6 !px-2 !text-danger" onclick={() => app.removeJob(e.job.id)}>Delete</button>
-      </div>
     {:else}
-      <button class="nav-item !gap-2 {active ? 'on' : ''}" use:tip={e.job.summary ?? null} onclick={() => openEntry(e)} ondblclick={() => startRename(s)}>
-        {#if owner}<span class="grid shrink-0 place-items-center" use:tip={owner.name} data-row-owner={owner.name}><BotAvatar bot={owner} size={16} /></span>{/if}
-        {#if e.draft}<span class="grid shrink-0 place-items-center text-blue" use:tip={'Unsent draft'}><Icon name="pen" size={13} /></span>{/if}
+      <button class="nav-item {active ? 'on' : ''}" use:tip={e.job.summary ?? null} onclick={() => openEntry(e)} ondblclick={() => startRename(s, key)}>
+        {#if owner}<span class="lead" use:tip={owner.name} data-row-owner={owner.name}><BotAvatar bot={owner} size={16} /></span>{/if}
+        {#if e.draft}<span class="lead !text-blue" use:tip={'Unsent draft'}><Icon name="pen" size={16} /></span>{/if}
         {#if e.job.parentJobId || s.forkedFromSessionId}
           {@const parent = app.jobs.find((x) => x.id === e.job.parentJobId)}
-          <span class="grid shrink-0 place-items-center text-fg-3" use:tip={parent ? `Forked from “${parent.title}”` : 'Forked job'}><Icon name="branch" size={13} /></span>
+          <span class="lead" use:tip={parent ? `Forked from “${parent.title}”` : 'Forked job'}><Icon name="branch" size={16} /></span>
         {/if}
         <span class="min-w-0 flex-1 truncate text-left">{e.title}</span>
-        {#if need === 'waiting'}
-          {@const asked = app.asks.find((x) => app.sessions.find((t) => t.id === x.sessionId)?.jobId === e.job.id)}
-          {@const label = asked
-            ? asked.kind === 'secret'
-              ? `Asks you for ${asked.label}`
-              : 'A question waits for you'
-            : app.computerWait?.kind === 'teach'
-              ? 'A step waits for you'
-              : NEED_LABELS.waiting}
-          <span class="size-2 shrink-0 rounded-full bg-danger" role="status" aria-label={label} use:tip={label} data-wait-badge></span>
-        {:else if need === 'paused' || need === 'failed'}
-          <span class="grid shrink-0 place-items-center {need === 'failed' ? 'text-danger' : 'text-fg-3'}" role="status" aria-label={NEED_LABELS[need]} use:tip={need === 'failed' ? 'The last reply failed' : 'Paused: waiting for you to continue'}>
-            <Icon name="alert" size={13} />
-          </span>
-        {:else if need === 'unread'}
-          <span class="size-2 shrink-0 rounded-full bg-blue" role="status" aria-label={NEED_LABELS.unread} use:tip={'New since you last looked'} data-unread-badge></span>
-        {/if}
+        <!-- A fixed column: the glyph never moves, and the ⋯ appears to its left, never over it. -->
+        <span class="status">{#if status}<StatusGlyph glyph={status.glyph} label={status.label} />{/if}</span>
       </button>
-      <!-- Over the title rather than beside it, so the title runs to the row's edge; it fades out under the actions. -->
-      <div class="acts pointer-events-none absolute top-1 right-1 flex rounded-r-lg pl-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 {active ? 'on' : ''}">
-        <button class="icon-btn size-[26px] !rounded-lg" use:tip={s.pinnedAt != null ? 'Unpin job' : 'Pin job'} onclick={() => app.pin(s.id, s.pinnedAt == null)}>
-          <Icon name="pin" size={14} class={s.pinnedAt != null ? '' : 'rotate-45'} />
-        </button>
-        <button
-          class="icon-btn size-[26px] !rounded-lg"
-          use:tip={e.job.status === 'open' ? 'Mark finished' : 'Reopen'}
-          onclick={() => app.setJobStatus(e.job.id, e.job.status === 'open' ? 'done' : 'open')}
-        >
-          <Icon name={e.job.status === 'open' ? 'check' : 'undo'} size={14} />
-        </button>
-        <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Rename'} onclick={() => startRename(s)}><Icon name="edit" size={14} /></button>
-        <button class="icon-btn size-[26px] !rounded-lg" use:tip={'Delete'} onclick={() => (confirming = s.id)}><Icon name="trash" size={14} /></button>
-      </div>
+      <!-- Over the end of the title, which fades out under it; shown on hover, on the open row and on focus. -->
+      <button
+        class="icon-btn xs more"
+        aria-label="Job actions"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        data-tip-no-label
+        use:tip={menuOpen ? null : 'Job actions'}
+        onclick={(ev) => jobMenu.toggle(ev.currentTarget, where)}
+      >
+        <Icon name="more" size={16} stroke={2.6} />
+      </button>
     {/if}
   </div>
 {/snippet}
 
-<!-- One spot for the sidebar toggle, open or closed, so a second click lands on it: in the app bar,
-     after a Mac's traffic lights. Nothing marked app-drag may come after it over the same spot, or
-     the window takes the click for a drag. -->
+<!-- One spot for the sidebar toggle and New topic, open or closed, so a second click lands on the
+     same button: in the app bar, after a Mac's traffic lights. Nothing marked app-drag may come
+     after them over the same spot, or the window takes the click for a drag. -->
 <div
-  class="app-no-drag bar-controls fixed top-0.5 z-[45] flex min-w-0 gap-0.5"
-  style="left: calc(var(--bar-left) + 10px); max-width: calc(100vw - var(--bar-left) - var(--bar-right) - {BAR_ACTIONS_ROOM}px)"
+  class="app-no-drag bar-controls fixed z-[45] flex min-w-0"
+  style="top: calc((var(--bar-h) - var(--h-sm)) / 2); left: calc(var(--bar-left) + 8px); max-width: calc(100vw - var(--bar-left) - var(--bar-right) - {BAR_ACTIONS_ROOM}px); --presence-ring: var(--side)"
 >
   <button
-    class="icon-btn size-8"
+    class="icon-btn"
     data-sidebar-toggle
     use:tip={{ text: app.sidebarOpen ? 'Hide sidebar' : 'Show sidebar', kbd: shortcut('B') }}
     onclick={() => (app.sidebarOpen = !app.sidebarOpen)}
   >
     <Icon name="sidebar" size={16} />
   </button>
+  <button class="icon-btn" data-new-topic use:tip={{ text: 'New topic', kbd: shortcut('N') }} onclick={() => app.newSession()}>
+    <Icon name="compose" size={16} />
+  </button>
   {#if !app.sidebarOpen}
-    <button class="icon-btn size-8" data-new-topic use:tip={{ text: 'New topic', kbd: shortcut('N') }} onclick={() => app.newSession()} in:fade={{ duration: 160 }}>
-      <Icon name="compose" size={16} />
-    </button>
     <!-- Whose conversation is open, while the sidebar that shows it is shut. Part of the bar: it
          moves the window like the rest of it. -->
     {#if app.currentBot}
       {@const bot = app.currentBot}
-      <span class="app-drag ml-1.5 flex h-8 min-w-0 items-center gap-2 pr-2 select-none" data-bar-bot in:fade={{ duration: 160 }}>
-        <BotAvatar {bot} size={20} presence={app.presence[bot.id] ?? null} />
-        <span class="truncate text-body font-medium" data-bar-bot-name>{bot.name}</span>
+      <span class="app-drag ml-2 flex h-8 min-w-0 items-center gap-2 pr-2 select-none" data-bar-bot in:fade={{ duration: 160 }}>
+        <BotAvatar {bot} size={24} presence={app.presence[bot.id] ?? null} />
+        <span class="truncate text-body font-medium text-fg" data-bar-bot-name>{bot.name}</span>
       </span>
     {/if}
     <!-- And the job, in a job's thread: Tomo › Cat page. -->
@@ -350,8 +311,8 @@
   {/if}
 </div>
 {#if app.sidebarOpen}
-  <!-- The job's title over the left edge of the chat, where its header was. -->
-  <div class="fixed top-0.5 z-[45] flex min-w-0" style="left: {app.sidebarWidth + 20}px; right: calc(var(--bar-right) + {BAR_ACTIONS_ROOM}px)">
+  <!-- The job's title over the left edge of the chat. -->
+  <div class="fixed z-[45] flex min-w-0" style="top: calc((var(--bar-h) - var(--h-sm)) / 2); left: {app.sidebarWidth + 8}px; right: calc(var(--bar-right) + {BAR_ACTIONS_ROOM}px)">
     <BarTitle />
   </div>
 {/if}
@@ -359,7 +320,7 @@
 <aside
   bind:this={side}
   class="side relative flex h-full shrink-0 flex-col overflow-hidden bg-side {resizing ? 'cursor-col-resize select-none' : 'transition-[width,opacity] duration-[350ms] ease-out'}"
-  style="width: {app.sidebarOpen ? app.sidebarWidth : 0}px; opacity: {app.sidebarOpen ? 1 : 0}"
+  style="width: {app.sidebarOpen ? app.sidebarWidth : 0}px; opacity: {app.sidebarOpen ? 1 : 0}; --presence-ring: var(--side)"
   inert={!app.sidebarOpen}
 >
   <div
@@ -373,42 +334,42 @@
     ondblclick={() => setWidth(DEFAULT_WIDTH)}
   ></div>
 
-  <!-- Below the app bar, level with the cards' tops. The app's name isn't repeated here: Tomo, the
-       row below, is already its name. -->
-  <div class="flex h-full flex-col gap-0.5 px-2.5 pb-2.5" style="width: {app.sidebarWidth}px; padding-top: var(--card-top)">
-
-    <!-- The primary bot's conversation: everything said without picking a job goes here. -->
-    <div class="chat-row group relative">
-      <button class="nav-item !gap-2.5 {app.showingPrimary ? 'on' : ''}" data-primary-entry onclick={() => app.openPrimary()}>
-        <BotAvatar bot={app.primaryBot} size={20} />
-        <span class="min-w-0 flex-1 truncate font-medium">{app.primaryBot?.name ?? 'Tomo'}</span>
-        {#if app.isPrimary ? app.hasDraft(app.view?.session.id ?? '') : false}<span class="grid shrink-0 place-items-center text-blue" use:tip={'Unsent draft'}><Icon name="pen" size={13} /></span>{/if}
-      </button>
-      <div class="acts pointer-events-none absolute top-1 right-1 flex rounded-r-lg pl-4 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100 {app.isPrimary ? 'on' : ''}">
-        <button class="icon-btn size-[26px] !rounded-lg" data-new-topic use:tip={{ text: 'New topic', kbd: shortcut('N') }} onclick={() => app.newSession()}><Icon name="compose" size={14} /></button>
-      </div>
-    </div>
+  <!-- Below the app bar, level with the cards' tops. Rows are 32 and touch; groups are 24 apart.
+       The app's name isn't repeated here: Tomo, the row below, is already its name. -->
+  <div class="flex h-full flex-col px-2 pb-2" style="width: {app.sidebarWidth}px; padding-top: var(--card-top)">
+    <!-- The primary bot's conversation: everything said without picking a job goes here. New
+         topic is in the bar, beside the sidebar toggle. -->
+    <button class="nav-item {app.showingPrimary ? 'on' : ''}" data-primary-entry onclick={() => app.openPrimary()}>
+      <BotAvatar bot={app.primaryBot} size={24} />
+      <span class="min-w-0 flex-1 truncate font-medium text-fg">{app.primaryBot?.name ?? 'Tomo'}</span>
+      {#if app.isPrimary ? app.hasDraft(app.view?.session.id ?? '') : false}<span class="lead !text-blue" use:tip={'Unsent draft'}><Icon name="pen" size={16} /></span>{/if}
+    </button>
     <button class="nav-item" onclick={() => (app.findOpen = true)}>
-      <Icon name="search" size={16} />Search<kbd class="studio-kbd ml-auto">{shortcut('K')}</kbd>
+      <span class="lead"><Icon name="search" size={16} /></span>
+      <span class="min-w-0 flex-1 truncate">Search</span>
+      <kbd class="studio-kbd">{shortcut('K')}</kbd>
     </button>
 
     {#if app.team}
       <!-- The roster, once there are several bots: what each is doing. -->
-      <div class="shrink-0" data-roster in:fade={{ duration: 160 }}>
-        <div class="mono-label mt-3 mb-0.5 px-2.5 py-1.5">Bots</div>
+      <div class="mt-6 flex shrink-0 flex-col" data-roster in:fade={{ duration: 160 }}>
+        <div class="side-label mono-label">Bots</div>
         {#each app.bots as b (b.id)}
           {@const presence = app.presence[b.id] ?? 'idle'}
           {@const open = app.view?.session.kind === 'worker' && app.view.session.botId === b.id}
           <button
-            class="nav-item !h-8 !gap-2.5 {open ? 'on' : ''}"
+            class="nav-item {open ? 'on' : ''}"
             data-roster-bot={b.name}
             use:tip={b.isPrimary ? `${b.name}'s conversation` : app.latestThreadOf(b.id) ? `${b.name}'s latest thread` : `${b.name} hasn't had a job yet`}
             onclick={() => openBot(b)}
           >
-            <BotAvatar bot={b} size={20} {presence} />
+            <BotAvatar bot={b} size={24} {presence} />
             <span class="min-w-0 flex-1 truncate">{b.name}</span>
-            {#if presence !== 'idle'}
-              <span class="shrink-0 font-label text-caption {presence === 'waiting' || presence === 'stuck' ? 'text-danger' : 'text-fg-3'}" data-presence-label>{PRESENCE_LABELS[presence]}</span>
+            {#if presence === 'waiting'}
+              {@const wait = botWaitGlyph(b.id)}
+              <span class="status"><StatusGlyph glyph={wait.glyph} label={wait.label} /></span>
+            {:else if presence !== 'idle'}
+              <span class="shrink-0 text-caption {presence === 'stuck' ? 'text-danger' : 'text-fg-3'}" data-presence-label>{PRESENCE_LABELS[presence]}</span>
             {/if}
           </button>
         {/each}
@@ -416,76 +377,50 @@
     {/if}
 
     {#if pinnedRows.length}
-      <div class="section mt-3 max-h-[40%]" data-section="pinned">
+      <div class="section mt-6 max-h-[40%]" data-section="pinned">
         {@render head('pinned', 'Pinned', pinnedRows.length)}
         {#if unfolded.pinned}{@render list('pinned', pinnedRows)}{/if}
       </div>
     {/if}
 
     <!-- The jobs that need you: no label, and all the room the others leave. -->
-    <div class="relative -mx-1 mt-2 flex min-h-0 flex-1 flex-col px-1" data-section="main">
+    <div class="relative -mx-1 mt-6 flex min-h-0 flex-1 flex-col px-1" data-section="main">
       {#if all.length === 0}
-        <p class="px-2.5 py-6 text-[13px] text-fg-3" in:fade>Your jobs will show up here. Tell {app.primaryBot?.name ?? 'Tomo'} what you're working on.</p>
+        <p class="px-2 text-body text-fg-3" in:fade>Your jobs will show up here. Tell {app.primaryBot?.name ?? 'Tomo'} what you're working on.</p>
       {:else if mainRows.length === 0}
-        <p class="px-2.5 py-2 text-[13px] text-fg-4" data-nothing-needs-you in:fade={{ duration: 120 }}>Nothing needs you</p>
+        <p class="flex h-8 items-center px-2 text-body text-fg-4" data-nothing-needs-you in:fade={{ duration: 120 }}>Nothing needs you</p>
       {:else}
         {@render list('main', mainRows)}
       {/if}
     </div>
 
-    <!-- At the foot, above the limit card; open, each grows upward and scrolls in itself. -->
+    <!-- At the foot, above the account; open, each grows upward and scrolls in itself. -->
     {#if workingRows.length}
-      <div class="section mt-1 {unfolded.working ? 'max-h-[45%]' : ''}" data-section="working" in:fade={{ duration: 120 }}>
+      <div class="section mt-4 {unfolded.working ? 'max-h-[45%]' : ''}" data-section="working" in:fade={{ duration: 120 }}>
         {@render head('working', 'Working', workingRows.length)}
         {#if unfolded.working}{@render list('working', workingRows)}{/if}
       </div>
     {/if}
     {#if settledRows.length}
-      <div class="section mt-1 mb-2 {unfolded.settled ? 'max-h-[45%]' : ''}" data-section="settled">
-        <div class="flex items-center gap-1 pr-1">
+      <div class="section mt-2 {unfolded.settled ? 'max-h-[45%]' : ''}" data-section="settled">
+        <div class="flex items-center justify-between">
           {@render head('settled', 'Settled', settledRows.length)}
           {#if quiet.length}
-            <button class="settle ml-auto rounded-lg px-2 py-1 text-caption text-fg-3 transition-colors hover:bg-wash hover:text-fg" use:tip={settleTip} data-settle onclick={settle}>
-              Finish {quiet.length}
-            </button>
+            <button class="btn quiet sm" use:tip={settleTip} data-settle onclick={settle}>Finish {quiet.length}</button>
           {/if}
         </div>
         {#if unfolded.settled}{@render list('settled', settledRows)}{/if}
       </div>
     {/if}
 
-    <UsageMeter />
-    <UpdateButton />
-    <div class="mb-1.5 flex shrink-0 rounded-[10px] bg-wash p-[3px]" role="radiogroup" aria-label="Theme">
-      {#each themes as t (t.id)}
-        <button
-          role="radio"
-          aria-checked={theme.pref === t.id}
-          class="inline-flex h-[26px] flex-1 items-center justify-center gap-1.5 rounded-[7px] text-[12.5px] font-medium whitespace-nowrap transition-colors {theme.pref === t.id
-            ? 'glass text-fg'
-            : 'text-fg-3 hover:text-fg'}"
-          onclick={() => theme.set(t.id)}
-        >
-          <Icon name={t.icon} size={13} />{t.label}
-        </button>
-      {/each}
+    <div class="flex shrink-0 flex-col pt-2">
+      <UpdateButton />
+      <UsageMeter />
     </div>
-    <button
-      class="group flex h-12 w-full min-w-0 shrink-0 items-center gap-2.5 rounded-xl pr-1.5 pl-2 text-left whitespace-nowrap transition-colors hover:bg-wash"
-      use:tip={{ text: 'Settings', kbd: shortcut(',') }}
-      data-tip-no-label
-      aria-label="Settings"
-      onclick={() => (app.settingsOpen = true)}
-    >
-      <span class="avatar size-[30px] shrink-0 rounded-full"></span>
-      <span class="min-w-0 flex-1 leading-[1.25]">
-        <b class="block truncate font-medium">{authLabel}</b>
-        <span class="block font-label text-caption text-fg-3">Settings</span>
-      </span>
-      <Icon name="settings" size={15} class="text-fg-3 opacity-0 transition-opacity group-hover:opacity-100" />
-    </button>
   </div>
 </aside>
+
+<JobMenu />
 
 <style>
   /*
@@ -496,7 +431,7 @@
    */
   .row {
     content-visibility: auto;
-    contain-intrinsic-block-size: auto 34px;
+    contain-intrinsic-block-size: auto 32px;
     overflow-clip-margin: 6px;
   }
   /* A section folds to its label; open, it takes what its max-height allows and its list scrolls. */
@@ -506,25 +441,52 @@
     flex-direction: column;
     min-height: 0;
   }
+  /* Labels are 24 tall, in the rows' 8 inset. */
+  .side-label {
+    display: flex;
+    align-items: center;
+    height: var(--h-xs);
+    padding: 0 8px;
+  }
+  .side-head {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    align-self: flex-start;
+    gap: 8px;
+    height: var(--h-xs);
+    padding: 0 8px;
+    border-radius: var(--r-sm);
+    white-space: nowrap;
+    transition: color 120ms;
+  }
+  .side-head:hover {
+    color: var(--fg);
+  }
+  /* Rows: 32 tall, touching; the pitch is the height. */
   .nav-item {
     display: flex;
     flex: none;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     width: 100%;
-    height: 34px;
-    padding: 0 10px;
-    border-radius: var(--r-inner);
+    height: var(--h-sm);
+    padding: 0 8px;
+    border-radius: var(--r-sm);
     color: var(--fg-2);
+    font-size: var(--t-body);
+    line-height: var(--lh-body);
     text-align: left;
     white-space: nowrap;
     transition: background-color 120ms;
   }
-  .nav-item:hover {
+  .nav-item:hover,
+  .chat-row:hover > .nav-item {
     background: var(--side-hover);
   }
   /* The active row is glass (app.css .glass). */
-  .nav-item.on {
+  .nav-item.on,
+  .chat-row:hover > .nav-item.on {
     background: var(--glass-bg);
     -webkit-backdrop-filter: blur(16px) saturate(180%);
     backdrop-filter: blur(16px) saturate(180%);
@@ -534,26 +496,62 @@
       0 0 0 1px var(--glass-ring),
       var(--shadow-sm);
   }
-  .nav-item > :global(svg) {
+  /* A 16 column before the title: an owner, a draft's pen, a fork, the search icon. */
+  .lead {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 16px;
     color: var(--fg-3);
   }
-  .nav-item.on > :global(svg) {
+  /* The status column at a row's end: 16 wide whether or not there is a glyph. */
+  .status {
+    display: grid;
+    flex-shrink: 0;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+  }
+  /*
+   * A job row's ⋯: over the end of the title, left of the status column (the row's 8 inset, the
+   * 16 column and the 8 gap), so the glyph never moves or hides while you point at it. In the
+   * row's own colour, with the title fading out under it.
+   */
+  .chat-row {
+    --row-bg: var(--side);
+  }
+  .chat-row:hover {
+    --row-bg: var(--side-hover);
+  }
+  .chat-row.on {
+    --row-bg: var(--glass-on-side);
+  }
+  .more {
+    display: none;
+    position: absolute;
+    top: 4px;
+    right: 32px;
+    background: var(--row-bg);
+  }
+  .more::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 100%;
+    bottom: 0;
+    width: 16px;
+    background: linear-gradient(90deg, transparent, var(--row-bg));
+    pointer-events: none;
+  }
+  .chat-row .more:hover,
+  .chat-row .more[aria-expanded='true'] {
+    background: linear-gradient(var(--wash), var(--wash)), var(--row-bg);
     color: var(--fg);
   }
-  /* The actions fade the title out under them, in the row's own colour. */
-  .acts {
-    background: linear-gradient(90deg, transparent, var(--side-hover) 16px);
-  }
-  .acts.on {
-    background: linear-gradient(90deg, transparent, var(--glass-on-side) 16px);
-  }
-  /* Only the buttons take clicks: the fade before them is still the row, which opens the job. */
-  .chat-row:hover .acts > button,
-  .acts:focus-within > button {
-    pointer-events: auto;
-  }
-  .avatar {
-    background: conic-gradient(from 200deg, #ffd29a, #f7a8b8, #a8c5ff, #ffd29a);
-    box-shadow: inset 0 0 0 1px var(--ring);
+  .chat-row:hover .more,
+  .chat-row.on .more,
+  .chat-row:focus-within .more,
+  .more[aria-expanded='true'] {
+    display: inline-grid;
   }
 </style>
