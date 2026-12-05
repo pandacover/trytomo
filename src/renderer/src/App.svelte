@@ -65,7 +65,7 @@
       if (open === wasOpen) return
       wasOpen = open
       const el = panelEl
-      const width = panelWidth + 8
+      const width = panelWidth
       // Turned back mid-slide: go on from where it shows now.
       const from = slide && el ? shownOpen(el, width) : open ? 0 : 1
       slide?.cancel()
@@ -134,7 +134,7 @@
     target.setPointerCapture(e.pointerId)
     resizing = true
     const move = (ev: PointerEvent) => {
-      panelWidth = clampPanel(window.innerWidth - 8 - ev.clientX)
+      panelWidth = clampPanel(window.innerWidth - ev.clientX)
     }
     const up = () => {
       resizing = false
@@ -154,44 +154,50 @@
   <PanelTabs />
 {/snippet}
 
-<!-- The app bar: the strip above the cards moves the window where nothing clickable sits (app.css). -->
-<div class="app-drag fixed inset-x-0 top-0 h-[var(--card-top)]" aria-hidden="true"></div>
+<!-- The app bar: the window's top strip moves the window where nothing clickable sits (app.css).
+     The chat and the panel run up under it; its controls sit on their canvas. -->
+<div class="app-drag fixed inset-x-0 top-0 h-[var(--bar-h)]" aria-hidden="true"></div>
 
 {#if ready}
   <!-- Behind a modal nothing takes focus or clicks. -->
   <div class="flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen} in:fade={{ duration: 200 }}>
     <Sidebar />
-    <main class="relative flex min-w-0 flex-1 pt-[var(--card-top)] pr-2 pb-2 transition-[padding] duration-[350ms] ease-out {app.sidebarOpen ? 'pl-0' : 'pl-2'}">
+    <!-- The chat (and the panel beside it) fill the window to its top, right and bottom edges. -->
+    <main class="relative flex min-w-0 flex-1">
       <div class="flex min-w-0 flex-1" inert={app.page !== 'chat'}>
         <ChatView />
         <div
           bind:this={panelEl}
-          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute top-[var(--card-top)] right-2 bottom-2 opacity-0' : 'relative'}"
-          style="width: {panelWidth + 8}px"
+          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute inset-y-0 right-0 opacity-0' : 'relative'}"
+          style="width: {panelWidth}px"
           inert={!app.panelOpen}
           aria-hidden={!app.panelOpen || undefined}
           data-panel={parked ? 'parked' : 'open'}
         >
           {#if app.panelOpen || leaving || app.browserAlive}
-            <div class="relative flex h-full shrink-0 pl-2" style="width: {panelWidth + 8}px">
+            <div class="relative flex h-full shrink-0" style="width: {panelWidth}px">
+              <!-- The panel's hairline is its resize handle: it darkens under the pointer. Below the bar,
+                   whose strip moves the window. -->
               <div
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize panel"
-                class="group absolute inset-y-0 left-0 z-10 w-2 cursor-col-resize"
+                class="group absolute bottom-0 left-0 z-10 w-2 cursor-col-resize"
+                style="top: var(--bar-h)"
                 onpointerdown={startResize}
               >
-                <span class="absolute inset-y-3 left-[3px] w-0.5 rounded-full transition-colors group-hover:bg-line-2 {resizing ? '!bg-line-2' : ''}"></span>
+                <span class="absolute inset-y-0 left-0 w-px transition-colors group-hover:bg-line-2 {resizing ? '!bg-line-2' : ''}"></span>
               </div>
+              <!-- Runs up under the bar (its controls sit on it); what it shows starts below. -->
               <section
-                class="relative flex min-w-0 flex-1 flex-col overflow-hidden rounded-[var(--r-card)] bg-card shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)] {resizing ? 'pointer-events-none' : ''}"
+                class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card pt-[var(--bar-h)] shadow-[inset_1px_0_0_var(--line)] {resizing ? 'pointer-events-none' : ''}"
               >
                 <!-- Every tab stays mounted, so switching tabs never reloads the page or an artifact. The
                      browser is outside the list: a list moves its items, and a moved webview reloads. -->
                 {#each app.shownTabs as t (tabKey(t))}
                   {#if t.kind === 'artifact'}
                     {@const on = app.activeTab !== null && tabKey(app.activeTab) === tabKey(t)}
-                    <div class="absolute inset-0 {on ? '' : 'invisible'}" inert={!on}><ArtifactPanel tabs={panelTabs} open={t} active={on} /></div>
+                    <div class="absolute inset-x-0 top-[var(--bar-h)] bottom-0 {on ? '' : 'invisible'}" inert={!on}><ArtifactPanel tabs={panelTabs} open={t} active={on} /></div>
                   {/if}
                 {/each}
                 <!-- Mounted wherever the browser is open, in this chat's panel or another's, so its page
@@ -199,7 +205,7 @@
                      hidden webview stops painting, and the agent's screenshots of it never come back. -->
                 {#if app.browserAlive}
                   {@const on = app.browserOpen && app.activeTab?.kind === 'browser'}
-                  <div class="absolute inset-0 {on ? '' : 'pointer-events-none opacity-0'}" inert={!on} data-browser={on ? 'shown' : 'away'}>
+                  <div class="absolute inset-x-0 top-[var(--bar-h)] bottom-0 {on ? '' : 'pointer-events-none opacity-0'}" inert={!on} data-browser={on ? 'shown' : 'away'}>
                     <BrowserPanel tabs={panelTabs} />
                   </div>
                 {/if}
@@ -231,15 +237,15 @@
 <div class="pointer-events-none fixed inset-x-0 bottom-6 z-[70] flex flex-col items-center gap-2 px-4">
   {#each app.toasts as t (t.id)}
     <div
-      class="pointer-events-auto flex max-w-[560px] items-center gap-2.5 rounded-full bg-solid py-[7px] pr-2 pl-4 text-[13px] font-medium text-on-solid shadow-float"
+      class="t-strong pointer-events-auto flex min-h-10 max-w-[560px] items-center gap-2 rounded-full bg-solid py-1 pr-1 pl-4 text-on-solid shadow-float"
       role={t.kind === 'error' ? 'alert' : 'status'}
       in:fly={{ y: 16, duration: 300 }}
       out:fade={{ duration: 140 }}
     >
-      {#if t.kind === 'error'}<Icon name="alert" size={14} />{/if}
+      {#if t.kind === 'error'}<Icon name="alert" size={16} />{/if}
       <span class="min-w-0 break-words">{t.text}</span>
-      <button class="grid size-6 place-items-center rounded-full opacity-60 hover:opacity-100" aria-label="Dismiss" onclick={() => app.dismiss(t.id)}>
-        <Icon name="x" size={13} />
+      <button class="grid size-8 shrink-0 place-items-center rounded-full opacity-60 hover:opacity-100" aria-label="Dismiss" onclick={() => app.dismiss(t.id)}>
+        <Icon name="x" size={16} />
       </button>
     </div>
   {/each}
