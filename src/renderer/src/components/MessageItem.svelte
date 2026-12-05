@@ -392,7 +392,7 @@
            end, so it can arrive a moment later without moving the line. It folds away with its gap
            when the reply ends, so the reply's text glides up rather than jumping. -->
       <div class="-mt-2 flex h-6 items-center gap-2 text-caption text-fg-3" in:fade={{ duration: 200 }} out:collapse>
-        <span class="cu-keys text-fg-2" aria-label={stopShortcutLabel(isMac)}>{#each stopShortcutLabel(isMac).split(' ') as k (k)}<kbd class="cu-kbd">{k}</kbd>{/each}</span>
+        <span class="inline-flex items-center gap-1 text-fg-2" aria-label={stopShortcutLabel(isMac)}>{#each stopShortcutLabel(isMac).split(' ') as k (k)}<kbd class="kbd" aria-hidden="true">{k}</kbd>{/each}</span>
         <span>stops it from any app</span>
         {#if mode}
           <button

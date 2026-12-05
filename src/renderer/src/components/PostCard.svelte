@@ -13,6 +13,7 @@
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
+  import NeedsLabel from './NeedsLabel.svelte'
 
   let { message, job = null, fresh = false }: { message: Message; job?: Job | null; fresh?: boolean } = $props()
 
@@ -62,6 +63,7 @@
       <button class="min-w-0 truncate text-fg-3 transition-colors hover:text-fg" use:tip={job.summary ?? 'Open this job'} data-post-job onclick={() => app.openJob(job)}>{job.title}</button>
     {/if}
     <span class="end">
+      {#if postState === 'held'}<NeedsLabel glyph="approval" label="Waiting for your OK to pass this on" />{/if}
       <!-- On hover; keyboard focus shows it too, and selecting the text copies it as well. -->
       <button class="icon-btn xs opacity-0 transition-opacity group-hover/post:opacity-100 focus-visible:opacity-100" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}>
         <Icon name={copied ? 'check' : 'copy'} size={16} />
@@ -112,16 +114,15 @@
         {/each}
       </div>
     {/if}
-    {#if postState}
-      <div class="flex items-center gap-2 text-caption {postState === 'held' ? 'text-danger' : 'text-fg-3'}">
-        <Icon name={postState === 'held' ? 'lock' : postState === 'declined' ? 'x' : postState === 'steered' ? 'check' : 'alert'} size={16} />
-        {postState === 'held'
-          ? 'Waiting for your OK to pass this on'
-          : postState === 'declined'
-            ? 'Not passed on: you declined it'
-            : postState === 'steered'
-              ? `${botBy(message.post?.to ?? null)?.name ?? 'The bot'} took this in while it was working`
-              : 'Not passed on: the same request kept bouncing back and forth'}
+    <!-- Held for the user's OK: the head says so (Needs you, the words in its tooltip). -->
+    {#if postState && postState !== 'held'}
+      <div class="flex items-center gap-2 text-caption text-fg-3">
+        <Icon name={postState === 'declined' ? 'x' : postState === 'steered' ? 'check' : 'alert'} size={16} />
+        {postState === 'declined'
+          ? 'Not passed on: you declined it'
+          : postState === 'steered'
+            ? `${botBy(message.post?.to ?? null)?.name ?? 'The bot'} took this in while it was working`
+            : 'Not passed on: the same request kept bouncing back and forth'}
       </div>
     {/if}
   </div>
