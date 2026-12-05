@@ -638,7 +638,7 @@ code.hljs {
  * Every card in the thread shares one anatomy (asks, approvals, steps, posts, pauses, artifacts):
  * a 40 header line in caption (avatar or icon, kind, meta, then a status glyph at the end), a
  * heading or a line of body, the content, then actions at the right with the primary last.
- * A card that needs the user (.needs) gets a stronger ring and the red "Needs you" label; red only
+ * A card that needs the user (.needs) gets a stronger ring and its red status glyph (NeedsLabel); red only
  * ever means "you're needed" or an error.
  */
 .tcard {
@@ -700,10 +700,8 @@ button.tcard:hover:not(:disabled),
   line-height: max(var(--lh-heading), var(--reading-lh));
 }
 .needs-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
+  display: grid;
+  place-items: center;
   color: var(--danger);
 }
 
