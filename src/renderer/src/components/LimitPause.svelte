@@ -15,26 +15,23 @@
   onDestroy(() => clearInterval(ticker))
 </script>
 
-<div class="pause flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[14px] px-3.5 py-2.5 text-[13px]" data-limit-pause role="status" in:fade>
-  <span class="grid shrink-0 place-items-center text-danger"><Icon name="gauge" size={15} /></span>
-  <span class="min-w-0 flex-1 leading-snug">
-    <b class="font-medium text-fg">Paused at your {limitName(pause.window)}</b>
-    <span class="block text-fg-3">
-      Your work so far is saved. Tomo continues {whenPhrase(pause.resumeAt, now)}{pause.resetsAt ? ', once the limit resets' : ''}.
-    </span>
-  </span>
-  <span class="flex shrink-0 items-center gap-1">
-    <button class="btn solid sm" disabled={app.streaming} onclick={() => meter.continueNow(pause)}>Continue now</button>
-    <button class="btn sm" onclick={() => meter.cancel(pause.messageId)}>Cancel</button>
-  </span>
+<!-- Not a needs-you card: it goes on by itself at the reset. -->
+<div class="tcard" data-limit-pause role="status" in:fade>
+  <div class="tcard-head">
+    <Icon name="gauge" size={16} />
+    <span>Usage limit</span>
+  </div>
+  <div class="tcard-body">
+    <div>
+      <p class="t-strong text-fg">Paused at your {limitName(pause.window)}</p>
+      <p class="text-body text-fg-3">
+        Your work so far is saved. Tomo continues {whenPhrase(pause.resumeAt, now)}{pause.resetsAt ? ', once the limit resets' : ''}.
+      </p>
+    </div>
+    <!-- Primary last, at the right. -->
+    <div class="tcard-actions">
+      <button class="btn quiet" onclick={() => meter.cancel(pause.messageId)}>Cancel</button>
+      <button class="btn solid" disabled={app.streaming} onclick={() => meter.continueNow(pause)}>Continue now</button>
+    </div>
+  </div>
 </div>
-
-<style>
-  .pause {
-    background: var(--glass-bg);
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--glass-ring),
-      var(--shadow-sm);
-  }
-</style>

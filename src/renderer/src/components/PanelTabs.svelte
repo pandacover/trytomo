@@ -4,7 +4,6 @@
   // another, from a menu of what there is.
   import { tick } from 'svelte'
   import { tip } from '@/lib/tooltip'
-  import { pop } from '@/lib/motion'
   import { app, tabKey, type PanelTab } from '@/lib/store.svelte'
   import Icon from './Icon.svelte'
   import PanelChoices from './PanelChoices.svelte'
@@ -44,43 +43,43 @@
   }}
 />
 
-<div class="relative mr-auto flex min-w-0 items-center gap-1" bind:this={root}>
+<div class="relative mr-auto flex min-w-0 items-center gap-2" bind:this={root}>
   {#if app.shownTabs.length > 0}
-    <div class="tabs flex min-w-0 gap-0.5 overflow-x-auto rounded-full bg-wash p-[3px]" role="tablist" aria-label="Panel">
+    <div class="tabs flex min-w-0 overflow-x-auto" role="tablist" aria-label="Panel">
       {#each app.shownTabs as t (tabKey(t))}
         {@const key = tabKey(t)}
         {@const on = key === activeKey}
         <div
-          class="group/tab flex h-7 max-w-[180px] min-w-[72px] shrink items-center rounded-full transition-colors {on ? 'glass text-fg' : 'text-fg-3 hover:text-fg'}"
+          class="group/tab flex h-8 max-w-60 min-w-18 shrink items-center rounded-full transition-colors {on ? 'glass text-fg' : 'text-fg-2 hover:text-fg'}"
           data-panel-tab={key}
         >
-          <button role="tab" aria-selected={on} class="inline-flex h-full min-w-0 flex-1 items-center gap-1.5 pl-3 text-[13px] font-medium" onclick={() => app.selectTab(key)}>
-            <Icon name={t.kind === 'browser' ? 'globe' : 'window'} size={14} class="shrink-0" />
+          <button role="tab" aria-selected={on} class="inline-flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-body font-medium" onclick={() => app.selectTab(key)}>
+            <Icon name={t.kind === 'browser' ? 'globe' : 'window'} size={16} class="shrink-0" />
             <span class="truncate">{label(t)}</span>
-            {#if t.kind === 'browser' && app.control.active}<span class="size-1.5 shrink-0 rounded-full bg-blue"></span>{/if}
+            {#if t.kind === 'browser' && app.control.active}<span class="size-2 shrink-0 rounded-full bg-blue"></span>{/if}
           </button>
           <!-- Always there, shown on the open tab and on hover, so a tab never changes width. -->
           <button
-            class="mr-1 ml-0.5 grid size-5 shrink-0 place-items-center rounded-full text-fg-4 transition-opacity hover:bg-wash hover:text-fg focus-visible:opacity-100 {on ? '' : 'opacity-0 group-hover/tab:opacity-100'}"
+            class="icon-btn xs mr-1 ml-1 !rounded-full transition-opacity focus-visible:opacity-100 {on ? '' : 'opacity-0 group-hover/tab:opacity-100'}"
             use:tip={'Close tab'}
             data-panel-close={key}
             onclick={() => app.closeTab(key)}
           >
-            <Icon name="x" size={11} />
+            <Icon name="x" size={16} />
           </button>
         </div>
       {/each}
     </div>
   {/if}
   <button
-    class="icon-btn size-7 shrink-0 {open ? '!text-fg' : ''}"
+    class="icon-btn shrink-0"
     aria-haspopup="menu"
     aria-expanded={open}
     use:tip={open ? null : 'Open the browser or an artifact'}
     data-panel-add
     onclick={toggle}
   >
-    <Icon name="plus" size={15} />
+    <Icon name="plus" size={16} />
   </button>
 
   {#if open}
@@ -89,12 +88,11 @@
       bind:this={menu}
       role="menu"
       tabindex="-1"
-      class="glass-float !bg-card absolute top-full left-0 z-50 mt-2 max-h-[min(380px,60vh)] w-[300px] max-w-[80vw] origin-top-left overflow-y-auto rounded-[14px] p-1"
-      transition:pop={{ duration: 150 }}
+      class="menu !absolute top-full left-0 mt-2 max-h-[min(384px,60vh)] w-76 max-w-[80vw] overflow-y-auto"
       data-panel-menu
       {onkeydown}
     >
-      <div class="mono-label px-2.5 pt-2.5 pb-1.5">Open in the panel</div>
+      <div class="menu-label">Open in the panel</div>
       <PanelChoices onpick={() => (open = false)} />
     </div>
   {/if}

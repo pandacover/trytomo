@@ -3,7 +3,7 @@
   import { escapeHtml, highlighter } from '@/lib/highlight.svelte'
   import { fade } from '@/lib/motion'
   import { app, type OpenArtifact } from '@/lib/store.svelte'
-  import type { Snippet } from 'svelte'
+  import { tick, type Snippet } from 'svelte'
   import Icon from './Icon.svelte'
 
   /**
@@ -16,7 +16,6 @@
   let url = $state<string | null>(null)
   let reloadKey = $state(0)
   let loading = $state(true)
-  let copied = $state(false)
 
   const versions = $derived(app.versionsOf(open.identifier))
   // Off-branch selection (e.g. after switching branches) falls back to the newest version.
@@ -60,12 +59,58 @@
   const copy = async () => {
     if (!current) return
     await navigator.clipboard.writeText(current.block.content)
-    copied = true
-    setTimeout(() => (copied = false), 1400)
+    app.toast('Copied the HTML', 'info')
+  }
+  const reload = () => {
+    loading = true
+    reloadKey++
+  }
+
+  // The ⋯ menu (the one menu, app.css .menu): Reload, Copy HTML, Download. Fixed, so it is placed
+  // from its button, right-aligned under it and kept inside the window.
+  let menuOpen = $state(false)
+  let more: HTMLButtonElement | undefined = $state()
+  let menu: HTMLDivElement | undefined = $state()
+  let menuAt = $state({ top: 0, right: 0 })
+  const openMenu = async () => {
+    if (!more) return
+    const r = more.getBoundingClientRect()
+    menuAt = { top: r.bottom + 4, right: Math.max(8, window.innerWidth - r.right) }
+    menuOpen = true
+    await tick()
+    menu?.querySelector<HTMLButtonElement>('button')?.focus()
+  }
+  const closeMenu = (refocus = false) => {
+    menuOpen = false
+    if (refocus) more?.focus()
+  }
+  const run = (act: () => unknown) => {
+    closeMenu(true)
+    void act()
+  }
+  const onmenukey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      // Used here: the panel's own Escape (closing the tab) and an approval's (deny) leave it be.
+      e.preventDefault()
+      e.stopPropagation()
+      closeMenu(true)
+      return
+    }
+    if (e.key === 'Tab') return closeMenu()
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    e.preventDefault()
+    const items = [...(menu?.querySelectorAll<HTMLButtonElement>('button') ?? [])]
+    const at = items.indexOf(document.activeElement as HTMLButtonElement)
+    items[(at + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus()
   }
 </script>
 
 <svelte:window
+  onpointerdown={(e) => {
+    if (menuOpen && !menu?.contains(e.target as Node) && !more?.contains(e.target as Node)) closeMenu()
+  }}
+  onblur={() => menuOpen && closeMenu()}
+  onresize={() => menuOpen && closeMenu()}
   onkeydown={(e) => {
     // Yield to dialogs and to any handler that already used the key.
     if (e.key !== 'Escape' || e.defaultPrevented || app.page !== 'chat' || !active || !app.panelOpen || document.querySelector('[aria-modal="true"]')) return
@@ -77,27 +122,42 @@
 {#if current}
   <section class="flex h-full min-w-0 flex-col" aria-label="Artifact">
     <!-- Its tab's close button closes it (Esc does too); the app bar's panel toggle hides the panel. -->
-    <header class="flex h-[52px] shrink-0 items-center gap-1 bg-canvas pr-2.5 pl-2.5">
+    <header class="flex h-12 shrink-0 items-center gap-2 bg-canvas px-2">
       {@render tabs()}
       {#if versions.length > 1}
-        <div class="flex shrink-0 items-center font-label text-caption text-fg-3 tabular-nums">
-          <button class="icon-btn size-[26px] !rounded-lg" aria-label="Previous version" disabled={index === 0} onclick={() => select(index - 1)}>
-            <Icon name="chevronLeft" size={14} />
+        <div class="flex shrink-0 items-center font-mono text-caption text-fg-3 tabular-nums">
+          <button class="icon-btn xs" aria-label="Previous version" disabled={index === 0} onclick={() => select(index - 1)}>
+            <Icon name="chevronLeft" size={16} />
           </button>
           <span>v{index + 1}/{versions.length}</span>
-          <button class="icon-btn size-[26px] !rounded-lg" aria-label="Next version" disabled={index === versions.length - 1} onclick={() => select(index + 1)}>
-            <Icon name="chevronRight" size={14} />
+          <button class="icon-btn xs" aria-label="Next version" disabled={index === versions.length - 1} onclick={() => select(index + 1)}>
+            <Icon name="chevronRight" size={16} />
           </button>
         </div>
       {/if}
-      <div class="seg mx-1 !p-0.5" role="tablist" aria-label="View">
-        <button role="tab" class="!h-6 !px-2.5" aria-selected={tab === 'preview'} onclick={() => (tab = 'preview')}>Preview</button>
-        <button role="tab" class="!h-6 !px-2.5" aria-selected={tab === 'code'} onclick={() => (tab = 'code')}>Code</button>
+      <div class="seg" role="tablist" aria-label="View">
+        <button role="tab" aria-selected={tab === 'preview'} onclick={() => (tab = 'preview')}>Preview</button>
+        <button role="tab" aria-selected={tab === 'code'} onclick={() => (tab = 'code')}>Code</button>
       </div>
-      <button class="icon-btn size-[26px] shrink-0 !rounded-lg" use:tip={'Reload'} onclick={() => ((loading = true), reloadKey++)}><Icon name="refresh" size={14} /></button>
-      <button class="icon-btn size-[26px] shrink-0 !rounded-lg" use:tip={copied ? 'Copied' : 'Copy HTML'} onclick={copy}><Icon name={copied ? 'check' : 'copy'} size={14} /></button>
-      <button class="icon-btn size-[26px] shrink-0 !rounded-lg" use:tip={'Download .html'} onclick={download}><Icon name="download" size={14} /></button>
+      <button
+        bind:this={more}
+        class="icon-btn"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
+        use:tip={menuOpen ? null : 'Artifact actions'}
+        data-artifact-menu
+        onclick={() => (menuOpen ? closeMenu() : openMenu())}
+      >
+        <Icon name="more" size={16} stroke={2.6} />
+      </button>
     </header>
+    {#if menuOpen}
+      <div bind:this={menu} class="menu" style="top: {menuAt.top}px; right: {menuAt.right}px" role="menu" tabindex="-1" aria-label="Artifact actions" data-artifact-actions onkeydown={onmenukey}>
+        <button role="menuitem" class="menu-item" data-artifact-reload onclick={() => run(reload)}><Icon name="refresh" size={16} />Reload</button>
+        <button role="menuitem" class="menu-item" data-artifact-copy onclick={() => run(copy)}><Icon name="copy" size={16} />Copy HTML</button>
+        <button role="menuitem" class="menu-item" data-artifact-download onclick={() => run(download)}><Icon name="download" size={16} />Download .html</button>
+      </div>
+    {/if}
 
     <div class="relative min-h-0 flex-1 bg-canvas">
       <div class="relative h-full overflow-hidden">
@@ -116,11 +176,11 @@
             {/key}
           {/if}
           {#if loading}
-            <div class="absolute inset-0 grid place-items-center" out:fade={{ duration: 150 }}><span class="thinking text-[13px]">Loading</span></div>
+            <div class="absolute inset-0 grid place-items-center" out:fade={{ duration: 150 }}><span class="thinking text-body">Loading</span></div>
           {/if}
         {:else}
-          <div class="h-full overflow-auto p-5" in:fade={{ duration: 140 }}>
-            <pre class="text-[12.5px] leading-relaxed"><code class="hljs font-mono">{@html highlighted}</code></pre>
+          <div class="h-full overflow-auto p-4" in:fade={{ duration: 140 }}>
+            <pre class="text-caption/5"><code class="hljs font-mono">{@html highlighted}</code></pre>
           </div>
         {/if}
       </div>

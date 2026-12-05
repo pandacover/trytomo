@@ -13,6 +13,7 @@
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
   import Icon from './Icon.svelte'
   import Markdown from './Markdown.svelte'
+  import NeedsLabel from './NeedsLabel.svelte'
 
   let { message, job = null, fresh = false }: { message: Message; job?: Job | null; fresh?: boolean } = $props()
 
@@ -41,87 +42,88 @@
   }
 </script>
 
+<!-- A post held for the user's OK is a needs-you card (the approval itself is its own card). -->
 <div
-  class="post group/post rounded-[var(--r-card)] bg-card px-4 pt-3 pb-3.5 {postState === 'held'
-    ? 'shadow-[0_0_0_1px_color-mix(in_srgb,var(--danger)_35%,transparent),var(--shadow-sm)]'
-    : 'shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)]'}"
+  class="post tcard group/post {postState === 'held' ? 'needs' : ''}"
   data-post={kind}
   data-post-state={postState ?? undefined}
   data-reply-scope
   in:fly={{ y: 4, duration: fresh ? 220 : 0 }}
 >
-  <div class="mb-2 flex h-6 min-w-0 items-center gap-2 text-[13px]" data-post-head>
-    <BotAvatar bot={author ?? { name: '?', avatar: null }} size={22} {presence} />
-    <span class="shrink-0 font-medium text-fg" use:tip={presence && presence !== 'idle' ? PRESENCE_LABELS[presence] : null}>{author?.name ?? 'A deleted bot'}</span>
+  <div class="tcard-head" data-post-head>
+    <BotAvatar bot={author ?? { name: '?', avatar: null }} size={16} {presence} />
+    <span class="shrink-0 text-body font-medium text-fg" use:tip={presence && presence !== 'idle' ? PRESENCE_LABELS[presence] : null}>{author?.name ?? 'A deleted bot'}</span>
     {#if !inThread}
-      <Icon name="chevronRight" size={12} class="shrink-0 text-fg-4" />
-      <span class="shrink-0 text-fg-2">{to?.name ?? (message.post?.to ? 'A deleted bot' : 'Everyone')}</span>
+      <Icon name="chevronRight" size={16} class="shrink-0 text-fg-4" />
+      <span class="shrink-0 text-body text-fg-2">{to?.name ?? (message.post?.to ? 'A deleted bot' : 'Everyone')}</span>
     {/if}
-    <span class="mono-label shrink-0 !text-caption">{label}</span>
+    <span class="shrink-0">{label}</span>
     {#if job}
       <span class="text-fg-4">·</span>
       <button class="min-w-0 truncate text-fg-3 transition-colors hover:text-fg" use:tip={job.summary ?? 'Open this job'} data-post-job onclick={() => app.openJob(job)}>{job.title}</button>
     {/if}
-    <span class="flex-1"></span>
-    <button class="icon-btn size-[24px] !rounded-lg opacity-0 transition-opacity group-hover/post:opacity-100 focus-visible:opacity-100" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}>
-      <Icon name={copied ? 'check' : 'copy'} size={13} />
-    </button>
+    <span class="end">
+      {#if postState === 'held'}<NeedsLabel glyph="approval" label="Waiting for your OK to pass this on" />{/if}
+      <!-- On hover; keyboard focus shows it too, and selecting the text copies it as well. -->
+      <button class="icon-btn xs opacity-0 transition-opacity group-hover/post:opacity-100 focus-visible:opacity-100" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}>
+        <Icon name={copied ? 'check' : 'copy'} size={16} />
+      </button>
+    </span>
   </div>
-  {#if wake}
-    <div class="text-body" data-watch-wake>
-      <div class="flex min-w-0 items-center gap-1.5 text-[13px] text-fg-2">
-        <Icon name={wake.stopped ? 'alert' : 'eye'} size={13} class="shrink-0 text-fg-3" />
-        <a class="min-w-0 truncate underline decoration-line-2 underline-offset-2 hover:text-fg" href={wakeHref} target="_blank" rel="noreferrer" use:tip={wakeHref}>{wake.address}</a>
-        <span class="shrink-0 text-fg-3">{wake.stopped ? 'stopped being watched' : 'changed'}</span>
-      </div>
-      {#if wake.stopped}
-        <p class="mt-1.5 text-fg-2">{wake.stopped}</p>
-      {:else}
-        <div class="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-[10px] bg-wash px-3 py-2 font-mono text-[12.5px] leading-[1.5]" data-watch-changes>
-          {#each wake.changes as c (c.field)}
-            <span class="text-fg-3">{c.field}</span>
-            <span class="min-w-0 break-words">
-              {#if c.from !== null}<span class="text-fg-3 line-through decoration-fg-4">{c.from}</span><span class="px-1.5 text-fg-4">→</span>{/if}<span class="text-fg">{c.to}</span>
-            </span>
-          {/each}
+  <div class="tcard-body">
+    {#if wake}
+      <div class="flex flex-col gap-2 text-body" data-watch-wake>
+        <div class="flex min-w-0 items-center gap-2 text-fg-2">
+          <Icon name={wake.stopped ? 'alert' : 'eye'} size={16} class="shrink-0 text-fg-3" />
+          <a class="min-w-0 truncate underline decoration-line-2 underline-offset-2 hover:text-fg" href={wakeHref} target="_blank" rel="noreferrer" use:tip={wakeHref}>{wake.address}</a>
+          <span class="shrink-0 text-fg-3">{wake.stopped ? 'stopped being watched' : 'changed'}</span>
         </div>
-      {/if}
-      {#if wake.message}
-        <p class="mt-2 whitespace-pre-wrap text-fg-2"><span class="text-fg-3">{wake.stopped ? 'It was to:' : 'Then:'}</span> {wake.message}</p>
-      {/if}
-    </div>
-  {:else}
-    <div class="text-body">
-      <Markdown source={message.content} streaming={false} live={false} />
-    </div>
-  {/if}
-  {#if message.attachments.length > 0}
-    <!-- What the reporting bot made for you (a screenshot it saved), carried from its thread. -->
-    <div class="mt-2.5 flex flex-wrap gap-2" data-post-files>
-      {#each message.attachments as a (a.id)}
-        {#if a.kind === 'image'}
-          <div class="group/shot relative max-w-md overflow-hidden rounded-[12px] shadow-[0_0_0_1px_var(--ring)]">
-            <img src={window.api.attachments.url(a.id)} alt={a.name} class="block max-h-72 w-auto" />
-            <button class="btn solid sm absolute top-2 right-2 opacity-0 transition-opacity group-hover/shot:opacity-100 focus-visible:opacity-100" use:tip={`Save ${a.name}`} onclick={() => saveImage(a)}>
-              Save
-            </button>
-          </div>
+        {#if wake.stopped}
+          <p class="text-fg-2">{wake.stopped}</p>
         {:else}
-          <AttachmentChip attachment={a} />
+          <div class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 rounded-sm bg-wash px-4 py-2 font-mono text-caption/5" data-watch-changes>
+            {#each wake.changes as c (c.field)}
+              <span class="text-fg-3">{c.field}</span>
+              <span class="min-w-0 break-words">
+                {#if c.from !== null}<span class="text-fg-3 line-through decoration-fg-4">{c.from}</span><span class="px-2 text-fg-4">→</span>{/if}<span class="text-fg">{c.to}</span>
+              </span>
+            {/each}
+          </div>
         {/if}
-      {/each}
-    </div>
-  {/if}
-  {#if postState}
-    <div class="mt-2 flex items-center gap-1.5 text-[12.5px] {postState === 'held' ? 'text-danger' : 'text-fg-3'}">
-      <Icon name={postState === 'held' ? 'lock' : postState === 'declined' ? 'x' : postState === 'steered' ? 'check' : 'alert'} size={13} />
-      {postState === 'held'
-        ? 'Waiting for your OK to pass this on'
-        : postState === 'declined'
+        {#if wake.message}
+          <p class="whitespace-pre-wrap text-fg-2"><span class="text-fg-3">{wake.stopped ? 'It was to:' : 'Then:'}</span> {wake.message}</p>
+        {/if}
+      </div>
+    {:else}
+      <Markdown source={message.content} streaming={false} live={false} />
+    {/if}
+    {#if message.attachments.length > 0}
+      <!-- What the reporting bot made for you (a screenshot it saved), carried from its thread. -->
+      <div class="flex flex-wrap gap-2" data-post-files>
+        {#each message.attachments as a (a.id)}
+          {#if a.kind === 'image'}
+            <div class="group/shot relative max-w-md overflow-hidden rounded-sm shadow-[0_0_0_1px_var(--ring)]">
+              <img src={window.api.attachments.url(a.id)} alt={a.name} class="block max-h-72 w-auto" />
+              <button class="btn solid sm absolute top-2 right-2 opacity-0 transition-opacity group-hover/shot:opacity-100 focus-visible:opacity-100" use:tip={`Save ${a.name}`} onclick={() => saveImage(a)}>
+                Save
+              </button>
+            </div>
+          {:else}
+            <AttachmentChip attachment={a} />
+          {/if}
+        {/each}
+      </div>
+    {/if}
+    <!-- Held for the user's OK: the head says so (Needs you, the words in its tooltip). -->
+    {#if postState && postState !== 'held'}
+      <div class="flex items-center gap-2 text-caption text-fg-3">
+        <Icon name={postState === 'declined' ? 'x' : postState === 'steered' ? 'check' : 'alert'} size={16} />
+        {postState === 'declined'
           ? 'Not passed on: you declined it'
           : postState === 'steered'
             ? `${botBy(message.post?.to ?? null)?.name ?? 'The bot'} took this in while it was working`
             : 'Not passed on: the same request kept bouncing back and forth'}
-    </div>
-  {/if}
+      </div>
+    {/if}
+  </div>
 </div>
