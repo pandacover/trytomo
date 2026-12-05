@@ -197,7 +197,7 @@
                 {#each app.shownTabs as t (tabKey(t))}
                   {#if t.kind === 'artifact'}
                     {@const on = app.activeTab !== null && tabKey(app.activeTab) === tabKey(t)}
-                    <div class="absolute inset-0 {on ? '' : 'invisible'}" inert={!on}><ArtifactPanel tabs={panelTabs} open={t} active={on} /></div>
+                    <div class="absolute inset-x-0 top-[var(--bar-h)] bottom-0 {on ? '' : 'invisible'}" inert={!on}><ArtifactPanel tabs={panelTabs} open={t} active={on} /></div>
                   {/if}
                 {/each}
                 <!-- Mounted wherever the browser is open, in this chat's panel or another's, so its page
@@ -205,7 +205,7 @@
                      hidden webview stops painting, and the agent's screenshots of it never come back. -->
                 {#if app.browserAlive}
                   {@const on = app.browserOpen && app.activeTab?.kind === 'browser'}
-                  <div class="absolute inset-0 {on ? '' : 'pointer-events-none opacity-0'}" inert={!on} data-browser={on ? 'shown' : 'away'}>
+                  <div class="absolute inset-x-0 top-[var(--bar-h)] bottom-0 {on ? '' : 'pointer-events-none opacity-0'}" inert={!on} data-browser={on ? 'shown' : 'away'}>
                     <BrowserPanel tabs={panelTabs} />
                   </div>
                 {/if}
