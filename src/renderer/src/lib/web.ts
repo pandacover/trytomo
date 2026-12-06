@@ -1,7 +1,8 @@
 // The page in a browser, over remote access (main/remote.ts): the `window.api` the preload gives
 // Tomo's window, over the sync connection (syncClient.ts) instead of IPC. In the window `api` is
 // already there, and this does nothing. Imported first (main.ts), before anything reads window.api.
-import type { Api, BrowserApi, IpcResult, StreamEvent, UpdateState } from '@shared/types'
+import type { Api, IpcResult, StreamEvent, UpdateState } from '@shared/types'
+import { forward } from '@shared/calls'
 import type { Connection } from '@shared/sync'
 import type { UsageEvent } from '@shared/usage'
 import { SyncClient, offlineError } from './syncClient'
@@ -89,124 +90,22 @@ const makeApi = (): Api => {
     a.remove()
   }
 
-  const atTheComputer = () => Promise.reject(new Error('The built-in browser is on the computer.'))
-  const browser: BrowserApi = {
-    attach: atTheComputer,
-    screenshot: atTheComputer,
-    capture: atTheComputer,
-    elementAt: atTheComputer,
-    screencast: atTheComputer,
-    shown: atTheComputer,
-    saveRecording: atTheComputer,
-    recordReply: atTheComputer,
-    reveal: atTheComputer,
-    // The browser's events (it opens, a reply drives it) are for the computer's window.
-    onEvent: () => () => {}
-  }
-  const onTheComputer = (what: string) => () => Promise.reject(new Error(what))
+  const calls = forward(call)
+  const refused = (what: string) => forward(() => Promise.reject(new Error(what)))
 
   return {
-    sessions: {
-      list: () => call('sessions:list'),
-      markRead: (id) => call('sessions:markRead', id),
-      create: () => call('sessions:create'),
-      get: (id) => call('sessions:get', id),
-      rename: (id, title) => call('sessions:rename', id, title),
-      remove: (id) => call('sessions:remove', id),
-      update: (id, patch) => call('sessions:update', id, patch),
-      fork: (sessionId, messageId) => call('sessions:fork', sessionId, messageId),
-      exportLog: (id) => call('sessions:exportLog', id)
-    },
-    bots: {
-      list: () => call('bots:list'),
-      update: (id, patch) => call('bots:update', id, patch),
-      create: (patch) => call('bots:create', patch),
-      remove: (id) => call('bots:remove', id),
-      setPrimary: (id) => call('bots:setPrimary', id),
-      stopApproving: () => call('bots:stopApproving'),
-      approve: (words) => call('bots:approve', words),
-      presence: () => call('bots:presence')
-    },
-    jobs: {
-      list: () => call('jobs:list'),
-      primary: () => call('jobs:primary'),
-      send: (input) => call('jobs:send', input),
-      newTopic: () => call('jobs:newTopic'),
-      setStatus: (id, status) => call('jobs:setStatus', id, status),
-      detail: (id) => call('jobs:detail', id),
-      rename: (id, title) => call('jobs:rename', id, title),
-      stopApproving: (id) => call('jobs:stopApproving', id),
-      approve: (id, words) => call('jobs:approve', id, words),
-      remove: (id) => call('jobs:remove', id),
-      settle: (ids) => call('jobs:settle', ids)
-    },
-    skills: {
-      list: () => call('skills:list'),
-      draft: (input) => call('skills:draft', input),
-      save: (draft) => call('skills:save', draft),
-      remove: (id) => call('skills:remove', id)
-    },
-    asks: {
-      list: () => call('asks:list'),
-      answer: (id, answer) => call('asks:answer', id, answer),
-      secrets: () => call('asks:secrets'),
-      removeSecret: (name) => call('asks:removeSecret', name)
-    },
-    schedules: {
-      list: (filter) => call('schedules:list', filter),
-      cancel: (id) => call('schedules:cancel', id)
-    },
-    memory: {
-      get: () => call('memory:get'),
-      add: (fact) => call('memory:add', fact),
-      edit: (id, fact) => call('memory:edit', id, fact),
-      purge: (id) => call('memory:purge', id),
-      versions: (id) => call('memory:versions', id),
-      clear: () => call('memory:clear'),
-      restore: (rev) => call('memory:restore', rev),
-      reconcile: () => call('memory:reconcile')
-    },
-    chat: {
-      send: (input) => call('chat:send', input),
-      edit: (input) => call('chat:edit', input),
-      regenerate: (input) => call('chat:regenerate', input),
-      continue: (input) => call('chat:continue', input),
-      stop: (messageId) => call('chat:stop', messageId),
-      switchBranch: (input) => call('chat:switchBranch', input),
-      linesSince: (messageId, fromIndex) => call('chat:linesSince', messageId, fromIndex),
-      onEvent: on<StreamEvent>('chat:event')
-    },
+    ...calls,
+    chat: { ...calls.chat, onEvent: on<StreamEvent>('chat:event') },
     attachments: {
+      ...calls.attachments,
       add: (input) => upload('upload', input.mime, input.data, input.name),
       // There is no path on disk here: the page reads the file and uploads it like any other.
       addVideoFile: async () => null,
-      discard: (id) => call('attachments:discard', id),
       saveAs: async (id, name) => {
         download(id, name)
         return null
       },
-      setAnalysis: (id, analysis) => call('attachments:setAnalysis', id, analysis),
       url: (id) => `/attachments/${encodeURIComponent(id)}`
-    },
-    mcp: {
-      list: () => call('mcp:list'),
-      create: (input) => call('mcp:create', input),
-      update: (id, input) => call('mcp:update', id, input),
-      remove: (id) => call('mcp:remove', id),
-      import: (text) => call('mcp:import', text),
-      test: (id) => call('mcp:test', id),
-      setBot: (id, botId, on) => call('mcp:setBot', id, botId, on),
-      openFile: () => call('mcp:openFile')
-    },
-    settings: {
-      get: () => call('settings:get'),
-      update: (patch) => call('settings:update', patch),
-      openConfigFile: () => call('settings:openConfigFile')
-    },
-    chatgpt: {
-      signIn: () => call('chatgpt:signIn'),
-      cancel: () => call('chatgpt:cancel'),
-      signOut: () => call('chatgpt:signOut')
     },
     stt: {
       // The browser asks for the microphone itself, when the recorder opens it.
@@ -219,42 +118,23 @@ const makeApi = (): Api => {
     },
     // No window around the page here.
     appWindow: { setTheme: () => {} },
-    updates: {
-      get: () => call('updates:get'),
-      check: () => call('updates:check'),
-      download: () => call('updates:download'),
-      install: () => call('updates:install'),
-      onEvent: on<UpdateState>('updates:event')
-    },
-    usage: {
-      get: () => call('usage:get'),
-      refresh: () => call('usage:refresh'),
-      cancelPause: (messageId) => call('usage:cancelPause', messageId),
-      share: (keys, window) => call('usage:share', keys, window),
-      jobShare: (jobId) => call('usage:jobShare', jobId),
-      onEvent: on<UsageEvent>('usage:event')
-    },
+    updates: { ...calls.updates, onEvent: on<UpdateState>('updates:event') },
+    usage: { ...calls.usage, onEvent: on<UsageEvent>('usage:event') },
     // Remote access's own settings are the computer's; here Settings says so.
     remote: {
+      ...refused('Remote access is set up on the computer.').remote,
       here: true,
-      status: onTheComputer('Remote access is set up on the computer.'),
-      newCode: onTheComputer('Remote access is set up on the computer.'),
-      retry: onTheComputer('Remote access is set up on the computer.'),
       onConnection: (listener) => {
         connectionListeners.add(listener)
         listener(sync.connection)
         return () => void connectionListeners.delete(listener)
       }
     },
-    computer: {
-      supported: () => call('computer:supported'),
-      waiting: () => call('computer:waiting'),
-      approve: (id, approved) => call('computer:approve', id, approved),
-      teachDone: (id) => call('computer:teachDone', id),
-      setMode: (sessionId, messageId, mode) => call('computer:setMode', sessionId, messageId, mode),
-      point: () => call('computer:point')
-    },
-    browser
+    browser: {
+      ...refused('The built-in browser is on the computer.').browser,
+      // The browser's events (it opens, a reply drives it) are for the computer's window.
+      onEvent: () => () => {}
+    }
   }
 }
 

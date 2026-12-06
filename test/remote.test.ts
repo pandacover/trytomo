@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 import type { IpcResult } from '@shared/types'
+import { CALLS } from '@shared/calls'
 import type { RemoteConfig } from '@shared/devices'
 import { deviceName, makeRemote, normalizeCode, type RemoteAccess, showCode } from '../src/main/remote'
 import { enableLink, serveArgs, servedUrl, servesOther } from '../src/main/providers/tailscale'
@@ -75,12 +76,21 @@ describe('codes and devices', () => {
 })
 
 describe('what a paired device may call', () => {
-  // Every handler ipc.ts has must be decided on: a call added later can't reach a phone by default.
+  // Every handler main has must be decided on: a call added later can't reach a phone by default.
   const source = readFileSync(join(import.meta.dir, '../src/main/ipc.ts'), 'utf8')
-  const handlers = [...source.matchAll(/^ {2}'([a-zA-Z]+:[a-zA-Z]+)':/gm), ...source.matchAll(/^handlers\['([a-zA-Z]+:[a-zA-Z]+)'\]/gm)].map((m) => m[1]!)
+  const point = readFileSync(join(import.meta.dir, '../src/main/computer/point.ts'), 'utf8')
+  const handlers = [
+    ...source.matchAll(/^ {2}'([a-zA-Z]+:[a-zA-Z]+)':/gm),
+    ...source.matchAll(/^handlers\['([a-zA-Z]+:[a-zA-Z]+)'\]/gm),
+    ...point.matchAll(/ipcMain\.handle\('([a-zA-Z]+:[a-zA-Z]+)'/g)
+  ].map((m) => m[1]!)
   it('has every handler listed', () => {
     expect(handlers.length).toBeGreaterThan(80)
     expect(handlers.filter((c) => !(c in CHANNELS))).toEqual([])
+  })
+  it('has a handler for every call the bridges forward', () => {
+    const calls = Object.entries(CALLS).flatMap(([ns, methods]) => Object.keys(methods).map((m) => `${ns}:${m}`))
+    expect(calls.filter((c) => !handlers.includes(c))).toEqual([])
   })
   it('refuses what only works at the computer, and anything it does not know', () => {
     for (const c of ['browser:attach', 'sessions:exportLog', 'computer:point', 'settings:openConfigFile', 'updates:install', 'remote:newCode', 'chatgpt:signIn', 'mcp:openFile', 'made:up'])
