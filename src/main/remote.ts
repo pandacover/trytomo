@@ -89,7 +89,11 @@ export const showCode = (code: string): string => code.match(/.{1,4}/g)?.join('-
 const COOKIE = 'tomo_remote'
 /** What puts Tomo on a home screen: served before pairing (browsers often ask without the cookie), as it holds nothing private. */
 const PUBLIC = /^\/icon\.png$/
-/** Wrong codes allowed a minute, from everyone together: guessing 60 bits at this rate never ends. */
+/**
+ * Wrong codes answered a minute, from everyone together; past it they're turned away unread. The
+ * right code always pairs, so a stranger on a public tunnel can't lock the owner out. That means
+ * the limit doesn't slow a guesser who keeps going: the code's 60 bits are what keep it safe.
+ */
 const TRIES_PER_MINUTE = 10
 /** An upload from the page (Attachments' audio limit; a longer video attaches on the computer). */
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
@@ -253,8 +257,8 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       return res.end()
     }
     if (!typed) return page(200)
-    if (failures.length >= TRIES_PER_MINUTE) return page(429, 'Too many wrong codes. Wait a minute, then try again.')
     if (!same(normalizeCode(typed), code)) {
+      if (failures.length >= TRIES_PER_MINUTE) return page(429, 'Too many wrong codes. Wait a minute, then try again.')
       failures.push(now)
       return page(401, "That code isn't the one Tomo shows. Check it and try again.")
     }

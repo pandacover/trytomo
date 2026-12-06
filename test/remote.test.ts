@@ -268,11 +268,13 @@ describe('the server', () => {
     await blocker.close()
   })
 
-  it('limits wrong codes to ten a minute', async () => {
+  it('limits wrong codes to ten a minute, and still pairs with the right one', async () => {
     for (let i = 0; i < 9; i++) await fetch(`${base}/pair?code=wrongwrong22`)
-    // One wrong code earlier in this file, nine here: the next is turned away whatever it is.
-    const limited = await fetch(`${base}/pair?code=${await code()}`, { redirect: 'manual' })
-    expect(limited.status).toBe(429)
+    // One wrong code earlier in this file, nine here: the next wrong one is turned away.
+    expect((await fetch(`${base}/pair?code=wrongwrong22`)).status).toBe(429)
+    // A stranger guessing doesn't lock the owner out.
+    const owner = await fetch(`${base}/pair?code=${await code()}`, { redirect: 'manual' })
+    expect(owner.status).toBe(303)
   })
 
   it('stops listening once off', async () => {
