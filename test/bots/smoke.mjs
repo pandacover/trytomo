@@ -291,8 +291,10 @@ try {
   await composer.waitFor({ timeout: 15_000 })
   await until(async () => (await shownCount()) === shown + 2 && (await dividers()) === 2, 'nor after a reload')
 
-  // Settings › Bots: Tomo's card, with the instructions it was given from Settings.
+  // Settings › Bots: Tomo's card, with the instructions it was given from Settings. (Signed out,
+  // Settings opens on Account.)
   await page.keyboard.press('Control+,')
+  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Bots' }).click()
   await page.locator('[data-bot="tomo"]').waitFor()
   ok((await page.locator('textarea[aria-label="Instructions"]').inputValue()) === 'Old global instructions.', "Tomo's instructions came from Settings")
   await capture('6-settings')
