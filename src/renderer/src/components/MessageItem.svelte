@@ -13,7 +13,7 @@
   import { meter } from '@/lib/meter.svelte'
   import PauseCard from './PauseCard.svelte'
   import StepList from './StepList.svelte'
-  import type { Attachment, Job, PathNode } from '@shared/types'
+  import type { Job, PathNode } from '@shared/types'
   import BotAvatar from './BotAvatar.svelte'
   import { collapse, fade, fly } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
@@ -146,11 +146,6 @@
       }
     }
   })
-
-  const saveImage = async (a: Attachment) => {
-    const path = await app.attempt(() => window.api.attachments.saveAs(a.id, a.name))
-    if (path) app.toast(`Saved to ${path}`, 'info')
-  }
 
   const copy = async () => {
     await copyText(message.content)
@@ -359,7 +354,7 @@
               <button
                 class="btn solid sm absolute top-2 right-2 opacity-0 transition-opacity group-hover/shot:opacity-100 focus-visible:opacity-100"
                 use:tip={`Save ${a.name}`}
-                onclick={() => saveImage(a)}>Save</button
+                onclick={() => app.saveAttachment(a)}>Save</button
               >
             </div>
           {:else}

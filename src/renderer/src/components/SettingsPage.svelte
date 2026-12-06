@@ -7,6 +7,8 @@
   import { CODE_FONTS, READING_FONTS, READING_SIZES, UI_FONTS, appearance, type FontOption, type ReadingSize } from '@/lib/appearance.svelte'
   import { fade, pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
+  import { debounced } from '@/lib/debounce'
+  import { focusSelect } from '@/lib/focus'
   import { dimsBar, theme, type ThemePref } from '@/lib/theme.svelte'
   import { confirmRestart } from '@/lib/confirm.svelte'
   import SkillsSettings from './SkillsSettings.svelte'
@@ -14,6 +16,7 @@
   import RemoteSettings from './RemoteSettings.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
+  import Segmented from './Segmented.svelte'
   import UsageSettings from './UsageSettings.svelte'
   import { meter } from '@/lib/meter.svelte'
   import BotsSettings from './BotsSettings.svelte'
@@ -64,7 +67,7 @@
   }
 
   // Plain settings save on their own, shortly after the last change.
-  let timer: ReturnType<typeof setTimeout> | undefined
+  const save = debounced(450)
   let savedTimer: ReturnType<typeof setTimeout> | undefined
   let first = true
   $effect(() => {
@@ -73,8 +76,7 @@
       first = false
       return
     }
-    clearTimeout(timer)
-    timer = setTimeout(() => void persist(snapshot), 450)
+    save.set(() => void persist(snapshot))
   })
 
   /**
@@ -96,13 +98,8 @@
     savedTimer = setTimeout(() => (status = 'idle'), 1600)
   }
 
-  onDestroy(() => {
-    // Leaving mid-debounce still saves.
-    if (timer) {
-      clearTimeout(timer)
-      void persist($state.snapshot(form))
-    }
-  })
+  // Leaving mid-debounce still saves.
+  onDestroy(save.flush)
 
   type KeyId = 'openaiKey' | 'elevenLabsKey'
   const keyRows = $derived([
@@ -282,11 +279,6 @@
   // Focus moves into the dialog on open, so Tab starts inside it.
   const focusSelf = (el: HTMLElement) => el.focus()
 
-  const focusSelect = (el: HTMLInputElement) => {
-    el.focus()
-    el.select()
-  }
-
   const field =
     'h-10 w-[200px] shrink-0 rounded-md bg-card px-4 text-body font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow placeholder:text-fg-4 placeholder:font-normal focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 
@@ -320,14 +312,6 @@
     }
   }}
 />
-
-{#snippet segmented(options: Array<{ id: string; label: string }>, value: string, set: (v: string) => void)}
-  <div class="seg" role="radiogroup">
-    {#each options as o (o.id)}
-      <button role="radio" aria-checked={value === o.id} onclick={() => set(o.id)}>{o.label}</button>
-    {/each}
-  </div>
-{/snippet}
 
 {#snippet toggle(on: boolean, label: string, set: () => void)}
   <button type="button" role="switch" aria-checked={on} aria-label={label} class="switch" onclick={set}></button>
@@ -470,7 +454,7 @@
                   {/if}
                 </span>
               </div>
-              {@render segmented(auths, form.auth, (v) => (form.auth = v as Settings['auth']))}
+              <Segmented options={auths} value={form.auth} onpick={(v) => (form.auth = v as Settings['auth'])} />
             </div>
             {#if form.auth === 'login'}
               <div class="srow" data-chatgpt>
@@ -780,12 +764,16 @@
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Transcribed by</b><span>OpenAI uses the account replies use. Video transcripts always use ElevenLabs</span></div>
-              {@render segmented(sttProviders, form.sttProvider, (v) => {
-                if (v === form.sttProvider) return
-                form.sttProvider = v as Settings['sttProvider']
-                // Each provider has its own models: the field starts from the new one's default.
-                form.sttModel = v === 'elevenlabs' ? 'scribe_v2' : 'gpt-4o-transcribe'
-              })}
+              <Segmented
+                options={sttProviders}
+                value={form.sttProvider}
+                onpick={(v) => {
+                  if (v === form.sttProvider) return
+                  form.sttProvider = v as Settings['sttProvider']
+                  // Each provider has its own models: the field starts from the new one's default.
+                  form.sttModel = v === 'elevenlabs' ? 'scribe_v2' : 'gpt-4o-transcribe'
+                }}
+              />
             </div>
             <label class="srow">
               <span class="l"><b>Speech model</b><span>The {form.sttProvider === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI'} model that transcribes your voice</span></span>
@@ -809,7 +797,7 @@
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Theme</b><span>Dark uses the near-black Agents palette</span></div>
-              {@render segmented(themes, theme.pref, (v) => theme.set(v as ThemePref))}
+              <Segmented options={themes} value={theme.pref} onpick={(v) => theme.set(v as ThemePref)} />
             </div>
             <div class="srow">
               <div class="l"><b>Keep on top</b><span>The window stays above other apps on this desktop. The pin in the chat's top bar does the same.</span></div>
@@ -817,7 +805,7 @@
             </div>
             <div class="srow">
               <div class="l"><b>Reading size</b><span>For replies, in pixels</span></div>
-              {@render segmented([...READING_SIZES], appearance.prefs.size, (v) => appearance.set('size', v as ReadingSize))}
+              <Segmented options={READING_SIZES} value={appearance.prefs.size} onpick={(v) => appearance.set('size', v as ReadingSize)} />
             </div>
           </div>
 

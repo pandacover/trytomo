@@ -4,7 +4,7 @@
   import { isOpenAIModel } from '@shared/models'
   import { fade, fly } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
-  import { app } from '@/lib/store.svelte'
+  import { app, standIn } from '@/lib/store.svelte'
   import { clock, voice } from '@/lib/voice.svelte'
   import type { PathNode } from '@shared/types'
   import Composer from './Composer.svelte'
@@ -34,12 +34,11 @@
   const pendingNodes = $derived.by<PathNode[]>(() => {
     const out = app.pending
     if (out.length === 0) return []
-    const base = { sessionId: '', parentId: null, activeChildId: null, lineCount: 0, model: null, error: null, createdAt: 0, usage: null, attachments: [], post: null }
     const node = (message: PathNode['message']): PathNode => ({ message, siblingIds: [], siblingIndex: 0 })
     return [
-      ...out.map((p) => node({ ...base, id: `pending-user-${p.id}`, role: 'user', content: p.text, status: 'complete', authorBotId: null, attachments: p.attachments })),
+      ...out.map((p) => node(standIn({ id: `pending-user-${p.id}`, role: 'user', content: p.text, attachments: p.attachments }))),
       // A reply already running answers these next; until then one starts under them.
-      ...(app.streaming ? [] : [node({ ...base, id: 'pending-reply', role: 'assistant', content: '', status: 'streaming', authorBotId: app.currentBot?.id ?? null })])
+      ...(app.streaming ? [] : [node(standIn({ id: 'pending-reply', role: 'assistant', status: 'streaming', authorBotId: app.currentBot?.id ?? null }))])
     ]
   })
   /** Voice on a new chat: the composer docks, the rest fades, and the mascot takes the centre. */

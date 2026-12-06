@@ -24,6 +24,7 @@
   import { tip } from '@/lib/tooltip'
   import BotAvatar from './BotAvatar.svelte'
   import Icon from './Icon.svelte'
+  import Segmented from './Segmented.svelte'
 
   onMount(() => void app.loadMcp())
 
@@ -222,14 +223,6 @@
     'h-10 min-w-0 rounded-md bg-card px-4 text-body shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow placeholder:text-fg-4 focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 </script>
 
-{#snippet seg(options: ReadonlyArray<{ id: string; label: string }>, value: string, label: string, pick: (v: string) => void)}
-  <div class="seg verdicts" role="radiogroup" aria-label={label}>
-    {#each options as o (o.id)}
-      <button role="radio" aria-checked={value === o.id} class:block={o.id === 'block'} onclick={() => pick(o.id)}>{o.label}</button>
-    {/each}
-  </div>
-{/snippet}
-
 {#snippet pairs(list: Pair[], kind: 'env' | 'headers')}
   {@const noun = kind === 'env' ? 'variable' : 'header'}
   <div class="flex flex-col gap-2">
@@ -290,7 +283,7 @@
 
       <span class="font-medium">Runs as</span>
       <div class="flex items-center gap-4">
-        {@render seg(MCP_TRANSPORTS, draft.transport, 'Runs as', (v) => (draft.transport = v as McpTransport))}
+        <Segmented verdicts options={MCP_TRANSPORTS} value={draft.transport} label="Runs as" onpick={(v) => (draft.transport = v as McpTransport)} />
         <span class="min-w-0 truncate text-caption text-fg-4">{MCP_TRANSPORTS.find((t) => t.id === draft.transport)?.hint}</span>
       </div>
 
@@ -467,7 +460,7 @@
               <!-- What its tools may do. -->
               <div class="srow">
                 <div class="l"><b>Its tools</b><span>{accessText[s.access]}{Object.keys(s.toolAccess).length ? `, except ${Object.keys(s.toolAccess).length} set below` : ''}. Ask shows an approval card in the job's thread.</span></div>
-                {@render seg(verdicts, s.access, 'Its tools', (v) => set(s.id, { access: v as Verdict }))}
+                <Segmented verdicts options={verdicts} value={s.access} label="Its tools" onpick={(v) => set(s.id, { access: v as Verdict })} />
               </div>
               {#if s.tools && s.tools.length > 0}
                 {@const list = showAllTools ? s.tools : s.tools.slice(0, 8)}
@@ -483,7 +476,7 @@
                       </b>
                       {#if t.description}<span class="line-clamp-2">{t.description}</span>{/if}
                     </div>
-                    {@render seg(verdicts, v, t.name, (x) => setToolVerdict(s, t.name, x as Verdict))}
+                    <Segmented verdicts options={verdicts} value={v} label={t.name} onpick={(x) => setToolVerdict(s, t.name, x as Verdict)} />
                   </div>
                 {/each}
                 {#if s.tools.length > 8}

@@ -70,6 +70,9 @@ export interface Draft {
 
 const DRAFTS_KEY = 'chat-v2.drafts'
 
+/** The sidebar's width until it is dragged, and again on a double-click of its edge. */
+export const SIDEBAR_WIDTH = 256
+
 /** A message the user sent that the main process hasn't taken yet. */
 export interface Outgoing {
   id: number
@@ -80,7 +83,7 @@ export interface Outgoing {
 }
 
 /** A message that stands in on the page until the real one comes back. */
-const standIn = (over: Partial<Message> & Pick<Message, 'id' | 'role'>): Message => ({
+export const standIn = (over: Partial<Message> & Pick<Message, 'id' | 'role'>): Message => ({
   sessionId: '',
   parentId: null,
   activeChildId: null,
@@ -233,7 +236,7 @@ class AppState {
   /** Bumped when remote access changed on the computer (a device paired, connected or went): Settings reads it again. */
   remoteChanged = $state(0)
   /** Dragged by the sidebar's edge; kept across launches. */
-  sidebarWidth = $state(Number(localStorage.getItem('chat-v2:sidebar-width')) || 252)
+  sidebarWidth = $state(Number(localStorage.getItem('chat-v2:sidebar-width')) || SIDEBAR_WIDTH)
 
   update = $state<UpdateState | null>(null)
   /** The time, to the minute: what reads it (the sidebar's sections) is worked out again each minute. */
@@ -525,6 +528,12 @@ class AppState {
     } finally {
       this.analyzing.delete(attachment.id)
     }
+  }
+
+  /** Saves an attachment where the user picks, and says where it went. */
+  async saveAttachment(a: Attachment) {
+    const path = await this.attempt(() => api.attachments.saveAs(a.id, a.name))
+    if (path) this.toast(`Saved to ${path}`, 'info')
   }
 
   draftText(key: string) {
@@ -1009,28 +1018,17 @@ class AppState {
   }
 
   /** The composer's switch, turned on outside a job: Tomo answers approvals everywhere, new jobs and threads too. */
-  async approveEverywhere() {
-    const primary = this.primaryBot
-    if (!primary) return
-    await this.optimistic(
-      `bot-approver`,
-      () => {
-        const at = this.bots.findIndex((b) => b.id === primary.id)
-        const was = this.bots[at]?.approvesForUser ?? null
-        if (at >= 0) this.bots[at]!.approvesForUser = SWITCH_WORDS
-        return () => {
-          const now = this.bots.findIndex((b) => b.id === primary.id)
-          if (now >= 0) this.bots[now]!.approvesForUser = was
-        }
-      },
-      () => api.bots.approve(SWITCH_WORDS),
-      (list) => (this.bots = list),
-      () => void this.loadBots()
-    )
+  approveEverywhere() {
+    return this.setApprovingEverywhere(SWITCH_WORDS)
   }
 
   /** Approvals everywhere go to the user again: Tomo stops answering them on every job and thread. */
-  async stopApprovingEverywhere() {
+  stopApprovingEverywhere() {
+    return this.setApprovingEverywhere(null)
+  }
+
+  /** Whose answer approvals everywhere get: Tomo's, by `words`, or (null) the user's. */
+  private async setApprovingEverywhere(words: string | null) {
     const primary = this.primaryBot
     if (!primary) return
     await this.optimistic(
@@ -1038,13 +1036,13 @@ class AppState {
       () => {
         const at = this.bots.findIndex((b) => b.id === primary.id)
         const was = this.bots[at]?.approvesForUser ?? null
-        if (at >= 0) this.bots[at]!.approvesForUser = null
+        if (at >= 0) this.bots[at]!.approvesForUser = words
         return () => {
           const now = this.bots.findIndex((b) => b.id === primary.id)
           if (now >= 0) this.bots[now]!.approvesForUser = was
         }
       },
-      () => api.bots.stopApproving(),
+      () => (words === null ? api.bots.stopApproving() : api.bots.approve(words)),
       (list) => (this.bots = list),
       () => void this.loadBots()
     )
@@ -1327,8 +1325,6 @@ class AppState {
    */
   private async afterTurn(view: SessionView | undefined, from: string) {
     if (!view) return
-    const last = view.path.at(-1)?.message
-    if (last?.status === 'streaming') this.liveIds.add(last.id)
     for (const n of view.path) if (n.message.status === 'streaming') this.liveIds.add(n.message.id)
     const here = this.view?.session.id ?? ''
     // An action on a turn of the primary's conversation answers with its thread; the conversation stays open.

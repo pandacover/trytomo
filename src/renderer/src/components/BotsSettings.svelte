@@ -16,6 +16,7 @@
   import BotAvatar from './BotAvatar.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
+  import Segmented from './Segmented.svelte'
 
   let { onstatus, onconnections }: { onstatus: (s: 'saving' | 'saved' | 'idle') => void; onconnections: () => void } = $props()
 
@@ -281,11 +282,7 @@
             {#if computerOn}With Computer on, replies think at most Medium (Low on Sol and Luna), so clicks stay quick.{/if}
           </span>
         </div>
-        <div class="seg" role="radiogroup" aria-label="Thinking">
-          {#each efforts as e (e.id)}
-            <button role="radio" aria-checked={draft.effort === e.id} onclick={() => set('effort', e.id)}>{e.label}</button>
-          {/each}
-        </div>
+        <Segmented options={efforts} value={draft.effort ?? ''} label="Thinking" onpick={(id) => set('effort', id as Effort)} />
       </div>
     </div>
 

@@ -5,7 +5,7 @@
   // when it is waiting for the user's OK, was declined, or was stopped for bouncing. A watch's wake
   // (services/Scheduler.ts) shows what changed, field by field, then the bot's own message.
   import { copyText } from '@/lib/clipboard'
-  import type { Attachment, Job, Message } from '@shared/types'
+  import type { Job, Message } from '@shared/types'
   import { parseWatchWake } from '@shared/schedules'
   import AttachmentChip from './AttachmentChip.svelte'
   import { tip } from '@/lib/tooltip'
@@ -29,11 +29,6 @@
   const inThread = $derived(message.role === 'user')
   const postState = $derived(message.post?.state ?? null)
   const presence = $derived(author ? (app.presence[author.id] ?? null) : null)
-
-  const saveImage = async (a: Attachment) => {
-    const path = await app.attempt(() => window.api.attachments.saveAs(a.id, a.name))
-    if (path) app.toast(`Saved to ${path}`, 'info')
-  }
 
   let copied = $state(false)
   const copy = async () => {
@@ -105,7 +100,7 @@
           {#if a.kind === 'image'}
             <div class="group/shot relative max-w-md overflow-hidden rounded-sm shadow-[0_0_0_1px_var(--ring)]">
               <img src={window.api.attachments.url(a.id)} alt={a.name} class="block max-h-72 w-auto" />
-              <button class="btn solid sm absolute top-2 right-2 opacity-0 transition-opacity group-hover/shot:opacity-100 focus-visible:opacity-100" use:tip={`Save ${a.name}`} onclick={() => saveImage(a)}>
+              <button class="btn solid sm absolute top-2 right-2 opacity-0 transition-opacity group-hover/shot:opacity-100 focus-visible:opacity-100" use:tip={`Save ${a.name}`} onclick={() => app.saveAttachment(a)}>
                 Save
               </button>
             </div>
