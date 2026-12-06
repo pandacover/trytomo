@@ -1,28 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { makeDb } from '../src/main/services/Db'
 import { makeAgent } from '../src/main/agent/driver'
 import { collectLog, crc32, exportLog, readTranscript, replyActivity, writeZip } from '../src/main/logExport'
 import { stepLine } from '../src/shared/steps'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
 const open: Array<{ close(): void }> = []
 afterEach(() => {
   for (const db of open.splice(0)) db.close()
-  // Windows may hold the database file a moment longer (as in db.test.ts).
-  for (const d of dirs.splice(0))
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
 })
-const temp = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-log-'))
-  dirs.push(dir)
-  return dir
-}
+const { tempDir: temp } = useTempDirs('tomo-log-')
 
 /** Reads a zip back: every entry's name and bytes, checking each one's CRC. */
 const unzip = (file: string): Map<string, Buffer> => {

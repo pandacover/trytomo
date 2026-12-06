@@ -1,11 +1,10 @@
 // Older screenshots are left out of what each model call sends (sessions.ts withRecentImages), in
 // steps, while the session file keeps them all.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { createSdkMcpServer, query, sessionFile, tool, type FetchFn, type SDKUserMessage } from '../src/main/agent/runtime'
 import { IMAGE_OMITTED, KEEP_IMAGES, withRecentImages, type Item } from '../src/main/agent/runtime/sessions'
+import { useTempDirs } from './kit'
 
 const shot = (n: number): Item => ({
   type: 'function_call_output',
@@ -48,14 +47,10 @@ describe('withRecentImages', () => {
 })
 
 describe('a computer-use run', () => {
-  const dirs: string[] = []
-  afterEach(() => {
-    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-  })
+  const { tempDir } = useTempDirs('tomo-images-')
 
   test('sends only the newest screenshots each call; the session file has them all', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'tomo-images-'))
-    dirs.push(dir)
+    const dir = tempDir()
     const STEPS = 12
     const frame = (e: Record<string, unknown>) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`
     const sent: number[] = []

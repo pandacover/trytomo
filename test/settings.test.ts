@@ -1,22 +1,13 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Effect, Layer } from 'effect'
 import { DEFAULT_MODEL } from '../src/shared/models'
 import { AppPaths } from '../src/main/services/AppPaths'
 import { DEFAULT_SETTINGS, SettingsStore } from '../src/main/services/SettingsStore'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
-
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-settings-'))
-  dirs.push(dir)
-  return dir
-}
+const { tempDir } = useTempDirs('chat-v2-settings-')
 
 /** One app start: builds the store, then runs `f` against it. */
 const start = <A>(dir: string, f: (s: typeof SettingsStore.Service) => Effect.Effect<A, unknown>) =>

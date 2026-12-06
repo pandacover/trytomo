@@ -3,27 +3,20 @@
 // and the timer end to end against a fake Claude Code: a bot waking itself, limits, cancelling, a
 // finished job ending its schedules, runs missed while the app was closed caught up once, and a
 // schedule that opens a new job on each run.
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { DatabaseSync } from 'node:sqlite'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import type { BotPatch } from '../src/shared/types'
 import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MS, nextRunText, ruleText } from '../src/shared/schedules'
 import { afterRun, cronMinGap, cronNext, parseCron, planSchedule, readTime } from '../src/main/scheduler'
-import { AppPaths } from '../src/main/services/AppPaths'
-import { Attachments } from '../src/main/services/Attachments'
-import { Broadcaster, Chat } from '../src/main/services/Chat'
+import { Chat } from '../src/main/services/Chat'
 import { Db, makeDb } from '../src/main/services/Db'
 import { Jobs } from '../src/main/services/Jobs'
 import { Scheduler } from '../src/main/services/Scheduler'
-import { SettingsStore } from '../src/main/services/SettingsStore'
 import { Team } from '../src/main/services/Team'
-import { Agent } from '../src/main/agent/driver'
-import { ComputerUse, noOverlay } from '../src/main/computer'
-import { Browser } from '../src/main/services/Browser'
-import { type Call, type Script, fakeQuery } from './fakeQuery'
+import type { Call, Script } from './fakeQuery'
+import { makeTestApp, useTempDirs } from './kit'
 
 setDefaultTimeout(30_000)
 
@@ -123,22 +116,7 @@ describe('planning a schedule', () => {
   })
 })
 
-const dirs: string[] = []
-const runtimes: Array<{ dispose: () => Promise<void> }> = []
-afterEach(async () => {
-  for (const r of runtimes.splice(0)) await r.dispose().catch(() => {})
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
-
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-sched-'))
-  dirs.push(dir)
-  return dir
-}
+const { tempDir, runtimes } = useTempDirs('chat-v2-sched-')
 
 describe('schedules in chat.db', () => {
   test('kept across a restart; due ones read; runs counted; ended with their job or bot', () => {
@@ -251,25 +229,12 @@ const webFetch = async (url: string) => {
 }
 
 const setup = (dir?: string, start = at(2026, 12, 1, 12)) => {
-  if (!dir) {
-    dir = tempDir()
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' }))
-  }
   const clock = { now: start }
-  const fake = fakeQuery(script)
-  const paths = AppPaths.layer(dir)
-  const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-  const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
-  const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
   const events: string[] = []
-  const broadcaster = Layer.succeed(Broadcaster, Broadcaster.of({ send: (e) => void events.push(e.type) }))
-  const browser = Layer.succeed(Browser, {} as never)
-  const chat = Chat.layer.pipe(Layer.provide(providers), Layer.provide(broadcaster), Layer.provide(browser))
-  const jobs = Jobs.layer.pipe(Layer.provideMerge(chat), Layer.provide(providers), Layer.provide(broadcaster))
-  const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(broadcaster))
-  const scheduler = Scheduler.layerWith({ now: () => clock.now, fetch: webFetch }).pipe(Layer.provide(Layer.mergeAll(team, chat, providers)), Layer.provide(broadcaster))
-  const runtime = ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, providers))
+  const { fake, ...app } = makeTestApp({ dir: dir ?? tempDir(), script, config: dir ? null : { titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' }, onEvent: (e) => void events.push(e.type) })
+  dir = app.dir
+  const scheduler = Scheduler.layerWith({ now: () => clock.now, fetch: webFetch }).pipe(Layer.provide(Layer.mergeAll(app.team, app.chat, app.providers)), Layer.provide(app.broadcaster))
+  const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, scheduler, app.providers))
   runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team | Scheduler>) => runtime.runPromise(eff)
   const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))

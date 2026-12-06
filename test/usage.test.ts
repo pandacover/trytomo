@@ -1,19 +1,11 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, expect, test } from 'bun:test'
 import { Effect, Layer, ManagedRuntime } from 'effect'
-import type { StreamEvent } from '../src/shared/types'
 import type { UsageEvent } from '../src/shared/usage'
 import { formatMoney, jobUsageLine, limitName, whenPhrase } from '../src/shared/usage'
-import { AppPaths } from '../src/main/services/AppPaths'
-import { Attachments } from '../src/main/services/Attachments'
-import { Broadcaster, Chat } from '../src/main/services/Chat'
+import { Chat } from '../src/main/services/Chat'
 import { Db } from '../src/main/services/Db'
 import { Browser } from '../src/main/services/Browser'
 import { SettingsStore } from '../src/main/services/SettingsStore'
-import { Agent } from '../src/main/agent/driver'
-import { ComputerUse, noOverlay } from '../src/main/computer'
 import { Usage } from '../src/main/usage/Usage'
 import { signalFrom } from '../src/main/usage/sdk'
 import {
@@ -26,7 +18,8 @@ import {
   resumeAt,
   shouldPause
 } from '../src/main/usage/decide'
-import { type Script, fakeQuery } from './fakeQuery'
+import type { Script } from './fakeQuery'
+import { makeTestApp, useTempDirs } from './kit'
 
 const H = 3_600_000
 const T0 = Date.UTC(2026, 10, 20, 9, 0, 0)
@@ -102,35 +95,14 @@ describe('a rate limit, as Tomo reads it', () => {
 })
 
 // Chat and Usage together, on a scripted model.
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-usage-')
 
 const setup = (script: Script, opts: { config?: Record<string, unknown>; timing?: Partial<PauseTiming> } = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-usage-'))
-  dirs.push(dir)
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '', ...opts.config }))
-  const events: StreamEvent[] = []
   const usageEvents: UsageEvent[] = []
-  const fake = fakeQuery(script)
-  const paths = AppPaths.layer(dir)
-  const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-  const computerUse = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
-  const providers = Layer.mergeAll(agent, Attachments.layer, computerUse).pipe(Layer.provideMerge(base))
+  const { events, fake, providers, broadcaster } = makeTestApp({ dir: tempDir(), script, config: { titleModel: '', memoryModel: '', ...opts.config } })
   const usage = Usage.layer((e) => usageEvents.push(e), { minPauseMs: 0, marginMs: 0, unknownResetMs: 200, ...opts.timing }).pipe(Layer.provide(providers))
-  const browser = Layer.succeed(Browser, {} as never)
   const runtime = ManagedRuntime.make(
-    Layer.mergeAll(
-      Chat.layer.pipe(Layer.provide(Layer.mergeAll(providers, usage, browser)), Layer.provide(Layer.succeed(Broadcaster, Broadcaster.of({ send: (e) => events.push(e) })))),
-      providers,
-      usage
-    )
+    Layer.mergeAll(Chat.layer.pipe(Layer.provide(Layer.mergeAll(providers, usage, Layer.succeed(Browser, {} as never))), Layer.provide(broadcaster)), providers, usage)
   )
   const run = <A, E>(eff: Effect.Effect<A, E, Chat | Db | Usage>) => runtime.runPromise(eff)
   return { runtime, run, events, usageEvents, fake }

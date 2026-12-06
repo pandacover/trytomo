@@ -1,13 +1,11 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { describe, expect, test } from 'bun:test'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
-import type { StreamEvent } from '../src/shared/types'
 import { stepLine } from '../src/shared/steps'
-import { AppPaths } from '../src/main/services/AppPaths'
 import { Attachments } from '../src/main/services/Attachments'
-import { BROWSER_AND_COMPUTER_NOTE, Broadcaster, Chat } from '../src/main/services/Chat'
+import { BROWSER_AND_COMPUTER_NOTE, Chat } from '../src/main/services/Chat'
 import { Db } from '../src/main/services/Db'
 import { Browser, type BrowserApi, type PageSnapshot } from '../src/main/services/Browser'
 import { SettingsStore } from '../src/main/services/SettingsStore'
@@ -17,8 +15,9 @@ import { RECALL_INSTRUCTIONS } from '../src/main/agent/recall'
 import { HISTORY_NOTE } from '../src/main/agent/history'
 import { WRITING_GUIDELINES } from '../src/main/guidelines'
 import { ComputerUse, noOverlay, type OverlayPort, type Platform } from '../src/main/computer'
-import { type Call, type Script, fakeQuery } from './fakeQuery'
+import type { Call, Script } from './fakeQuery'
 import { fakeOverlay, fakePlatform } from './computer/fakes'
+import { makeTestApp, useTempDirs } from './kit'
 
 const page = (over: Partial<PageSnapshot> = {}): PageSnapshot => ({
   url: 'http://shop.test/',
@@ -57,15 +56,7 @@ const fakeBrowser = (log: string[]) =>
     } satisfies BrowserApi)
   )
 
-const dirs: string[] = []
-afterEach(() => {
-  // Best effort: on Windows, Bun keeps the SQLite file locked after close() (Node/Electron do not).
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-')
 
 const reply: Script = async function* (t) {
   yield* t.text('ok')
@@ -81,34 +72,25 @@ const setup = (
   script: Script,
   // Titling and memory are off unless a test is about them, so every call a script sees is a reply.
   config: Record<string, unknown> = { titleModel: '', memoryModel: '' },
-  dir = mkdtempSync(join(tmpdir(), 'chat-v2-')),
+  dir = tempDir(),
   browserLog: string[] = [],
   // No computer use unless a test brings a (fake) platform.
   computer: { platform: Platform | null; overlay: OverlayPort } = { platform: null, overlay: noOverlay }
 ) => {
-  dirs.push(dir)
-  writeFileSync(join(dir, 'config.json'), JSON.stringify(config))
-  const events: StreamEvent[] = []
   const waiters: Array<() => void> = []
-  const fake = fakeQuery(script)
-  const paths = AppPaths.layer(dir)
-  const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const facts: string[] = []
-  const computerUse = ComputerUse.layer({ ...computer, remember: async (fact) => void facts.push(fact) })
-  const providers = Layer.mergeAll(agent, Attachments.layer, computerUse).pipe(Layer.provideMerge(base))
-  const broadcaster = Broadcaster.of({
-    send: (e) => {
-      events.push(e)
+  const { events, fake, ...app } = makeTestApp({
+    dir,
+    script,
+    config,
+    computer,
+    remember: async (fact) => void facts.push(fact),
+    browser: fakeBrowser(browserLog),
+    onEvent: (e) => {
       if (e.type === 'done') waiters.splice(0).forEach((w) => w())
     }
   })
-  const runtime = ManagedRuntime.make(
-    Layer.mergeAll(
-      Chat.layer.pipe(Layer.provide(providers), Layer.provide(Layer.succeed(Broadcaster, broadcaster)), Layer.provide(fakeBrowser(browserLog))),
-      providers
-    )
-  )
+  const runtime = ManagedRuntime.make(Layer.mergeAll(app.chat, app.providers))
   const run = <A, E>(eff: Effect.Effect<A, E, Chat | Db | SettingsStore | Attachments | Agent | ComputerUse>) => runtime.runPromise(eff)
   const doneCount = () => events.filter((e) => e.type === 'done').length
   const waitForDone = async (n: number) => {

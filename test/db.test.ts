@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { AppPaths } from '../src/main/services/AppPaths'
@@ -8,19 +7,12 @@ import { Attachments } from '../src/main/services/Attachments'
 import { DatabaseSync } from 'node:sqlite'
 import { Db, MIGRATIONS, makeDb } from '../src/main/services/Db'
 import { unread } from '../src/renderer/src/lib/sections'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-db-')
 
 const open = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-db-'))
-  dirs.push(dir)
+  const dir = tempDir()
   const file = join(dir, 'chat.db')
   return { db: makeDb(file), file }
 }
@@ -118,8 +110,7 @@ describe('active path', () => {
 
 describe('attachment blocks', () => {
   test('encoded once and kept, until the attachment is discarded', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-v2-att-'))
-    dirs.push(dir)
+    const dir = tempDir()
     let shrunk = 0
     const shrink = (data: Buffer, mime: string) => {
       shrunk++
@@ -155,8 +146,7 @@ describe('unread threads', () => {
   }
 
   test('the migration adds read and activity times, with every thread there already read', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-v2-db-'))
-    dirs.push(dir)
+    const dir = tempDir()
     const file = join(dir, 'chat.db')
     const before = makeDb(file)
     const { thread } = before.createJob({ title: 'Old job', botId: 'tomo' })

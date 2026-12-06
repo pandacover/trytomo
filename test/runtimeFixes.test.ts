@@ -3,14 +3,13 @@
 // cut short, a failed message sent again, sign-in failures, a server that hangs, and a conversation
 // past the context window.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { z } from 'zod'
 import { createSdkMcpServer, query, sessionFile, tool, type FetchFn, type Options, type SDKAssistantMessage, type SDKMessage, type SDKUserMessage } from '../src/main/agent/runtime'
 import { ChatGptAuthError } from '../src/main/agent/runtime/chatgpt'
 import { chainOf, newestTurns, readEntries, SessionWriter, TURNS_LEFT_OUT, type Entry } from '../src/main/agent/runtime/sessions'
+import { useTempDirs } from './kit'
 
 type Ev = Record<string, unknown> & { type: string }
 interface Req {
@@ -77,15 +76,7 @@ const assistants = (msgs: SDKMessage[]) => msgs.filter((m): m is SDKAssistantMes
 const userTexts = (req: Req) =>
   (req.body.input as Array<{ type: string; role?: string; content?: Array<{ text?: string }> }>).filter((i) => i.type === 'message' && i.role === 'user').map((i) => i.content?.[0]?.text)
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
-const tempDir = () => {
-  const d = mkdtempSync(join(tmpdir(), 'tomo-runtime-fix-'))
-  dirs.push(d)
-  return d
-}
+const { tempDir } = useTempDirs('tomo-runtime-fix-')
 
 describe('checkpoints name entries on disk', () => {
   test('each message with a uuid comes after its entry is in the session file (assistant, tool results, a failed call)', async () => {

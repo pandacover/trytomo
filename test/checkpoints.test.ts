@@ -1,9 +1,7 @@
 // Checkpoints, phase 4's second half: progress notes as job notes (and the move of the old
 // progress_notes table into them), the primary bot as judge with the small model to fall back on,
 // and the read of stuck_pauses that tuning the thresholds starts from.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { MIGRATIONS, makeDb } from '../src/main/services/Db'
@@ -17,18 +15,11 @@ import {
 import { JUDGE_INSTRUCTIONS, type PrimaryContext, judgeModel, primaryJudge, primaryJudgeInstructions, primaryJudgePrompt, smallModelJudge } from '../src/main/agent/judge'
 import { jobNotesBlock } from '../src/main/agent/notes'
 import type { JudgeInput, ProgressNote } from '../src/main/agent/watch'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('tomo-checkpoints-')
 const tempFile = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-checkpoints-'))
-  dirs.push(dir)
+  const dir = tempDir()
   return join(dir, 'chat.db')
 }
 

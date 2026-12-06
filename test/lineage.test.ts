@@ -1,26 +1,17 @@
 // Reading only the end of a chat's lineage (Db.lineageUntil) gives the same turn plan as reading it
 // all, and which session a turn resumes: no fork for a reply that left no checkpoint, and a
 // session nothing uses any more is handed back to be deleted.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { Message } from '@shared/types'
 import { plannable, planTurn, topicStart, type SessionLookup } from '../src/main/agent/history'
 import { makeDb } from '../src/main/services/Db'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('tomo-lineage-')
 
 const open = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-lineage-'))
-  dirs.push(dir)
+  const dir = tempDir()
   return makeDb(join(dir, 'chat.db'))
 }
 

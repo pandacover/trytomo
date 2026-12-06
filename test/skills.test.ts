@@ -1,9 +1,7 @@
 // Skills (shared/skills.ts, services/skillsDb.ts, agent/skills.ts): matching a task to recorded
 // skills, what chat.db keeps, the recording transcript the draft is made from, reading the draft
 // back, and the bots' find_skill / use_skill tools.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { cleanDraft, matchSkills, type Skill } from '../src/shared/skills'
 import { stepLine } from '../src/shared/steps'
@@ -12,21 +10,10 @@ import { parseDraft, recordingTranscript, skillsHint, skillsModule } from '../sr
 import { inProcess } from '../src/main/agent/module'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    // Windows may hold the WAL files a moment after close.
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
-const freshDb = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-skills-'))
-  dirs.push(dir)
-  return makeDb(join(dir, 'chat.db'))
-}
+const { tempDir } = useTempDirs('tomo-skills-')
+const freshDb = () => makeDb(join(tempDir(), 'chat.db'))
 
 const skill = (name: string, when: string, extra: Partial<Skill> = {}): Skill => ({
   id: name,

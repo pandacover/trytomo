@@ -1,6 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Effect } from 'effect'
@@ -15,6 +13,7 @@ import type { RunContext } from '../src/main/agent/module'
 import type { BrowserApi } from '../src/main/services/Browser'
 import { MIGRATIONS, makeDb } from '../src/main/services/Db'
 import { BOT_MODULES_MIGRATION } from '../src/main/services/jobsDb'
+import { useTempDirs } from './kit'
 
 const bot = (over: Partial<AccessBot> = {}): AccessBot => ({ name: 'Scout', modules: ['computer', 'browser'], rules: {}, isPrimary: false, ...over })
 const v = (b: AccessBot, tool: string, input: Record<string, unknown> = {}) => decide(b, tool, input).verdict
@@ -154,20 +153,12 @@ describe('exceeds', () => {
   })
 })
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('tomo-rules-')
 
 describe('the migration to rules', () => {
   /** A chat.db as phase 1 left it, with chats that had the switches on as given. */
   const oldDb = (chats: Array<{ browser: boolean; computer: boolean }>) => {
-    const dir = mkdtempSync(join(tmpdir(), 'tomo-rules-'))
-    dirs.push(dir)
+    const dir = tempDir()
     const file = join(dir, 'chat.db')
     const at = MIGRATIONS.indexOf(BOT_MODULES_MIGRATION)
     expect(at).toBeGreaterThan(0)

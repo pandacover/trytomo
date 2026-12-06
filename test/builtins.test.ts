@@ -1,20 +1,12 @@
 // The runtime's built-in tools (Read, Glob, Grep, Bash): Claude Code's input keys and behaviour,
 // errors as results rather than throws, and abort/timeout killing a running command.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BUILTINS, type BuiltinContext, type BuiltinResult, globToRegExp } from '../src/main/agent/runtime/builtins'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-builtins-'))
-  dirs.push(dir)
-  return dir
-}
+const { tempDir } = useTempDirs('tomo-builtins-')
 const ctxFor = (cwd: string, signal = new AbortController().signal): BuiltinContext => ({ cwd, signal })
 const text = (r: BuiltinResult) => r.content.map((c) => (c.type === 'text' ? c.text : '')).join('')
 const run = (name: string, input: Record<string, unknown>, ctx: BuiltinContext) => BUILTINS[name]!.run(input, ctx)

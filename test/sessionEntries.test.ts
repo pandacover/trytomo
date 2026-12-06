@@ -1,18 +1,14 @@
 // Reading a session file again after it grew parses only what was appended, and still sees every
 // change: a new entry, a line still being written, a file rewritten or removed.
-import { afterEach, expect, test } from 'bun:test'
-import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { expect, test } from 'bun:test'
+import { appendFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { readEntries } from '../src/main/agent/runtime/sessions'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
+const { tempDir } = useTempDirs('tomo-entries-')
 const fileIn = () => {
-  const d = mkdtempSync(join(tmpdir(), 'tomo-entries-'))
-  dirs.push(d)
+  const d = tempDir()
   return join(d, 's.jsonl')
 }
 const entry = (uuid: string) => JSON.stringify({ uuid, parentUuid: null, kind: 'user', items: [], cost: 0, at: '' })

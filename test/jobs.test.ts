@@ -1,22 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
-import type { Job, Message, Post, StreamEvent } from '../src/shared/types'
-import { AppPaths } from '../src/main/services/AppPaths'
-import { Attachments } from '../src/main/services/Attachments'
-import { BROWSER_AND_COMPUTER_NOTE, Broadcaster, Chat } from '../src/main/services/Chat'
+import type { Job, Message, Post } from '../src/shared/types'
+import { BROWSER_AND_COMPUTER_NOTE, Chat } from '../src/main/services/Chat'
 import { WRITING_GUIDELINES } from '../src/main/guidelines'
 import { Db, MIGRATIONS, makeDb } from '../src/main/services/Db'
 import { BOTS_AND_JOBS_MIGRATION } from '../src/main/services/jobsDb'
 import { Jobs } from '../src/main/services/Jobs'
 import { Team } from '../src/main/services/Team'
-import { SettingsStore } from '../src/main/services/SettingsStore'
-import { Agent } from '../src/main/agent/driver'
-import { ComputerUse, noOverlay } from '../src/main/computer'
-import { Browser } from '../src/main/services/Browser'
 import { SHOW_ME_NOTE, SUMMARY_INSTRUCTIONS, cleanSummary, jobsBlock, listedJobs } from '../src/main/jobs'
 import { isTopicStart, topicStart } from '../src/main/agent/history'
 import { describeHits, excerpt } from '../src/main/agent/recall'
@@ -32,23 +24,11 @@ import {
   shouldRollOver,
   summaryIn
 } from '../src/main/rollover'
-import { type Call, type Script, fakeQuery } from './fakeQuery'
+import type { Call, Script } from './fakeQuery'
 import { fakeOverlay, fakePlatform } from './computer/fakes'
+import { makeTestApp, useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
-
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-jobs-'))
-  dirs.push(dir)
-  return dir
-}
+const { tempDir } = useTempDirs('chat-v2-jobs-')
 
 const job = (over: Partial<Job> & { id: string }): Job => ({
   title: over.id,
@@ -376,21 +356,8 @@ const script: Script = async function* (t) {
 }
 
 const setup = (config: Record<string, unknown> = { titleModel: 'gpt-6-luna', memoryModel: '', systemPrompt: 'Be a fox.' }, platform: ReturnType<typeof fakePlatform> | null = null) => {
-  const dir = tempDir()
-  writeFileSync(join(dir, 'config.json'), JSON.stringify(config))
-  const events: StreamEvent[] = []
-  const fake = fakeQuery(script)
-  const paths = AppPaths.layer(dir)
-  const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-  const computer = ComputerUse.layer(platform ? { platform: platform.p, overlay: fakeOverlay().port, remember: async () => {} } : { platform: null, overlay: noOverlay, remember: async () => {} })
-  const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
-  const broadcaster = Layer.succeed(Broadcaster, Broadcaster.of({ send: (e) => void events.push(e) }))
-  const browser = Layer.succeed(Browser, {} as never)
-  const chat = Chat.layer.pipe(Layer.provide(providers), Layer.provide(broadcaster), Layer.provide(browser))
-  const jobs = Jobs.layer.pipe(Layer.provideMerge(chat), Layer.provide(providers), Layer.provide(broadcaster))
-  const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(broadcaster))
-  const runtime = ManagedRuntime.make(Layer.mergeAll(jobs, team, providers))
+  const { dir, events, fake, ...app } = makeTestApp({ dir: tempDir(), script, config, computer: platform ? { platform: platform.p, overlay: fakeOverlay().port } : undefined })
+  const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, app.providers))
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team>) => runtime.runPromise(eff)
   const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))
   const settle = async (ok: () => boolean) => {

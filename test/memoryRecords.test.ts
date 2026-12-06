@@ -1,8 +1,7 @@
 // Memory records: the migration from memory_facts, stable ids and versions with sources, purge,
 // [[links]], FTS5 recall, job notes and the archive, and the recall and note tool modules.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -14,19 +13,12 @@ import { MEMORY_RECORDS_MIGRATION, ftsQuery, linkNames } from '../src/main/servi
 import { type RunContext, type ToolModule, inProcess } from '../src/main/agent/module'
 import { describeHits, recallModule } from '../src/main/agent/recall'
 import { jobNotesBlock, noteModule } from '../src/main/agent/notes'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-records-')
 
 const tempFile = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-records-'))
-  dirs.push(dir)
+  const dir = tempDir()
   return join(dir, 'chat.db')
 }
 

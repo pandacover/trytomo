@@ -2,36 +2,23 @@
 // Code that plays every bot from a script, how what bots say is delivered (reports as turns in the
 // primary's conversation, held while a reply runs, caught up at startup), plus the pure parts
 // (bouncing, presence).
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { Effect, Layer, ManagedRuntime } from 'effect'
-import type { Bot, BotPatch, Message, StreamEvent } from '../src/shared/types'
-import { AppPaths } from '../src/main/services/AppPaths'
+import type { Bot, BotPatch, Message } from '../src/shared/types'
 import { Attachments } from '../src/main/services/Attachments'
-import { Broadcaster, Chat, unanswered } from '../src/main/services/Chat'
+import { Chat, unanswered } from '../src/main/services/Chat'
 import { WRITING_GUIDELINES } from '../src/main/guidelines'
 import { Db } from '../src/main/services/Db'
 import { Jobs } from '../src/main/services/Jobs'
-import { SettingsStore } from '../src/main/services/SettingsStore'
 import { DONE_MS, Team, presenceOf, reportText } from '../src/main/services/Team'
-import { Agent } from '../src/main/agent/driver'
 import { bouncing } from '../src/main/agent/stuck'
-import { ComputerUse, noOverlay } from '../src/main/computer'
-import { Browser } from '../src/main/services/Browser'
-import { type Call, type Script, fakeQuery } from './fakeQuery'
+import { ComputerUse } from '../src/main/computer'
+import type { Call, Script } from './fakeQuery'
+import { makeTestApp, useTempDirs } from './kit'
 
 setDefaultTimeout(30_000)
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-team-')
 
 const isAsk = (c: Call) => c.options.persistSession === false
 const systemOf = (c: Call) => (c.options.systemPrompt as { prompt: string }).prompt
@@ -131,24 +118,10 @@ const script: Script = async function* (t) {
 
 /** A fresh data folder; or `dir` as an earlier run left it (the app started again). */
 const setup = (dir?: string) => {
-  if (!dir) {
-    dir = mkdtempSync(join(tmpdir(), 'chat-v2-team-'))
-    dirs.push(dir)
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' }))
-  }
-  const events: StreamEvent[] = []
-  const fake = fakeQuery(script)
-  const paths = AppPaths.layer(dir)
-  const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-  const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
-  const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
-  const broadcaster = Layer.succeed(Broadcaster, Broadcaster.of({ send: (e) => void events.push(e) }))
-  const browser = Layer.succeed(Browser, {} as never)
-  const chat = Chat.layer.pipe(Layer.provide(providers), Layer.provide(broadcaster), Layer.provide(browser))
-  const jobs = Jobs.layer.pipe(Layer.provideMerge(chat), Layer.provide(providers), Layer.provide(broadcaster))
-  const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(broadcaster))
-  const runtime = ManagedRuntime.make(Layer.mergeAll(jobs, team, providers))
+  const app = makeTestApp({ dir: dir ?? tempDir(), script, config: dir ? null : { titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' } })
+  dir = app.dir
+  const { events, fake } = app
+  const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, app.providers))
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team | ComputerUse | Attachments>) => runtime.runPromise(eff)
   const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))
   const until = async (ok: () => boolean | Promise<boolean>, what: string, ms = 5000) => {

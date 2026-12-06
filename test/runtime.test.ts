@@ -2,9 +2,7 @@
 // HTTP errors) in order and records each request, so the loop's streaming, tool calls, ToolSearch,
 // permissions, hooks, sessions, retries, errors and interrupts run for real.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
 import { z } from 'zod'
 import {
   createSdkMcpServer,
@@ -20,6 +18,7 @@ import {
   type SDKResultMessage,
   type SDKUserMessage
 } from '../src/main/agent/runtime'
+import { useTempDirs } from './kit'
 
 // ---------- the fake API ----------
 
@@ -147,15 +146,7 @@ const echoServer = (ran: string[] = []) =>
 
 const allow: CanUseTool = async () => ({ behavior: 'allow' })
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
-const tempDir = () => {
-  const d = mkdtempSync(join(tmpdir(), 'tomo-runtime-'))
-  dirs.push(d)
-  return d
-}
+const { tempDir } = useTempDirs('tomo-runtime-')
 
 // ---------- tests ----------
 
