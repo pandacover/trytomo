@@ -55,6 +55,19 @@ const parseEntries = (text: string, out: Entry[]) => {
  */
 const recent = new Map<string, { size: number; mtimeMs: number; ino: number; entries: Entry[] }>()
 const RECENT_FILES = 16
+/** And at most this many bytes of them: a computer-use session's screenshots run to tens of MB. */
+const RECENT_BYTES = 64 * 1024 * 1024
+
+const trimRecent = () => {
+  let bytes = 0
+  for (const r of recent.values()) bytes += r.size
+  // The newest read stays, whatever its size: the next turn of that chat reads only what it added.
+  while (recent.size > 1 && (recent.size > RECENT_FILES || bytes > RECENT_BYTES)) {
+    const [oldest, r] = recent.entries().next().value!
+    recent.delete(oldest)
+    bytes -= r.size
+  }
+}
 
 export const readEntries = (file: string): Entry[] => {
   let st: { size: number; mtimeMs: number; ino: number }
@@ -83,7 +96,7 @@ export const readEntries = (file: string): Entry[] => {
     st = { ...st, size: end }
   }
   recent.set(file, { ...st, entries })
-  if (recent.size > RECENT_FILES) recent.delete(recent.keys().next().value!)
+  trimRecent()
   return entries.slice()
 }
 
@@ -127,10 +140,34 @@ export const chainOf = (entries: Entry[], at?: string): Entry[] => {
 export const INTERRUPTED_RUNNING =
   'This tool call had started when the reply stopped (the app quit or crashed) and its result was lost, so it may or may not have taken effect. Check whether it did before running it again.'
 
+/** How many tool results with images (screenshots) a model call carries the images of. */
+export const KEEP_IMAGES = 4
+/** What an older tool result's image is replaced with. */
+export const IMAGE_OMITTED = '[screenshot omitted — taken earlier]'
+
+const hasImage = (i: Item) => i.type === 'function_call_output' && Array.isArray(i.output) && (i.output as Item[]).some((p) => p.type === 'input_image')
+
+/**
+ * The images of all but the newest tool results that have them are left out (the text stays).
+ * Every call carries the whole conversation, so 200 screenshots kept made each request 51 MB. They
+ * go in steps of `keep`, so the start of the prompt, which the cache reuses, changes once every
+ * `keep` new images rather than with each: between `keep` and 2 × `keep` - 1 images are kept. The
+ * session file keeps them all (a log export shows them).
+ */
+export const withRecentImages = (items: Item[], keep = KEEP_IMAGES): Item[] => {
+  const at = items.flatMap((i, n) => (hasImage(i) ? [n] : []))
+  const drop = Math.floor((at.length - keep) / keep) * keep
+  if (drop <= 0) return items
+  const dropped = new Set(at.slice(0, drop))
+  return items.map((i, n) =>
+    dropped.has(n) ? { ...i, output: (i.output as Item[]).map((p) => (p.type === 'input_image' ? { type: 'input_text', text: IMAGE_OMITTED } : p)) } : i
+  )
+}
+
 /**
  * The conversation a chain holds, ready to send: a tool call whose result never came (the reply
  * stopped in between) gets one saying so, and a result with no call is dropped, since the API
- * refuses both.
+ * refuses both. Older screenshots are left out (withRecentImages).
  */
 export const inputOf = (chain: Entry[]): Item[] => {
   const items = chain.flatMap((e) => e.items)
@@ -152,7 +189,7 @@ export const inputOf = (chain: Entry[]): Item[] => {
       outputs.add(c.call_id as string)
     }
   }
-  return out
+  return withRecentImages(out)
 }
 
 /** Told to the model in place of the turns left out to fit its context window. */
