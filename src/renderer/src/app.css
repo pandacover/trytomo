@@ -116,8 +116,6 @@
   --accent: var(--blue);
   --accent-wash: var(--blue-wash);
   --shadow: var(--shadow-float);
-  --r-card: 16px;
-  --r-inner: 10px;
   --ease-studio: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -206,7 +204,6 @@
   --h-lg: 48px;
   --r-sm: 8px;
   --r-md: 16px;
-  --r-lg: 24px;
 }
 
 @theme {
@@ -261,9 +258,6 @@
 .t-mono {
   font: 400 var(--t-caption) / var(--lh-caption) var(--font-code);
   font-variant-numeric: tabular-nums;
-}
-.t-reading {
-  font: 400 var(--reading-size) / var(--reading-lh) var(--font-reading);
 }
 
 html,

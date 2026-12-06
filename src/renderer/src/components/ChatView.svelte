@@ -4,7 +4,7 @@
   import { isOpenAIModel } from '@shared/models'
   import { fade, fly } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
-  import { app } from '@/lib/store.svelte'
+  import { app, standIn } from '@/lib/store.svelte'
   import { clock, voice } from '@/lib/voice.svelte'
   import type { PathNode } from '@shared/types'
   import Composer from './Composer.svelte'
@@ -34,12 +34,11 @@
   const pendingNodes = $derived.by<PathNode[]>(() => {
     const out = app.pending
     if (out.length === 0) return []
-    const base = { sessionId: '', parentId: null, activeChildId: null, lineCount: 0, model: null, error: null, createdAt: 0, usage: null, attachments: [], post: null }
     const node = (message: PathNode['message']): PathNode => ({ message, siblingIds: [], siblingIndex: 0 })
     return [
-      ...out.map((p) => node({ ...base, id: `pending-user-${p.id}`, role: 'user', content: p.text, status: 'complete', authorBotId: null, attachments: p.attachments })),
+      ...out.map((p) => node(standIn({ id: `pending-user-${p.id}`, role: 'user', content: p.text, attachments: p.attachments }))),
       // A reply already running answers these next; until then one starts under them.
-      ...(app.streaming ? [] : [node({ ...base, id: 'pending-reply', role: 'assistant', content: '', status: 'streaming', authorBotId: app.currentBot?.id ?? null })])
+      ...(app.streaming ? [] : [node(standIn({ id: 'pending-reply', role: 'assistant', status: 'streaming', authorBotId: app.currentBot?.id ?? null }))])
     ]
   })
   /** Voice on a new chat: the composer docks, the rest fades, and the mascot takes the centre. */
@@ -116,6 +115,7 @@
     if (!el) return
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
     const up = el.scrollTop < seenTop && el.scrollHeight >= seenHeight
+    nearTop = el.scrollTop < NEAR_TOP
     seenTop = el.scrollTop
     seenHeight = el.scrollHeight
     if (chasing && !near) return
@@ -136,10 +136,17 @@
    * window is idle, a chunk at a time. Making every message of a long chat at once held the
    * window for a quarter of a second at 60 turns, longer the longer the chat. Pinned to the end,
    * the view stays there as they arrive; scrolled up, what you read stays in place.
+   *
+   * Only up to MOUNT_CAP of them by itself: Tomo's own conversation grows for ever, and every
+   * message of it would be made each time it opens. The ones before those are added as the user
+   * scrolls up to within NEAR_TOP pixels of the first one made.
    */
   const FIRST = 24
   const CHUNK = 40
   const MIN_CHUNK = 6
+  const MOUNT_CAP = 150
+  const NEAR_TOP = 1600
+  let nearTop = $state(false)
   let mounted = $state<{ id: string; from: number } | null>(null)
   /** Index of the first message on screen. */
   const from = $derived.by(() => {
@@ -154,6 +161,8 @@
     if (!id) return
     if (untrack(() => mounted?.id) !== id) mounted = { id, from: start }
     if (start === 0) return
+    // (The scroller is asked too: a thread too short to scroll never says where it is.)
+    if (view!.path.length - start >= MOUNT_CAP && !nearTop && (scroller?.scrollTop ?? 0) >= NEAR_TOP) return
     const idle = requestIdleCallback(
       async (deadline) => {
         const el = scroller
@@ -228,16 +237,34 @@
   // user sent included). Not every new copy of the same chat: each made the thread lay out at once.
   const sessionId = $derived(view?.session.id)
   const lastId = $derived(view?.path.at(-1)?.message.id)
+  let opened: string | null | undefined = null
   $effect(() => {
-    void sessionId
+    const id = sessionId
+    const box = composer
     void lastId
     pinned = true
     seenTop = seenHeight = 0
     // A chat opens at its end, also when its thread is as tall as the last one's (a fork of its
     // last message), which the thread's size observer doesn't see.
     void tick().then(() => toBottom())
-    untrack(() => voice.leaveHome())
-    composer?.focus()
+    untrack(() => {
+      if (id !== opened) {
+        // Another chat: the voice stage is over, and what is typed next is for this one.
+        opened = id
+        nearTop = false
+        voice.leaveHome()
+        box?.focus()
+        return
+      }
+      // A message added to the open chat (a bot's report, a reply starting) doesn't take the
+      // keyboard from where the user is typing: a card's secret field (the rest of the secret
+      // would go into the composer, and be kept as a draft), a title being renamed, a message
+      // being edited, the browser's address. Nor does it end a voice recording. The composer
+      // gets the keyboard when nothing else has it, and after a message of the user's own.
+      const last = view?.path.at(-1)?.message
+      const active = document.activeElement
+      if ((last?.role === 'user' && !last.post) || !active || active === document.body || box?.holdsFocus()) box?.focus()
+    })
   })
 
   // The composer starts centred and glides to the bottom on the first message, and on the voice

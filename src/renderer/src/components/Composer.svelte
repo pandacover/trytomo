@@ -33,10 +33,13 @@
   } = $props()
 
   let text = $state('')
-  /** Files on their way in: each shows as a chip at once, until it is stored (or fails). */
-  let uploads = $state<Array<{ key: number; name: string; size: number }>>([])
+  /** The open chat ('' is the new chat): what is unsent is kept by it. */
+  const key = $derived(app.view?.session.id ?? '')
+  /** Files on their way in, each for the chat it was added in: it shows as a chip there at once, until it is stored (or fails). */
+  let uploads = $state<Array<{ key: number; chat: string; name: string; size: number }>>([])
   let uploadSeq = 0
-  const uploading = $derived(uploads.length)
+  const uploadsHere = $derived(uploads.filter((u) => u.chat === key))
+  const uploading = $derived(uploadsHere.length)
   let dragging = $state(false)
   let focused = $state(false)
   let textarea: HTMLTextAreaElement | undefined = $state()
@@ -62,7 +65,10 @@
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
 
+  let root: HTMLDivElement | undefined = $state()
   export const focus = () => textarea?.focus()
+  /** Whether the keyboard is in the composer: its text, or one of its buttons. */
+  export const holdsFocus = () => !!root?.contains(document.activeElement)
 
   /** Adds a block (such as a quoted reply) after the draft, as one undoable step. */
   export const append = (block: string) => {
@@ -73,8 +79,7 @@
     textarea.scrollTop = textarea.scrollHeight
   }
 
-  // Each chat keeps its own unsent text and attachments ('' is the new chat).
-  const key = $derived(app.view?.session.id ?? '')
+  // Each chat keeps its own unsent text and attachments.
   let loaded: string | null = null
   $effect.pre(() => {
     const next = key
@@ -102,9 +107,11 @@
   const isVideo = (f: File) => VIDEO_FILE.test(f.name) || (f.type.startsWith('video/') && !/\.m?ts$/i.test(f.name))
 
   const addFiles = async (files: Iterable<File>) => {
+    // The chat they are for: a file stored after another chat was opened still goes to this one.
+    const chat = key
     // Every file shows at once, by name, before any of them is read.
     const queued = [...files].map((file) => ({ file, key: ++uploadSeq }))
-    uploads.push(...queued.map(({ file, key }) => ({ key, name: file.name || 'pasted-image.png', size: file.size })))
+    uploads.push(...queued.map(({ file, key }) => ({ key, chat, name: file.name || 'pasted-image.png', size: file.size })))
     for (const { file, key } of queued) {
       try {
         // A video on disk is copied by the main process: it may be far too big to pass through here.
@@ -116,7 +123,7 @@
           onDisk ??
           (await app.attempt(() => window.api.attachments.add({ name: file.name || 'pasted-image.png', mime: file.type, data: data! })))
         if (added) {
-          app.addDraftAttachment(added)
+          app.attachTo(chat, [added])
           if (added.kind === 'audio' && data) void app.analyzeDraft(added, data)
         }
       } finally {
@@ -133,25 +140,35 @@
     for (const id of gone) void window.api.attachments.discard(id)
   }
 
+  /**
+   * A send that failed: its text and files go back to the chat it was sent in, also when another is
+   * open by now (they used to land in whichever was), above anything written there since.
+   */
+  const giveBack = (chat: string, body: string, files: Attachment[]) => {
+    const here = chat === key
+    const back = [body, here ? text : app.draftText(chat)].filter((s) => /\S/.test(s)).join('\n\n')
+    if (here) text = back
+    else app.setDraft(chat, back)
+    app.attachTo(chat, files)
+  }
+
   const answer = async () => {
+    const chat = key
     const body = text
     text = ''
-    if (!(await app.send(body, []))) text = body
+    if (!(await app.send(body, []))) giveBack(chat, body, [])
   }
 
   const submit = async () => {
     if (answering) return answer()
     if (!canSend) return
+    const chat = key
     const body = text
     const files = app.draftAttachments
     text = ''
     app.draftAttachments = []
-    const ok = await app.send(body, files)
-    if (!ok) {
-      // Put the draft back so nothing is lost.
-      text = body
-      app.draftAttachments = files
-    }
+    // Put the draft back when it didn't go, so nothing is lost.
+    if (!(await app.send(body, files))) giveBack(chat, body, files)
   }
 
   const onkeydown = (e: KeyboardEvent) => {
@@ -261,14 +278,14 @@
   </div>
 {/if}
 
-<div class="composer @container relative z-0 w-full rounded-2xl text-left transition-shadow duration-200" class:focused>
+<div bind:this={root} class="composer @container relative z-0 w-full rounded-2xl text-left transition-shadow duration-200" class:focused>
   {#if app.recordingHere || app.draftingSkill}
     <div transition:slide={{ duration: 200 }}><RecordingStrip /></div>
   {/if}
   {#if app.draftAttachments.length > 0 || uploading > 0}
     <div class="flex flex-wrap items-center gap-2 px-2 pt-2">
       {#each app.draftAttachments as a (a.id)}<AttachmentChip attachment={a} onremove={() => removeAttachment(a)} />{/each}
-      {#each uploads as u (u.key)}
+      {#each uploadsHere as u (u.key)}
         <!-- A file on its way in: its chip, by name, at once; the stored file takes its place. -->
         <div class="flex h-12 items-center gap-2 rounded-lg bg-card pr-4 pl-2 shadow-[0_0_0_1px_var(--ring)]" data-uploading in:pop>
           <div class="grid size-8 animate-pulse place-items-center rounded-sm bg-bubble text-fg-3" aria-hidden="true"><Icon name="paperclip" size={16} /></div>

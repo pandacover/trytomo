@@ -10,6 +10,7 @@
   import { jobMenu } from '@/lib/jobMenu.svelte'
   import { jobUsageLine, sharesLine } from '@shared/usage'
   import { fade } from '@/lib/motion'
+  import { focusSelect } from '@/lib/focus'
   import Icon from './Icon.svelte'
 
   /** After the bot's name (the sidebar shut): a chevron between them. */
@@ -27,11 +28,6 @@
   })
   const open = $derived(!!job && jobMenu.isOpen(job.id, 'bar'))
   const renaming = $derived(!!job?.threadId && jobMenu.isRenaming(job.threadId, 'bar'))
-
-  const focusSelect = (el: HTMLInputElement) => {
-    el.focus()
-    el.select()
-  }
 </script>
 
 {#if !app.isPrimary && app.view}

@@ -7,7 +7,8 @@
   // ration usage.
   import { onDestroy, onMount } from 'svelte'
   import { extraLine, formatMoney, formatPercent, fullest, noticeText, resetPhrase, tone, whenPhrase } from '@shared/usage'
-  import { TIP_DELAY, tip } from '@/lib/tooltip'
+  import { tip } from '@/lib/tooltip'
+  import { hoverPopover } from '@/lib/hoverPopover.svelte'
   import { shortcut } from '@/lib/keys'
   import { meter } from '@/lib/meter.svelte'
   import { app } from '@/lib/store.svelte'
@@ -30,25 +31,10 @@
 
   let row: HTMLButtonElement | undefined = $state()
   let line: HTMLSpanElement | undefined = $state()
-  let open = $state(false)
-  let pos = $state({ left: 0, bottom: 0 })
-  let timer: ReturnType<typeof setTimeout> | undefined
   const WIDTH = 264
-  const show = () => {
-    clearTimeout(timer)
-    if (!shown) return
-    timer = setTimeout(() => {
-      if (!row) return
-      const r = row.getBoundingClientRect()
-      pos = { left: Math.max(8, Math.min(innerWidth - WIDTH - 8, r.left)), bottom: innerHeight - r.top + 8 }
-      now = Date.now()
-      open = true
-    }, TIP_DELAY)
-  }
-  const hide = () => {
-    clearTimeout(timer)
-    open = false
-  }
+  const popover = hoverPopover(() => row, WIDTH, () => (now = Date.now()))
+  const hide = popover.hide
+  const show = () => (shown ? popover.show() : hide())
   onDestroy(() => {
     hide()
     clearInterval(ticker)
@@ -117,8 +103,8 @@
   <span class="grid size-4 shrink-0 place-items-center text-fg-3" use:tip={{ text: 'Settings', kbd: shortcut(',') }}><Icon name="settings" size={16} /></span>
 </button>
 
-{#if open && v}
-  <div role="tooltip" class="popover-surface fixed z-[100] rounded-lg p-4 text-caption text-fg-2" style="left: {pos.left}px; bottom: {pos.bottom}px; width: {WIDTH}px">
+{#if popover.open && v}
+  <div role="tooltip" class="popover-surface fixed z-[100] rounded-lg p-4 text-caption text-fg-2" style="left: {popover.pos.left}px; bottom: {popover.pos.bottom}px; width: {WIDTH}px">
     {#if v.auth === 'apiKey'}
       <div class="text-body font-medium text-fg">API key spend</div>
       <div class="mt-2 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1">

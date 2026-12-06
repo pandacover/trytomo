@@ -20,12 +20,19 @@ export const startRecording = async (): Promise<Recording> => {
     audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
   })
   const mime = preferredMime()
-  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
   const chunks: Blob[] = []
-  recorder.ondataavailable = (e) => {
-    if (e.data.size > 0) chunks.push(e.data)
+  let recorder: MediaRecorder
+  try {
+    recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+    recorder.ondataavailable = (e) => {
+      if (e.data.size > 0) chunks.push(e.data)
+    }
+    recorder.start(250)
+  } catch (e) {
+    // The microphone is open by now: it would stay on (its light too) with nothing recording.
+    stream.getTracks().forEach((t) => t.stop())
+    throw e
   }
-  recorder.start(250)
 
   // A meter beside the recorder: RMS of the latest samples, in dB, mapped onto 0..1.
   let audio: AudioContext | null = null
@@ -58,7 +65,7 @@ export const startRecording = async (): Promise<Recording> => {
     },
     stop: () =>
       new Promise((resolve, reject) => {
-        recorder.onstop = async () => {
+        const done = async () => {
           release()
           const blob = new Blob(chunks, { type: recorder.mimeType || mime || 'audio/webm' })
           try {
@@ -67,6 +74,10 @@ export const startRecording = async (): Promise<Recording> => {
             reject(e)
           }
         }
+        // A recorder that stopped by itself (the microphone went away) throws when stopped again:
+        // what it recorded until then is handed over as it is.
+        if (recorder.state === 'inactive') return void done()
+        recorder.onstop = done
         recorder.stop()
       }),
     cancel: () => {
