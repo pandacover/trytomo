@@ -1,7 +1,7 @@
 // The runtime's built-in tools (Read, Glob, Grep, Bash): Claude Code's input keys and behaviour,
 // errors as results rather than throws, and abort/timeout killing a running command.
 import { describe, expect, test } from 'bun:test'
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BUILTINS, type BuiltinContext, type BuiltinResult, globToRegExp } from '../src/main/agent/runtime/builtins'
 import { useTempDirs } from './kit'
@@ -206,14 +206,18 @@ describe('Grep', () => {
 })
 
 describe('Bash', () => {
+  // On Windows the tool runs PowerShell (by design, and the model is told so), so these speak its syntax there.
+  const win = process.platform === 'win32'
+
   test('runs a command in cwd, stdout and stderr together', async () => {
     const dir = tempDir()
-    const r = await run('Bash', { command: 'echo hello; echo oops 1>&2; pwd', description: 'Say hello' }, ctxFor(dir))
+    const command = win ? "Write-Output hello; [Console]::Error.WriteLine('oops'); (Get-Location).Path" : 'echo hello; echo oops 1>&2; pwd'
+    const r = await run('Bash', { command, description: 'Say hello' }, ctxFor(dir))
     expect(r.isError).toBeUndefined()
     expect(text(r)).toContain('hello')
     expect(text(r)).toContain('oops')
     expect(text(r)).toContain(dir)
-    expect(text(await run('Bash', { command: 'true' }, ctxFor(dir)))).toBe('(no output)')
+    expect(text(await run('Bash', { command: win ? '$null' : 'true' }, ctxFor(dir)))).toBe('(no output)')
   })
 
   test('a non-zero exit is an error with its code', async () => {
@@ -223,7 +227,8 @@ describe('Bash', () => {
   })
 
   test('long output keeps its end', async () => {
-    const r = text(await run('Bash', { command: 'for i in $(seq 1 20000); do echo "row $i"; done' }, ctxFor(tempDir())))
+    const command = win ? '1..20000 | ForEach-Object { "row $_" }' : 'for i in $(seq 1 20000); do echo "row $i"; done'
+    const r = text(await run('Bash', { command }, ctxFor(tempDir())))
     expect(r.length).toBeLessThan(31000)
     expect(r).toContain('Output cut')
     expect(r).toContain('row 20000')
@@ -232,11 +237,18 @@ describe('Bash', () => {
   test('a timeout kills the process tree', async () => {
     const dir = tempDir()
     const started = Date.now()
-    const r = await run('Bash', { command: `sleep 5 & sleep 5; touch ${join(dir, 'late')}`, timeout: 300 }, ctxFor(dir))
+    const late = join(dir, 'late')
+    // A child that outlives its shell would hold the output pipes open, so the call would only end with it.
+    const command = win
+      ? `Start-Process -NoNewWindow powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 5'; Start-Sleep 5; New-Item -ItemType File -Path '${late}'`
+      : `sleep 5 & sleep 5; touch ${late}`
+    const r = await run('Bash', { command, timeout: 300 }, ctxFor(dir))
     expect(Date.now() - started).toBeLessThan(3000)
     expect(r.isError).toBe(true)
     expect(text(r)).toContain('timed out')
-  })
+    await new Promise((r) => setTimeout(r, 5500))
+    expect(existsSync(late)).toBe(false)
+  }, 10_000)
 
   test('abort kills the running command', async () => {
     const ac = new AbortController()
