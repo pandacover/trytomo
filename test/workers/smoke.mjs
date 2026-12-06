@@ -38,9 +38,11 @@ try {
   ok((await page.locator('[data-roster]').count()) === 0, 'with Tomo alone there is no roster')
 
   // Settings › Bots: two workers. Scout has no tools; Builder has the browser.
+  // Signed out (no key, no ChatGPT sign-in), Settings opens on Account; Bots is one click on.
   await page.keyboard.press('Control+,')
+  await until(async () => (await nav('Account').getAttribute('aria-current')) === 'page', 'signed out, Settings opens on Account')
+  await nav('Bots').click()
   await page.locator('[data-add-bot]').waitFor()
-  ok((await nav('Bots').getAttribute('aria-current')) === 'page', 'Settings opens on Bots')
   const addBot = async (name, instructions) => {
     await page.locator('[data-add-bot]').click()
     await page.locator('[data-bot-pick="New bot"]').waitFor()
@@ -159,6 +161,7 @@ try {
 
   // Deleting a bot.
   await page.keyboard.press('Control+,')
+  await nav('Bots').click()
   await page.locator('[data-bot-pick="Builder"]').click()
   await page.locator('[data-delete-bot]').click()
   await page.locator('[data-confirm-delete]').click()
