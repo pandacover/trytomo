@@ -40,6 +40,8 @@ export class Jobs extends Context.Service<
     readonly settle: (jobIds: readonly string[]) => Effect.Effect<number, DbError>
     /** Deletes a job, its threads, its notes and archive record, and the files and agent sessions only they used. */
     readonly remove: (jobId: string) => Effect.Effect<void, DbError>
+    /** Deletes a thread and the files and agent sessions only it used; a job left with no thread goes too, as `remove` does it. */
+    readonly removeThread: (sessionId: string) => Effect.Effect<void, DbError>
   }
 >()('chat-v2/Jobs') {
   static readonly layer = Layer.effect(
@@ -115,6 +117,15 @@ export class Jobs extends Context.Service<
           changed()
           // Its schedules went with it.
           broadcaster.send({ type: 'schedules' })
+        })
+
+      // A new chat's job is made with its thread (sessions:create); a first send that fails removes the thread.
+      const removeThread = (sessionId: string) =>
+        Effect.gen(function* () {
+          const jobId = yield* db.use((d) => d.getSession(sessionId)?.jobId ?? null)
+          for (const id of yield* db.use((d) => d.streamingIds(sessionId))) yield* chat.stop(id)
+          yield* forget(yield* db.use((d) => d.deleteSession(sessionId))).pipe(Effect.ignore)
+          if (jobId && (yield* db.use((d) => d.jobThreads(jobId).length === 0))) yield* remove(jobId)
         })
 
       // One summary at a time per job; a newer reply's replaces one still being written.
@@ -218,7 +229,7 @@ export class Jobs extends Context.Service<
           return done.length
         })
 
-      return Jobs.of({ primary, send, newTopic, setStatus, quiet: quietJobs, settle, remove })
+      return Jobs.of({ primary, send, newTopic, setStatus, quiet: quietJobs, settle, remove, removeThread })
     })
   )
 }

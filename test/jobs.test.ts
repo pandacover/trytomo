@@ -739,6 +739,21 @@ describe('talking to the primary bot', () => {
     expect(await t.d((x) => x.getSession(made.thread.id))).toBeUndefined()
     await t.runtime.dispose()
   })
+
+  test("removing a job's last thread removes the job (a new chat whose first send failed); one with threads left stays", async () => {
+    const t = setup({ titleModel: '', memoryModel: '' })
+    const alone = await t.d((x) => x.createJob({ title: 'New chat', botId: 'tomo' }))
+    await t.run(Jobs.use((j) => j.removeThread(alone.thread.id)))
+    expect(await t.d((x) => x.getJob(alone.job.id))).toBeUndefined()
+
+    const shared = await t.d((x) => x.createJob({ title: 'Two threads', botId: 'tomo' }))
+    const own = (await t.d((x) => x.workerThread(shared.job.id, 'tomo', true)))!
+    await t.run(Jobs.use((j) => j.removeThread(shared.thread.id)))
+    expect(await t.d((x) => x.jobThreads(shared.job.id).map((s) => s.id))).toEqual([own.id])
+    await t.run(Jobs.use((j) => j.removeThread(own.id)))
+    expect(await t.run(listJobs)).toEqual([])
+    await t.runtime.dispose()
+  })
 })
 
 describe('jobs and memory', () => {

@@ -197,15 +197,7 @@ const handlers: Record<string, Handler> = {
         ...(typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {})
       })
     ),
-  'sessions:remove': (id) =>
-    Effect.gen(function* () {
-      const db = yield* Db
-      const chat = yield* Chat
-      for (const messageId of yield* db.use((d) => d.streamingIds(str(id, 'id')))) yield* chat.stop(messageId)
-      const orphans = yield* db.use((d) => d.deleteSession(id))
-      yield* (yield* Attachments).removeFiles(orphans.files)
-      yield* Agent.use((a) => Effect.sync(() => a.forget(orphans.agentSessions)))
-    }),
+  'sessions:remove': (id) => Jobs.use((j) => j.removeThread(str(id, 'id'))),
   // Export log: the thread's job, its transcripts and files in a zip the user saves, to attach to an issue.
   'sessions:exportLog': (id) =>
     Effect.gen(function* () {
