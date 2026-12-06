@@ -4,8 +4,8 @@
 // chain back to the start, and a fork copies that chain into a new file. An entry's uuid is the
 // uuid of the message the query emitted for it, which the app keeps as its checkpoint.
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
-import { appendFile, mkdir } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { appendFile } from 'node:fs/promises'
+import { join } from 'node:path'
 
 /** A Responses API input item, as the API takes it back. */
 export type Item = Record<string, unknown> & { type: string }
@@ -114,7 +114,11 @@ export const chainOf = (entries: Entry[], at?: string): Entry[] => {
   while (cur && !seen.has(cur.uuid)) {
     seen.add(cur.uuid)
     chain.push(cur)
-    cur = cur.parentUuid ? byId.get(cur.parentUuid) : undefined
+    if (!cur.parentUuid) break
+    const parent = byId.get(cur.parentUuid)
+    // A chain with a hole would send the model half a conversation as if it were all of it.
+    if (!parent) throw Object.assign(new Error(`The session is missing message ${cur.parentUuid}, which ${at ?? 'its newest message'} follows.`), { code: 'no_checkpoint' })
+    cur = parent
   }
   return chain.reverse()
 }
@@ -151,10 +155,63 @@ export const inputOf = (chain: Entry[]): Item[] => {
   return out
 }
 
+/** Told to the model in place of the turns left out to fit its context window. */
+export const TURNS_LEFT_OUT = "Earlier turns of this conversation were left out here to fit the model's context window."
+
+/**
+ * The newest whole turns of `items` (each starts at a user message) that come to at most `keep` (a
+ * fraction) of its size, after a note saying earlier ones were left out; at least the last turn.
+ * A tool call and its result are in the same turn, so they stay together. Null when there is only
+ * one turn, and nothing to leave out.
+ */
+export const newestTurns = (items: Item[], keep: number): Item[] | null => {
+  const starts = items.flatMap((i, n) => (n > 0 && i.type === 'message' && i.role === 'user' ? [n] : []))
+  if (starts.length === 0) return null
+  const sizes = items.map((i) => JSON.stringify(i).length)
+  const total = sizes.reduce((a, b) => a + b, 0)
+  let cut = starts.at(-1)!
+  let before = 0
+  let from = 0
+  for (const s of starts) {
+    for (; from < s; from++) before += sizes[from]!
+    if (total - before <= keep * total) {
+      cut = s
+      break
+    }
+  }
+  const kept = items.slice(cut)
+  const calls = new Set(kept.filter((i) => i.type === 'function_call').map((i) => i.call_id))
+  return [
+    { type: 'message', role: 'developer', content: [{ type: 'input_text', text: TURNS_LEFT_OUT }] },
+    ...kept.filter((i) => i.type !== 'function_call_output' || calls.has(i.call_id))
+  ]
+}
+
+/** Whether `file` ends partway through a line (a write cut short by a crash). */
+const endsMidLine = (file: string) => {
+  let fd: number
+  try {
+    fd = openSync(file, 'r')
+  } catch {
+    return false
+  }
+  try {
+    const size = statSync(file).size
+    if (size === 0) return false
+    const last = Buffer.alloc(1)
+    readSync(fd, last, 0, 1, size - 1)
+    return last[0] !== 0x0a
+  } finally {
+    closeSync(fd)
+  }
+}
+
 /** Appends entries to a session file, one write at a time, in order. */
 export class SessionWriter {
   private chain: Promise<void> = Promise.resolve()
   private failed: Error | null = null
+  /** Whether the file's end was checked: a line a crash cut short is ended before the first entry. */
+  private checked = false
   constructor(readonly file: string) {}
 
   static create(dir: string, id: string) {
@@ -164,12 +221,14 @@ export class SessionWriter {
 
   write(entries: Entry[]) {
     if (entries.length === 0) return
-    const text = entries.map((e) => JSON.stringify(e)).join('\n') + '\n'
+    let text = entries.map((e) => JSON.stringify(e)).join('\n') + '\n'
+    if (!this.checked) {
+      this.checked = true
+      // Appended onto a partial line, the first entry would be unreadable along with it.
+      if (endsMidLine(this.file)) text = `\n${text}`
+    }
     this.chain = this.chain
-      .then(async () => {
-        await mkdir(dirname(this.file), { recursive: true })
-        await appendFile(this.file, text)
-      })
+      .then(() => appendFile(this.file, text))
       .catch((e) => {
         this.failed ??= e as Error
       })

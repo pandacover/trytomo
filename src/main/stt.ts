@@ -28,7 +28,7 @@ export const openAiLanguage = (language: string) => (/^[a-z]{2}$/i.test(language
 
 export type Bearer =
   | { kind: 'apiKey'; key: string }
-  | { kind: 'chatgpt'; token: () => Promise<string>; refresh?: () => Promise<string>; invalidate?: () => void }
+  | { kind: 'chatgpt'; token: () => Promise<string>; refresh?: (stale: string) => Promise<string>; invalidate?: () => void }
 
 export interface OpenAiSttOptions {
   model: string
@@ -73,9 +73,21 @@ export const transcribeWithOpenAI = async (audio: Uint8Array<ArrayBuffer>, mime:
     if (language) f.append('language', language)
     return f
   }
+  /**
+   * A ChatGPT sign-in that can't give a token (signed out, refresh refused) is these credentials
+   * not doing it, like a 401: Speech falls back to an API key or ElevenLabs.
+   */
+  const signedIn = async <A>(f: () => Promise<A>): Promise<A> => {
+    try {
+      return await f()
+    } catch (e) {
+      throw new SttError(`ChatGPT sign-in: ${(e as Error)?.message ?? String(e)}`, null, true)
+    }
+  }
   let refreshed = false
   for (;;) {
-    const token = o.bearer.kind === 'apiKey' ? o.bearer.key : await o.bearer.token()
+    const bearer = o.bearer
+    const token = bearer.kind === 'apiKey' ? bearer.key : await signedIn(() => bearer.token())
     const res = await requestWithRetry(
       (signal) =>
         o.fetch(url, {
@@ -101,7 +113,8 @@ export const transcribeWithOpenAI = async (audio: Uint8Array<ArrayBuffer>, mime:
       if (code === 'subscription_sharing_invalid_user') o.bearer.invalidate?.()
       else if (res.status === 401 && o.bearer.refresh && !refreshed) {
         refreshed = true
-        await o.bearer.refresh()
+        const refresh = o.bearer.refresh
+        await signedIn(() => refresh(token))
         continue
       }
     }

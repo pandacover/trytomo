@@ -10,11 +10,12 @@ import { randomUUID } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import { TimedOut, orAfter, within } from '../../bounded'
 import { BUILTINS } from './builtins'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, reasonsAlways } from './pricing'
-import { chainOf, inputOf, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
+import { chainOf, inputOf, newestTurns, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
 import { apiName, apiTool, searchAnswer, searchTools, TOOL_SEARCH, toolSearchDef, type ToolDef } from './tools'
 import type {
   CallUsage,
@@ -41,6 +42,8 @@ const VERSION = '1.0.0'
 const CONNECT_TIMEOUT_MS = 30_000
 /** How long the first model call waits for the user's servers before going without their tools. */
 const FIRST_CALL_WAIT_MS = 5_000
+/** How long ToolSearch waits for servers still connecting, when the ones up don't have what it asks for. */
+const SEARCH_WAIT_MS = 3_000
 /** A tool call on an in-process server, or a user's server with no timeout of its own. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000
 /** How many times one model call's stream is tried again after it broke (dropped or went quiet). */
@@ -104,15 +107,6 @@ interface Server {
   closing?: boolean
   reconnect?: () => Promise<void>
 }
-
-const withTimeout = <T>(p: Promise<T>, ms: number, what: string) =>
-  new Promise<T>((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`${what} timed out after ${Math.round(ms / 1000)}s`)), ms)
-    p.then(
-      (v) => (clearTimeout(t), resolve(v)),
-      (e) => (clearTimeout(t), reject(e))
-    )
-  })
 
 /** An MCP call that failed because the connection to its server went away (not the tool failing). */
 const connectionLost = (e: unknown) => {
@@ -179,7 +173,7 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
       client.onclose = () => {
         if (s.client === client && !s.closing) s.lost = true
       }
-      await withTimeout(client.connect(transport), timeoutMs, `Connecting to ${name}`)
+      await within(client.connect(transport), timeoutMs, `Connecting to ${name}`)
     }
     return client
   }
@@ -200,7 +194,7 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
     const listed: Array<{ name: string; description?: string; inputSchema: Record<string, unknown>; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }> = []
     let cursor: string | undefined
     do {
-      const page = await withTimeout(client.listTools(cursor ? { cursor } : undefined), timeoutMs, `Listing ${name}'s tools`)
+      const page = await within(client.listTools(cursor ? { cursor } : undefined), timeoutMs, `Listing ${name}'s tools`)
       listed.push(...(page.tools as typeof listed))
       cursor = page.nextCursor
     } while (cursor)
@@ -225,10 +219,17 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
   s.ready = run().catch(async (e) => {
     s.status = needsAuth(e) ? 'needs-auth' : 'failed'
     const why = (e as Error)?.message ?? String(e)
-    s.error = stderr.trim() && !/timed out/.test(why) ? `${why}: ${stderr.trim().split('\n').slice(-3).join(' ')}` : why
+    s.error = stderr.trim() && !(e instanceof TimedOut) ? `${why}: ${stderr.trim().split('\n').slice(-3).join(' ')}` : why
     await s.close()
   })
   return s
+}
+
+/** Whether ToolSearch's `found` answers `query`: every tool a select: names, or anything for a keyword search. */
+const searchAnswered = (query: string, found: readonly ToolDef[]) => {
+  const q = query.trim()
+  if (!/^select:/i.test(q)) return found.length > 0
+  return found.length >= q.slice(7).split(',').filter((w) => w.trim()).length
 }
 
 // ---------- content conversion ----------
@@ -394,6 +395,14 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     writer?.write([e])
     return e
   }
+  /**
+   * Waits until what was recorded is on disk. A message carrying an entry's uuid goes out only
+   * after: the app keeps that uuid as where the next turn resumes, so it must name an entry that
+   * is there. A failed write fails the reply rather than leave it pointing at nothing.
+   */
+  const saved = async () => {
+    await writer?.flush()
+  }
 
   // MCP servers start connecting at once.
   const servers = Object.entries(o.mcpServers ?? {}).map(([name, config]) => connectServer(name, config, toolSearch, CONNECT_TIMEOUT_MS))
@@ -532,14 +541,19 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let loadedNow: ToolDef[] = []
     try {
       if (def.kind === 'toolsearch') {
-        // Servers still connecting may hold the tool asked for.
-        await Promise.race([Promise.all(servers.map((s) => s.ready)), new Promise((r) => setTimeout(r, CONNECT_TIMEOUT_MS))])
         const q = String(input.query ?? '')
-        loadedNow = searchTools(
+        const search = () => searchTools(
           allMcp().filter((t) => t.deferred),
           q,
           Number(input.max_results ?? 5) || 5
         )
+        loadedNow = search()
+        // Servers still connecting may hold the tool asked for: waited on briefly, and only when the
+        // ones up don't have it, so one server that hangs doesn't hold up every search.
+        if (!searchAnswered(q, loadedNow) && servers.some((s) => s.status === 'pending')) {
+          await orAfter(Promise.all(servers.map((s) => s.ready)), SEARCH_WAIT_MS, null)
+          loadedNow = search()
+        }
         blocks = [{ type: 'text', text: searchAnswer(loadedNow, q) }]
         response = { matches: loadedNow.map((t) => t.name), query: q }
       } else if (def.kind === 'builtin') {
@@ -594,7 +608,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
    */
   const callMcp = async (server: Server, def: ToolDef, input: Record<string, unknown>): Promise<CallToolResult> => {
     const once = () => server.client!.callTool({ name: def.mcpName!, arguments: input }, undefined, { signal: step.signal, timeout: server.timeout, resetTimeoutOnProgress: true }) as Promise<CallToolResult>
-    const reconnect = () => withTimeout(server.reconnect!(), CONNECT_TIMEOUT_MS, `Reconnecting to ${server.name}`)
+    const reconnect = () => within(server.reconnect!(), CONNECT_TIMEOUT_MS, `Reconnecting to ${server.name}`)
     if (server.external && server.lost && server.reconnect) await reconnect()
     try {
       return await once()
@@ -623,6 +637,18 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
 
   // ---------- one model call ----------
 
+  /**
+   * How much of the conversation is sent once it no longer fits the context window: halved each
+   * time the API says it is too long, and kept for the rest of the query, so later calls don't
+   * each fail first. An API key's calls truncate on the server instead and never get here.
+   */
+  let fitShare = 1
+  const fitted = () => {
+    const items = inputOf(chain)
+    return fitShare < 1 ? (newestTurns(items, fitShare) ?? items) : items
+  }
+  const tooLong = (e: unknown) => e instanceof ApiError && (e.code === 'context_length_exceeded' || /context[ _](length|window)/i.test(e.message))
+
   interface CallResult {
     items: Item[]
     text: string
@@ -637,7 +663,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const byApiName = new Map(tools.map((t) => [apiName(t.name), t]))
     const body: Record<string, unknown> = {
       model,
-      input: inputOf(chain),
+      input: fitted(),
       ...(o.systemPrompt?.prompt ? { instructions: o.systemPrompt.prompt } : {}),
       ...(tools.length > 0 ? { tools: tools.map(apiTool), tool_choice: 'auto', parallel_tool_calls: true } : {}),
       reasoning: reasoning(),
@@ -664,6 +690,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let checking = false
     let pending = ''
     let resumedBlock = false
+    let shortened = false
     // The client retries a request that fails before its stream opens. A stream that breaks after
     // opening is tried again here: from scratch before any text was shown, as a continuation after.
     for (let attempt = 0; ; attempt++) {
@@ -677,6 +704,16 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         pending = ''
         break
       } catch (err) {
+        // Past the context window (refused up front, or failed in the stream): once, with the oldest turns left out.
+        if (!step.signal.aborted && !shortened && !shown && tooLong(err) && newestTurns(inputOf(chain), fitShare / 2)) {
+          shortened = true
+          fitShare /= 2
+          items.length = 0
+          block = -1
+          body.input = fitted()
+          retried(attempt + 1, (err as Error).message)
+          continue
+        }
         if (step.signal.aborted || !opened || attempt >= MAX_STREAM_RETRIES) throw err
         // A dropped connection mid-stream may surface as a plain error rather than an ApiError.
         if (err instanceof ApiError && !err.retryable) throw err
@@ -686,7 +723,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           checking = true
           pending = ''
           resumedBlock = false
-          body.input = [...inputOf(chain), assistantText(tail), { type: 'message', role: 'developer', content: [{ type: 'input_text', text: CONTINUE_NOTE }] }]
+          body.input = [...fitted(), assistantText(tail), { type: 'message', role: 'developer', content: [{ type: 'input_text', text: CONTINUE_NOTE }] }]
         } else block = -1
         retried(attempt + 1, (err as Error)?.message ?? String(err))
         await sleep(backoff(attempt + 1, err instanceof ApiError ? err.retryAfter : null), step.signal)
@@ -779,20 +816,31 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const finish = (r: Parameters<typeof result>[0]) => out.push(result(r, turns, usage))
     const interruptedEnd = () => finish({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] })
     /** A model call that failed or stopped early: an assistant message saying so, then the result. */
-    const failedCall = (message: string, error: SDKAssistantMessageError) => {
+    const failedCall = async (message: string, error: SDKAssistantMessageError) => {
+      const uuid = record('assistant', [], undefined, { error: message }).uuid
+      await saved()
       out.push({
         type: 'assistant',
         message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text: message }] },
         error,
         parent_tool_use_id: null,
-        uuid: record('assistant', [], undefined, { error: message }).uuid,
+        uuid,
         session_id: sessionId
       })
       finish({ subtype: 'success', is_error: true, result: message })
     }
-    record('user', [{ type: 'message', role: 'user', content: userParts(user.message.content) }], user.uuid)
+    const asked = [{ type: 'message', role: 'user', content: userParts(user.message.content) }]
+    // The same message sent again after its model call failed (Continue after an error, again and
+    // again): the failed try is left out, so the model doesn't get the message once per try.
+    while (chain.length >= 2) {
+      const [u, failed] = chain.slice(-2) as [Entry, Entry]
+      if (!(failed.error !== undefined && failed.items.length === 0 && u.kind === 'user' && JSON.stringify(u.items) === JSON.stringify(asked))) break
+      chain.splice(-2)
+      parent = chain.at(-1)?.uuid ?? null
+    }
+    record('user', asked, user.uuid)
     // The user's servers get a moment to connect before the first call goes without their tools.
-    if (servers.some((s) => s.status === 'pending')) await Promise.race([Promise.all(servers.map((s) => s.ready)), new Promise((r) => setTimeout(r, FIRST_CALL_WAIT_MS))])
+    if (servers.some((s) => s.status === 'pending')) await orAfter(Promise.all(servers.map((s) => s.ready)), FIRST_CALL_WAIT_MS, null)
     for (;;) {
       if (o.maxTurns !== undefined && turns >= o.maxTurns) {
         finish({ subtype: 'error_max_turns', is_error: true, result: '', errors: [`Reached the maximum number of turns (${o.maxTurns})`] })
@@ -805,17 +853,18 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       } catch (e) {
         if (userAbort.signal.aborted) throw abortError()
         if (interrupted) return interruptedEnd()
-        return failedCall((e as Error)?.message ?? String(e), e instanceof ApiError ? e.kind : 'unknown')
+        return await failedCall((e as Error)?.message ?? String(e), e instanceof ApiError ? e.kind : 'unknown')
       }
       addUsage(usage, call.usage)
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
       if (call.text) content.push({ type: 'text', text: call.text })
       for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: c.input })
       const a = record('assistant', call.items)
+      await saved()
       out.push({ type: 'assistant', message: { id: call.id, role: 'assistant', model, content, usage: call.usage }, parent_tool_use_id: null, uuid: a.uuid, session_id: sessionId })
       if (call.text) lastText = call.text
-      if (call.incomplete === 'max_output_tokens') return failedCall("The reply hit the model's output limit.", 'max_output_tokens')
-      if (call.incomplete) return failedCall(`The model stopped early (${call.incomplete}).`, 'unknown')
+      if (call.incomplete === 'max_output_tokens') return await failedCall("The reply hit the model's output limit.", 'max_output_tokens')
+      if (call.incomplete) return await failedCall(`The model stopped early (${call.incomplete}).`, 'unknown')
       if (call.calls.length === 0) return finish({ subtype: 'success', is_error: false, result: lastText })
       if (interrupted) return interruptedEnd()
       // Calls that only read run side by side; any other call runs alone, in order. Each result is
@@ -839,6 +888,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       else for (const c of call.calls) outcomes.push(await journaled(c))
       if (userAbort.signal.aborted) throw abortError()
       const u = last ?? record('tools', [])
+      await saved()
       out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: u.uuid, session_id: sessionId })
       if (interrupted) return interruptedEnd()
       const stop = outcomes.find((r) => r.stop)
