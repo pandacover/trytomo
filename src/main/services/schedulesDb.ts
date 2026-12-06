@@ -4,7 +4,7 @@
 // A schedule goes with its bot and its job (on delete cascade); finishing a job cancels its
 // schedules (Jobs.setStatus). Nothing here runs anything: the scheduler reads what is due.
 import { randomUUID } from 'node:crypto'
-import type { Sql } from './sql'
+import { type Sql, parseJson } from './sql'
 import type { Schedule, ScheduleRule, ScheduleStatus, Watch, WatchState } from '@shared/schedules'
 
 export const SCHEDULES_MIGRATION = `create table schedules (
@@ -93,21 +93,12 @@ interface ScheduleRow {
 const ruleOf = (r: ScheduleRow): ScheduleRule =>
   r.kind === 'interval' ? { kind: 'interval', everyMs: r.every_ms ?? 0 } : r.kind === 'cron' ? { kind: 'cron', cron: r.cron ?? '' } : { kind: 'once', at: r.at ?? 0 }
 
-const json = <A>(text: string | null): A | null => {
-  if (!text) return null
-  try {
-    return JSON.parse(text) as A
-  } catch {
-    return null
-  }
-}
-
 const watchOf = (r: ScheduleRow): { watch: Watch | null; watchState: WatchState | null } => {
-  const watch = json<Watch>(r.watch)
+  const watch = parseJson<Watch | null>(r.watch, null)
   if (!watch) return { watch: null, watchState: null }
   return {
     watch,
-    watchState: { seen: json(r.watch_seen), latest: json(r.watch_latest), checkedAt: r.watch_checked_at, error: r.watch_error, failures: r.watch_failures ?? 0 }
+    watchState: { seen: parseJson(r.watch_seen, null), latest: parseJson(r.watch_latest, null), checkedAt: r.watch_checked_at, error: r.watch_error, failures: r.watch_failures ?? 0 }
   }
 }
 

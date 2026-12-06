@@ -630,13 +630,17 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     },
     updateBot: (id: string, patch: BotPatch) => {
       const now = Date.now()
-      if (patch.name !== undefined) run('update bots set name = ?, updated_at = ? where id = ?', patch.name, now, id)
-      if (patch.instructions !== undefined) run('update bots set instructions = ?, updated_at = ? where id = ?', patch.instructions, now, id)
-      if (patch.model !== undefined) run('update bots set model = ?, updated_at = ? where id = ?', patch.model, now, id)
-      if (patch.effort !== undefined) run('update bots set effort = ?, updated_at = ? where id = ?', patch.effort, now, id)
-      if (patch.avatar !== undefined) run('update bots set avatar = ?, updated_at = ? where id = ?', patch.avatar, now, id)
-      if (patch.modules !== undefined) run('update bots set modules = ?, updated_at = ? where id = ?', JSON.stringify(cleanModules(patch.modules)), now, id)
-      if (patch.rules !== undefined) run('update bots set rules = ?, updated_at = ? where id = ?', JSON.stringify(cleanRules(patch.rules)), now, id)
+      const columns = {
+        name: patch.name,
+        instructions: patch.instructions,
+        model: patch.model,
+        effort: patch.effort,
+        avatar: patch.avatar,
+        modules: patch.modules === undefined ? undefined : JSON.stringify(cleanModules(patch.modules)),
+        rules: patch.rules === undefined ? undefined : JSON.stringify(cleanRules(patch.rules))
+      }
+      for (const [column, value] of Object.entries(columns))
+        if (value !== undefined) run(`update bots set ${column} = ?, updated_at = ? where id = ?`, value, now, id)
     },
     /** Fills in the primary from Settings once: its instructions, model and effort start as today's. */
     seedPrimary: (from: { systemPrompt: string; defaultModel: string; effort: Effort }): boolean => {
