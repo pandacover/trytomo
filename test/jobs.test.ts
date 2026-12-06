@@ -173,6 +173,45 @@ describe('the migration to bots and jobs', () => {
     db.close()
   })
 
+  test("renaming a job's shared thread renames the job; a bot's own thread keeps its own name", () => {
+    const db = makeDb(join(tempDir(), 'chat.db'))
+    const { job: j, thread } = db.createJob({ title: 'New chat', botId: 'tomo' })
+    db.updateSession(thread.id, { title: 'Taxes' })
+    expect(db.getJob(j.id)!.title).toBe('Taxes')
+    const own = db.workerThread(j.id, 'tomo', true)!
+    db.updateSession(own.id, { title: 'Tomo on taxes' })
+    expect(db.getJob(j.id)!.title).toBe('Taxes')
+    db.close()
+  })
+
+  test("the job a bot's turn in the primary's conversation is about: kept on the turn, else found by its post", () => {
+    const db = makeDb(join(tempDir(), 'chat.db'))
+    const primary = db.primarySession()
+    const { job: a } = db.createJob({ title: 'Bread', botId: 'tomo' })
+    const { job: b } = db.createJob({ title: 'Cake', botId: 'tomo' })
+    const report = (text: string) => {
+      const turn = db.insertMessage({ sessionId: primary.id, parentId: db.activeLeaf(primary), role: 'user', content: text, status: 'complete', authorBotId: 'tomo', post: { kind: 'report', to: 'tomo', state: null } })
+      db.markVia(turn.id, primary.id)
+      return turn.id
+    }
+    // From before it was kept: the post in the job's shared thread that it repeats.
+    db.appendPost({ threadId: a.threadId!, authorBotId: 'tomo', text: 'Baked.', post: { kind: 'report', to: 'tomo', state: null } })
+    const old = report('Baked.')
+    expect(db.jobOfTurn(old)).toEqual({ id: a.id, title: 'Bread' })
+    // Its post gone, none is found, and none is found again.
+    const orphan = report('Iced.')
+    expect(db.jobOfTurn(orphan)).toBeNull()
+    expect(db.jobOfTurn(orphan)).toBeNull()
+    // Kept on the turn: no post needed.
+    db.setTurnJob(orphan, b.id)
+    expect(db.jobOfTurn(orphan)).toEqual({ id: b.id, title: 'Cake' })
+    expect(db.primaryPath(primary.id).find((n) => n.message.id === orphan)?.jobId).toBe(b.id)
+    // A job deleted since: about none.
+    db.deleteJob(b.id)
+    expect(db.jobOfTurn(orphan)).toBeNull()
+    db.close()
+  })
+
   test('taking a turn out of its thread leaves the thread as it was before it', () => {
     const db = makeDb(join(tempDir(), 'chat.db'))
     const { thread } = db.createJob({ title: 'x', botId: 'tomo' })
@@ -559,6 +598,9 @@ describe('talking to the primary bot', () => {
       ['task', 'tomo', 'tomo'],
       ['report', 'tomo', 'tomo']
     ])
+    // The turn keeps its job from when it was delivered: found with the post it repeats taken out.
+    await t.d((x) => x.removeTurn(x.activePath(x.getSession(job!.threadId!)!).at(-1)!.message.id))
+    expect(await t.d((x) => x.jobOfTurn(conversation[2]!.message.id))).toEqual({ id: job!.id, title: 'Bake bread again' })
     await t.runtime.dispose()
   })
 

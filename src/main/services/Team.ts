@@ -218,10 +218,11 @@ export class Team extends Context.Service<
        * user at once, or after the reply it is writing there. The post in the job's shared thread is
        * the job's record; the user sees this one.
        */
-      const toPrimary = (from: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
+      const toPrimary = (job: Job, from: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
         Effect.gen(function* () {
           const { session, primary } = sync((d) => ({ session: d.primarySession(), primary: d.primaryBot() }))
-          yield* chat.queue({ sessionId: session.id, text, from: from.id, post: { kind, to: primary.id, state: null }, via: session.id, attachmentIds: files })
+          const turn = yield* chat.queue({ sessionId: session.id, text, from: from.id, post: { kind, to: primary.id, state: null }, via: session.id, attachmentIds: files })
+          sync((d) => d.setTurnJob(turn.messageId, job.id))
           return session.id
         })
 
@@ -235,7 +236,7 @@ export class Team extends Context.Service<
           const primary = sync((d) => d.primaryBot())
           const own = sync((d) => d.workerThread(job.id, primary.id))
           if (own && own.id !== fromThread) return (yield* deliver(job, from, primary, text, kind, files))?.id ?? own.id
-          return yield* toPrimary(from, text, kind, files)
+          return yield* toPrimary(job, from, text, kind, files)
         })
 
       /**

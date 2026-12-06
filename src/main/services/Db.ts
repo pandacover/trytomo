@@ -216,7 +216,13 @@ export const MIGRATIONS: string[] = [
   // Skills (services/skillsDb.ts): ways of doing a task, recorded from a chat and saved by the user.
   SKILLS_MIGRATION,
   // Watches (main/watching.ts): schedules whose runs are checks the app makes, waking a bot only on a change.
-  WATCHES_MIGRATION
+  WATCHES_MIGRATION,
+  // Replies still streaming (asked per thread by listSessions and the reconciler's tick) and files by
+  // path, found without reading every row. And the job a bot's turn in the primary's conversation is
+  // about, kept as it is delivered (jobsDb.jobOfTurn), so it isn't searched for each time it is shown.
+  `create index if not exists messages_streaming on messages(session_id) where status = 'streaming';
+  create index if not exists attachments_path on attachments(path);
+  alter table messages add column about_job_id text;`
 ]
 
 interface SessionRow {
@@ -407,9 +413,11 @@ export const makeDb = (file: string) => {
    */
   const pathCache = new Map<string, { rootId: string; ids: string[] }>()
   const MOVES_PATH = /active_child_id|parent_id|delete\s+from\s+(messages|sessions)/i
+  const unmatchedTurns = new Set<string>()
   const run = (sql: string, ...params: SQLInputValue[]) => {
     // A new row changes no conversation by itself (a message's parent is set to show it apart).
     if (MOVES_PATH.test(sql) && !/^\s*insert\s/i.test(sql)) pathCache.clear()
+    if (/delete\s+from\s+(jobs|messages|sessions)/i.test(sql)) unmatchedTurns.clear()
     return prepare(sql).run(...params)
   }
 
@@ -729,7 +737,7 @@ export const makeDb = (file: string) => {
       return unreferenced(paths, agentSessions)
     })
 
-  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage })
+  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns })
 
   return {
     ...jobs,
