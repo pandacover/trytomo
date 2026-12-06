@@ -22,16 +22,25 @@
   // Pixel width, kept by the panel's contents while it slides in and out.
   let panelWidth = $state(Math.round(window.innerWidth * 0.44))
   // The chat keeps at least 388px beside the sidebar, whatever width the sidebar was dragged to.
+  // On a phone the panel covers the chat, edge to edge.
   const clampPanel = (px: number) =>
-    Math.round(Math.min(window.innerWidth - 388 - (app.sidebarOpen ? app.sidebarWidth : 0), Math.max(360, px)))
+    app.narrow ? window.innerWidth : Math.round(Math.min(window.innerWidth - 388 - (app.sidebarOpen ? app.sidebarWidth : 0), Math.max(360, px)))
   $effect(() => {
+    void app.narrow
     void app.sidebarOpen
     void app.sidebarWidth
     panelWidth = clampPanel(untrack(() => panelWidth))
   })
-  // On a phone the sidebar lies over the chat: going to a thread closes it.
+  // A phone turned on its side, or a window made narrow: the layout follows.
   $effect(() => {
-    void app.view?.session.id
+    const q = matchMedia('(max-width: 640px)')
+    const follow = () => (app.narrow = q.matches)
+    q.addEventListener('change', follow)
+    return () => q.removeEventListener('change', follow)
+  })
+  // On a phone the sidebar lies over the chat: going to a thread, Search or Settings closes it.
+  $effect(() => {
+    void [app.view?.session.id, app.findOpen, app.settingsOpen]
     if (app.narrow) untrack(() => (app.sidebarOpen = false))
   })
 
@@ -184,7 +193,7 @@
         <ChatView />
         <div
           bind:this={panelEl}
-          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute inset-y-0 right-0 opacity-0' : 'relative'}"
+          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute inset-y-0 right-0 opacity-0' : app.narrow ? 'absolute inset-y-0 right-0 z-20' : 'relative'}"
           style="width: {panelWidth}px"
           inert={!app.panelOpen}
           aria-hidden={!app.panelOpen || undefined}
@@ -198,7 +207,7 @@
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize panel"
-                class="group absolute bottom-0 left-0 z-10 w-2 cursor-col-resize"
+                class="group absolute bottom-0 left-0 z-10 w-2 cursor-col-resize max-sm:hidden"
                 style="top: var(--bar-h)"
                 onpointerdown={startResize}
               >

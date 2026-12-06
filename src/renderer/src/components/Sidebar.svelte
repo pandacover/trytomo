@@ -19,8 +19,11 @@
   import UpdateButton from './UpdateButton.svelte'
   import UsageMeter from './UsageMeter.svelte'
 
-  /** What the bar keeps free at its right end for its actions (BarActions: up to four buttons). */
-  const BAR_ACTIONS_ROOM = 160
+  /**
+   * What the bar keeps free at its right end for its actions (BarActions: up to four buttons; over
+   * remote access two at most, Job details and Panel, so a phone's title gets the rest).
+   */
+  const BAR_ACTIONS_ROOM = window.api.remote.here ? 88 : 160
 
   /**
    * Settled holds open jobs that went quiet beside finished ones: Finish N marks the quiet ones

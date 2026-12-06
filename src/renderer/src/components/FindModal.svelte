@@ -124,7 +124,7 @@
         </button>
       {/each}
     </div>
-    <div class="flex gap-4 px-6 py-2 text-caption text-fg-3 shadow-[inset_0_1px_0_var(--line)]">
+    <div class="flex gap-4 px-6 py-2 text-caption text-fg-3 shadow-[inset_0_1px_0_var(--line)]" data-kbd-hints>
       <span class="inline-flex items-center gap-1"><kbd class="studio-kbd">↑↓</kbd>Move</span>
       <span class="inline-flex items-center gap-1"><kbd class="studio-kbd">↵</kbd>Open</span>
       <span class="inline-flex items-center gap-1"><kbd class="studio-kbd">{shortcut('K')}</kbd>Search</span>

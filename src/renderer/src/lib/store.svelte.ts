@@ -229,7 +229,7 @@ class AppState {
   /** Message ids whose replies started streaming in this window (artifacts auto-open for these). */
   liveIds = new SvelteSet<string>()
   /** A phone's width (over remote access): the sidebar lies over the chat, and starts closed. */
-  narrow = typeof matchMedia === 'function' && matchMedia('(max-width: 640px)').matches
+  narrow = $state(typeof matchMedia === 'function' && matchMedia('(max-width: 640px)').matches)
   sidebarOpen = $state(!this.narrow)
   /** Over remote access: the connection to the computer ('online' always, in Tomo's own window). */
   connection = $state<Connection>('online')

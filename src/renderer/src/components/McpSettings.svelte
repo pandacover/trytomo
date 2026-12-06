@@ -338,8 +338,11 @@
   <div class="sec-head">
     <h4 class="t-heading">Servers</h4>
     {#if servers.length > 0}<span class="mono-stat">{servers.length}</span>{/if}
-    <span class="end flex items-center gap-2">
-      <button class="btn quiet" use:tip={'The file they are kept in, to edit by hand'} onclick={() => window.api.mcp.openFile()}>mcp.json <Icon name="external" size={16} /></button>
+    <span class="end flex flex-wrap items-center gap-2">
+      <!-- The file opens on the computer, so not over remote access. -->
+      {#if !window.api.remote.here}
+        <button class="btn quiet" use:tip={'The file they are kept in, to edit by hand'} onclick={() => window.api.mcp.openFile()}>mcp.json <Icon name="external" size={16} /></button>
+      {/if}
       <button class="btn" aria-expanded={importing} data-mcp-import onclick={() => ((importing = !importing), (importSkipped = []))}><Icon name="paperclip" size={16} />Paste JSON</button>
       <button class="btn solid" data-mcp-add onclick={() => show('new')}><Icon name="plus" size={16} />Add a server</button>
     </span>

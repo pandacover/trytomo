@@ -289,7 +289,8 @@
     <div id="settings-instructions">
       <div class="sec-head">
         <h4 class="t-heading">Instructions</h4>
-        {#if selected?.isPrimary}
+        <!-- The file opens on the computer, so not over remote access. -->
+        {#if selected?.isPrimary && !window.api.remote.here}
           <button class="btn quiet sm end" use:tip={app.settings!.configPath} onclick={() => window.api.settings.openConfigFile()}>
             Open config.json <Icon name="external" size={16} />
           </button>

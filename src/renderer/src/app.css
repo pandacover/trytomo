@@ -306,6 +306,20 @@ body {
   --bar-left: 0px;
   --bar-right: 0px;
 }
+/* On a touch screen nothing hovers: what shows on hover (a message's Edit and Copy, a chip's
+   remove button) is always there, and keyboard hints, with no keyboard to press them, are not. */
+@media (hover: none) {
+  .group-hover\:opacity-100,
+  .group-hover\/tab\:opacity-100 {
+    opacity: 1;
+  }
+}
+@media (hover: none) and (pointer: coarse) {
+  :root kbd.studio-kbd,
+  [data-kbd-hints] {
+    display: none;
+  }
+}
 /* iOS zooms into a field whose text is under 16px when it takes focus, and stays zoomed. */
 @media (max-width: 640px) {
   :root[data-remote] :is(textarea, input:not([type='checkbox'], [type='radio'], [type='range'])) {
@@ -499,6 +513,12 @@ button:disabled {
   border-bottom: 1px solid var(--line);
   padding: 8px 16px 8px 0;
   text-align: left;
+  /* Cells break between words only: a narrow column (on a phone) scrolls the table sideways
+     rather than splitting "07:05" or a heading letter by letter. */
+  overflow-wrap: normal;
+}
+.prose-chat th {
+  white-space: nowrap;
 }
 .prose-chat th {
   font-weight: 600;
