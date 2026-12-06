@@ -650,7 +650,12 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       return
     }
     addressCheck ??= setInterval(() => {
-      if (on && moved(hostsFor(config))) apply(config).catch(() => {})
+      // On a timer nothing waits on: what goes wrong is logged, never thrown (apply logs its own).
+      try {
+        if (on && moved(hostsFor(config))) apply(config).catch(() => {})
+      } catch (e) {
+        console.warn(`[remote] ${String(e)}`)
+      }
     }, deps.addressCheckMs ?? 30_000)
     addressCheck.unref?.()
   }
