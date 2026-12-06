@@ -2,6 +2,7 @@
 import type { WebContents } from 'electron'
 import { Context, Effect, Layer, Schema } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
+import { normalizeUrl } from '@shared/url'
 import { errorMessage } from '../errors'
 import { sleep, within } from '../bounded'
 import { comboParts } from '../computer/platform/types'
@@ -280,13 +281,6 @@ export const parseKeys = (combo: string): PageKey & { modifiers: number } => {
   const code = letter ? `Key${name.toUpperCase()}` : /^\d$/.test(name) ? `Digit${name}` : (PUNCT[name]?.[0] ?? '')
   const vk = letter || /^\d$/.test(name) ? name.toUpperCase().charCodeAt(0) : (PUNCT[name]?.[1] ?? 0)
   return { key, code, vk, modifiers, ...(chord ? {} : { text: key }) }
-}
-
-export const normalizeUrl = (input: string): string => {
-  const s = input.trim()
-  if (/^https?:\/\//i.test(s)) return s
-  if (/^[\w-]+(\.[\w-]+)+(:\d+)?(\/.*)?$/.test(s) || /^localhost(:\d+)?(\/.*)?$/.test(s)) return `https://${s}`.replace('https://localhost', 'http://localhost')
-  return `https://duckduckgo.com/?q=${encodeURIComponent(s)}`
 }
 
 /** The search page the agent reads results from: DuckDuckGo without scripts, which loads fast and has no consent wall. */

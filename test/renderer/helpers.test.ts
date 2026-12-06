@@ -1,8 +1,8 @@
-// Small helpers the renderer shares: what an address bar's text means (shared/url.ts), and the
-// settings pages' save shortly after the last change (lib/debounce.ts).
+// Small shared helpers: what an address bar's text (or a bot's navigate) means (shared/url.ts, for
+// the browser panel and the browser service alike), and the settings pages' save shortly after the
+// last change (lib/debounce.ts).
 import { describe, expect, test } from 'bun:test'
 import { normalizeUrl } from '../../src/shared/url'
-import { normalizeUrl as browserNormalizeUrl } from '../../src/main/services/Browser'
 import { debounced } from '../../src/renderer/src/lib/debounce'
 
 describe('what is typed into the address bar', () => {
@@ -15,17 +15,14 @@ describe('what is typed into the address bar', () => {
     expect(normalizeUrl('docs.example.co.uk:8443/a/b?c=d#e')).toBe('https://docs.example.co.uk:8443/a/b?c=d#e')
     expect(normalizeUrl('example.com?q=1')).toBe('https://example.com?q=1')
     expect(normalizeUrl('example.com#top')).toBe('https://example.com#top')
+    expect(normalizeUrl('a.b.c:80/x')).toBe('https://a.b.c:80/x')
     expect(normalizeUrl('localhost:5173/app')).toBe('http://localhost:5173/app')
+    expect(normalizeUrl('localhost:3000?debug#top')).toBe('http://localhost:3000?debug#top')
     expect(normalizeUrl('localhost')).toBe('http://localhost')
   })
 
   test('anything else is searched for, words that start like a host included', () => {
-    for (const q of ['how tall is everest', 'node.js tutorial', '1.5 + 2', 'localhost is down', 'what is example.com']) expect(normalizeUrl(q)).toBe(search(q))
-  })
-
-  test("agrees with the browser service's own copy wherever that one finds an address", () => {
-    for (const s of ['https://example.com', 'example.com', 'example.com/a?b#c', 'a.b.c:80/x', 'localhost:3000', 'two words', 'node.js tutorial'])
-      expect(normalizeUrl(s)).toBe(browserNormalizeUrl(s))
+    for (const q of ['how tall is everest', 'two words', 'node.js tutorial', '1.5 + 2', 'localhost is down', 'what is example.com']) expect(normalizeUrl(q)).toBe(search(q))
   })
 })
 
