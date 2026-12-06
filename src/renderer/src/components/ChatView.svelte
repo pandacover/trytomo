@@ -116,6 +116,7 @@
     if (!el) return
     const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
     const up = el.scrollTop < seenTop && el.scrollHeight >= seenHeight
+    nearTop = el.scrollTop < NEAR_TOP
     seenTop = el.scrollTop
     seenHeight = el.scrollHeight
     if (chasing && !near) return
@@ -136,10 +137,17 @@
    * window is idle, a chunk at a time. Making every message of a long chat at once held the
    * window for a quarter of a second at 60 turns, longer the longer the chat. Pinned to the end,
    * the view stays there as they arrive; scrolled up, what you read stays in place.
+   *
+   * Only up to MOUNT_CAP of them by itself: Tomo's own conversation grows for ever, and every
+   * message of it would be made each time it opens. The ones before those are added as the user
+   * scrolls up to within NEAR_TOP pixels of the first one made.
    */
   const FIRST = 24
   const CHUNK = 40
   const MIN_CHUNK = 6
+  const MOUNT_CAP = 150
+  const NEAR_TOP = 1600
+  let nearTop = $state(false)
   let mounted = $state<{ id: string; from: number } | null>(null)
   /** Index of the first message on screen. */
   const from = $derived.by(() => {
@@ -154,6 +162,8 @@
     if (!id) return
     if (untrack(() => mounted?.id) !== id) mounted = { id, from: start }
     if (start === 0) return
+    // (The scroller is asked too: a thread too short to scroll never says where it is.)
+    if (view!.path.length - start >= MOUNT_CAP && !nearTop && (scroller?.scrollTop ?? 0) >= NEAR_TOP) return
     const idle = requestIdleCallback(
       async (deadline) => {
         const el = scroller
