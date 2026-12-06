@@ -209,8 +209,8 @@ const agentDeps = (root: string, chatgpt: ChatGpt['Service']): AgentDeps => {
   const sessionsDir = join(root, 'sessions')
   mkdirSync(sessionsDir, { recursive: true })
   return {
-    // CHAT_V2_FAKE_QUERY (tests only): a module whose `query` stands in for the runtime's.
-    query: process.env.CHAT_V2_FAKE_QUERY ? (load(process.env.CHAT_V2_FAKE_QUERY) as { query: QueryFn }).query : query,
+    // CHAT_V2_FAKE_QUERY (tests only, never in a packaged build): a module whose `query` stands in for the runtime's.
+    query: !app.isPackaged && process.env.CHAT_V2_FAKE_QUERY ? (load(process.env.CHAT_V2_FAKE_QUERY) as { query: QueryFn }).query : query,
     sessionsDir,
     cwd: root,
     clientApp: `tomo/${app.getVersion()}`,
@@ -243,10 +243,10 @@ const computerLayer = Layer.unwrap(
       const saved = await Effect.runPromise(db.use((d) => d.changeMemory({ add: [fact], update: [], remove: [] }, { kind: 'learned', writer: 'bot', sessionId: ctx.sessionId, jobId: ctx.jobId ?? null })))
       if (saved) broadcaster.send({ type: 'memory', sessionId: ctx.sessionId, added: saved.added, removed: saved.removed })
     }
-    // CHAT_V2_FAKE_COMPUTER (tests only): a module whose `platform` stands in for the real one,
+    // CHAT_V2_FAKE_COMPUTER (tests only, never in a packaged build): a module whose `platform` stands in for the real one,
     // or whose `wrap` changes it (a live test refuses everything that would act).
     // A fake may also export `capture` (Point's screen capture).
-    const fake = process.env.CHAT_V2_FAKE_COMPUTER
+    const fake = !app.isPackaged && process.env.CHAT_V2_FAKE_COMPUTER
       ? (load(process.env.CHAT_V2_FAKE_COMPUTER) as { platform?: Platform; wrap?: (p: Platform) => Platform; capture?: (d: Electron.Display) => Promise<Bitmap> })
       : null
     const real = supported && !fake?.platform ? makePlatform({ track: trackChild }) : null

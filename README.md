@@ -91,7 +91,7 @@ Tomo keeps its files in `%APPDATA%\chat-v2` on Windows, `~/Library/Application S
 - `sessions/` holds the agent sessions each chat's turns resume from, one JSONL file each.
 - `chatgpt.json` holds the encrypted ChatGPT sign-in.
 
-For tests, `CHAT_V2_FAKE_QUERY` names a module whose `query` stands in for the runtime's, `CHAT_V2_FAKE_COMPUTER` one whose `platform` stands in for the real computer, and `ELEVENLABS_BASE_URL` points voice input at a mock server. `CHAT_V2_HEADLESS=1` keeps the windows hidden. `node test/computer/e2e.mjs <playwright-core dir> [out dir]`, after `bun run build`, drives computer use in the hidden app with both. `node test/remote/smoke.mjs <playwright-core dir> [out dir]` pairs two browser pages with the hidden app and checks they stay in sync with its window, through a drop.
+For tests (in an unpackaged build only), `CHAT_V2_FAKE_QUERY` names a module whose `query` stands in for the runtime's, `CHAT_V2_FAKE_COMPUTER` one whose `platform` stands in for the real computer, and `ELEVENLABS_BASE_URL` points voice input at a mock server. `CHAT_V2_HEADLESS=1` keeps the windows hidden. `node test/computer/e2e.mjs <playwright-core dir> [out dir]`, after `bun run build`, drives computer use in the hidden app with both. `node test/remote/smoke.mjs <playwright-core dir> [out dir]` pairs two browser pages with the hidden app and checks they stay in sync with its window, through a drop.
 
 ## Releases
 
