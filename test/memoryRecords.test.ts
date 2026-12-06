@@ -1,8 +1,7 @@
 // Memory records: the migration from memory_facts, stable ids and versions with sources, purge,
 // [[links]], FTS5 recall, job notes and the archive, and the recall and note tool modules.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -14,19 +13,12 @@ import { MEMORY_RECORDS_MIGRATION, ftsQuery, linkNames } from '../src/main/servi
 import { type RunContext, type ToolModule, inProcess } from '../src/main/agent/module'
 import { describeHits, recallModule } from '../src/main/agent/recall'
 import { jobNotesBlock, noteModule } from '../src/main/agent/notes'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-records-')
 
 const tempFile = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-records-'))
-  dirs.push(dir)
+  const dir = tempDir()
   return join(dir, 'chat.db')
 }
 
@@ -144,6 +136,22 @@ describe('records', () => {
     // Purging a record takes its links with it.
     db.purgeRecord(ana!.id)
     expect(db.getRecord(lives!.id)!.links.map((l) => l.title)).toEqual(['Mittens'])
+    db.close()
+  })
+
+  test("a record named later is linked from the records that can see it: its own job's, or every one for a profile record", () => {
+    const db = openDb()
+    const one = db.writeNote('job-1', { kind: 'decision', text: 'Follow [[Plan]].' }).id
+    const two = db.writeNote('job-2', { kind: 'decision', text: 'Follow [[Plan]] too.' }).id
+    const linked = (id: number) => db.getRecord(id)!.links.map((l) => l.id)
+    const jobPlan = db.writeNote('job-1', { kind: 'decision', text: 'Ship weekly.', title: 'Plan' }).id
+    expect(linked(one)).toEqual([jobPlan])
+    expect(linked(two)).toEqual([])
+    add(db, { fact: 'Plans everything.', type: 'person', title: 'Plan' })
+    const profilePlan = db.profile().find((r) => r.title === 'Plan')!.id
+    // A job's own record wins over the profile's of the same name.
+    expect(linked(one)).toEqual([jobPlan])
+    expect(linked(two)).toEqual([profilePlan])
     db.close()
   })
 

@@ -1,22 +1,13 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { askedQuestion, grounded, isSensitive, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../src/main/memory'
 import { makeDb } from '../src/main/services/Db'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-memory-')
 
 const openDb = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-memory-'))
-  dirs.push(dir)
+  const dir = tempDir()
   return makeDb(join(dir, 'chat.db'))
 }
 

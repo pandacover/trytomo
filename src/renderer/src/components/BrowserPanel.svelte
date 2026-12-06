@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte'
   import type { ElementInfo } from '@shared/types'
+  import { normalizeUrl } from '@shared/url'
   import { fade, fly, pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { tip } from '@/lib/tooltip'
@@ -114,18 +115,10 @@
     if (recording) void stopRecording()
   })
 
-  const normalize = (s: string) => {
-    const v = s.trim()
-    if (/^https?:\/\//i.test(v)) return v
-    if (/^localhost(:\d+)?/.test(v)) return `http://${v}`
-    if (/^[\w-]+(\.[\w-]+)+/.test(v)) return `https://${v}`
-    return `https://duckduckgo.com/?q=${encodeURIComponent(v)}`
-  }
-
   const go = () => {
     if (!view || !address.trim()) return
     editingAddress = false
-    void view.loadURL(normalize(address)).catch(() => undefined)
+    void view.loadURL(normalizeUrl(address)).catch(() => undefined)
     view.focus()
   }
 

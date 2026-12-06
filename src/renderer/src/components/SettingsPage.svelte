@@ -7,12 +7,16 @@
   import { CODE_FONTS, READING_FONTS, READING_SIZES, UI_FONTS, appearance, type FontOption, type ReadingSize } from '@/lib/appearance.svelte'
   import { fade, pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
+  import { debounced } from '@/lib/debounce'
+  import { focusSelect } from '@/lib/focus'
   import { dimsBar, theme, type ThemePref } from '@/lib/theme.svelte'
   import { confirmRestart } from '@/lib/confirm.svelte'
   import SkillsSettings from './SkillsSettings.svelte'
   import SecretsSettings from './SecretsSettings.svelte'
+  import RemoteSettings from './RemoteSettings.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
+  import Segmented from './Segmented.svelte'
   import UsageSettings from './UsageSettings.svelte'
   import { meter } from '@/lib/meter.svelte'
   import BotsSettings from './BotsSettings.svelte'
@@ -30,7 +34,7 @@
   let scrolled = $state(false)
 
   // One tab at a time, picked from the list on the left. Missing the API key it needs, the account comes first.
-  type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
+  type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'devices' | 'about'
   const tabs: Array<{ id: Tab; label: string; icon: IconName }> = [
     { id: 'account', label: 'Account', icon: 'key' },
     { id: 'usage', label: 'Usage', icon: 'gauge' },
@@ -43,26 +47,29 @@
     { id: 'memory', label: 'Memory', icon: 'brain' },
     { id: 'voice', label: 'Voice', icon: 'mic' },
     { id: 'appearance', label: 'Appearance', icon: 'type' },
+    { id: 'devices', label: 'Devices', icon: 'monitor' },
     { id: 'about', label: 'About', icon: 'info' }
   ]
   // The same tabs in three labelled groups: who you are, what the bots are and may do, and the app.
   const groups: Array<{ label: string; ids: Tab[] }> = [
     { label: 'Account', ids: ['account', 'usage'] },
     { label: 'Bots', ids: ['bots', 'skills', 'scheduled', 'connections', 'secrets'] },
-    { label: 'App', ids: ['model', 'memory', 'voice', 'appearance', 'about'] }
+    { label: 'App', ids: ['model', 'memory', 'voice', 'appearance', 'devices', 'about'] }
   ]
   const tabOf = (id: Tab) => tabs.find((t) => t.id === id)!
-  const asked = takeSettingsTab()
-  let tab = $state<Tab>(
-    tabs.find((t) => t.id === asked)?.id ?? (meter.takeTab() ? 'usage' : (app.settings!.settings.auth === 'apiKey' ? !app.settings!.hasOpenAIKey : !app.settings!.chatgpt) ? 'account' : 'bots')
-  )
+  const asked = tabs.find((t) => t.id === takeSettingsTab())?.id
+  const metered = !asked && meter.takeTab()
+  let tab = $state<Tab>(asked ?? (metered ? 'usage' : (app.settings!.settings.auth === 'apiKey' ? !app.settings!.hasOpenAIKey : !app.settings!.chatgpt) ? 'account' : 'bots'))
+  // On a phone the list of sections is a page of its own: picking one opens it, Back returns.
+  let listing = $state(app.narrow && !asked && !metered)
   const show = (id: Tab) => {
     tab = id
+    listing = false
     scroller?.scrollTo({ top: 0 })
   }
 
   // Plain settings save on their own, shortly after the last change.
-  let timer: ReturnType<typeof setTimeout> | undefined
+  const save = debounced(450)
   let savedTimer: ReturnType<typeof setTimeout> | undefined
   let first = true
   $effect(() => {
@@ -71,27 +78,30 @@
       first = false
       return
     }
-    clearTimeout(timer)
-    timer = setTimeout(() => void persist(snapshot), 450)
+    save.set(() => void persist(snapshot))
   })
 
+  /**
+   * Saves what this page changed, and only that: Settings may be open on another device too
+   * (Settings › Devices), and the whole form would put back what was changed there meanwhile.
+   */
+  let saved = { ...app.settings!.settings }
   const persist = async (settings: Settings) => {
+    const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(saved[k as keyof Settings]))) as Partial<Settings>
+    if (Object.keys(changed).length === 0) return
     status = 'saving'
-    const view = await app.attempt(() => window.api.settings.update({ settings }))
+    const view = await app.attempt(() => window.api.settings.update({ settings: changed }))
     if (!view) return void (status = 'idle')
+    // What this page now knows it saved (a key changed elsewhere stays out of its next save).
+    saved = { ...saved, ...changed }
     app.settings = view
     status = 'saved'
     clearTimeout(savedTimer)
     savedTimer = setTimeout(() => (status = 'idle'), 1600)
   }
 
-  onDestroy(() => {
-    // Leaving mid-debounce still saves.
-    if (timer) {
-      clearTimeout(timer)
-      void persist($state.snapshot(form))
-    }
-  })
+  // Leaving mid-debounce still saves.
+  onDestroy(save.flush)
 
   type KeyId = 'openaiKey' | 'elevenLabsKey'
   const keyRows = $derived([
@@ -271,11 +281,6 @@
   // Focus moves into the dialog on open, so Tab starts inside it.
   const focusSelf = (el: HTMLElement) => el.focus()
 
-  const focusSelect = (el: HTMLInputElement) => {
-    el.focus()
-    el.select()
-  }
-
   const field =
     'h-10 w-[200px] shrink-0 rounded-md bg-card px-4 text-body font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow placeholder:text-fg-4 placeholder:font-normal focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 
@@ -309,14 +314,6 @@
     }
   }}
 />
-
-{#snippet segmented(options: Array<{ id: string; label: string }>, value: string, set: (v: string) => void)}
-  <div class="seg" role="radiogroup">
-    {#each options as o (o.id)}
-      <button role="radio" aria-checked={value === o.id} onclick={() => set(o.id)}>{o.label}</button>
-    {/each}
-  </div>
-{/snippet}
 
 {#snippet toggle(on: boolean, label: string, set: () => void)}
   <button type="button" role="switch" aria-checked={on} aria-label={label} class="switch" onclick={set}></button>
@@ -400,38 +397,46 @@
 {/snippet}
 
 <!-- Clear of the app bar, where the window's own buttons are. -->
-<div class="fixed inset-0 z-50 grid place-items-center p-6 pt-[var(--card-top)]" role="dialog" aria-modal="true" aria-label="Settings">
+<div class="fixed inset-0 z-50 grid place-items-center p-6 pt-[var(--card-top)] max-sm:p-0" role="dialog" aria-modal="true" aria-label="Settings" data-listing={listing || undefined}>
   <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close settings" transition:fade={{ duration: 250 }} onclick={close}></button>
   <section
     use:focusSelf
     tabindex="-1"
-    class="glass-strong relative flex h-[min(720px,calc(100vh-var(--card-top)-24px))] w-[min(960px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none"
+    class="glass-strong relative flex h-[min(720px,calc(100vh-var(--card-top)-24px))] w-[min(960px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none max-sm:h-dvh max-sm:w-screen max-sm:rounded-none"
     transition:pop={{ duration: 300 }}
   >
-    <nav class="flex w-[224px] shrink-0 flex-col overflow-y-auto bg-[var(--glass-side)] px-2 py-6" aria-label="Settings sections">
-      <h2 class="t-title px-2 pb-6">Settings</h2>
+    <nav class="settings-nav flex w-[224px] shrink-0 flex-col overflow-y-auto bg-[var(--glass-side)] px-2 py-6" aria-label="Settings sections">
+      <div class="flex items-center justify-between pb-6">
+        <h2 class="t-title px-2">Settings</h2>
+        <button class="icon-btn sm:hidden" aria-label="Close settings" onclick={close}><Icon name="x" size={16} /></button>
+      </div>
       {#each groups as g, gi (g.label)}
         <div class="flex flex-col {gi > 0 ? 'mt-6' : ''}" role="group" aria-label={g.label}>
           <div class="t-label px-2 pb-2" aria-hidden="true">{g.label}</div>
           {#each g.ids.map(tabOf) as t (t.id)}
             <button
               aria-current={tab === t.id ? 'page' : undefined}
-              class="flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left whitespace-nowrap transition-colors {tab === t.id
+              class="flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left whitespace-nowrap transition-colors max-sm:h-11 {tab === t.id && !app.narrow
                 ? 'glass text-fg'
                 : 'text-fg-2 hover:bg-wash'}"
               onclick={() => show(t.id)}
             >
               <Icon name={t.icon} size={16} class={tab === t.id ? 'text-fg' : 'text-fg-3'} />
               {t.label}
+              <Icon name="chevronRight" size={16} class="ml-auto text-fg-4 sm:hidden" />
             </button>
           {/each}
         </div>
       {/each}
     </nav>
 
-    <div class="relative min-w-0 flex-1">
+    <div class="settings-body relative min-w-0 flex-1">
+      <!-- On a phone, back to the list of sections. -->
+      <button class="btn quiet sm absolute top-3 left-2 z-10 sm:hidden" data-settings-back onclick={() => (listing = true)}>
+        <Icon name="chevronLeft" size={16} />Settings
+      </button>
       <!-- Outside the scroller, so Close stays put while the page scrolls under it. -->
-      <div class="absolute top-8 right-10 z-10 flex items-center gap-2" data-settings-close>
+      <div class="absolute top-8 right-10 z-10 flex items-center gap-2 max-sm:top-3 max-sm:right-3" data-settings-close>
         <span class="text-caption text-fg-3" aria-live="polite">
           {#if status === 'saving'}<span in:fade>Saving…</span>{:else if status === 'saved'}<span class="flex items-center gap-1" in:fade><Icon name="check" size={16} /> Saved</span>{/if}
         </span>
@@ -440,7 +445,7 @@
         </button>
       </div>
 
-    <div bind:this={scroller} class="settings-pane relative h-full overflow-y-auto px-10 pt-8 pb-12 text-body" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
+    <div bind:this={scroller} class="settings-pane relative h-full overflow-y-auto px-10 pt-8 pb-12 text-body max-sm:px-4 max-sm:pt-16" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
       {#if tab === 'account'}
         <section id="settings-account">
           <header class="pane-head">
@@ -459,7 +464,7 @@
                   {/if}
                 </span>
               </div>
-              {@render segmented(auths, form.auth, (v) => (form.auth = v as Settings['auth']))}
+              <Segmented options={auths} value={form.auth} onpick={(v) => (form.auth = v as Settings['auth'])} />
             </div>
             {#if form.auth === 'login'}
               <div class="srow" data-chatgpt>
@@ -769,12 +774,16 @@
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Transcribed by</b><span>OpenAI uses the account replies use. Video transcripts always use ElevenLabs</span></div>
-              {@render segmented(sttProviders, form.sttProvider, (v) => {
-                if (v === form.sttProvider) return
-                form.sttProvider = v as Settings['sttProvider']
-                // Each provider has its own models: the field starts from the new one's default.
-                form.sttModel = v === 'elevenlabs' ? 'scribe_v2' : 'gpt-4o-transcribe'
-              })}
+              <Segmented
+                options={sttProviders}
+                value={form.sttProvider}
+                onpick={(v) => {
+                  if (v === form.sttProvider) return
+                  form.sttProvider = v as Settings['sttProvider']
+                  // Each provider has its own models: the field starts from the new one's default.
+                  form.sttModel = v === 'elevenlabs' ? 'scribe_v2' : 'gpt-4o-transcribe'
+                }}
+              />
             </div>
             <label class="srow">
               <span class="l"><b>Speech model</b><span>The {form.sttProvider === 'elevenlabs' ? 'ElevenLabs' : 'OpenAI'} model that transcribes your voice</span></span>
@@ -798,7 +807,7 @@
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Theme</b><span>Dark uses the near-black Agents palette</span></div>
-              {@render segmented(themes, theme.pref, (v) => theme.set(v as ThemePref))}
+              <Segmented options={themes} value={theme.pref} onpick={(v) => theme.set(v as ThemePref)} />
             </div>
             <div class="srow">
               <div class="l"><b>Keep on top</b><span>The window stays above other apps on this desktop. The pin in the chat's top bar does the same.</span></div>
@@ -806,7 +815,7 @@
             </div>
             <div class="srow">
               <div class="l"><b>Reading size</b><span>For replies, in pixels</span></div>
-              {@render segmented([...READING_SIZES], appearance.prefs.size, (v) => appearance.set('size', v as ReadingSize))}
+              <Segmented options={READING_SIZES} value={appearance.prefs.size} onpick={(v) => appearance.set('size', v as ReadingSize)} />
             </div>
           </div>
 
@@ -832,6 +841,10 @@
             </div>
           </div>
         </section>
+      {/if}
+
+      {#if tab === 'devices'}
+        <RemoteSettings {form} />
       {/if}
 
       {#if tab === 'about'}
@@ -884,6 +897,21 @@
 </div>
 
 <style>
+  /* On a phone, Settings fills the screen and shows either its list of sections or one section. */
+  @media (max-width: 639.98px) {
+    .settings-nav {
+      width: 100%;
+      padding-inline: 8px;
+      padding-top: 12px;
+    }
+    [data-listing] .settings-body,
+    :not([data-listing]) > section > .settings-nav {
+      display: none;
+    }
+    .settings-pane :global(.pane-head) {
+      padding-right: 0;
+    }
+  }
   /*
    * One page anatomy for every tab (the tabs in their own components use these classes too): the
    * title, its description under it, then sections, each a heading and one card of rows
@@ -903,6 +931,7 @@
   }
   .settings-pane :global(.sec-head) {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     min-height: var(--h-sm);

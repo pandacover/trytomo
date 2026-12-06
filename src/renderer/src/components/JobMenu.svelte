@@ -127,17 +127,20 @@
       <button class="menu-item" role="menuitem" data-job-action="rename" onclick={rename}>
         <Icon name="edit" /><span class="flex-1">Rename</span>{#if at.from === 'row'}<span class="hint">Double-click</span>{/if}
       </button>
-      <div class="menu-sep" role="separator"></div>
-      <button
-        class="menu-item"
-        role="menuitem"
-        data-job-action="export"
-        data-export-log
-        disabled={app.exporting !== null}
-        onclick={run(() => app.exportLog(at.threadId))}
-      >
-        <Icon name="download" /><span class="flex-1">{exporting ? 'Exporting the log…' : 'Export log'}</span><span class="hint">to send with an issue</span>
-      </button>
+      <!-- The log saves to a file on the computer: not over remote access. -->
+      {#if !window.api.remote.here}
+        <div class="menu-sep" role="separator"></div>
+        <button
+          class="menu-item"
+          role="menuitem"
+          data-job-action="export"
+          data-export-log
+          disabled={app.exporting !== null}
+          onclick={run(() => app.exportLog(at.threadId))}
+        >
+          <Icon name="download" /><span class="flex-1">{exporting ? 'Exporting the log…' : 'Export log'}</span><span class="hint">to send with an issue</span>
+        </button>
+      {/if}
       <div class="menu-sep" role="separator"></div>
       <button
         class="menu-item danger"

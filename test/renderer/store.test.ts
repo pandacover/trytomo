@@ -61,7 +61,6 @@ interface Store {
   setDraft(key: string, text: string): void
   draftText(key: string): string
   rename(id: string, title: string): Promise<void>
-  renameJob(id: string, title: string): Promise<void>
   pin(id: string, on: boolean): Promise<void>
   setJobStatus(id: string, status: Job['status']): Promise<void>
   stopApproving(id: string): Promise<void>
@@ -236,9 +235,9 @@ describe('renaming', () => {
     expect(calls.filter((c) => c === 'sessions.list').length).toBeGreaterThan(0)
   })
 
-  test('renaming a job from its id shows at once and rolls back on failure', async () => {
-    handlers.set('jobs.rename', fails('nope'))
-    const done = app.renameJob('job-b', 'Taxes')
+  test("renaming a job's thread that isn't open shows on the job at once and rolls back on failure", async () => {
+    handlers.set('sessions.rename', fails('nope'))
+    const done = app.rename('b', 'Taxes')
     expect(app.jobs.find((j) => j.id === 'job-b')!.title).toBe('Taxes')
     await done
     expect(app.jobs.find((j) => j.id === 'job-b')!.title).toBe('Title b')
@@ -532,5 +531,122 @@ describe('reconnecting', () => {
     event({ type: 'retrying', messageId: 'r1', attempt: 1 })
     event({ type: 'done', messageId: 'r1', status: 'error', error: null, usage: null, model: null })
     expect(app.retrying.has('r1')).toBe(false)
+  })
+})
+
+describe('the thread and job lists, read again', () => {
+  /** What these tests use of the store beyond the above. */
+  const store = () =>
+    app as unknown as Store & {
+      refreshSessions(): Promise<boolean>
+      refreshJobs(): Promise<void>
+      pruneDrafts(primaryId: string): void
+      ownThreadOf(job: Job): ListedSession | null
+    }
+
+  test('rows that hold the same data stay the same objects, and an unchanged list the same list', async () => {
+    const [sessions, jobs] = [app.sessions, app.jobs]
+    const rows = [...app.sessions]
+    // As the main process would send them: new objects holding what shows now.
+    const sent = JSON.parse(JSON.stringify(app.sessions)) as ListedSession[]
+    handlers.set('sessions.list', () => Promise.resolve(sent))
+    handlers.set('jobs.list', () => Promise.resolve([job('a'), job('b'), job('c')]))
+    expect(await store().refreshSessions()).toBe(true)
+    expect(app.sessions).toBe(sessions)
+    expect(app.jobs).toBe(jobs)
+    // One thread changed, one came, one went: only those are new objects.
+    handlers.set('sessions.list', () => Promise.resolve([thread('d'), sent[0]!, { ...sent[1]!, title: 'Renamed' }]))
+    await store().refreshSessions()
+    expect(app.sessions.map((s) => s.id)).toEqual(['d', 'a', 'b'])
+    expect(app.sessions[1]).toBe(rows[0]!)
+    expect(app.sessions[2]).not.toBe(rows[1]!)
+    expect(app.sessions[2]!.title).toBe('Renamed')
+  })
+
+  test('what the window changed on a row gives way to what the main process says', async () => {
+    // Marked finished here, but the main process still has it open (the change didn't get there).
+    app.jobs.find((j) => j.id === 'job-b')!.status = 'done'
+    app.sessions.find((s) => s.id === 'b')!.state.readAt = 5
+    handlers.set('sessions.list', () => Promise.resolve([thread('a'), thread('b'), thread('c')]))
+    handlers.set('jobs.list', () => Promise.resolve([job('a'), job('b'), job('c')]))
+    await store().refreshSessions()
+    expect(app.jobs.find((j) => j.id === 'job-b')!.status).toBe('open')
+    expect(app.sessions.find((s) => s.id === 'b')!.state.readAt).toBe(0)
+  })
+
+  test('a list that could not be read says so, keeps what shows and leaves every draft', async () => {
+    app.setDraft('b', 'half a thought')
+    handlers.set('sessions.list', fails('offline'))
+    expect(await store().refreshSessions()).toBe(false)
+    expect(app.sessions.map((s) => s.id)).toEqual(['a', 'b', 'c'])
+    expect(app.draftText('b')).toBe('half a thought')
+  })
+
+  test('drafts of chats that are gone are forgotten; those of listed chats and of Tomo stay', () => {
+    app.setDraft('b', 'for b')
+    app.setDraft('gone', 'for a deleted chat')
+    app.setDraft('primary', 'for Tomo')
+    store().pruneDrafts('primary')
+    expect([...app.drafts.keys()].sort()).toEqual(['b', 'primary'])
+  })
+
+  test("a job the primary handed itself opens on the primary's own thread, found by job", () => {
+    app.bots = [bot(), bot({ id: 'scout', name: 'Scout', isPrimary: false })]
+    app.jobs = [job('a'), job('b', { ownerBotId: 'scout' }), job('c')]
+    app.sessions = [
+      thread('a'),
+      thread('b'),
+      thread('c'),
+      thread('a-own', { kind: 'worker', jobId: 'job-a' }),
+      thread('a-own-2', { kind: 'worker', jobId: 'job-a' }),
+      thread('a-scout', { kind: 'worker', jobId: 'job-a', botId: 'scout' }),
+      thread('b-own', { kind: 'worker', jobId: 'job-b' }),
+      thread('b-scout', { kind: 'worker', jobId: 'job-b', botId: 'scout' })
+    ]
+    expect(store().ownThreadOf(app.jobs[0]!)?.id).toBe('a-own')
+    // Another bot's job has no thread of the primary's to open on; nor has a job with none yet.
+    expect(store().ownThreadOf(app.jobs[1]!)).toBeNull()
+    expect(store().ownThreadOf(app.jobs[2]!)).toBeNull()
+    app.sessions = app.sessions.filter((s) => s.id !== 'a-own')
+    expect(store().ownThreadOf(app.jobs[0]!)?.id).toBe('a-own-2')
+  })
+})
+
+describe('files for a chat', () => {
+  const store = () =>
+    app as unknown as Store & {
+      draftAttachments: { id: string }[]
+      attachTo(key: string, files: { id: string }[]): void
+      hasDraft(key: string): boolean
+      parkAttachments(key: string): void
+      unparkAttachments(key: string): void
+    }
+  const file = (id: string) => ({ id, name: `${id}.png`, kind: 'image' })
+
+  test('go to the open chat, or wait for the chat they are for', () => {
+    store().draftAttachments = []
+    store().attachTo('a', [file('one')])
+    expect(store().draftAttachments.map((f) => f.id)).toEqual(['one'])
+    // An upload for chat b ends while chat a is open: it waits in b, and a's files are untouched.
+    store().attachTo('b', [file('two')])
+    store().attachTo('b', [file('three')])
+    expect(store().draftAttachments.map((f) => f.id)).toEqual(['one'])
+    expect(store().hasDraft('b')).toBe(true)
+    store().parkAttachments('a')
+    app.setView(viewOf('b'))
+    store().unparkAttachments('b')
+    expect(store().draftAttachments.map((f) => f.id)).toEqual(['two', 'three'])
+    store().draftAttachments = []
+  })
+
+  test('the standing approval turns on at once, and off again if the call fails', async () => {
+    const call = deferred()
+    handlers.set('bots.approve', () => call.promise)
+    const done = (app as unknown as { approveEverywhere(): Promise<void> }).approveEverywhere()
+    expect(app.primaryBot!.approvesForUser).toContain('Approve what my bots need')
+    call.reject(new Error('no'))
+    await done
+    expect(app.primaryBot!.approvesForUser).toBeNull()
+    expect(calls).not.toContain('bots.stopApproving')
   })
 })

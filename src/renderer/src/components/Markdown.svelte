@@ -3,6 +3,7 @@
 </script>
 
 <script lang="ts">
+  import { copyText } from '@/lib/clipboard'
   import { blockRenderer } from '@/lib/markdown'
   import { highlighter } from '@/lib/highlight.svelte'
 
@@ -35,7 +36,7 @@
     const button = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-copy]')
     if (!button) return
     const code = button.closest('.code-block')?.querySelector('code')?.textContent ?? ''
-    await navigator.clipboard.writeText(code)
+    await copyText(code)
     button.textContent = 'Copied'
     setTimeout(() => (button.textContent = 'Copy'), 1400)
   }

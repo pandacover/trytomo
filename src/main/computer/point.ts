@@ -12,7 +12,7 @@ import type { Attachment, IpcResult, NewAttachmentInput } from '@shared/types'
 import type { OverlayPointHit, OverlayPointMark } from '../../preload/computer-overlay'
 import type { ElectronOverlay } from './overlay'
 import type { Platform, PointHit } from './platform/types'
-import { orAfter, within } from '../bounded'
+import { orAfter, sleep, within } from '../bounded'
 import { cropFor, describePoint, dipToInput, drawMark, inputToDip, type PointDisplay } from './pointing'
 
 /** A screen capture as raw BGRA pixels. */
@@ -70,7 +70,6 @@ const crop = (b: Bitmap, r: { x: number; y: number; width: number; height: numbe
 }
 
 const stamp = () => new Date().toTimeString().slice(0, 8).replace(/:/g, '')
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** The platform's input space: physical pixels on Windows, DIPs (points) elsewhere, as overlay.ts has it. */
@@ -322,6 +321,9 @@ export const makePointer = (o: PointerOptions) => {
       o.tell({ active: false, attachments: [], error: message(e) })
     }
   })
+  // The overlay's page went mid-Point: nothing is left to click or to hear Esc, so it is cancelled
+  // (its windows come back, and Esc goes back to the other apps).
+  o.overlay.onPageLost(() => cancel())
   // The chat's Point button and shortcut. Answered as the app's other calls are (IpcResult).
   ipcMain.handle('computer:point', (): IpcResult<boolean> => {
     try {

@@ -14,7 +14,7 @@
     <div class="w-full max-w-[320px]">
       <div class="mb-6 text-center">
         <div class="t-title">Nothing open</div>
-        <p class="mt-1 text-body text-fg-3">Open the browser, or an artifact from this chat.</p>
+        <p class="mt-1 text-body text-fg-3">{window.api.remote.here ? 'Open an artifact from this chat.' : 'Open the browser, or an artifact from this chat.'}</p>
       </div>
       <div class="tcard p-2">
         <PanelChoices role={undefined} />

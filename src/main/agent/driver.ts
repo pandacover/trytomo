@@ -8,8 +8,7 @@
 // (in this app's data folder), and the next turn resumes the session of the reply it answers (see
 // history.ts).
 import { orAfter } from '../bounded'
-import { existsSync, readdirSync, rmSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { existsSync, rmSync } from 'node:fs'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
 import { abortError } from './runtime/client'
 import { sessionFile } from './runtime/sessions'
@@ -19,7 +18,7 @@ import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
 import { errorMessage } from '../errors'
 import { ownsTool, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
-import { type AccountReading, REJECTED, probeAccount, rateLimitOf } from '../usage/sdk'
+import { REJECTED } from '../usage/sdk'
 
 /** `query` from the runtime, or a stand-in in tests. */
 export type { QueryFn }
@@ -50,8 +49,8 @@ export interface AgentDeps {
   chatgptToken: () => Promise<string>
   /** Drops the ChatGPT sign-in when OpenAI says the account is disconnected. */
   chatgptInvalidate?: () => void
-  /** A new ChatGPT access token now, when the API refused the current one before its expiry. */
-  chatgptRefresh?: () => Promise<string>
+  /** A new ChatGPT access token now, when the API refused `stale` before its expiry. */
+  chatgptRefresh?: (stale: string) => Promise<string>
   /** The HTTP client for model calls (Electron's net.fetch in the app, which honours system proxies). */
   fetch?: FetchFn
   /** Told of every process a reply's commands start (the app stops them on quit). */
@@ -97,7 +96,7 @@ export interface ReplyHooks {
   attach(file: NewAttachmentInput): Promise<void>
   /** The newest entry of this reply in its session: where the next turn continues from. */
   checkpoint(uuid: string): void
-  /** A rate-limit event (SDKRateLimitInfo; see usage/sdk.ts), or a failure on a rate limit. */
+  /** A failure on a rate limit (usage/sdk.ts REJECTED). */
   rateLimit?(info: unknown): void
   /** A tool call started (true) or the last one running ended (false): the bot is working, or thinking again. */
   tool?(running: boolean): void
@@ -123,6 +122,25 @@ export interface AskRequest {
 }
 
 export class AgentError extends Error {}
+
+/**
+ * The session a reply was to resume isn't there to resume from (its file is gone, or lacks the
+ * entry the reply's checkpoint names): nothing ran, so the turn can be planned again without it.
+ */
+export class SessionGone extends AgentError {
+  constructor(
+    message: string,
+    readonly session: string
+  ) {
+    super(message)
+    this.name = 'SessionGone'
+  }
+}
+
+const sessionGone = (e: unknown) => {
+  const code = (e as { code?: unknown } | null)?.code
+  return code === 'no_checkpoint' || code === 'no_session'
+}
 
 /** How long an interrupted (paused) reply gets to end on its own before it is aborted. */
 const INTERRUPT_GRACE_MS = 5000
@@ -177,9 +195,6 @@ export const describeFailure = (kind: SDKAssistantMessageError | null, detail: s
         return "OpenAI's API refused the request as invalid. Retry it; if it keeps happening, start a new chat."
       case 'model_not_found':
         return `${model} isn't available to your account.`
-      case 'account_on_hold':
-      case 'verification_required':
-        return 'Your OpenAI account needs attention before it can be used.'
       default:
         return null
     }
@@ -261,8 +276,7 @@ export const failureLine = (content: unknown): string | null => {
 /**
  * Tool results reach the watch as soon as the runtime has them, before the model sees them: a
  * nudge rides along with the result (additionalContext), and a pause stops the reply right there
- * (continue: false). What came for the reply meanwhile (`steer`) rides along the same way. A
- * subagent's calls are its own.
+ * (continue: false). What came for the reply meanwhile (`steer`) rides along the same way.
  */
 export const replyHooks = (watch: Watch | null, steer: (() => string | null) | undefined): Options['hooks'] => {
   const answer = (a: HookAnswer, event: 'PostToolUse' | 'PostToolUseFailure'): HookJSONOutput => {
@@ -271,13 +285,13 @@ export const replyHooks = (watch: Watch | null, steer: (() => string | null) | u
     return context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : {}
   }
   const after: HookCallback = async (input) => {
-    if (input.hook_event_name !== 'PostToolUse' || input.agent_id) return {}
+    if (input.hook_event_name !== 'PostToolUse') return {}
     const r = input.tool_response as { isError?: unknown } | null
     const failed = !!r && typeof r === 'object' && r.isError === true
     return answer(watch ? watch.hook(input.tool_use_id, input.tool_name, input.tool_input, input.tool_response, failed) : NO_ANSWER, 'PostToolUse')
   }
   const failure: HookCallback = async (input) => {
-    if (input.hook_event_name !== 'PostToolUseFailure' || input.agent_id || input.is_interrupt) return {}
+    if (input.hook_event_name !== 'PostToolUseFailure' || input.is_interrupt) return {}
     return answer(watch ? watch.hook(input.tool_use_id, input.tool_name, input.tool_input, input.error, true) : NO_ANSWER, 'PostToolUseFailure')
   }
   return { PostToolUse: [{ hooks: [after] }], PostToolUseFailure: [{ hooks: [failure] }] }
@@ -362,10 +376,8 @@ export interface AgentApi {
   readonly hasSession: (id: string) => boolean
   /** Deletes the files of sessions no chat needs any more. */
   readonly forget: (ids: readonly string[]) => void
-  /** A session's transcript files: its own, then its subagents' (kept beside it), each with a name relative to the session. */
+  /** A session's transcript file, with its name in the export log. */
   readonly transcripts: (id: string) => Array<{ path: string; name: string }>
-  /** Reads the account's usage meter, without calling a model (see usage/sdk.ts). */
-  readonly readUsage: (auth: Auth) => Promise<AccountReading>
   /** Connects to MCP servers as a reply would, without calling a model: how each went, and its tools. */
   readonly mcpStatus: (servers: Record<string, McpServerConfig>, timeoutMs?: number) => Promise<McpServerStatus[]>
 }
@@ -497,7 +509,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       const builtinCalls = new Map<string, Step>()
       // Tool calls waiting for their result, for the bot's presence.
       const pendingCalls = new Set<string>()
-      // A failure on a rate limit pauses the reply (services/Chat.ts) when no event said so already.
+      // A failure on a rate limit pauses the reply (services/Chat.ts).
       let rejected = false
       // How often the runtime retried a failing API request (a 500, an overload) before giving up.
       let retries = 0
@@ -511,19 +523,11 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         running = stream as { interrupt?: () => Promise<unknown> }
         for await (const m of stream) {
           if (abort.signal.aborted) break
-          const limit = rateLimitOf(m)
-          if (limit !== undefined) {
-            rejected ||= (limit as { status?: string }).status === 'rejected'
-            hooks.rateLimit?.(limit)
-            continue
-          }
           if (m.type === 'system' && m.subtype === 'api_retry') {
             retries = Math.max(retries, m.attempt)
             hooks.retry?.(m.attempt)
             continue
           }
-          // A subagent's messages; the reply is the main thread's.
-          if ('parent_tool_use_id' in m && m.parent_tool_use_id) continue
           if (m.type === 'stream_event') {
             const e = m.event
             // Once paused, what still streams in before the query ends isn't kept.
@@ -580,6 +584,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         const p = pausedResult(result)
         if (p) return p
         if (abort.signal.aborted) throw abortError()
+        if (resume && sessionGone(e)) throw new SessionGone(errorMessage(e), resume.session)
         limited(errorMessage(e))
         throw new AgentError(explain(failure, errorMessage(e), req.auth, req.model, retries))
       }
@@ -630,7 +635,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       }
       try {
         for await (const m of deps.query({ prompt: once([{ type: 'text', text: req.prompt }]), options })) {
-          if (m.type === 'assistant' && !m.parent_tool_use_id) {
+          if (m.type === 'assistant') {
             if (m.error) failure = { kind: m.error, text: textOf(m.message.content) }
             else text += textOf(m.message.content)
           } else if (m.type === 'result') result = m
@@ -653,28 +658,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     reply,
     ask,
     hasSession: (id) => sessionFiles(id).length > 0,
-    transcripts: (id) =>
-      sessionFiles(id).flatMap((file) => {
-        const beside = file.replace(/\.jsonl$/, '')
-        const extra = existsSync(beside)
-          ? readdirSync(beside, { recursive: true, withFileTypes: true })
-              .filter((e) => e.isFile())
-              .map((e) => {
-                const path = join(e.parentPath, e.name)
-                return { path, name: `${id}/${relative(beside, path).replace(/\\/g, '/')}` }
-              })
-          : []
-        return [{ path: file, name: `${id}.jsonl` }, ...extra]
-      }),
-    readUsage: (auth) => probeAccount(deps.query, base(auth)),
+    transcripts: (id) => sessionFiles(id).map((path) => ({ path, name: `${id}.jsonl` })),
     mcpStatus: (servers, timeoutMs) => probeMcp(deps.query, base({ kind: 'login' }), servers, timeoutMs),
     forget: (ids) => {
-      for (const id of ids)
-        for (const file of sessionFiles(id)) {
-          rmSync(file, { force: true })
-          // A session's subagent transcripts are kept beside it.
-          rmSync(file.replace(/\.jsonl$/, ''), { recursive: true, force: true })
-        }
+      for (const id of ids) for (const file of sessionFiles(id)) rmSync(file, { force: true })
     }
   }
 }

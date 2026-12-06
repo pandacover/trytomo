@@ -29,8 +29,6 @@ export interface Turn {
   apiError(kind: string, text: string): SDKMessage[]
   /** Waits for `gate`, or throws as the SDK does when the query is aborted first. */
   wait(gate: Promise<unknown>): Promise<void>
-  /** A rate-limit event, as Claude Code sends one on a Claude sign-in (SDKRateLimitInfo). */
-  rateLimit(info: Record<string, unknown>): SDKMessage
 }
 
 export type Script = (t: Turn) => AsyncGenerator<SDKMessage, void, undefined>
@@ -41,11 +39,6 @@ const uuid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`
 const abortError = () => Object.assign(new Error('Claude Code process aborted by user'), { name: 'AbortError' })
 
 export interface FakeOptions {
-  /**
-   * Answers the usage control request (SDKControlGetUsageResponse) of a query that sends no
-   * message (usage/sdk.ts probeAccount); without it, such a query has no usage method.
-   */
-  usage?: () => unknown | Promise<unknown>
   /**
    * Servers Claude Code would start or connect to (no in-process instance: the user's own): how
    * each one went (Query.mcpServerStatus), and what a call of one of their tools returns.
@@ -58,8 +51,6 @@ export interface FakeOptions {
 
 export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
   const calls: Call[] = []
-  /** Usage reads answered. */
-  const usageReads: Options[] = []
   const probe = (options: Options) => {
     const signal = options.abortController?.signal
     const q = (async function* (): AsyncGenerator<SDKMessage> {
@@ -67,15 +58,7 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
     })()
     const status = fakeOptions.mcp?.status
     if (status) Object.assign(q, { mcpServerStatus: async () => status(options.mcpServers), close: () => options.abortController?.abort() })
-    if (!fakeOptions.usage) return q
-    const usage = fakeOptions.usage
-    return Object.assign(q, {
-      accountUsage: async () => {
-        usageReads.push(options)
-        return usage()
-      },
-      close: () => options.abortController?.abort()
-    })
+    return q
   }
   type State = { ended: boolean; interrupted: boolean }
   const run = (params: Parameters<QueryFn>[0], state: State) =>
@@ -173,7 +156,6 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
           { type: 'assistant', error: kind, message: { role: 'assistant', content: [{ type: 'text', text }] }, uuid: uuid(), ...base } as unknown as SDKMessage,
           turn.result({ isError: true, text })
         ],
-        rateLimit: (info) => ({ type: 'rate_limit_event', rate_limit_info: info, uuid: uuid(), session_id: session }) as unknown as SDKMessage,
         wait: (gate) =>
           new Promise<void>((resolve, reject) => {
             if (signal?.aborted) return reject(abortError())
@@ -203,7 +185,7 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
   let interrupts = 0
   // Like the SDK's Query: an async generator with interrupt(), which ends the turn at the next
   // message. A hook's `continue: false` ends it too. A query with no system prompt sends no
-  // message: it only asks Claude Code something (the usage probe).
+  // message: it only asks Claude Code something (the MCP status probe).
   const query: QueryFn = (params) => {
     if (!params.options.systemPrompt) return probe(params.options)
     const state: State = { ended: false, interrupted: false }
@@ -218,5 +200,5 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
   }
   /** The same without interrupt(), as a stand-in that can only be aborted. */
   const plain: QueryFn = (params) => (!params.options.systemPrompt ? probe(params.options) : run(params, { ended: false, interrupted: false }))
-  return { query, plain, calls, usageReads, interrupts: () => interrupts }
+  return { query, plain, calls, interrupts: () => interrupts }
 }

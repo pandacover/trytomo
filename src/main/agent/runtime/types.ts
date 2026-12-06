@@ -1,8 +1,8 @@
 // The contract of Tomo's agent runtime (query.ts), which runs replies on OpenAI's Responses API.
 //
 // A query takes a user message and options, and yields messages as the reply goes: text as it
-// streams (stream_event), each model call's output (assistant), tool results (user), retries and
-// rate limits (system, rate_limit_event), and one result at the end. The message shapes follow the
+// streams (stream_event), each model call's output (assistant), tool results (user), retries
+// (system), and one result at the end. The message shapes follow the
 // Messages API's content blocks (text, tool_use, tool_result), which the rest of the app was
 // written against; the runtime turns them to and from the Responses API's items.
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
@@ -17,9 +17,10 @@ export type Credentials =
   | { kind: 'apiKey'; key: string }
   /**
    * `invalidate`: OpenAI says the account is disconnected, so the sign-in is dropped.
-   * `refresh`: gets a new access token now, for one the API refused (401) before its expiry time.
+   * `refresh`: gets a new access token now, for `stale`, which the API refused (401) before its
+   * expiry time; the current one when it is already another (a refresh got there first).
    */
-  | { kind: 'chatgpt'; token: () => Promise<string>; invalidate?: () => void; refresh?: () => Promise<string> }
+  | { kind: 'chatgpt'; token: () => Promise<string>; invalidate?: () => void; refresh?: (stale: string) => Promise<string> }
 
 /** A text, image or PDF block of a user message or tool result. */
 export type ContentBlock =
@@ -49,8 +50,6 @@ export type SDKAssistantMessageError =
   | 'max_output_tokens'
   | 'invalid_request'
   | 'model_not_found'
-  | 'account_on_hold'
-  | 'verification_required'
   | 'unknown'
 
 export interface CallUsage {
@@ -98,7 +97,7 @@ export interface SDKResultMessage {
   session_id: string
 }
 
-/** A rate-limit reading: how much of a plan's window is used (ChatGPT sign-in), or that a request was refused. */
+/** A rate-limit reading: that a request was refused (usage/sdk.ts), and when known, how much of which window is used. */
 export interface SDKRateLimitInfo {
   status: 'allowed' | 'allowed_warning' | 'rejected'
   rateLimitType?: 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | 'overage'
@@ -118,14 +117,13 @@ export type SDKMessage =
   | SDKAssistantMessage
   | (SDKUserMessage & { uuid: string; session_id: string })
   | SDKResultMessage
-  | { type: 'rate_limit_event'; rate_limit_info: SDKRateLimitInfo; uuid: string; session_id: string }
 
 export type PermissionResult = { behavior: 'allow'; updatedInput?: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: boolean }
 
 export type CanUseTool = (name: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string }) => Promise<PermissionResult>
 
 export type HookInput =
-  | { hook_event_name: 'PostToolUse'; session_id: string; tool_name: string; tool_input: unknown; tool_use_id: string; tool_response: unknown; agent_id?: string }
+  | { hook_event_name: 'PostToolUse'; session_id: string; tool_name: string; tool_input: unknown; tool_use_id: string; tool_response: unknown }
   | {
       hook_event_name: 'PostToolUseFailure'
       session_id: string
@@ -134,7 +132,6 @@ export type HookInput =
       tool_use_id: string
       error: string
       is_interrupt?: boolean
-      agent_id?: string
     }
 
 export interface HookJSONOutput {
@@ -217,39 +214,11 @@ export interface Options {
   maxTurns?: number
 }
 
-export interface UsageWindow {
-  /** Used, in percent (0-100). */
-  utilization: number | null
-  resets_at: string | null
-}
-
-/**
- * What an account's usage meter says, as accountUsage() reads it. OpenAI shows no meter to apps
- * (a ChatGPT plan's limits only show when a request is refused), so the runtime reports none; the
- * shape is kept so the app's meter works with any provider that has one.
- */
-export interface UsageReading {
-  rate_limits_available: boolean
-  subscription_type: string | null
-  rate_limits: {
-    five_hour?: UsageWindow | null
-    seven_day?: UsageWindow | null
-    seven_day_opus?: UsageWindow | null
-    seven_day_sonnet?: UsageWindow | null
-    seven_day_oauth_apps?: UsageWindow | null
-    model_scoped?: Array<UsageWindow & { display_name: string }> | null
-    extra_usage?: { is_enabled: boolean; monthly_limit: number | null; used_credits: number | null; utilization: number | null; currency?: string | null } | null
-  } | null
-}
-export type SDKControlGetUsageResponse = UsageReading
-
 export interface Query extends AsyncGenerator<SDKMessage, void> {
   /** Ends the reply at the next step, with the work so far kept. */
   interrupt(): Promise<void>
   /** How each MCP server of the query is doing, with its tools once connected. */
   mcpServerStatus(): Promise<McpServerStatus[]>
-  /** Reads the account's plan usage, without calling a model. */
-  accountUsage(): Promise<UsageReading>
   /** Stops the query and every server it started. */
   close(): void
 }

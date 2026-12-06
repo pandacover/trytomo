@@ -80,10 +80,14 @@ export const sectionsOf = <E extends SectionEntry>(input: SectionInput<E>): Sect
     const need = needOf(e, threads, input.openId, waitingJob)
     if (need) needs.set(e.key, need)
     if (e.session.pinnedAt != null) out.pinned.push(e)
+    // A running reply moves a job to Working, even one with something new in it: only a job held
+    // up on the user (an approval or question, or a reply paused at a usage limit) stays here.
+    const held = need === 'waiting' || need === 'paused'
+    const running = threads.some((t) => t.state.streaming)
     // A pinned job waiting on the user shows in the main section too: Pinned starts shut.
-    if (need) out.main.push(e)
+    if (held || (need && !running)) out.main.push(e)
     else if (e.session.pinnedAt != null) continue
-    else if (threads.some((t) => t.state.streaming)) out.working.push(e)
+    else if (running) out.working.push(e)
     // An open job settles only once it has been quiet for an hour; one marked finished settles at once.
     else if (e.job.status === 'open' && now - lastActive(e.job, threads) < SETTLE_AFTER_MS) out.main.push(e)
     else out.settled.push(e)

@@ -9,6 +9,7 @@
 import { BrowserWindow, app, dialog } from 'electron'
 import electronUpdater from 'electron-updater'
 import type { UpdateState } from '@shared/types'
+import { isOverlayWindow } from './computer/overlay'
 import { errorMessage } from './errors'
 import { updateMachine } from './updateMachine'
 
@@ -25,7 +26,7 @@ const updates = updateMachine(autoUpdater, {
   supported: app.isPackaged,
   noInstall: process.env.CHAT_V2_UPDATE_NO_INSTALL === '1',
   emit: (state: UpdateState) => {
-    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.webContents.send('updates:event', state)
+    for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed() && !isOverlayWindow(win)) win.webContents.send('updates:event', state)
     if (unattended && state.status === 'available') void updates.download()
     if (unattended && state.status === 'downloaded') updates.install()
   }

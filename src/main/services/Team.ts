@@ -218,10 +218,11 @@ export class Team extends Context.Service<
        * user at once, or after the reply it is writing there. The post in the job's shared thread is
        * the job's record; the user sees this one.
        */
-      const toPrimary = (from: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
+      const toPrimary = (job: Job, from: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
         Effect.gen(function* () {
           const { session, primary } = sync((d) => ({ session: d.primarySession(), primary: d.primaryBot() }))
-          yield* chat.queue({ sessionId: session.id, text, from: from.id, post: { kind, to: primary.id, state: null }, via: session.id, attachmentIds: files })
+          const turn = yield* chat.queue({ sessionId: session.id, text, from: from.id, post: { kind, to: primary.id, state: null }, via: session.id, attachmentIds: files })
+          sync((d) => d.setTurnJob(turn.messageId, job.id))
           return session.id
         })
 
@@ -235,7 +236,7 @@ export class Team extends Context.Service<
           const primary = sync((d) => d.primaryBot())
           const own = sync((d) => d.workerThread(job.id, primary.id))
           if (own && own.id !== fromThread) return (yield* deliver(job, from, primary, text, kind, files))?.id ?? own.id
-          return yield* toPrimary(from, text, kind, files)
+          return yield* toPrimary(job, from, text, kind, files)
         })
 
       /**
@@ -288,7 +289,7 @@ export class Team extends Context.Service<
               // primary opens nothing again by accident.
               const answering = sync((d) => {
                 const reply = d.getMessage(ctx.messageId)
-                const lineage = reply?.parentId ? d.lineage(reply.parentId) : []
+                const lineage = reply?.parentId ? d.lineageUntil(reply.parentId, (end) => end.some((m) => m.role !== 'user')) : []
                 const turns: Message[] = []
                 for (let i = lineage.length - 1; i >= 0 && lineage[i]!.role === 'user'; i--) turns.push(lineage[i]!)
                 return turns
@@ -505,8 +506,9 @@ export class Team extends Context.Service<
           // Only on the user's own words, from their own recent messages here: never a bot's, never made up.
           const said = sync((d) => {
             const reply = d.getMessage(ctx.messageId)
-            const lineage = reply?.parentId ? d.lineage(reply.parentId) : []
-            return lineage.filter((m) => m.role === 'user' && !m.authorBotId).slice(-6).map((m) => m.content)
+            const theirs = (end: readonly Message[]) => end.filter((m) => m.role === 'user' && !m.authorBotId)
+            const lineage = reply?.parentId ? d.lineageUntil(reply.parentId, (end) => theirs(end).length >= 6) : []
+            return theirs(lineage).slice(-6).map((m) => m.content)
           })
           const words = input.words.trim()
           if (!userSaid(words, said))
@@ -564,7 +566,8 @@ export class Team extends Context.Service<
             const job = d.getJob(thread.jobId)
             const bot = d.getBot(thread.botId)
             // Who asked: the nearest turn that wasn't a report (answering a report reports to whoever asked before it).
-            const asked = reply.parentId ? d.lineage(reply.parentId).findLast((m) => m.role === 'user' && m.post?.kind !== 'report') : undefined
+            const askedIn = (end: readonly Message[]) => end.findLast((m) => m.role === 'user' && m.post?.kind !== 'report')
+            const asked = reply.parentId ? askedIn(d.lineageUntil(reply.parentId, (end) => askedIn(end) !== undefined)) : undefined
             const requester = asked?.authorBotId ? d.getBot(asked.authorBotId) : undefined
             // What the reply made for whoever asked (a screenshot it saved) goes with its report.
             const files = (d.storedAttachmentsFor([reply.id]).get(reply.id) ?? []).map((a) => a.id)
@@ -613,7 +616,7 @@ export class Team extends Context.Service<
         // Posts made for a worker that never reached its thread (the app stopped in between): every
         // post before the newest turn a bot sent the thread was delivered, as they go in order.
         const going = new Set<string>()
-        const workers = yield* db.use((d) => d.listSessions().filter((s) => s.kind === 'worker' && s.jobId && s.botId))
+        const workers = yield* db.use((d) => d.workerThreads())
         for (const thread of workers) {
           const unread = yield* db.use((d) => {
             const job = d.getJob(thread.jobId!)

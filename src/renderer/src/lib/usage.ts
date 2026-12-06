@@ -11,12 +11,6 @@ export const formatCost = (cost: number) => {
   return `$${cost < 0.01 ? cost.toFixed(4) : cost < 1 ? cost.toFixed(3) : cost.toFixed(2)}`
 }
 
-/** Thousands as "12.4k", for the line under a reply. */
-const short = (v: number) => (v < 1000 ? String(v) : v < 100_000 ? `${(v / 1000).toFixed(1).replace(/\.0$/, '')}k` : `${Math.round(v / 1000)}k`)
-
-/** "12.4k tok · $0.042" */
-export const usageShort = (u: Usage) => `${short(u.totalTokens)} tok${u.cost !== null ? ` · ${formatCost(u.cost)}` : ''}`
-
 export const usageDetail = (u: Usage) => {
   const cache = [u.cachedTokens ? `${n(u.cachedTokens)} from the cache` : '', u.cacheWriteTokens ? `${n(u.cacheWriteTokens)} written to it` : ''].filter(Boolean).join(', ')
   return [

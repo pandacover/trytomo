@@ -395,6 +395,22 @@ describe('ChatGptSession', () => {
     expect(await s.token()).toBe('at-now-1')
   })
 
+  test('refreshNow for a token another refresh already replaced returns the new one without refreshing again', async () => {
+    let n = 0
+    tokenHandler = async () => {
+      n++
+      return { status: 200, body: { access_token: `at-new-${n}`, refresh_token: `rt-new-${n}`, expires_in: 3600 } }
+    }
+    const s = new ChatGptSession(memStore(creds()), noBrowser)
+    expect(await s.refreshNow('at-old')).toBe('at-new-1')
+    // A second request that was refused with the old token, arriving after the refresh.
+    expect(await s.refreshNow('at-old')).toBe('at-new-1')
+    expect(tokenRequests.length).toBe(1)
+    // The new token refused too: that one is refreshed.
+    expect(await s.refreshNow('at-new-1')).toBe('at-new-2')
+    expect(tokenRequests.length).toBe(2)
+  })
+
   test('a transient failure keeps the still-valid token and backs off', async () => {
     tokenHandler = () => ({ status: 503, body: {} })
     const s = new ChatGptSession(memStore(creds({ expiresAt: Date.now() + 60_000 })), noBrowser)

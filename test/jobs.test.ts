@@ -1,22 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
-import type { Job, Message, Post, StreamEvent } from '../src/shared/types'
-import { AppPaths } from '../src/main/services/AppPaths'
-import { Attachments } from '../src/main/services/Attachments'
-import { BROWSER_AND_COMPUTER_NOTE, Broadcaster, Chat } from '../src/main/services/Chat'
+import type { Job, Message, Post } from '../src/shared/types'
+import { BROWSER_AND_COMPUTER_NOTE, Chat } from '../src/main/services/Chat'
 import { WRITING_GUIDELINES } from '../src/main/guidelines'
 import { Db, MIGRATIONS, makeDb } from '../src/main/services/Db'
 import { BOTS_AND_JOBS_MIGRATION } from '../src/main/services/jobsDb'
 import { Jobs } from '../src/main/services/Jobs'
 import { Team } from '../src/main/services/Team'
-import { SettingsStore } from '../src/main/services/SettingsStore'
-import { Agent } from '../src/main/agent/driver'
-import { ComputerUse, noOverlay } from '../src/main/computer'
-import { Browser } from '../src/main/services/Browser'
 import { SHOW_ME_NOTE, SUMMARY_INSTRUCTIONS, cleanSummary, jobsBlock, listedJobs } from '../src/main/jobs'
 import { isTopicStart, topicStart } from '../src/main/agent/history'
 import { describeHits, excerpt } from '../src/main/agent/recall'
@@ -32,23 +24,11 @@ import {
   shouldRollOver,
   summaryIn
 } from '../src/main/rollover'
-import { type Call, type Script, fakeQuery } from './fakeQuery'
+import type { Call, Script } from './fakeQuery'
 import { fakeOverlay, fakePlatform } from './computer/fakes'
+import { makeTestApp, useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
-
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-jobs-'))
-  dirs.push(dir)
-  return dir
-}
+const { tempDir } = useTempDirs('chat-v2-jobs-')
 
 const job = (over: Partial<Job> & { id: string }): Job => ({
   title: over.id,
@@ -155,8 +135,8 @@ describe('the migration to bots and jobs', () => {
     expect(db.getJob(j.id)!.updatedAt).toBe(db.getSession(thread.id)!.updatedAt)
     db.retitle(thread.id, 'New chat', 'Greetings')
     expect(db.getJob(j.id)!.title).toBe('Greetings')
-    db.renameJob(j.id, 'Hellos')
-    expect(db.getSession(thread.id)!.title).toBe('Hellos')
+    db.updateSession(thread.id, { title: 'Hellos' })
+    expect(db.getJob(j.id)!.title).toBe('Hellos')
     db.setJobStatus(j.id, 'done')
     db.insertMessage({ sessionId: thread.id, parentId: a.id, role: 'user', content: 'again', status: 'complete' })
     expect(db.getJob(j.id)!.status).toBe('open')
@@ -173,18 +153,42 @@ describe('the migration to bots and jobs', () => {
     db.close()
   })
 
-  test('taking a turn out of its thread leaves the thread as it was before it', () => {
+  test("renaming a job's shared thread renames the job; a bot's own thread keeps its own name", () => {
     const db = makeDb(join(tempDir(), 'chat.db'))
-    const { thread } = db.createJob({ title: 'x', botId: 'tomo' })
-    const u1 = db.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: 'one', status: 'complete' })
-    const a1 = db.insertMessage({ sessionId: thread.id, parentId: u1.id, role: 'assistant', content: 'One', status: 'complete' })
-    const u2 = db.insertMessage({ sessionId: thread.id, parentId: a1.id, role: 'user', content: 'two', status: 'complete' })
-    db.insertMessage({ sessionId: thread.id, parentId: u2.id, role: 'assistant', content: 'Two', status: 'complete' })
-    db.removeTurn(u2.id)
-    expect(db.activePath(db.getSession(thread.id)!).map((n) => n.message.content)).toEqual(['one', 'One'])
-    expect(db.getMessage(a1.id)!.activeChildId).toBeNull()
-    db.removeTurn(u1.id)
-    expect(db.activePath(db.getSession(thread.id)!)).toEqual([])
+    const { job: j, thread } = db.createJob({ title: 'New chat', botId: 'tomo' })
+    db.updateSession(thread.id, { title: 'Taxes' })
+    expect(db.getJob(j.id)!.title).toBe('Taxes')
+    const own = db.workerThread(j.id, 'tomo', true)!
+    db.updateSession(own.id, { title: 'Tomo on taxes' })
+    expect(db.getJob(j.id)!.title).toBe('Taxes')
+    db.close()
+  })
+
+  test("the job a bot's turn in the primary's conversation is about: kept on the turn, else found by its post", () => {
+    const db = makeDb(join(tempDir(), 'chat.db'))
+    const primary = db.primarySession()
+    const { job: a } = db.createJob({ title: 'Bread', botId: 'tomo' })
+    const { job: b } = db.createJob({ title: 'Cake', botId: 'tomo' })
+    const report = (text: string) => {
+      const turn = db.insertMessage({ sessionId: primary.id, parentId: db.activeLeaf(primary), role: 'user', content: text, status: 'complete', authorBotId: 'tomo', post: { kind: 'report', to: 'tomo', state: null } })
+      db.markVia(turn.id, primary.id)
+      return turn.id
+    }
+    // From before it was kept: the post in the job's shared thread that it repeats.
+    db.appendPost({ threadId: a.threadId!, authorBotId: 'tomo', text: 'Baked.', post: { kind: 'report', to: 'tomo', state: null } })
+    const old = report('Baked.')
+    expect(db.jobOfTurn(old)).toEqual({ id: a.id, title: 'Bread' })
+    // Its post gone, none is found, and none is found again.
+    const orphan = report('Iced.')
+    expect(db.jobOfTurn(orphan)).toBeNull()
+    expect(db.jobOfTurn(orphan)).toBeNull()
+    // Kept on the turn: no post needed.
+    db.setTurnJob(orphan, b.id)
+    expect(db.jobOfTurn(orphan)).toEqual({ id: b.id, title: 'Cake' })
+    expect(db.primaryPath(primary.id).find((n) => n.message.id === orphan)?.jobId).toBe(b.id)
+    // A job deleted since: about none.
+    db.deleteJob(b.id)
+    expect(db.jobOfTurn(orphan)).toBeNull()
     db.close()
   })
 
@@ -352,21 +356,8 @@ const script: Script = async function* (t) {
 }
 
 const setup = (config: Record<string, unknown> = { titleModel: 'gpt-6-luna', memoryModel: '', systemPrompt: 'Be a fox.' }, platform: ReturnType<typeof fakePlatform> | null = null) => {
-  const dir = tempDir()
-  writeFileSync(join(dir, 'config.json'), JSON.stringify(config))
-  const events: StreamEvent[] = []
-  const fake = fakeQuery(script)
-  const paths = AppPaths.layer(dir)
-  const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-  const computer = ComputerUse.layer(platform ? { platform: platform.p, overlay: fakeOverlay().port, remember: async () => {} } : { platform: null, overlay: noOverlay, remember: async () => {} })
-  const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
-  const broadcaster = Layer.succeed(Broadcaster, Broadcaster.of({ send: (e) => void events.push(e) }))
-  const browser = Layer.succeed(Browser, {} as never)
-  const chat = Chat.layer.pipe(Layer.provide(providers), Layer.provide(broadcaster), Layer.provide(browser))
-  const jobs = Jobs.layer.pipe(Layer.provideMerge(chat), Layer.provide(providers), Layer.provide(broadcaster))
-  const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(broadcaster))
-  const runtime = ManagedRuntime.make(Layer.mergeAll(jobs, team, providers))
+  const { dir, events, fake, ...app } = makeTestApp({ dir: tempDir(), script, config, computer: platform ? { platform: platform.p, overlay: fakeOverlay().port } : undefined })
+  const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, app.providers))
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team>) => runtime.runPromise(eff)
   const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))
   const settle = async (ok: () => boolean) => {
@@ -374,7 +365,7 @@ const setup = (config: Record<string, unknown> = { titleModel: 'gpt-6-luna', mem
     expect(ok()).toBe(true)
   }
   const doneCount = () => events.filter((e) => e.type === 'done').length
-  return { runtime, run, d, calls: fake.calls, events, settle, doneCount }
+  return { runtime, run, d, dir, calls: fake.calls, events, settle, doneCount }
 }
 
 const send = (text: string) => Jobs.use((j) => j.send({ text, attachmentIds: [] }))
@@ -559,6 +550,12 @@ describe('talking to the primary bot', () => {
       ['task', 'tomo', 'tomo'],
       ['report', 'tomo', 'tomo']
     ])
+    // The turn keeps its job from when it was delivered: found with the post it repeats taken out.
+    const post = await t.d((x) => x.activePath(x.getSession(job!.threadId!)!).at(-1)!.message.id)
+    const raw = new DatabaseSync(join(t.dir, 'chat.db'))
+    raw.prepare('delete from messages where id = ?').run(post)
+    raw.close()
+    expect(await t.d((x) => x.jobOfTurn(conversation[2]!.message.id))).toEqual({ id: job!.id, title: 'Bake bread again' })
     await t.runtime.dispose()
   })
 
@@ -695,6 +692,21 @@ describe('talking to the primary bot', () => {
     await t.run(Jobs.use((j) => j.remove(made.job.id)))
     expect(await t.run(listJobs)).toEqual([])
     expect(await t.d((x) => x.getSession(made.thread.id))).toBeUndefined()
+    await t.runtime.dispose()
+  })
+
+  test("removing a job's last thread removes the job (a new chat whose first send failed); one with threads left stays", async () => {
+    const t = setup({ titleModel: '', memoryModel: '' })
+    const alone = await t.d((x) => x.createJob({ title: 'New chat', botId: 'tomo' }))
+    await t.run(Jobs.use((j) => j.removeThread(alone.thread.id)))
+    expect(await t.d((x) => x.getJob(alone.job.id))).toBeUndefined()
+
+    const shared = await t.d((x) => x.createJob({ title: 'Two threads', botId: 'tomo' }))
+    const own = (await t.d((x) => x.workerThread(shared.job.id, 'tomo', true)))!
+    await t.run(Jobs.use((j) => j.removeThread(shared.thread.id)))
+    expect(await t.d((x) => x.jobThreads(shared.job.id).map((s) => s.id))).toEqual([own.id])
+    await t.run(Jobs.use((j) => j.removeThread(own.id)))
+    expect(await t.run(listJobs)).toEqual([])
     await t.runtime.dispose()
   })
 })

@@ -223,7 +223,16 @@ export const makeControl = (p: Platform) => {
         if (how === 'clicked') leave(centre(r))
         return how
       }),
-    setValue: (id: number, text: string): Act<string> => act(() => p.setValue(id, text)),
+    setValue: (id: number, text: string): Act<string> =>
+      p.name !== 'macos'
+        ? act(() => p.setValue(id, text))
+        : // macOS puts text in a control by clicking it first, which leaves the pointer on it. Not
+          // noted, the next action took that for the user grabbing the mouse and paused.
+          Effect.gen(function* () {
+            yield* checkpoint
+            const r = yield* lift(() => p.elementRect(id))
+            return yield* act(() => p.setValue(id, text), centre(r))
+          }),
     elementRect: (id: number): Ctl<ScreenRect> => lift(() => p.elementRect(id)),
     /** Map a point from the last screenshot to screen space and return the control there, if any. */
     elementAtImagePoint: (x: number, y: number): Ctl<{ point: { x: number; y: number }; rect: ScreenRect | null }> =>

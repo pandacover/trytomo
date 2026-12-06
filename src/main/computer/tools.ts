@@ -34,6 +34,11 @@ export interface ToolDeps {
   readonly count: (kind?: 'act' | 'read') => boolean
   /** How long an action's effect is given to show before the screenshot after it (default SETTLE_MS). */
   readonly settleMs?: number
+  /**
+   * Hides Tomo's windows from capture ahead of a screenshot. They take `leadMs` to leave the
+   * screen once hidden; `hold` hides them now and returns what lets go again.
+   */
+  readonly shield?: { readonly leadMs: number; readonly hold: () => () => void }
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
   readonly claim: () => string | null
 }
@@ -287,8 +292,15 @@ const allToolDefs = (d: ToolDeps) => {
     if (o.look === false) return Effect.succeed(text(did))
     return Effect.gen(function* () {
       const before = d.control.lastWindow()
-      yield* Effect.sleep(d.settleMs ?? SETTLE_MS)
-      const s = yield* d.control.screenshot().pipe(Effect.catch((e) => Effect.succeed(e)))
+      const settle = d.settleMs ?? SETTLE_MS
+      // The wait for Tomo's windows to leave the screen is the end of the settle, not a wait after it.
+      const lead = Math.min(settle, d.shield?.leadMs ?? 0)
+      yield* Effect.sleep(settle - lead)
+      const s = yield* Effect.acquireUseRelease(
+        Effect.sync(() => d.shield?.hold() ?? (() => {})),
+        () => Effect.sleep(lead).pipe(Effect.andThen(d.control.screenshot()), Effect.catch((e) => Effect.succeed(e))),
+        (letGo) => Effect.sync(letGo)
+      )
       const focus = o.focus ? focusText(yield* d.control.focused()) : ''
       if (s instanceof ControlError) return text(`${did}${focus} (No screenshot after it: ${s.message} Call look_at_screen.)`)
       return {

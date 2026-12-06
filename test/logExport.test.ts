@@ -1,28 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { makeDb } from '../src/main/services/Db'
 import { makeAgent } from '../src/main/agent/driver'
 import { collectLog, crc32, exportLog, readTranscript, replyActivity, writeZip } from '../src/main/logExport'
 import { stepLine } from '../src/shared/steps'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
 const open: Array<{ close(): void }> = []
 afterEach(() => {
   for (const db of open.splice(0)) db.close()
-  // Windows may hold the database file a moment longer (as in db.test.ts).
-  for (const d of dirs.splice(0))
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
 })
-const temp = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-log-'))
-  dirs.push(dir)
-  return dir
-}
+const { tempDir: temp } = useTempDirs('tomo-log-')
 
 /** Reads a zip back: every entry's name and bytes, checking each one's CRC. */
 const unzip = (file: string): Map<string, Buffer> => {
@@ -139,9 +129,8 @@ describe('export log', () => {
     open.push(db)
     const projects = join(dir, 'sessions')
     const agent = makeAgent({ query: (() => { throw new Error('no') }) as never, sessionsDir: projects, chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-    mkdirSync(join(projects, 'sess-1', 'subagents'), { recursive: true })
+    mkdirSync(projects, { recursive: true })
     writeFileSync(join(projects, 'sess-1.jsonl'), sessionFile('sess-1'))
-    writeFileSync(join(projects, 'sess-1', 'subagents', 'agent-x.jsonl'), '{"type":"user"}\n')
 
     const primary = db.primaryBot()
     const worker = db.createBot({ name: 'Scout' })
@@ -222,11 +211,11 @@ describe('export log', () => {
     const s = setup()
     const file = join(s.dir, 'out.zip')
     const result = await exportLog(collectLog(s.db, s.own.id)!, file, { transcripts: s.agent.transcripts, about, settings: null, now: Date.UTC(2026, 10, 26) })
-    expect(result).toMatchObject({ path: file, skipped: 1, transcripts: 3, attachments: 1 })
+    expect(result).toMatchObject({ path: file, skipped: 1, transcripts: 2, attachments: 1 })
     const got = unzip(file)
     const shotName = [...got.keys()].find((k) => k.startsWith('attachments/'))!
     expect([...got.keys()].sort()).toEqual(
-      [shotName, 'log.json', 'log.md', 'transcripts/sess-1.jsonl', 'transcripts/sess-1/subagents/agent-x.jsonl', 'transcripts/sess-p.excerpt.jsonl'].sort()
+      [shotName, 'log.json', 'log.md', 'transcripts/sess-1.jsonl', 'transcripts/sess-p.excerpt.jsonl'].sort()
     )
     expect(got.get('transcripts/sess-1.jsonl')!.toString()).toBe(sessionFile('sess-1'))
     // Of the primary's session, only the reply that started the job: its prompt, call, result and text.

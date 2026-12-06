@@ -3,11 +3,13 @@ import * as os from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, app, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import { Cause, Effect, type ManagedRuntime } from 'effect'
-import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
+import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, ProviderId, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
 import { isOpenAIModel } from '@shared/models'
 import { cleanModules, cleanRules } from '@shared/rules'
 import { cleanAvatar } from '@shared/bots'
-import { FileError, errorMessage } from './errors'
+import { FileError, RemoteError, errorMessage } from './errors'
+import type { RemoteAccess } from './remote'
+import { remoteKey } from '@shared/devices'
 import { collectLog, exportLog, logFileName } from './logExport'
 import { checkForUpdates, downloadUpdate, installUpdate, updateState } from './updater'
 import { publishArtifact } from './protocols'
@@ -196,15 +198,7 @@ const handlers: Record<string, Handler> = {
         ...(typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {})
       })
     ),
-  'sessions:remove': (id) =>
-    Effect.gen(function* () {
-      const db = yield* Db
-      const chat = yield* Chat
-      for (const messageId of yield* db.use((d) => d.streamingIds(str(id, 'id')))) yield* chat.stop(messageId)
-      const orphans = yield* db.use((d) => d.deleteSession(id))
-      yield* (yield* Attachments).removeFiles(orphans.files)
-      yield* Agent.use((a) => Effect.sync(() => a.forget(orphans.agentSessions)))
-    }),
+  'sessions:remove': (id) => Jobs.use((j) => j.removeThread(str(id, 'id'))),
   // Export log: the thread's job, its transcripts and files in a zip the user saves, to attach to an issue.
   'sessions:exportLog': (id) =>
     Effect.gen(function* () {
@@ -251,7 +245,6 @@ const handlers: Record<string, Handler> = {
   'jobs:newTopic': () => Jobs.use((j) => j.newTopic),
   'jobs:setStatus': (id, status) => Jobs.use((j) => j.setStatus(str(id, 'id'), status === 'done' ? 'done' : 'open')),
   'jobs:detail': (id) => Team.use((t) => t.detail(str(id, 'id'))),
-  'jobs:rename': (id, title) => dbUse((d) => d.renameJob(str(id, 'id'), str(title, 'title').trim() || NEW_SESSION_TITLE)),
   'jobs:remove': (id) => Jobs.use((j) => j.remove(str(id, 'id'))),
   // The user takes approvals back from Tomo on a job (Tomo turns it on only when they tell it to).
   'jobs:stopApproving': (id) => dbUse((d) => d.setJobApprover(str(id, 'id'), null)),
@@ -383,6 +376,12 @@ const handlers: Record<string, Handler> = {
       Effect.tap((view) =>
         Effect.sync(() => {
           for (const win of BrowserWindow.getAllWindows()) pinWindow(win, view.settings.alwaysOnTop)
+          // Only when one of its settings changed: Tailscale's status is two processes. A failure is logged there.
+          const key = remoteKey(view.settings)
+          if (remoteAccess && key !== appliedRemote) {
+            appliedRemote = key
+            void remoteAccess.apply(view.settings).catch(() => {})
+          }
         })
       )
     ),
@@ -416,6 +415,7 @@ const handlers: Record<string, Handler> = {
     Browser.use((b) => b.screenshot(rect(r))).pipe(Effect.map((shot) => `data:image/png;base64,${Buffer.from(shot.png).toString('base64')}`)),
   'browser:elementAt': (x, y) => Browser.use((b) => b.elementAt(Number(x), Number(y))),
   'browser:screencast': (on) => Browser.use((b) => b.screencast(on === true)),
+  'browser:shown': (on) => Browser.use((b) => b.shown(on === true)),
   'browser:saveRecording': (data: ArrayBuffer) => Effect.sync(() => saveRecording(data)),
   // The panel answering the assistant's start or stop; a finished video is saved where the user's own go.
   'browser:recordReply': (reply: RecordReply) =>
@@ -433,12 +433,9 @@ const handlers: Record<string, Handler> = {
       yield* browser.recordReply({ ok: true, path, seconds: Math.round(Number(reply.seconds) || 0) })
       return path
     }),
-  'browser:reveal': (path) => Effect.sync(() => shell.showItemInFolder(str(path, 'path'))),
 
-  // The usage meter: `get` answers at once from what is known and reads the meter if a read is due;
-  // `refresh` (a view of it opened) waits for that read.
-  'usage:get': () => Usage.use((u) => u.view.pipe(Effect.tap(() => Effect.forkDetach(u.refresh(false))))),
-  'usage:refresh': () => Usage.use((u) => u.refresh(true)),
+  // Usage: an API key's dollars, and replies paused at a limit.
+  'usage:get': () => Usage.use((u) => u.view),
   'usage:cancelPause': (messageId) =>
     Effect.gen(function* () {
       const id = str(messageId, 'messageId')
@@ -448,8 +445,6 @@ const handlers: Record<string, Handler> = {
       if (paused) yield* Chat.use((c) => c.pauseCancelled(id))
       return view
     }),
-  'usage:jobShare': (jobId) => Usage.use((u) => u.jobShare(str(jobId, 'jobId'))),
-  'usage:share': (keys, window) => Usage.use((u) => u.share({ keys: ids(keys), ...(typeof window === 'string' ? { window } : {}) })),
 
   'computer:supported': () => ComputerUse.use((c) => Effect.succeed(c.supported)),
   'computer:waiting': () => ComputerUse.use((c) => Effect.sync(c.waiting)),
@@ -462,19 +457,49 @@ const handlers: Record<string, Handler> = {
 /** Calls made while the app quits are never answered; the window closes before it could use one. */
 const unanswered = new Promise<never>(() => {})
 
-export const registerIpc = (runtime: ManagedRuntime.ManagedRuntime<MainServices, unknown>, quitting: () => boolean) => {
-  for (const [channel, handler] of Object.entries(handlers)) {
-    ipcMain.handle(channel, (_event, ...args: unknown[]): Promise<IpcResult<unknown>> =>
-      quitting() ? unanswered : runtime.runPromise(
-        Effect.suspend(() => handler(...args)).pipe(
-          Effect.map((value): IpcResult<unknown> => ({ ok: true, value })),
-          Effect.catch((e) => Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: e._tag, message: e.message } })),
-          Effect.catchCause((cause) =>
-            Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: 'Defect', message: errorMessage(Cause.squash(cause)) } })
+/** Remote access (remote.ts), once the app has made it. */
+let remoteAccess: RemoteAccess | null = null
+/** Its settings as last handed to it from a save (remoteKey). */
+let appliedRemote = ''
+export const setRemoteAccess = (r: RemoteAccess) => {
+  remoteAccess = r
+}
+const remote = <A>(f: (r: RemoteAccess) => Promise<A>) =>
+  Effect.tryPromise({
+    try: () => (remoteAccess ? f(remoteAccess) : Promise.reject(new Error('Remote access is starting; try again in a moment.'))),
+    catch: (cause) => new RemoteError({ message: errorMessage(cause) })
+  })
+handlers['remote:status'] = () => remote((r) => r.status())
+handlers['remote:newCode'] = () => remote((r) => r.newCode())
+handlers['remote:retry'] = (id: unknown) => remote((r) => r.retry(id as ProviderId))
+
+export type Invoke = (channel: string, args: unknown[]) => Promise<IpcResult<unknown>>
+
+/**
+ * Runs a channel's handler and answers as the window's call expects: what IPC does for the window,
+ * and remote access (remote.ts) for a paired device.
+ */
+export const makeInvoke =
+  (runtime: ManagedRuntime.ManagedRuntime<MainServices, unknown>, quitting: () => boolean): Invoke =>
+  (channel, args) => {
+    const handler = Object.hasOwn(handlers, channel) ? handlers[channel] : undefined
+    if (!handler) return Promise.resolve({ ok: false, error: { tag: 'Defect', message: `No such call: ${channel}` } })
+    return quitting()
+      ? unanswered
+      : runtime
+          .runPromise(
+            Effect.suspend(() => handler(...args)).pipe(
+              Effect.map((value): IpcResult<unknown> => ({ ok: true, value })),
+              Effect.catch((e) => Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: e._tag, message: e.message } })),
+              Effect.catchCause((cause) =>
+                Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: 'Defect', message: errorMessage(Cause.squash(cause)) } })
+              )
+            )
           )
-        )
-        // A call still running when quitting starts is cut off by the shutdown; that is no error.
-      ).catch((e: unknown) => (quitting() ? unanswered : Promise.reject(e)))
-    )
+          // A call still running when quitting starts is cut off by the shutdown; that is no error.
+          .catch((e: unknown) => (quitting() ? unanswered : Promise.reject(e)))
   }
+
+export const registerIpc = (invoke: Invoke) => {
+  for (const channel of Object.keys(handlers)) ipcMain.handle(channel, (_event, ...args: unknown[]) => invoke(channel, args))
 }

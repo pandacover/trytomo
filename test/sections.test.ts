@@ -118,6 +118,27 @@ describe('sidebar sections', () => {
     expect(out.working).toEqual([])
   })
 
+  test('a running reply moves a job to Working even with something new in it, but not one held up on the user', () => {
+    const out = place(
+      [
+        [job('new'), thread('t-new', 'new', { activityAt: 500 })],
+        [job('failed'), thread('t-failed', 'failed', { lastReply: 'error' })],
+        [job('draft'), thread('t-draft', 'draft'), true],
+        [job('paused'), thread('t-paused', 'paused', { lastReply: 'paused' })]
+      ],
+      [
+        thread('w-new', 'new', { streaming: true }, { kind: 'worker' }),
+        thread('w-failed', 'failed', { streaming: true }, { kind: 'worker' }),
+        thread('w-draft', 'draft', { streaming: true }, { kind: 'worker' }),
+        thread('w-paused', 'paused', { streaming: true }, { kind: 'worker' })
+      ]
+    )
+    expect(out.working.sort()).toEqual(['draft', 'failed', 'new'])
+    expect(out.main).toEqual(['paused'])
+    // The row still says why it needs the user, once the reply ends.
+    expect(out.needs['t-new']).toBe('unread')
+  })
+
   test('a finished job needs the user only for a draft or an approval', () => {
     const done = { status: 'done' as const }
     const out = place([

@@ -22,7 +22,7 @@ import {
   parseMcpImport,
   slugMcpName
 } from '@shared/mcp'
-import type { Verdict } from '@shared/rules'
+import { VERDICTS, type Verdict } from '@shared/rules'
 import { ConfigError, InvalidInput, errorMessage } from '../errors'
 import { AppPaths } from './AppPaths'
 import { type SecretCipher, writeAtomic } from './SettingsStore'
@@ -36,7 +36,6 @@ export interface StoredServer extends Omit<McpServerView, 'env' | 'headers'> {
 /** A server as replies use it: pairs' values in plain text. */
 export type McpServer = StoredServer
 
-const VERDICTS: readonly Verdict[] = ['allow', 'ask', 'block']
 const TRANSPORTS: readonly McpTransport[] = ['stdio', 'http', 'sse']
 const verdictOf = (v: unknown, fallback: Verdict): Verdict => VERDICTS.find((x) => x === v) ?? fallback
 const str = (v: unknown, max: number = MCP_LIMITS.value) => (typeof v === 'string' ? v.slice(0, max) : '')

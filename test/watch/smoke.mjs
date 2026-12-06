@@ -7,21 +7,11 @@
 //
 //   bun run build
 //   node test/watch/smoke.mjs <playwright-core dir> [outDir]
-import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-
-const [pwDir, outDir = join(tmpdir(), 'tomo-watch-smoke')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/watch/smoke.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
+import { smoke } from '../smoke-kit.mjs'
 
 // The status page: its answer is whatever `status` says now (404 once `gone`); every request is
 // counted. And GitHub's API for one pull request, acme/app#42, and its checks.
@@ -44,63 +34,16 @@ const server = createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const base = `http://127.0.0.1:${server.address().port}`
 
-const work = mkdtempSync(join(tmpdir(), 'tomo-watch-smoke-'))
-const bundle = spawnSync('bun', ['build', join(repo, 'test/watch/smoke-query.ts'), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, 'q.cjs')}`], { stdio: 'inherit', shell: true })
-if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-
+const kit = smoke({
+  script: 'test/watch/smoke.mjs',
+  name: 'tomo-watch-smoke',
+  query: 'test/watch/smoke-query.ts',
+  wait: 15_000,
+  explain: async () => `--- last messages ---\n${(await kit.page.evaluate(() => [...document.querySelectorAll('.msg')].slice(-3).map((m) => m.textContent ?? '').join(' | '))).slice(-1500)}`
+})
+const { data, ok, sleep, until, shots } = kit
 const TOKEN = 'stk_CANARY_' + 'Q7'.repeat(24) + '_END'
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'q.cjs'), OPENAI_API_KEY: 'sk-test', CHAT_V2_WATCH_EVERY_MS: '2000', CHAT_V2_GITHUB_API: base, WATCH_BASE: base }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-
-const ok = (cond, what) => {
-  if (!cond) {
-    server.close()
-    throw new Error(`FAILED: ${what}\n--- app output ---\n${log.slice(-60).join('\n')}`)
-  }
-  console.log(`ok: ${what}`)
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 15_000) => {
-  const t0 = Date.now()
-  while (!(await f())) {
-    if (Date.now() - t0 > ms) {
-      const shown = await page.evaluate(() => [...document.querySelectorAll('.msg')].slice(-3).map((m) => m.textContent ?? '').join(' | ')).catch(() => '')
-      ok(false, `${what}\n--- last messages ---\n${shown.slice(-1500)}`)
-    }
-    await sleep(60)
-  }
-  ok(true, what)
-}
-const winOf = `BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))`
-const frames = async (n = 6) => {
-  for (let i = 0; i < n; i++) {
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))?.webContents.capturePage())
-    await sleep(120)
-  }
-}
-/** The element (or the whole window), in both themes. */
-const shots = async (name, selector) => {
-  for (const t of ['light', 'dark']) {
-    await page.evaluate((t) => (document.documentElement.dataset.theme = t), t)
-    await page.mouse.move(2, 2)
-    await frames()
-    const b = selector ? await page.locator(selector).first().boundingBox() : null
-    const clip = b ? { x: Math.max(0, Math.round(b.x - 16)), y: Math.max(0, Math.round(b.y - 16)), width: Math.round(b.width + 32), height: Math.round(b.height + 32) } : undefined
-    const png = await app.evaluate(async ({ BrowserWindow }, clip) => {
-      const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
-      return (await w.webContents.capturePage(clip)).toPNG().toString('base64')
-    }, clip)
-    writeFileSync(join(outDir, `${name}-${t}.png`), Buffer.from(png, 'base64'))
-  }
-  await page.evaluate(() => (document.documentElement.dataset.theme = 'light'))
-}
+const { app, page } = await kit.launch({ OPENAI_API_KEY: 'sk-test', CHAT_V2_WATCH_EVERY_MS: '2000', CHAT_V2_GITHUB_API: base, WATCH_BASE: base })
 const setSize = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().includes('index.html'))?.setSize(w, h), [w, h])
 const say = async (text) => {
   const box = page.locator('textarea').first()
@@ -115,9 +58,7 @@ const watches = () => {
   db.close()
   return rows
 }
-void winOf
 
-const page = await app.firstWindow()
 await page.waitForSelector('textarea', { timeout: 30_000 })
 await sleep(600)
 

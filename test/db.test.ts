@@ -1,6 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { AppPaths } from '../src/main/services/AppPaths'
@@ -8,19 +7,12 @@ import { Attachments } from '../src/main/services/Attachments'
 import { DatabaseSync } from 'node:sqlite'
 import { Db, MIGRATIONS, makeDb } from '../src/main/services/Db'
 import { unread } from '../src/renderer/src/lib/sections'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-db-')
 
 const open = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-db-'))
-  dirs.push(dir)
+  const dir = tempDir()
   const file = join(dir, 'chat.db')
   return { db: makeDb(file), file }
 }
@@ -118,8 +110,7 @@ describe('active path', () => {
 
 describe('attachment blocks', () => {
   test('encoded once and kept, until the attachment is discarded', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-v2-att-'))
-    dirs.push(dir)
+    const dir = tempDir()
     let shrunk = 0
     const shrink = (data: Buffer, mime: string) => {
       shrunk++
@@ -155,8 +146,7 @@ describe('unread threads', () => {
   }
 
   test('the migration adds read and activity times, with every thread there already read', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-v2-db-'))
-    dirs.push(dir)
+    const dir = tempDir()
     const file = join(dir, 'chat.db')
     const before = makeDb(file)
     const { thread } = before.createJob({ title: 'Old job', botId: 'tomo' })
@@ -169,7 +159,7 @@ describe('unread threads', () => {
     raw.exec(
       `alter table sessions drop column read_at; alter table sessions drop column activity_at;
        alter table attachments drop column video; alter table attachments drop column transcript; alter table jobs drop column approves_for_user; alter table bots drop column approves_for_user;
-       drop table schedule_runs; drop table schedules; drop table skills;
+       drop table schedule_runs; drop table schedules; drop table skills; alter table messages drop column about_job_id;
        pragma user_version = ${at}`
     )
     raw.close()
@@ -244,8 +234,40 @@ describe('the visible conversation, read again after changes', () => {
     db.activate(u1.id)
     expect(ids()).toEqual(['u1', 'a1', 'u2'])
     // A reply added to a message off the visible conversation leaves it as it is.
-    db.insertMessage({ sessionId: s.id, parentId: u1b.id, role: 'assistant', content: 'b', status: 'complete' })
+    const b = db.insertMessage({ sessionId: s.id, parentId: u1b.id, role: 'assistant', content: 'b', status: 'complete' })
     expect(ids()).toEqual(['u1', 'a1', 'u2'])
     expect(ids()).toEqual(['u1', 'a1', 'u2'])
+    // Switching to a message deeper in the other branch shows every message above it.
+    db.activate(b.id)
+    expect(ids()).toEqual(['u1b', 'b'])
+    expect(db.getMessage(u1.id)!.activeChildId).toBe(a1.id)
+  })
+})
+
+describe('found without reading every row', () => {
+  test("replies still streaming, files by path, and the latest activity use what's indexed", () => {
+    const { db, file } = open()
+    const r = reply(db)
+    expect(db.anyStreaming()).toBe(true)
+    expect(db.streamingIds(r.sessionId)).toEqual([r.id])
+    expect(db.lastActivityAt()).toBe(r.createdAt)
+    const raw = new DatabaseSync(file)
+    const plan = (sql: string) => (raw.prepare(`explain query plan ${sql}`).all('x') as Array<{ detail: string }>).map((p) => p.detail).join('; ')
+    expect(plan(`select id from messages where session_id = ? and status = 'streaming'`)).toContain('messages_streaming')
+    expect(plan('select 1 from attachments where path = ?')).toContain('attachments_path')
+    raw.close()
+    db.setStatus(r.id, 'complete')
+    expect(db.anyStreaming()).toBe(false)
+    db.close()
+  })
+
+  test("a message's files, for more messages than a statement takes values", () => {
+    const { db } = open()
+    const r = reply(db)
+    const a = db.insertAttachment({ name: 'a.png', mime: 'image/png', size: 1, kind: 'image', path: '/x/a.png' })
+    db.bindAttachments([a.id], r.id)
+    const ids = [...Array.from({ length: 40_000 }, (_, i) => `none-${i}`), r.id]
+    expect([...db.storedAttachmentsFor(ids).keys()]).toEqual([r.id])
+    db.close()
   })
 })

@@ -186,11 +186,6 @@
 }
 
 /* ------------------------------------------------------------------ keys */
-.cu-keys {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
 .cu-kbd {
   display: inline-grid;
   place-items: center;

@@ -267,6 +267,40 @@ describe('the reply ending', () => {
     expect(h.overlay.protect.at(-1)).toBe(false)
   })
 
+  test("after an action, the wait for Tomo's windows to leave the screen is the end of the settle, not added to it", async () => {
+    const at = { click: 0, protect: 0, shot: 0 }
+    let during = false
+    const h = await harness(
+      {
+        click: async () => void (at.click = performance.now()),
+        screenshot: async () => {
+          at.shot = performance.now()
+          during = h.overlay.protect.at(-1) === true
+          return { data: '', mime: 'image/jpeg', imageWidth: 1024, imageHeight: 576, screen: { x: 0, y: 0, width: 2048, height: 1152 }, window: { title: 'Notepad', process: 'notepad' } }
+        }
+      },
+      { settleMs: 240, protectMs: 160 }
+    )
+    const r = await h.reply()
+    await r.tool('look_at_screen')
+    h.overlay.protect.length = 0
+    const port = h.overlay.port as { protect: (on: boolean) => void }
+    const protect = port.protect
+    port.protect = (on) => {
+      if (on) at.protect = performance.now()
+      protect(on)
+    }
+    await r.tool('click', { x: 10, y: 10 })
+    expect(during).toBe(true)
+    expect(h.overlay.protect).toEqual([true, false])
+    // The screenshot comes one settle after the click (it was the settle plus the wait: 400 ms here)…
+    expect(at.shot - at.click).toBeGreaterThan(220)
+    expect(at.shot - at.click).toBeLessThan(340)
+    // …and the windows are hidden only for its last part, not from the click on.
+    expect(at.protect - at.click).toBeGreaterThan(50)
+    expect(at.shot - at.protect).toBeGreaterThan(140)
+  })
+
   test("one reply's end leaves another reply's approval alone", async () => {
     const h = await harness()
     const a = await h.reply()
@@ -463,6 +497,43 @@ describe('policy', () => {
       'ls (rm x)',
       'rg ${X:=--pre=sh} foo',
       'rg {--pre=sh,} foo'
+    ])
+      expect(isReadOnlyCommand(c)).toBe(false)
+  })
+
+  test('shell policy: write flags inside a group of short flags, and network paths, ask first', () => {
+    for (const c of [
+      'tree -a -L 2',
+      'tree -Inode_modules',
+      'tree --noreport',
+      'file -b notes.txt',
+      'file -mC x',
+      'date -u',
+      'date -Iseconds',
+      'date -d tomorrow',
+      String.raw`cat C:\Users\me\notes.txt`,
+      'rg "https://example.com" docs',
+      'grep -r "a//b" src',
+      'ls /home/me'
+    ])
+      expect(isReadOnlyCommand(c)).toBe(true)
+    for (const c of [
+      'tree -ao out.txt',
+      'tree -aoout.txt',
+      'file -C',
+      'file -bC',
+      'file -Cm x',
+      'file --compile',
+      'date -us 2020-01-01',
+      'date --set=2020-01-01',
+      String.raw`cat \\host\share\x`,
+      String.raw`cat "\\host\share\x"`,
+      String.raw`type '\\host\share\x'`,
+      String.raw`Get-Content \\host\share\x`,
+      String.raw`Get-Content -Path:\\host\share\x`,
+      'ls //host/share',
+      String.raw`dir \\10.0.0.5\c$`,
+      String.raw`rg --file=\\host\pats foo`
     ])
       expect(isReadOnlyCommand(c)).toBe(false)
   })

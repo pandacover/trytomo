@@ -2,9 +2,7 @@
 // the conflict rule, when a run is due, a whole run against a real chat.db with a fake model (one
 // revision by 'reconciler', versions with their source job, playbooks, restore, purge), and the
 // playbook reaching the bot's prompt.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { MemoryRecord } from '../src/shared/types'
 import {
@@ -24,18 +22,11 @@ import {
 } from '../src/main/reconciler'
 import { makeDb } from '../src/main/services/Db'
 import { reconcileOnce } from '../src/main/services/Reconciler'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('chat-v2-reconciler-')
 const openDb = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-v2-reconciler-'))
-  dirs.push(dir)
+  const dir = tempDir()
   return makeDb(join(dir, 'chat.db'))
 }
 

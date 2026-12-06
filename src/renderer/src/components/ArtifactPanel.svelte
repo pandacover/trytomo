@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from '@/lib/clipboard'
   import { tip } from '@/lib/tooltip'
   import { escapeHtml, highlighter } from '@/lib/highlight.svelte'
   import { fade } from '@/lib/motion'
@@ -58,7 +59,7 @@
 
   const copy = async () => {
     if (!current) return
-    await navigator.clipboard.writeText(current.block.content)
+    await copyText(current.block.content)
     app.toast('Copied the HTML', 'info')
   }
   const reload = () => {

@@ -18,6 +18,11 @@ export class ProviderError extends Schema.TaggedError<ProviderError>()('Provider
 
 export class FileError extends Schema.TaggedError<FileError>()('FileError', { message: Schema.String, cause: Schema.Defect() }) {}
 
+/** Remote access (remote.ts) couldn't do what Settings asked. */
+export class RemoteError extends Schema.TaggedError<RemoteError>()('RemoteError', {
+  message: Schema.String
+}) {}
+
 export const errorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : typeof cause === 'string' ? cause : JSON.stringify(cause)
 

@@ -3,7 +3,7 @@ import { basename } from 'node:path'
 import { Context, Effect, Layer } from 'effect'
 import { type ConfigError, InvalidInput, type MissingApiKey, ProviderError, errorMessage } from '../errors'
 import { requestWithRetry } from '../http'
-import { ELEVENLABS_STT_MODEL } from '../stt'
+import { ELEVENLABS_STT_MODEL, extensionFor } from '../stt'
 import { SettingsStore } from './SettingsStore'
 
 const MAX_AUDIO_BYTES = 100 * 1024 * 1024
@@ -20,9 +20,6 @@ export interface TimedWord {
   type: 'word' | 'spacing' | 'audio_event'
   speaker: string | null
 }
-
-const extensionFor = (mime: string) =>
-  mime.includes('webm') ? 'webm' : mime.includes('ogg') ? 'ogg' : mime.includes('mp4') ? 'm4a' : mime.includes('wav') ? 'wav' : 'audio'
 
 export class ElevenLabs extends Context.Service<
   ElevenLabs,

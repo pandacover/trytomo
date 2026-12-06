@@ -8,7 +8,7 @@
 import { Deferred, Effect, FiberMap } from 'effect'
 import type { Message, Session, Settings } from '@shared/types'
 import { quiet } from '../errors'
-import { type NameOf, isRollover, topicStart, transcriptText } from '../agent/history'
+import { isRollover, namesOf, topicStart, transcriptText } from '../agent/history'
 import {
   CHAT_SUMMARY_INSTRUCTIONS,
   carryText,
@@ -39,6 +39,9 @@ const stretchOf = (lineage: readonly Message[]) => {
   return { boundary: start >= 0 ? lineage[start]! : null, turns: lineage.slice(start + 1) }
 }
 
+/** Enough of a lineage's end for stretchOf: back to a boundary (or the root). */
+const reachesBoundary = (end: readonly Message[]) => topicStart(end) >= 0
+
 export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
   Effect.gen(function* () {
     // One summary in the making per conversation; a newer reply's replaces it.
@@ -50,8 +53,7 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
     /** How the turns of a stretch read in a prompt: bots' turns with who sent them and the job they are about. */
     const renderer = (turns: readonly Message[]) =>
       db.use((d) => {
-        const names = new Map(d.listBots().map((b) => [b.id, b.name]))
-        const nameOf: NameOf = (id) => (id ? names.get(id) : undefined) ?? 'a bot'
+        const nameOf = namesOf(d.listBots())
         const jobs = turns.map((m) => (m.role === 'user' && m.authorBotId ? d.jobOfTurn(m.id) : null))
         return {
           nameOf,
@@ -70,7 +72,7 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
       Effect.gen(function* () {
         const model = (yield* settings)?.titleModel
         if (!model) return null
-        const { boundary, turns } = stretchOf(yield* db.use((d) => d.lineage(replyId)))
+        const { boundary, turns } = stretchOf(yield* db.use((d) => d.lineageUntil(replyId, reachesBoundary)))
         const previous = boundary && isRollover(boundary) ? summaryIn(boundary.content) : null
         const text = (yield* renderer(turns)).text(turns).join('\n')
         if (!text) return previous
@@ -112,7 +114,7 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
         if (!(yield* settings)?.memoryModel) return
         const info = yield* db.use((d) => {
           const mark = d.getMessage(markId)
-          return mark?.parentId ? { mark, ...stretchOf(d.lineage(mark.parentId)) } : null
+          return mark?.parentId ? { mark, ...stretchOf(d.lineageUntil(mark.parentId, reachesBoundary)) } : null
         })
         if (!info || info.turns.length === 0) return
         const last = info.turns.findLast(isReply)
@@ -142,13 +144,14 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
         if (!shouldRollOver({ kind: session.kind, endedAt: before.usage?.endedAt, contextTokens: before.usage?.contextTokens, now: Date.now() })) return lineage
         const summary = yield* summaryFor(session.id, before.id)
         ready.delete(session.id)
-        const { turns } = stretchOf(lineage.slice(0, at))
+        // `lineage` may be only the end of the chat: the stretch is read back to its boundary.
+        const { turns } = stretchOf(yield* db.use((d) => d.lineageUntil(before.id, reachesBoundary)))
         const recent = recentExchanges(turns)
         const carry = carryText(summary, (yield* renderer(turns)).text(recent))
         const mark = yield* db.use((d) => d.rollOver(session.id, before.id, first.id, carry))
         if (!mark) return lineage
         yield* file(mark.id, summary)
-        return yield* db.use((d) => d.lineage(lineage.at(-1)!.id))
+        return yield* db.use((d) => d.lineageUntil(lineage.at(-1)!.id, reachesBoundary))
       }).pipe(quiet('Starting Tomo’s chat afresh failed', lineage))
 
     return { check, afterReply, file }
