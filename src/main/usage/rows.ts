@@ -59,8 +59,8 @@ export const usageRows = ({ all, one, run }: Pick<Sql, 'all' | 'one' | 'run'>) =
   /** The newest reading of each window. */
   latestUsageSamples: (): Array<Sample & { source: string }> =>
     all<{ win: string; percent: number; resets_at: number | null; at: number; source: string }>(
-      `select win, percent, resets_at, at, source from usage_samples s
-        where id = (select id from usage_samples t where t.win = s.win order by at desc, id desc limit 1)`
+      `select s.win, s.percent, s.resets_at, s.at, s.source from (select distinct win from usage_samples) w
+        join usage_samples s on s.id = (select id from usage_samples t where t.win = w.win order by at desc, id desc limit 1)`
     ).map((r) => ({ window: r.win, percent: r.percent, resetsAt: r.resets_at, at: r.at, source: r.source })),
   pruneUsageSamples: (before: number) => {
     run('delete from usage_samples where at < ?', before)

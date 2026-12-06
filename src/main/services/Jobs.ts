@@ -103,7 +103,7 @@ export class Jobs extends Context.Service<
 
       const remove = (jobId: string) =>
         Effect.gen(function* () {
-          const threads = yield* db.use((d) => d.listSessions().filter((s) => s.jobId === jobId))
+          const threads = yield* db.use((d) => d.jobThreads(jobId))
           for (const t of threads) for (const id of yield* db.use((d) => d.streamingIds(t.id))) yield* chat.stop(id)
           // The job's notes and its archive record go with it, for good.
           const orphans = yield* db.use((d) => {

@@ -614,7 +614,7 @@ export class Team extends Context.Service<
         // Posts made for a worker that never reached its thread (the app stopped in between): every
         // post before the newest turn a bot sent the thread was delivered, as they go in order.
         const going = new Set<string>()
-        const workers = yield* db.use((d) => d.listSessions().filter((s) => s.kind === 'worker' && s.jobId && s.botId))
+        const workers = yield* db.use((d) => d.workerThreads())
         for (const thread of workers) {
           const unread = yield* db.use((d) => {
             const job = d.getJob(thread.jobId!)
