@@ -8,6 +8,7 @@
   import { MODULES, RULE_GROUPS, ruleValue, type ModuleId, type RuleGroup, type RuleId, type Rules, type Verdict } from '@shared/rules'
   import { AVATAR_TINTS, avatarOf, type AvatarTint } from '@shared/bots'
   import { shortcut } from '@/lib/keys'
+  import { debounced } from '@/lib/debounce'
   import { fade } from '@/lib/motion'
   import { takeSettingsBot } from '@/lib/settingsNav'
   import { app } from '@/lib/store.svelte'
@@ -50,40 +51,40 @@
   })
   let draft = $state<Draft>(draftOf(app.bots.find((b) => b.id === selectedId) ?? null))
 
-  let timer: ReturnType<typeof setTimeout> | undefined
+  const save = debounced(450)
+  const flush = save.flush
   let savedTimer: ReturnType<typeof setTimeout> | undefined
-  let pendingFor: string | null = null
+  /** This page's own saves on their way. */
+  let saving = 0
+  let shownAt = app.bots.find((b) => b.id === selectedId)?.updatedAt ?? 0
   const persist = async (id: string, patch: Draft) => {
-    timer = undefined
-    pendingFor = null
     onstatus('saving')
     const fallback = app.bots.find((b) => b.id === id)?.isPrimary ? 'Tomo' : 'New bot'
+    saving++
     const ok = await app.updateBot(id, { ...patch, name: patch.name.trim() || fallback })
+    saving--
+    // What came back is what this page sent: it shows already, and the draft may be ahead of it.
+    if (id === selectedId) shownAt = app.bots.find((b) => b.id === id)?.updatedAt ?? shownAt
     onstatus(ok ? 'saved' : 'idle')
     clearTimeout(savedTimer)
     if (ok) savedTimer = setTimeout(() => onstatus('idle'), 1600)
   }
   /** Saves the draft shortly after the last change. */
   const changed = () => {
-    clearTimeout(timer)
-    pendingFor = selectedId
     const snapshot = $state.snapshot(draft) as Draft
     const id = selectedId
-    timer = setTimeout(() => void persist(id, snapshot), 450)
-  }
-  const flush = () => {
-    if (!timer || !pendingFor) return
-    clearTimeout(timer)
-    void persist(pendingFor, $state.snapshot(draft) as Draft)
+    save.set(() => void persist(id, snapshot))
   }
   onDestroy(flush)
-  // The primary changed this bot from the chat (edit_bot) while Settings is open: show it, unless an edit here waits to save.
-  let shownAt = app.bots.find((b) => b.id === selectedId)?.updatedAt ?? 0
+  // The primary changed this bot from the chat (edit_bot) while Settings is open: show it, unless
+  // an edit here waits to save. Not this page's own save coming back: every save moves updatedAt,
+  // and putting the saved bot back over the draft took a trailing space from under the caret (the
+  // next word joined the last) and refilled a name cleared to type another.
   $effect(() => {
     const at = selected?.updatedAt ?? 0
     if (at === shownAt) return
     shownAt = at
-    if (!timer) draft = draftOf(selected)
+    if (!save.waiting && !saving) draft = draftOf(selected)
   })
 
   const pick = (id: string) => {
@@ -132,9 +133,7 @@
   const remove = async () => {
     const id = selectedId
     confirmingDelete = false
-    clearTimeout(timer)
-    timer = undefined
-    pendingFor = null
+    save.cancel()
     await app.removeBot(id)
     selectedId = app.primaryBot?.id ?? app.bots[0]?.id ?? ''
     draft = draftOf(app.bots.find((b) => b.id === selectedId) ?? null)

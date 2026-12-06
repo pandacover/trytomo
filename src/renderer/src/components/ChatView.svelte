@@ -238,16 +238,34 @@
   // user sent included). Not every new copy of the same chat: each made the thread lay out at once.
   const sessionId = $derived(view?.session.id)
   const lastId = $derived(view?.path.at(-1)?.message.id)
+  let opened: string | null | undefined = null
   $effect(() => {
-    void sessionId
+    const id = sessionId
+    const box = composer
     void lastId
     pinned = true
     seenTop = seenHeight = 0
     // A chat opens at its end, also when its thread is as tall as the last one's (a fork of its
     // last message), which the thread's size observer doesn't see.
     void tick().then(() => toBottom())
-    untrack(() => voice.leaveHome())
-    composer?.focus()
+    untrack(() => {
+      if (id !== opened) {
+        // Another chat: the voice stage is over, and what is typed next is for this one.
+        opened = id
+        nearTop = false
+        voice.leaveHome()
+        box?.focus()
+        return
+      }
+      // A message added to the open chat (a bot's report, a reply starting) doesn't take the
+      // keyboard from where the user is typing: a card's secret field (the rest of the secret
+      // would go into the composer, and be kept as a draft), a title being renamed, a message
+      // being edited, the browser's address. Nor does it end a voice recording. The composer
+      // gets the keyboard when nothing else has it, and after a message of the user's own.
+      const last = view?.path.at(-1)?.message
+      const active = document.activeElement
+      if ((last?.role === 'user' && !last.post) || !active || active === document.body || box?.holdsFocus()) box?.focus()
+    })
   })
 
   // The composer starts centred and glides to the bottom on the first message, and on the voice

@@ -65,7 +65,10 @@
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
 
+  let root: HTMLDivElement | undefined = $state()
   export const focus = () => textarea?.focus()
+  /** Whether the keyboard is in the composer: its text, or one of its buttons. */
+  export const holdsFocus = () => !!root?.contains(document.activeElement)
 
   /** Adds a block (such as a quoted reply) after the draft, as one undoable step. */
   export const append = (block: string) => {
@@ -275,7 +278,7 @@
   </div>
 {/if}
 
-<div class="composer @container relative z-0 w-full rounded-2xl text-left transition-shadow duration-200" class:focused>
+<div bind:this={root} class="composer @container relative z-0 w-full rounded-2xl text-left transition-shadow duration-200" class:focused>
   {#if app.recordingHere || app.draftingSkill}
     <div transition:slide={{ duration: 200 }}><RecordingStrip /></div>
   {/if}
