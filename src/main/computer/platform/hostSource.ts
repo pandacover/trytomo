@@ -106,6 +106,9 @@ public static class ChatV2Host
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr h, POINT p, uint flags);
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [DllImport("winmm.dll")] static extern uint timeEndPeriod(uint ms);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr p, uint flags, StringBuilder name, ref int size);
 
     const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1;
     const uint KEYEVENTF_EXTENDEDKEY = 0x1, KEYEVENTF_KEYUP = 0x2, KEYEVENTF_UNICODE = 0x4;
@@ -182,7 +185,12 @@ public static class ChatV2Host
         {
             if (job.Gen != Gen()) { Emit(Fail(job.Id, "Cancelled")); continue; }
             runningGen = job.Gen;
-            Emit(Run(job));
+            // Thread.Sleep rounds up to the system timer tick, 15.6 ms by default, so "Sleep(4)" between
+            // typed characters took four times that. At 1 ms the pauses last what they say. Only while a
+            // request runs: a finer tick costs power.
+            timeBeginPeriod(1);
+            try { Emit(Run(job)); }
+            finally { timeEndPeriod(1); }
         }
     }
 
@@ -276,7 +284,8 @@ public static class ChatV2Host
             case "type": TypeText(Str(p, "text")); return true;
             case "keys": return Keys(Str(p, "combo"));
             case "parseKeys": return ParseCombo(Str(p, "combo")); // diagnostics and tests: the virtual keys, nothing pressed
-            case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "budgetMs", 2500), Long(p, "hwnd"), Int(p, "firstId", 1), Str(p, "title"));
+            case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "firstId", 1), Str(p, "title"));
+            case "ownAt": return OwnAt(Int(p, "x"), Int(p, "y")); // diagnostics and tests: nothing is sent
             case "invoke": return Invoke(Int(p, "id"));
             case "setValue": return SetValue(Int(p, "id"), Str(p, "text"));
             case "elementRect": return ElementRect(Int(p, "id"));
@@ -350,12 +359,47 @@ public static class ChatV2Host
         return found;
     }
 
-    /** The window the agent is working in: the remembered one when the app is in front. */
+    /**
+     * The window to go back to when the app is in front: the remembered one, or the top app window
+     * once that is gone (it was closed, or this is a new host). Never the app's own; zero if there
+     * is no other app window.
+     */
+    static IntPtr Remembered()
+    {
+        if (remembered == IntPtr.Zero || !IsWindow(remembered) || IsOwn(remembered)) remembered = TopAppWindow();
+        return remembered;
+    }
+
+    /** The window the agent is working in: the remembered one when the app is in front. Never the app's own. */
     static IntPtr TargetWindow()
     {
         var fg = GetForegroundWindow();
         if (fg != IntPtr.Zero && !IsOwn(fg)) return fg;
-        return (remembered != IntPtr.Zero && IsWindow(remembered)) ? remembered : fg;
+        return Remembered();
+    }
+
+    /**
+     * The process's name as Process.ProcessName gives it (its image file without ".exe"), read from
+     * the process itself: ProcessName lists every process on the machine first, about 5 ms a call.
+     */
+    static string ProcName(uint pid)
+    {
+        IntPtr proc = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if (proc != IntPtr.Zero)
+        {
+            try
+            {
+                var sb = new StringBuilder(1024);
+                int n = sb.Capacity;
+                if (QueryFullProcessImageName(proc, 0, sb, ref n))
+                {
+                    var file = Path.GetFileName(sb.ToString());
+                    return file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? file.Substring(0, file.Length - 4) : file;
+                }
+            }
+            finally { CloseHandle(proc); }
+        }
+        try { return Process.GetProcessById((int)pid).ProcessName; } catch { return ""; }
     }
 
     static string Title(IntPtr h)
@@ -370,11 +414,10 @@ public static class ChatV2Host
         var d = new Dictionary<string, object>();
         if (h == IntPtr.Zero) { d["title"] = ""; d["process"] = ""; return d; }
         uint pid; GetWindowThreadProcessId(h, out pid);
-        string proc = "";
-        try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
         d["hwnd"] = h.ToInt64();
+        d["pid"] = (int)pid;
         d["title"] = Title(h);
-        d["process"] = proc;
+        d["process"] = ProcName(pid);
         d["elevated"] = IsElevated(pid);
         d["hostElevated"] = IsElevated((uint)Process.GetCurrentProcess().Id);
         d["monitor"] = MonitorRect(h);
@@ -415,10 +458,8 @@ public static class ChatV2Host
             if (t.Length == 0) return true;
             if ((GetWindowLong(h, -20) & 0x80) != 0) return true; // WS_EX_TOOLWINDOW
             uint pid; GetWindowThreadProcessId(h, out pid);
-            string proc = "";
-            try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
             var d = new Dictionary<string, object>();
-            d["title"] = t; d["process"] = proc; d["minimized"] = IsIconic(h);
+            d["title"] = t; d["process"] = ProcName(pid); d["minimized"] = IsIconic(h);
             list.Add(d);
             return list.Count < 40;
         }, IntPtr.Zero);
@@ -443,12 +484,23 @@ public static class ChatV2Host
         return ok;
     }
 
+    /**
+     * Before input: if the app has focus, hand it back to the window the agent works in. Fails
+     * when focus can't leave the app (no other app window, or Windows refused the switch), so
+     * keys and typing never go into the app's own window.
+     */
     static object RestoreFocus()
     {
         var fg = GetForegroundWindow();
         if (!IsOwn(fg)) return Describe(fg);
-        if (remembered != IntPtr.Zero) Activate(remembered);
-        return Describe(GetForegroundWindow());
+        var back = Remembered();
+        if (back == IntPtr.Zero) throw new Exception("No other app window is open, so there is nothing to send input to. Open the app or file first (open), or pick a window (focus_window).");
+        Activate(back);
+        // The switch can take a moment to show.
+        for (int i = 0; i < 20 && IsOwn(GetForegroundWindow()); i++) System.Threading.Thread.Sleep(10);
+        fg = GetForegroundWindow();
+        if (IsOwn(fg)) throw new Exception("Couldn't bring \"" + Title(back) + "\" back to the front, so nothing was sent. Pick the window with focus_window.");
+        return Describe(fg);
     }
 
     /** The topmost visible window (not the app's) whose title contains "title", or whose app is named so. */
@@ -460,10 +512,9 @@ public static class ChatV2Host
         {
             if (!IsWindowVisible(h) || IsOwn(h)) return true;
             var t = Title(h);
+            if (t.Length == 0) return true;
             uint pid; GetWindowThreadProcessId(h, out pid);
-            string proc = "";
-            try { proc = Process.GetProcessById((int)pid).ProcessName; } catch { }
-            if (t.Length > 0 && (t.ToLowerInvariant().Contains(needle) || proc.ToLowerInvariant() == needle)) { found = h; return false; }
+            if (t.ToLowerInvariant().Contains(needle) || ProcName(pid).ToLowerInvariant() == needle) { found = h; return false; }
             return true;
         }, IntPtr.Zero);
         if (found == IntPtr.Zero) throw new Exception("No open window matches \"" + title + "\"");
@@ -486,7 +537,8 @@ public static class ChatV2Host
     static object Screenshot(int maxWidth, int maxHeight, int rx, int ry, int rw, int rh)
     {
         var target = TargetWindow();
-        var m = rw > 0 && rh > 0 ? Rect(rx, ry, rw, rh) : MonitorRect(target);
+        // No other app window at all: the monitor the app itself is on.
+        var m = rw > 0 && rh > 0 ? Rect(rx, ry, rw, rh) : MonitorRect(target != IntPtr.Zero ? target : GetForegroundWindow());
         int x = (int)m["x"], y = (int)m["y"], w = (int)m["width"], h = (int)m["height"];
         using (var full = new Bitmap(w, h, PixelFormat.Format24bppRgb))
         {
@@ -565,6 +617,30 @@ public static class ChatV2Host
         return Pt(x, y);
     }
 
+    /** Whether the window under a screen point is one of the app's own (its click-through overlay doesn't count). */
+    static bool OwnAt(int x, int y)
+    {
+        return IsOwn(GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2 /* GA_ROOT */));
+    }
+
+    /**
+     * Mouse input goes to the window under the pointer, whatever has focus, and screenshots leave
+     * the app's own windows out, so the model can't see that one is there. Call with the pointer
+     * already moved to x,y: the app's overlay takes the mouse only while the pointer is on one of
+     * its controls and lets go a moment after it leaves, so wait briefly. If one of the app's
+     * windows is still under the point, put the pointer back at "from" and refuse.
+     */
+    static void RefuseOwnAt(int x, int y, POINT from)
+    {
+        for (int i = 0; i < 15; i++)
+        {
+            if (!OwnAt(x, y)) return;
+            System.Threading.Thread.Sleep(10);
+        }
+        SetCursorPos(from.X, from.Y);
+        throw new Exception("The chat window covers that point (screenshots leave it out), so nothing was sent there. Ask the user to move or minimize it.");
+    }
+
     /** "mods": comma-separated modifier names (ctrl, shift, alt, cmd = ctrl), held for the clicks. */
     static object Click(int x, int y, string button, int count, string mods)
     {
@@ -576,8 +652,10 @@ public static class ChatV2Host
             if (!Vk.TryGetValue(m, out vk) || (vk != 0x10 && vk != 0x11 && vk != 0x12 && vk != 0x5B)) throw new Exception("Unknown modifier \"" + m + "\"");
             if (!held.Contains(vk)) held.Add(vk);
         }
+        POINT from; GetCursorPos(out from);
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(30);
+        RefuseOwnAt(x, y, from);
         uint down = MOUSEEVENTF_LEFTDOWN, up = MOUSEEVENTF_LEFTUP;
         if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
         else if (button == "middle") { down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; }
@@ -601,7 +679,9 @@ public static class ChatV2Host
 
     static object Drag(int x1, int y1, int x2, int y2)
     {
+        POINT from; GetCursorPos(out from);
         SetCursorPos(x1, y1); System.Threading.Thread.Sleep(40);
+        RefuseOwnAt(x1, y1, from);
         CheckCancel();
         Send(Mouse(MOUSEEVENTF_LEFTDOWN, 0));
         try
@@ -619,7 +699,9 @@ public static class ChatV2Host
 
     static object Scroll(int x, int y, int dy, int dx)
     {
+        POINT from; GetCursorPos(out from);
         SetCursorPos(x, y); System.Threading.Thread.Sleep(20);
+        RefuseOwnAt(x, y, from);
         if (dy != 0) Send(Mouse(MOUSEEVENTF_WHEEL, unchecked((uint)(-dy * 120))));
         if (dx != 0) Send(Mouse(MOUSEEVENTF_HWHEEL, unchecked((uint)(dx * 120))));
         return true;
@@ -758,15 +840,17 @@ public static class ChatV2Host
 
     /**
      * Interactive controls (then short text labels) of the target window, up to
-     * "max", within about "budgetMs" (see FindInBranches); the result says
+     * "max", within about UiTreeBudgetMs (see FindInBranches); the result says
      * "truncated" when either limit cut the search short. Ids continue from
      * the last list (or "firstId", which the caller keeps across host restarts).
+     * Never the app's own window, so no id ever names one of its controls.
      */
-    static object UiTree(int max, int budgetMs, long hwnd, int firstId, string title)
+    const int UiTreeBudgetMs = 2500;
+    static object UiTree(int max, int firstId, string title)
     {
         if (firstId > nextElementId) nextElementId = firstId;
-        var target = hwnd != 0 ? new IntPtr(hwnd) : title.Length > 0 ? FindWindowByTitle(title) : TargetWindow();
-        if (target == IntPtr.Zero) throw new Exception("No foreground window");
+        var target = title.Length > 0 ? FindWindowByTitle(title) : TargetWindow();
+        if (target == IntPtr.Zero || IsOwn(target)) throw new Exception("No foreground window");
         if (treeCondition == null) treeCondition = TypeCondition(true, false);
         var clock = Stopwatch.StartNew();
         var root = AutomationElement.FromHandle(target);
@@ -788,7 +872,7 @@ public static class ChatV2Host
         bool truncated = false;
         using (cr.Activate())
         {
-            truncated = FindInBranches(root, treeCondition, cr, budgetMs, delegate (AutomationElement el)
+            truncated = FindInBranches(root, treeCondition, cr, UiTreeBudgetMs, delegate (AutomationElement el)
             {
                 ControlType ct;
                 string name;
@@ -1067,18 +1151,36 @@ public static class ChatV2Host
         return res;
     }
 
+    /**
+     * Run a UI Automation pattern call and say how it went. For controls read through the
+     * accessibility bridge (classic Win32, WinForms) the call returns only when what it started is
+     * over, and a button that opens a dialog or a menu isn't over until the user closes it: that
+     * held this lane until the caller's timeout ended the host. So the call runs on its own thread,
+     * and after 1.5 s it is left to finish there.
+     */
+    static string Pattern(string done, System.Threading.ThreadStart call)
+    {
+        Exception error = null;
+        var t = new System.Threading.Thread(delegate () { try { call(); } catch (Exception e) { error = e; } });
+        t.IsBackground = true;
+        t.Start();
+        if (!t.Join(1500)) return done + " (the app is still handling it, likely a dialog or menu it opened: look at the screen)";
+        if (error != null) throw error;
+        return done;
+    }
+
     static object Invoke(int id)
     {
         var el = Element(id);
         object pat;
-        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { ((InvokePattern)pat).Invoke(); return "invoked"; }
-        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { ((TogglePattern)pat).Toggle(); return "toggled"; }
-        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { ((SelectionItemPattern)pat).Select(); return "selected"; }
+        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { var p = (InvokePattern)pat; return Pattern("invoked", delegate () { p.Invoke(); }); }
+        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { var p = (TogglePattern)pat; return Pattern("toggled", delegate () { p.Toggle(); }); }
+        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { var p = (SelectionItemPattern)pat; return Pattern("selected", delegate () { p.Select(); }); }
         if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat))
         {
             var ec = (ExpandCollapsePattern)pat;
-            if (ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed) ec.Expand(); else ec.Collapse();
-            return "expanded/collapsed";
+            bool expand = ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed;
+            return Pattern("expanded/collapsed", delegate () { if (expand) ec.Expand(); else ec.Collapse(); });
         }
         var r = el.Current.BoundingRectangle;
         Click((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2), "left", 1, "");
@@ -1149,10 +1251,6 @@ public static class ChatV2Host
     static int Int(Dictionary<string, object> p, string k, int def = 0)
     {
         return p.ContainsKey(k) && p[k] != null ? (int)Math.Round(Convert.ToDouble(p[k])) : def;
-    }
-    static long Long(Dictionary<string, object> p, string k)
-    {
-        return p.ContainsKey(k) && p[k] != null ? Convert.ToInt64(p[k]) : 0;
     }
 }
 `

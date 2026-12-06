@@ -120,6 +120,10 @@ describe('host channel', () => {
     expect(hostTimeout('uiTree')).toBeGreaterThan(hostTimeout('invoke'))
     expect(hostTimeout('sql')).toBeGreaterThan(hostTimeout('invoke'))
     expect(hostTimeout('sleep', { ms: 4000 })).toBeGreaterThan(4000)
+    // A long text typed in one call (setValue on a control with no value to set) isn't a hung host.
+    expect(hostTimeout('type', { text: 'abcd' })).toBe(15_080)
+    expect(hostTimeout('setValue', { id: 3, text: 'x'.repeat(1000) })).toBe(35_000)
+    expect(hostTimeout('setValue', { id: 3 })).toBe(15_000)
   })
 
   test('a dead host fails waiting and later calls', async () => {
@@ -307,6 +311,74 @@ describe.skipIf(process.platform !== 'win32')('windows host process', () => {
         console.log(
           `[host] region shot ${Math.round(z.ms)} ms, ${tree.elements.length} controls (${states} with state), other window "${other?.title.slice(0, 30)}" ${otherCount} controls, focus ${focus ? `${focus.type} "${focus.name.slice(0, 30)}"` : 'none'}`
         )
+      } finally {
+        host.stop()
+      }
+    },
+    120_000
+  )
+
+  // The owner pid says which windows are the app's own. Here another app's pid stands in for it
+  // (the one in front, then the one under the pointer), so nothing has to be focused or clicked.
+  // restoreFocus isn't called: with an own window in front it would switch windows.
+  test(
+    "the app's own windows are never the target of a read, and a click on one would be refused",
+    async () => {
+      type Win = { hwnd?: number; pid?: number; title: string; process: string }
+      const script = installHost(base)
+      const plain = startHost(script, process.pid)
+      let front: Win
+      let cursor: { x: number; y: number }
+      let under: { window: Win } | null
+      try {
+        front = await plain.call<Win>('foreground')
+        cursor = await plain.call<{ x: number; y: number }>('cursor')
+        under = await plain.call<{ window: Win } | null>('pointAt', { ...cursor, budgetMs: 100 })
+        expect(await plain.call<boolean>('ownAt', cursor)).toBe(false)
+      } finally {
+        plain.stop()
+      }
+      if (front.pid) {
+        // A new host has nothing remembered: it used to answer with the own window itself.
+        const host = startHost(script, front.pid)
+        try {
+          const target = await host.call<Win>('foreground')
+          expect(target.pid).not.toBe(front.pid)
+          const tree = await host.call<{ window: Win }>('uiTree', { max: 5 }).catch((e: Error) => e)
+          if (tree instanceof Error) expect(tree.message).toBe('No foreground window')
+          else expect(tree.window.pid).not.toBe(front.pid)
+          // A screenshot still works, whether or not another app window is open.
+          const shot = await host.call<{ imageWidth: number; window: Win }>('screenshot', { maxWidth: 200 })
+          expect(shot.imageWidth).toBeGreaterThan(0)
+          expect(shot.window.pid).not.toBe(front.pid)
+          console.log(`[host] with "${front.process}" as the app itself, the target is ${target.pid ? `"${target.process}"` : 'no window'}`)
+        } finally {
+          host.stop()
+        }
+      }
+      if (under?.window.pid) {
+        const host = startHost(script, under.window.pid)
+        try {
+          expect(await host.call<boolean>('ownAt', cursor)).toBe(true)
+        } finally {
+          host.stop()
+        }
+      }
+    },
+    120_000
+  )
+
+  test(
+    'short pauses last what they say while a request runs (a 1 ms timer tick, not 15.6 ms)',
+    async () => {
+      const host = startHost(installHost(base), process.pid)
+      try {
+        await host.call('ping')
+        // "sleep" waits in 5 ms steps: one step took a whole 15.6 ms tick before.
+        const times: number[] = []
+        for (let i = 0; i < 8; i++) times.push((await timed(host.call('sleep', { ms: 1 }))).ms)
+        console.log(`[host] a 5 ms pause took ${Math.min(...times).toFixed(1)} ms at best`)
+        expect(Math.min(...times)).toBeLessThan(12)
       } finally {
         host.stop()
       }
