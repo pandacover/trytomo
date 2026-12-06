@@ -6,78 +6,20 @@
 //
 //   bun run build
 //   node test/asks/smoke.mjs <playwright-core dir> [outDir]
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { smoke } from '../smoke-kit.mjs'
 
-const [pwDir, outDir = join(tmpdir(), 'tomo-asks-smoke')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/asks/smoke.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
-
-const work = mkdtempSync(join(tmpdir(), 'tomo-asks-smoke-'))
-const bundle = spawnSync('bun', ['build', join(repo, 'test/asks/smoke-query.ts'), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, 'smoke-query.cjs')}`], { stdio: 'inherit', shell: true })
-if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-
-// Longer than any step line's clip, so a cut-off prefix would show too.
+const kit = smoke({
+  script: 'test/asks/smoke.mjs',
+  name: 'tomo-asks-smoke',
+  query: 'test/asks/smoke-query.ts',
+  explain: async () => `--- last messages ---\n${(await kit.page.evaluate(() => [...document.querySelectorAll('.msg')].slice(-3).map((m) => m.textContent ?? '').join(' | '))).slice(-1200)}`
+})
+const { data, ok, sleep, until, shots } = kit
 const TOKEN = 'ghp_CANARY_' + 'x9'.repeat(30) + '_END'
 const PIN = 'PINCANARY7731'
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'smoke-query.cjs'), OPENAI_API_KEY: 'sk-test' }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-
-const ok = (cond, what) => {
-  if (!cond) throw new Error(`FAILED: ${what}\n--- app output ---\n${log.slice(-60).join('\n')}`)
-  console.log(`ok: ${what}`)
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 10_000) => {
-  const t0 = Date.now()
-  while (!(await f())) {
-    if (Date.now() - t0 > ms) {
-      const shown = await page.evaluate(() => [...document.querySelectorAll('.msg')].slice(-3).map((m) => m.textContent ?? '').join(' | ')).catch(() => '')
-      ok(false, `${what}
---- last messages ---
-${shown.slice(-1200)}`)
-    }
-    await sleep(50)
-  }
-  ok(true, what)
-}
-const win = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))?.id)
-const frames = async (n = 6) => {
-  for (let i = 0; i < n; i++) {
-    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))?.webContents.capturePage())
-    await sleep(120)
-  }
-}
-/** The card (or the whole window), in both themes. */
-const shots = async (name, selector) => {
-  for (const t of ['light', 'dark']) {
-    await page.evaluate((t) => (document.documentElement.dataset.theme = t), t)
-    await page.mouse.move(2, 2)
-    await frames()
-    const b = selector ? await page.locator(selector).first().boundingBox() : null
-    const clip = b ? { x: Math.round(b.x - 16), y: Math.round(b.y - 16), width: Math.round(b.width + 32), height: Math.round(b.height + 32) } : undefined
-    const png = await app.evaluate(async ({ BrowserWindow }, clip) => {
-      const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
-      return (await w.webContents.capturePage(clip)).toPNG().toString('base64')
-    }, clip)
-    writeFileSync(join(outDir, `${name}-${t}.png`), Buffer.from(png, 'base64'))
-  }
-  await page.evaluate(() => (document.documentElement.dataset.theme = 'light'))
-}
+const { app, page } = await kit.launch({ OPENAI_API_KEY: 'sk-test' })
 const say = async (text) => {
   const box = page.locator('textarea').first()
   await box.fill(text)
@@ -85,10 +27,8 @@ const say = async (text) => {
 }
 const lastReply = () => page.evaluate(() => [...document.querySelectorAll('[data-role="assistant"], .msg')].map((m) => m.textContent ?? '').join('\n'))
 
-const page = await app.firstWindow()
 await page.waitForSelector('textarea', { timeout: 30_000 })
 await sleep(600)
-void win
 
 // 1. A choice, with previews.
 await say('Please pick a layout for the pricing page')

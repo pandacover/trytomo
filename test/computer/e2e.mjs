@@ -8,70 +8,15 @@
 //
 //   bun run build
 //   node test/computer/e2e.mjs <playwright-core dir> <outDir>
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { smoke } from '../smoke-kit.mjs'
 
-const [pwDir, outDir = join(tmpdir(), 'chat-v2-computer-e2e')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/computer/e2e.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
-
-const work = mkdtempSync(join(tmpdir(), 'chat-v2-computer-e2e-'))
-for (const name of ['e2e-query', 'e2e-platform']) {
-  const r = spawnSync('bun', ['build', join(repo, 'test/computer', `${name}.ts`), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, `${name}.cjs`)}`], { stdio: 'inherit', shell: true })
-  if (r.status !== 0) throw new Error(`bundling ${name} failed`)
-}
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'e2e-query.cjs'), CHAT_V2_FAKE_COMPUTER: join(work, 'e2e-platform.cjs') }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-
-const ok = (cond, what) => {
-  if (!cond) throw new Error(`FAILED: ${what}\n--- app output ---\n${log.join('\n')}`)
-  console.log(`ok: ${what}`)
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 10_000) => {
-  const t0 = Date.now()
-  while (!(await f())) {
-    if (Date.now() - t0 > ms) ok(false, what)
-    await sleep(50)
-  }
-  ok(true, what)
-}
-const fake = (prefix) => log.filter((l) => l.startsWith(`[fake-computer] ${prefix}`))
-
-/**
- * A capture of a window. The hidden window paints only when captured, and hands back the frame
- * the previous capture forced, so animations only move on with each capture: this takes a few.
- */
-const capture = async (name, url = 'index.html') => {
-  const png = await app.evaluate(async ({ BrowserWindow }, url) => {
-    const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes(url))
-    for (let i = 0; i < 6; i++) {
-      await w.webContents.capturePage()
-      await new Promise((r) => setTimeout(r, 150))
-    }
-    return (await w.webContents.capturePage()).toPNG().toString('base64')
-  }, url)
-  writeFileSync(join(outDir, `${name}.png`), Buffer.from(png, 'base64'))
-}
+const kit = smoke({ script: 'test/computer/e2e.mjs', name: 'chat-v2-computer-e2e', query: 'test/computer/e2e-query.ts', computer: 'test/computer/e2e-platform.ts' })
+const { data, outDir, ok, sleep, until, capture } = kit
+const { app, page } = await kit.launch()
+const fake = (prefix) => kit.log.filter((l) => l.startsWith(`[fake-computer] ${prefix}`))
 const shortcutHeld = () => app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Control+Alt+Escape'))
-
-let page = await app.firstWindow()
-for (const w of app.windows()) if (w.url().includes('index.html')) page = w
 await page.waitForSelector('textarea')
 const composer = page.locator('textarea').first()
 const send = async (text) => {
@@ -168,7 +113,7 @@ try {
   // The overlay's own Done.
   const overlay = app.windows().find((w) => w.url().includes('computer-overlay.html'))
   ok(!!overlay, 'the overlay window exists')
-  await capture('overlay', 'computer-overlay.html')
+  await capture('overlay', { url: 'computer-overlay.html' })
   // The overlay is click-through, and takes the mouse only while the pointer is on the callout. Main
   // watches the pointer; here it reads a stand-in, and the window's mouse settings are recorded.
   await app.evaluate(({ BrowserWindow, screen }) => {
@@ -218,13 +163,13 @@ try {
   // The notch: the chat window isn't focused (it is hidden here), so it says what's happening.
   const notch = overlay.locator('.notch')
   await until(async () => (await notch.count()) === 1 && (await notch.innerText()).includes('Your turn · Step 1 of 3'), 'the notch shows the step waiting on the user')
-  await capture('overlay-notch', 'computer-overlay.html')
+  await capture('overlay-notch', { url: 'computer-overlay.html' })
 
   await done.click()
   await until(async () => /Step 2 of 3/i.test(await step.innerText()), "the overlay's Done ends the step")
   await until(async () => (await overlay.locator('.callout p').innerText()) === 'Click Night light', 'the next step shows on the overlay')
   // A hidden window runs the new callout's 6 px rise only as captures force frames.
-  await capture('overlay-step-2', 'computer-overlay.html')
+  await capture('overlay-step-2', { url: 'computer-overlay.html' })
   const next = await callout.boundingBox()
   ok(Math.abs(next.x - moved.x) < 2 && Math.abs(next.y - moved.y) < 2, `the next step keeps the place the callout was dragged to (${JSON.stringify(moved)} vs ${JSON.stringify(next)})`)
   // The chat's Done.
@@ -271,7 +216,7 @@ try {
   await until(async () => (await asking.count()) === 1 && (await asking.innerText()).includes('Delete 3 files from Downloads'), 'the notch asks the approval')
   const approve = asking.getByRole('button', { name: 'Approve' })
   ok(await approve.isDisabled(), "the notch's Approve is not armed at once")
-  await capture('notch-approval', 'computer-overlay.html')
+  await capture('notch-approval', { url: 'computer-overlay.html' })
   await until(async () => !(await approve.isDisabled()), "and arms after a beat", 2000)
   await approve.click()
   await until(async () => (await lastReply().innerText()).includes('Deleted them.'), "the notch's Approve lets the reply go on")
@@ -363,14 +308,14 @@ try {
   await until(takes, 'the overlay takes every click while pointing', 2000)
   const primary = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds)
   ok(JSON.stringify(await pointsOn()) === JSON.stringify(primary), 'the overlay covers the display under the pointer')
-  await capture('point-idle', 'computer-overlay.html')
+  await capture('point-idle', { url: 'computer-overlay.html' })
   ok((await overlay.locator('.hint.below-notch').count()) === 0, 'with no notch up, the hint sits at the top')
   await overlay.mouse.move(300, 200)
   await overlay.mouse.move(460, 318, { steps: 4 })
   const highlight = overlay.locator('.control')
   await until(async () => (await highlight.count()) === 1, 'hovering highlights the control under the pointer')
   ok((await overlay.locator('.tag').innerText()) === 'Button · Save', 'and names it')
-  await capture('point-hover', 'computer-overlay.html')
+  await capture('point-hover', { url: 'computer-overlay.html' })
   await overlay.mouse.move(700, 600, { steps: 3 })
   await until(async () => (await highlight.count()) === 0, 'the highlight goes when the pointer leaves the control')
 
@@ -460,7 +405,7 @@ try {
   await overlay.mouse.down()
   await overlay.mouse.move(700, 420, { steps: 6 })
   ok((await overlay.locator('.box').count()) === 1, 'dragging draws a box')
-  await capture('point-box', 'computer-overlay.html')
+  await capture('point-box', { url: 'computer-overlay.html' })
   await overlay.mouse.up()
   await until(async () => (await draft()).length === 2, 'a box adds an image and a note')
   const notes = readdirSync(join(data, 'attachments')).filter((f) => f.endsWith('.md')).map((f) => readFileSync(join(data, 'attachments', f), 'utf8'))

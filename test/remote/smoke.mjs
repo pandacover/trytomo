@@ -8,66 +8,28 @@
 //   node test/remote/smoke.mjs <playwright-core dir> [outDir]
 //
 // Drives Edge (Windows) or Chrome; set TOMO_BROWSER to another Chromium's path.
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { smoke } from '../smoke-kit.mjs'
 
-const [pwDir, outDir = join(tmpdir(), 'tomo-remote-smoke')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/remote/smoke.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron, chromium } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
-
-const work = mkdtempSync(join(tmpdir(), 'tomo-remote-smoke-'))
-const bundle = spawnSync('bun', ['build', join(repo, 'test/remote/smoke-query.ts'), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, 'q.cjs')}`], { stdio: 'inherit', shell: true })
-if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
-const data = join(work, 'data')
-mkdirSync(data)
 const port = 18000 + Math.floor(Math.random() * 1000)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '', remotePort: port, remoteUrls: [`http://127.0.0.1:${port}/`, `http://localhost:${port}/`] }))
-
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', TOMO_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'q.cjs'), OPENAI_API_KEY: 'sk-test' }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-
-let failed = false
-const ok = (cond, what) => {
-  if (!cond) failed = true
-  console.log(`${cond ? 'ok' : 'FAILED'}: ${what}`)
-  return cond
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 15_000) => {
-  const t0 = Date.now()
-  while (!(await f().catch(() => false))) {
-    if (Date.now() - t0 > ms) return ok(false, what)
-    await sleep(100)
-  }
-  return ok(true, what)
-}
+const kit = smoke({
+  script: 'test/remote/smoke.mjs',
+  name: 'tomo-remote-smoke',
+  query: 'test/remote/smoke-query.ts',
+  config: { titleModel: '', memoryModel: '', remotePort: port, remoteUrls: [`http://127.0.0.1:${port}/`, `http://localhost:${port}/`] },
+  wait: 15_000,
+  soft: true
+})
+const { pw, data, outDir, ok, sleep, until, capture } = kit
+const { app } = await kit.launch({ OPENAI_API_KEY: 'sk-test' })
 const text = (p) => p.evaluate(() => document.body.innerText)
-/** The computer's window, painted (a hidden window paints when captured), saved as a PNG. */
-const capture = async (name) => {
-  let png = ''
-  for (let i = 0; i < 4; i++) {
-    png = await app.evaluate(async ({ BrowserWindow }) => (await BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html')).webContents.capturePage()).toPNG().toString('base64'))
-    await sleep(200)
-  }
-  writeFileSync(join(outDir, `${name}.png`), Buffer.from(png, 'base64'))
-}
 
 const browserPath =
   process.env.TOMO_BROWSER ??
   ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)
 // tomo.test stands for the Wi-Fi's address: plain HTTP on a name that isn't this computer's, so the page has no secure context.
-const browser = await chromium.launch({ executablePath: browserPath, headless: true, args: ['--host-resolver-rules=MAP tomo.test 127.0.0.1'] })
+const browser = await pw.chromium.launch({ executablePath: browserPath, headless: true, args: ['--host-resolver-rules=MAP tomo.test 127.0.0.1'] })
 
 /** Every call a page makes over the sync socket, by channel, in order. */
 const callsOf = (page) => {
@@ -224,14 +186,14 @@ try {
   await until(async () => (await fetch(`${base}/api/ping`).then(() => 'up', () => 'down')) === 'down', 'turning it off stops the server')
   await until(async () => (await phone.locator('[data-connection=offline]').count()) > 0, 'and the phone says so', 30_000)
 } catch (e) {
-  failed = true
+  kit.failed = true
   console.log(`FAILED: ${e?.stack ?? e}`)
 } finally {
   await browser.close()
   await app.close().catch(() => {})
 }
-if (failed) {
-  console.log('--- app output ---\n' + log.slice(-40).join('\n'))
+if (kit.failed) {
+  console.log('--- app output ---\n' + kit.log.slice(-40).join('\n'))
   process.exit(1)
 }
 console.log('Remote smoke passed.')

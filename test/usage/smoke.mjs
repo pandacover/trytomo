@@ -6,64 +6,10 @@
 //
 //   bun run build
 //   node test/usage/smoke.mjs <playwright-core dir> [outDir]
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { smoke } from '../smoke-kit.mjs'
 
-const [pwDir, outDir = join(tmpdir(), 'tomo-usage-smoke')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/usage/smoke.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
-
-const work = mkdtempSync(join(tmpdir(), 'tomo-usage-smoke-'))
-const r = spawnSync('bun', ['build', join(repo, 'test/usage/smoke-query.ts'), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, 'smoke-query.cjs')}`], { stdio: 'inherit', shell: true })
-if (r.status !== 0) throw new Error('bundling smoke-query failed')
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'smoke-query.cjs') }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-
-const ok = (cond, what) => {
-  if (!cond) throw new Error(`FAILED: ${what}\n--- app output ---\n${log.join('\n')}`)
-  console.log(`ok: ${what}`)
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 10_000) => {
-  const t0 = Date.now()
-  while (!(await f())) {
-    if (Date.now() - t0 > ms) ok(false, what)
-    await sleep(50)
-  }
-  ok(true, what)
-}
-/** The hidden window paints only when captured; a few captures let transitions finish. */
-const capture = async (name) => {
-  const png = await app.evaluate(async ({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows()[0]
-    for (let i = 0; i < 5; i++) {
-      await w.webContents.capturePage()
-      await new Promise((r) => setTimeout(r, 120))
-    }
-    return (await w.webContents.capturePage()).toPNG().toString('base64')
-  })
-  writeFileSync(join(outDir, `${name}.png`), Buffer.from(png, 'base64'))
-}
-
-let page = await app.firstWindow()
-const errors = []
-page.on('pageerror', (e) => errors.push(String(e)))
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+const { outDir, errors, ok, sleep, until, capture, setTheme, launch } = smoke({ script: 'test/usage/smoke.mjs', name: 'tomo-usage-smoke', query: 'test/usage/smoke-query.ts' })
+const { app, page } = await launch()
 await page.waitForSelector('textarea')
 const composer = page.locator('textarea').first()
 const send = async (text) => {
@@ -74,15 +20,6 @@ const lastReply = () => page.locator('[data-reply-scope]').last()
 const pauseCard = page.locator('[data-limit-pause]')
 const meterRow = page.locator('[data-usage-meter]')
 
-/** Light or dark, from Settings › Appearance (the theme's only home). */
-const setThemeVia = async (page, name) => {
-  await page.keyboard.press('Control+,')
-  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Appearance' }).click()
-  await page.locator('#settings-appearance').getByRole('radio', { name }).click()
-  await page.keyboard.press('Escape')
-  await page.locator('#settings-appearance').waitFor({ state: 'detached' })
-  await new Promise((r) => setTimeout(r, 300))
-}
 try {
   // A ChatGPT sign-in has no meter to show: the row says Settings until a reply pauses.
   await page.locator('aside').getByRole('button', { name: 'Settings' }).first().waitFor({ timeout: 15_000 })
@@ -152,7 +89,7 @@ try {
   await capture('settings-usage-light')
   await page.keyboard.press('Escape')
   await usage.waitFor({ state: 'detached' })
-  await setThemeVia(page, 'Dark')
+  await setTheme('Dark')
   await sleep(300)
   await capture('paused-cancelled-dark')
   await openUsage()

@@ -13,53 +13,22 @@
 //   node test/computer/render-chat.mjs <playwright-core dir> <outDir> [light|dark] [scale]
 // Scale 2 is a page zoom of 2 (as on a 200% display): the chat lays out in half the window's
 // pixels and rasterises at twice the density.
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { smoke } from '../smoke-kit.mjs'
 
-/** Light or dark, from Settings › Appearance (the theme's only home). */
-const setThemeVia = async (page, name) => {
-  await page.keyboard.press('Control+,')
-  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Appearance' }).click()
-  await page.locator('#settings-appearance').getByRole('radio', { name }).click()
-  await page.keyboard.press('Escape')
-  await page.locator('#settings-appearance').waitFor({ state: 'detached' })
-  await new Promise((r) => setTimeout(r, 300))
-}
-const [pwDir, outDir, theme = 'light', scale = '1'] = process.argv.slice(2)
-if (!pwDir || !outDir) throw new Error('usage: node test/computer/render-chat.mjs <playwright-core dir> <outDir> [light|dark] [scale]')
-const here = dirname(fileURLToPath(import.meta.url))
-// CV2_REPO renders another checkout's build (e.g. the commit before a change) with these scripts.
-const repo = process.env.CV2_REPO ? resolve(process.env.CV2_REPO) : resolve(here, '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
-
-const work = mkdtempSync(join(tmpdir(), 'chat-v2-render-chat-'))
-for (const name of ['polish-query', 'polish-platform']) {
-  const r = spawnSync('bun', ['build', join(here, `${name}.ts`), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, `${name}.cjs`)}`], { stdio: 'inherit', shell: true })
-  if (r.status !== 0) throw new Error(`bundling ${name} failed`)
-}
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'polish-query.cjs'), CHAT_V2_FAKE_COMPUTER: join(work, 'polish-platform.cjs') }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 15_000) => {
-  const t0 = Date.now()
-  while (!(await f())) {
-    if (Date.now() - t0 > ms) throw new Error(`timed out: ${what}\n${log.slice(-30).join('\n')}`)
-    await sleep(40)
-  }
-}
+const kit = smoke({
+  script: 'test/computer/render-chat.mjs',
+  usage: '<outDir> [light|dark] [scale]',
+  query: 'test/computer/polish-query.ts',
+  computer: 'test/computer/polish-platform.ts',
+  wait: 15_000,
+  // CV2_REPO renders another checkout's build (e.g. the commit before a change) with these scripts.
+  repo: process.env.CV2_REPO && resolve(process.env.CV2_REPO)
+})
+const { outDir, sleep, until, setTheme } = kit
+const [theme = 'light', scale = '1'] = kit.args
+const { app, page } = await kit.launch()
 
 /** A capture of part of the chat window (DIPs). The hidden window paints only when captured. */
 const grab = (rect, settle = true) =>
@@ -127,8 +96,6 @@ const sequence = async (name, rect, frames, every, probe, start) => {
   sequences[name] = out
 }
 
-let page = await app.firstWindow()
-for (const w of app.windows()) if (w.url().includes('index.html')) page = w
 await page.waitForSelector('textarea')
 const composer = page.locator('textarea').first()
 const send = async (text) => {
@@ -146,7 +113,7 @@ try {
     w.webContents.setZoomFactor(k)
   }, Number(scale))
   await sleep(400)
-  await setThemeVia(page, theme === 'dark' ? 'Dark' : 'Light')
+  await setTheme(theme === 'dark' ? 'Dark' : 'Light')
   await sleep(400)
   const footer = page.locator('textarea').locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]')
   await shot('composer-off', footer, 10, { keep: true })
