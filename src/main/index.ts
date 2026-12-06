@@ -6,11 +6,14 @@ import { query } from './agent/runtime'
 import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, safeStorage, session, shell, webContents } from 'electron'
 import { Cause, Effect, Layer, ManagedRuntime } from 'effect'
 import { adUrlPatterns } from '@shared/blocklist'
-import type { BrowserEvent, StreamEvent } from '@shared/types'
-import { type MainServices, pinWindow, registerIpc } from './ipc'
+import type { BrowserEvent, SettingsPatch, StreamEvent } from '@shared/types'
+import { type MainServices, makeInvoke, pinWindow, registerIpc, setRemoteAccess } from './ipc'
 import { killAllChildren, runningChildren, stopAllChildren, trackChild } from './children'
 import { setAppMenu } from './menu'
-import { handleProtocols, registerSchemes } from './protocols'
+import { artifactPage, handleProtocols, registerSchemes } from './protocols'
+import { type RemoteAccess, makeRemote } from './remote'
+import { SYNCED, echoes } from './remoteChannels'
+import { makeSyncLog } from './syncLog'
 import { initUpdater, offerMoveToApplications } from './updater'
 import { AppPaths } from './services/AppPaths'
 import { McpStore } from './services/McpStore'
@@ -109,12 +112,39 @@ const beginQuit = (why: string) => {
   stopAllChildren()
 }
 
-const sendAll = (channel: string, payload: unknown) => {
+/**
+ * What main tells the places Tomo is open, in one order: the windows here, and each device over
+ * remote access through the sync log (syncLog.ts), which numbers it in the same turn. Never two
+ * orders, and a device that dropped off is sent what it missed.
+ */
+const syncLog = makeSyncLog({ keep: false })
+/** The windows on this computer, as the origin of a call: what they did isn't echoed back to them. */
+const DESK = 'desk'
+
+/** The windows on this computer only. */
+const sendWindows = (channel: string, payload: unknown) => {
   if (quitting) return
   for (const win of BrowserWindow.getAllWindows()) {
     if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, payload)
   }
 }
+
+const sendAll = (channel: string, payload: unknown, origin?: string) => {
+  if (quitting) return
+  if (origin !== DESK) sendWindows(channel, payload)
+  if (SYNCED.has(channel)) syncLog.publish(channel, payload, origin)
+}
+
+/** A settings change from a device, without remote access's own settings (the way it came in). */
+const withoutRemoteSettings = (patch: unknown): unknown => {
+  const p = patch as SettingsPatch | null
+  if (!p || typeof p !== 'object' || !p.settings) return patch
+  const settings = Object.fromEntries(Object.entries(p.settings).filter(([k]) => !k.startsWith('remote')))
+  return { ...p, settings }
+}
+
+/** Remote access (remote.ts): Tomo on the user's other devices, over the providers turned on. */
+let remote: RemoteAccess | null = null
 
 const broadcaster = Broadcaster.of({ send: (event: StreamEvent) => sendAll('chat:event', event) })
 
@@ -473,8 +503,38 @@ app.whenReady().then(async () => {
     })
   }
 
-  registerIpc(rt, isQuitting)
+  const invoke = makeInvoke(rt, isQuitting)
+  // What a call changed is told to the other places Tomo is open (remoteChannels.ts `echoes`): the
+  // window's calls to the devices, a device's to the window and the other devices.
+  const telling = (origin: string) => async (channel: string, args: unknown[]) => {
+    const result = await invoke(channel, args)
+    if (result.ok) for (const e of echoes(channel, args, result.value)) sendAll('chat:event', e, origin)
+    return result
+  }
+  registerIpc(telling(DESK))
   handleProtocols(rt, isQuitting)
+  remote = makeRemote({
+    invoke: (channel, args, client) => {
+      // Remote access is switched and moved on the computer: a device's Settings can't cut itself off.
+      if (channel === 'settings:update') args = [withoutRemoteSettings(args[0])]
+      return telling(client)(channel, args)
+    },
+    log: syncLog,
+    attachment: (id) => (quitting ? Promise.resolve(null) : rt.runPromise(Attachments.use((a) => a.read(id))).catch(() => null)),
+    artifact: artifactPage,
+    // The page the window shows: electron-vite's dev server in development, the built renderer otherwise.
+    page: process.env.ELECTRON_RENDERER_URL ? { devUrl: process.env.ELECTRON_RENDERER_URL } : { dir: join(__dirname, '../renderer') },
+    home: app.getPath('userData'),
+    // Settings › Remote access on the computer follows devices pairing, connecting and going.
+    onChange: () => sendWindows('chat:event', { type: 'remote' } satisfies StreamEvent)
+  })
+  setRemoteAccess(remote)
+  void rt
+    .runPromise(SettingsStore.use((s) => s.get))
+    .then(
+      (s) => remote?.apply(s),
+      (e: unknown) => console.warn(`[remote] settings unreadable: ${String(e)}`)
+    )
   setAppMenu()
   await createWindow()
   initUpdater()
@@ -496,6 +556,7 @@ app.on('window-all-closed', () => {
 let disposed = false
 app.on('before-quit', (event) => {
   beginQuit('before-quit')
+  void remote?.close()
   pointer?.dispose()
   pointer = null
   if (disposed || !runtime) return

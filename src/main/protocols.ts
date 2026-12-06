@@ -31,6 +31,12 @@ export const publishArtifact = (html: string): string => {
   return `artifact://view/${id}`
 }
 
+/** A published artifact and its policy, for remote access (remote.ts), which serves it over HTTP. */
+export const artifactPage = (id: string) => {
+  const html = artifacts.get(id)
+  return html === undefined ? undefined : { html, csp: ARTIFACT_CSP }
+}
+
 export const registerSchemes = () => {
   protocol.registerSchemesAsPrivileged([
     { scheme: 'artifact', privileges: { standard: true, secure: true, supportFetchAPI: true } },

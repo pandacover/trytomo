@@ -1,0 +1,306 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readFileSync } from 'node:fs'
+import type { IpcResult } from '@shared/types'
+import type { RemoteConfig } from '@shared/devices'
+import { deviceName, makeRemote, normalizeCode, type RemoteAccess, showCode } from '../src/main/remote'
+import { enableLink, serveArgs, servedUrl, servesOther } from '../src/main/providers/tailscale'
+import type { MakeProvider } from '../src/main/providers/types'
+import { normalizeSettings } from '../src/main/services/SettingsStore'
+import { CHANNELS, SYNCED, echoes, refusal } from '../src/main/remoteChannels'
+import { makeSyncLog } from '../src/main/syncLog'
+
+const config = (port: number, more: Partial<RemoteConfig> = {}): RemoteConfig => ({ remotePort: port, remoteTailscale: true, remoteCloudflare: false, remoteLan: false, remoteUrls: [], ...more })
+const off = (port: number) => config(port, { remoteTailscale: false })
+/** A provider that is ready at one address while Tomo listens: Tailscale, as the tests see it. */
+const fakeTailnet: MakeProvider = () => {
+  let on = false
+  return {
+    id: 'tailscale',
+    name: 'Tailscale',
+    apply: async (c) => void (on = c.remoteTailscale),
+    report: async (env) => ({ id: 'tailscale', on, state: on && env.listening ? 'ready' : 'off', note: '', urls: on && env.listening ? [{ url: 'https://desk.ts.net:8443/', label: 'Tailscale' }] : [] }),
+    retry: async () => {},
+    close: async () => {},
+    owns: (h) => h.endsWith('.ts.net')
+  }
+}
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const s = createNetServer().listen(0, '127.0.0.1', () => {
+      const port = (s.address() as { port: number }).port
+      s.close(() => resolve(port))
+    })
+  })
+
+describe("tailscale serve's config", () => {
+  const bg = JSON.stringify({ TCP: { '443': { HTTPS: true } }, Web: { 'desk.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8137' } } }, 'desk.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8138' } } } } })
+  it('names the https address that forwards to our port, beside zero', () => {
+    expect(servedUrl(bg, 8138)).toBe('https://desk.ts.net:8443/')
+    expect(servedUrl(bg, 8137)).toBe('https://desk.ts.net/')
+    expect(servedUrl(bg, 9000)).toBeUndefined()
+    expect(servedUrl('not json', 8138)).toBeUndefined()
+  })
+  it("knows Tomo's tailnet port is taken by something else, and not by zero on 443", () => {
+    expect(servesOther(bg, 8138)).toBe(false)
+    expect(servesOther(bg, 9000)).toBe(true)
+    const zeroOnly = JSON.stringify({ Web: { 'desk.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8137' } } } } })
+    expect(servesOther(zeroOnly, 8138)).toBe(false)
+    expect(servesOther('junk', 8138)).toBe(false)
+  })
+  it('serves on 8443, leaving 443 to zero', () => {
+    expect(serveArgs(8138)).toEqual(['serve', '--bg', '--https=8443', 'http://127.0.0.1:8138'])
+  })
+  it('finds the link Tailscale gives to turn HTTPS on', () => {
+    expect(enableLink('To enable, visit:\n\n   https://login.tailscale.com/f/serve?node=n1\n')).toBe('https://login.tailscale.com/f/serve?node=n1')
+    expect(enableLink('error')).toBeUndefined()
+  })
+})
+
+describe('codes and devices', () => {
+  it('reads a typed code however it was typed', () => {
+    expect(normalizeCode(' AB2c-DEF3 ghj4 ')).toBe('ab2cdef3ghj4')
+    expect(showCode('ab2cdef3ghj4')).toBe('ab2c-def3-ghj4')
+  })
+  it('names a device by its browser', () => {
+    expect(deviceName('Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1')).toBe('Safari on iPhone')
+    expect(deviceName('curl/8.0')).toBe('A device')
+  })
+})
+
+describe('what a paired device may call', () => {
+  // Every handler ipc.ts has must be decided on: a call added later can't reach a phone by default.
+  const source = readFileSync(join(import.meta.dir, '../src/main/ipc.ts'), 'utf8')
+  const handlers = [...source.matchAll(/^ {2}'([a-zA-Z]+:[a-zA-Z]+)':/gm), ...source.matchAll(/^handlers\['([a-zA-Z]+:[a-zA-Z]+)'\]/gm)].map((m) => m[1]!)
+  it('has every handler listed', () => {
+    expect(handlers.length).toBeGreaterThan(80)
+    expect(handlers.filter((c) => !(c in CHANNELS))).toEqual([])
+  })
+  it('refuses what only works at the computer, and anything it does not know', () => {
+    for (const c of ['browser:attach', 'sessions:exportLog', 'computer:point', 'settings:openConfigFile', 'updates:install', 'remote:newCode', 'chatgpt:signIn', 'mcp:openFile', 'made:up'])
+      expect(refusal(c)).toBeString()
+    for (const c of ['chat:send', 'jobs:send', 'sessions:get', 'computer:approve', 'asks:answer']) expect(refusal(c)).toBeUndefined()
+  })
+  it('echoes what a call changed to the other places Tomo is open', () => {
+    expect(echoes('chat:send', [{ sessionId: 's1' }], null)).toEqual([{ type: 'thread', sessionId: 's1' }])
+    expect(echoes('jobs:send', [{}], { session: { id: 'p' } })).toEqual([{ type: 'thread', sessionId: 'p' }, { type: 'jobs' }])
+    expect(echoes('sessions:markRead', ['s1'], null)).toEqual([{ type: 'sessions' }])
+    expect(echoes('sessions:get', ['s1'], null)).toEqual([])
+    expect(SYNCED.has('browser:event')).toBe(false)
+  })
+})
+
+describe('remote settings', () => {
+  it('is off on port 8138 by default, and keeps only real ports', () => {
+    expect(normalizeSettings({})).toMatchObject({ remotePort: 8138, remoteTailscale: false, remoteCloudflare: false, remoteLan: false, remoteUrls: [] })
+    expect(normalizeSettings({ remoteTailscale: true, remotePort: 9100 })).toMatchObject({ remoteTailscale: true, remotePort: 9100 })
+    for (const bad of [80, 70000, 8138.5, '9100']) expect(normalizeSettings({ remotePort: bad }).remotePort).toBe(8138)
+  })
+  it('keeps own addresses clean, once each, and drops what is not one', () => {
+    expect(normalizeSettings({ remoteUrls: ['tomo.example.com', 'https://tomo.example.com/', 'http://10.0.0.2:8138', 'ftp://x', '', 'not a url', 7] }).remoteUrls).toEqual(['https://tomo.example.com/', 'http://10.0.0.2:8138/'])
+    expect(normalizeSettings({ remoteUrls: 'x' }).remoteUrls).toEqual([])
+  })
+})
+
+describe('the server', () => {
+  const home = mkdtempSync(join(tmpdir(), 'tomo-remote-'))
+  const dir = join(home, 'renderer')
+  mkdirSync(join(dir, 'assets'), { recursive: true })
+  writeFileSync(join(dir, 'index.html'), '<!doctype html><title>Tomo</title>')
+  writeFileSync(join(dir, 'assets', 'index-abc.js'), 'console.log(1)')
+  writeFileSync(join(dir, 'computer-overlay.html'), 'overlay')
+  writeFileSync(join(home, 'secret.txt'), 'secret')
+
+  const calls: Array<{ channel: string; args: unknown[]; client: string }> = []
+  const invoke = async (channel: string, args: unknown[], client: string): Promise<IpcResult<unknown>> => {
+    calls.push({ channel, args, client })
+    return { ok: true, value: { channel, n: args.length } }
+  }
+  const log = makeSyncLog()
+  let changes = 0
+  const paired: string[] = []
+  let remote: RemoteAccess
+  let port = 0
+  let base = ''
+  let cookie = ''
+
+  beforeAll(async () => {
+    port = await freePort()
+    base = `http://127.0.0.1:${port}`
+    remote = makeRemote({
+      invoke,
+      log,
+      attachment: async (id) => (id === 'pic' ? { data: new TextEncoder().encode('0123456789'), mime: 'image/png' } : null),
+      artifact: (id) => (id === 'art' ? { html: '<p>hi</p>', csp: "default-src 'none'" } : undefined),
+      page: { dir },
+      home,
+      onChange: () => changes++,
+      providers: [fakeTailnet]
+    })
+  })
+  afterAll(async () => {
+    await remote.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  const code = async () => normalizeCode((await remote.status()).code)
+  const api = (path: string, init: RequestInit = {}, withCookie = true) =>
+    fetch(`${base}/api/${path}`, { ...init, headers: { ...(withCookie ? { cookie } : {}), 'x-tomo': '1', ...(init.headers as Record<string, string>) } })
+
+  it("doesn't listen while it's off", async () => {
+    expect((await remote.status()).listening).toBe(false)
+    expect(await fetch(base).catch(() => 'refused')).toBe('refused')
+  })
+
+  it('listens once on, and an unpaired browser gets only the pairing page', async () => {
+    await remote.apply(config(port))
+    const s = await remote.status()
+    expect(s).toMatchObject({ on: true, listening: true, local: `${base}/` })
+    const link = s.providers.find((p) => p.id === 'tailscale')!.links[0]!
+    expect(link.pairUrl).toBe(`https://desk.ts.net:8443/pair?code=${await code()}`)
+    expect(link.qr).toStartWith('<svg')
+    expect((await fetch(`${base}/api/ping`)).headers.get('x-tomo-server')).toBe('1')
+    const page = await fetch(base)
+    expect(page.status).toBe(200)
+    expect(await page.text()).toContain('Pair with Tomo')
+    expect((await api('upload', { method: 'POST', body: 'x' })).status).toBe(401)
+    expect((await fetch(`${base}/assets/index-abc.js`)).status).toBe(404)
+    expect((await fetch(`${base}/attachments/pic`)).status).toBe(404)
+    expect(calls).toHaveLength(0)
+  })
+
+  it('refuses a wrong code, then pairs with the right one and sets the cookie', async () => {
+    const wrong = await fetch(`${base}/pair`, { method: 'POST', body: new URLSearchParams({ code: 'aaaa-bbbb-cccc' }) })
+    expect(wrong.status).toBe(401)
+    const typed = showCode(await code()).toUpperCase()
+    const right = await fetch(`${base}/pair`, { method: 'POST', body: new URLSearchParams({ code: typed }), redirect: 'manual', headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 15) Chrome/131.0 Mobile Safari/537.36', 'x-forwarded-proto': 'https' } })
+    expect(right.status).toBe(303)
+    const set = right.headers.get('set-cookie') ?? ''
+    expect(set).toContain('HttpOnly')
+    expect(set).toContain('Secure')
+    cookie = set.split(';')[0]!
+    expect(cookie).toStartWith('tomo_remote=')
+    expect(changes).toBeGreaterThan(0)
+    expect((await remote.status()).paired?.device).toBe('Chrome on Android')
+  })
+
+  it('serves the page and its files to a paired browser, and nothing outside them', async () => {
+    const page = await fetch(base, { headers: { cookie } })
+    expect(await page.text()).toContain('<title>Tomo</title>')
+    const js = await fetch(`${base}/assets/index-abc.js`, { headers: { cookie } })
+    expect(js.headers.get('content-type')).toContain('javascript')
+    expect(js.headers.get('cache-control')).toContain('immutable')
+    for (const path of ['/..%2fsecret.txt', '/assets/..%2f..%2fsecret.txt', '/computer-overlay.html', '/.env'])
+      expect((await fetch(`${base}${path}`, { headers: { cookie } })).status).toBe(404)
+  })
+
+  it('takes an upload as bytes, and hands the handler an ArrayBuffer', async () => {
+    const noHeader = await fetch(`${base}/api/upload`, { method: 'POST', headers: { cookie }, body: new Uint8Array([1]) })
+    expect(noHeader.status).toBe(403)
+    const res = await api('upload', { method: 'POST', headers: { 'content-type': 'image/png', 'x-file-name': encodeURIComponent('pic ü.png'), 'x-tomo-client': 'phone-tab-1' }, body: new Uint8Array([1, 2, 3]) })
+    expect(((await res.json()) as IpcResult<unknown>).ok).toBe(true)
+    const call = calls.at(-1)!
+    expect(call.channel).toBe('attachments:add')
+    expect(call.client).toBe('phone-tab-1')
+    const input = call.args[0] as { name: string; mime: string; data: ArrayBuffer }
+    expect(input.name).toBe('pic ü.png')
+    expect(input.mime).toBe('image/png')
+    expect(input.data).toBeInstanceOf(ArrayBuffer)
+    expect([...new Uint8Array(input.data)]).toEqual([1, 2, 3])
+    await api('transcribe', { method: 'POST', headers: { 'content-type': 'audio/webm' }, body: new Uint8Array([9]) })
+    expect(calls.at(-1)!.channel).toBe('stt:transcribe')
+    expect(calls.at(-1)!.args[1]).toBe('audio/webm')
+  })
+
+  it('serves attachments, ranges included, and downloads on request', async () => {
+    const whole = await fetch(`${base}/attachments/pic`, { headers: { cookie } })
+    expect(whole.headers.get('content-type')).toBe('image/png')
+    expect(await whole.text()).toBe('0123456789')
+    const part = await fetch(`${base}/attachments/pic`, { headers: { cookie, range: 'bytes=2-4' } })
+    expect(part.status).toBe(206)
+    expect(part.headers.get('content-range')).toBe('bytes 2-4/10')
+    expect(await part.text()).toBe('234')
+    const dl = await fetch(`${base}/attachments/pic?download=a%20b.png`, { headers: { cookie } })
+    expect(dl.headers.get('content-type')).toBe('application/octet-stream')
+    expect(dl.headers.get('content-disposition')).toBe("attachment; filename*=UTF-8''a%20b.png")
+    expect((await fetch(`${base}/attachments/none`, { headers: { cookie } })).status).toBe(404)
+  })
+
+  it('serves an artifact sandboxed, under its own policy', async () => {
+    const res = await fetch(`${base}/artifact/art`, { headers: { cookie } })
+    expect(await res.text()).toBe('<p>hi</p>')
+    expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox allow-scripts allow-forms allow-modals allow-pointer-lock")
+  })
+
+  it('signs every device out with a new code', async () => {
+    const old = cookie
+    await remote.newCode()
+    expect((await fetch(`${base}/api/ping`, { headers: { cookie: old } })).status).toBe(401)
+    const fresh = await fetch(`${base}/pair?code=${await code()}`, { redirect: 'manual' })
+    cookie = (fresh.headers.get('set-cookie') ?? '').split(';')[0]!
+    expect((await fetch(`${base}/api/ping`, { headers: { cookie } })).status).toBe(200)
+  })
+
+  it('keeps its code across a restart', async () => {
+    const before = await code()
+    const again = makeRemote({ invoke, log, attachment: async () => null, artifact: () => undefined, page: { dir }, home, providers: [] })
+    await again.apply(config(await freePort()))
+    expect(normalizeCode((await again.status()).code)).toBe(before)
+    await again.close()
+  })
+
+  it('says a taken port is taken', async () => {
+    const blocker = makeRemote({ invoke, log, attachment: async () => null, artifact: () => undefined, page: { dir }, home, providers: [] })
+    await blocker.apply(config(port))
+    const s = await blocker.status()
+    expect(s.listening).toBe(false)
+    expect(s.error).toContain(`Port ${port} is taken`)
+    await blocker.close()
+  })
+
+  it('limits wrong codes to ten a minute', async () => {
+    for (let i = 0; i < 9; i++) await fetch(`${base}/pair?code=wrongwrong22`)
+    // One wrong code earlier in this file, nine here: the next is turned away whatever it is.
+    const limited = await fetch(`${base}/pair?code=${await code()}`, { redirect: 'manual' })
+    expect(limited.status).toBe(429)
+  })
+
+  it('stops listening once off', async () => {
+    await remote.apply(off(port))
+    expect((await remote.status()).listening).toBe(false)
+    expect(await fetch(base).catch(() => 'refused')).toBe('refused')
+  })
+})
+
+describe('the server in development', () => {
+  it("passes the page through to electron-vite's dev server, as asked of itself", async () => {
+    const seen: Array<{ url?: string; host?: string; cookie?: string }> = []
+    const vite: Server = createServer((req, res) => {
+      seen.push({ url: req.url, host: req.headers.host, cookie: req.headers.cookie })
+      res.writeHead(200, { 'content-type': 'text/html' })
+      res.end('from vite')
+    })
+    const vitePort = await freePort()
+    await new Promise<void>((r) => vite.listen(vitePort, '127.0.0.1', () => r()))
+    const home = mkdtempSync(join(tmpdir(), 'tomo-remote-dev-'))
+    const remote = makeRemote({ invoke: async () => ({ ok: true, value: null }), log: makeSyncLog(), attachment: async () => null, artifact: () => undefined, page: { devUrl: `http://127.0.0.1:${vitePort}/` }, home, providers: [] })
+    const port = await freePort()
+    await remote.apply(config(port))
+    const code = normalizeCode((await remote.status()).code)
+    const pairedRes = await fetch(`http://127.0.0.1:${port}/pair?code=${code}`, { redirect: 'manual' })
+    const cookie = (pairedRes.headers.get('set-cookie') ?? '').split(';')[0]!
+    // Unpaired, vite is never asked.
+    expect(await (await fetch(`http://127.0.0.1:${port}/src/main.ts`)).text()).toContain('not found')
+    const res = await fetch(`http://127.0.0.1:${port}/src/main.ts`, { headers: { cookie } })
+    expect(await res.text()).toBe('from vite')
+    expect(seen).toEqual([{ url: '/src/main.ts', host: `127.0.0.1:${vitePort}`, cookie: undefined }])
+    await remote.close()
+    vite.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+})

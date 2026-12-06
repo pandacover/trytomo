@@ -3,6 +3,7 @@ import { parseContentCached, type ArtifactBlock } from '@shared/artifacts'
 import { Latest, Optimist } from './optimistic'
 import type { ComputerDoing, ComputerMode, ComputerWait } from '@shared/computer'
 import type { UpdateState } from '@shared/types'
+import type { Connection } from '@shared/sync'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
 import type { Skill, SkillDraft } from '@shared/skills'
@@ -214,7 +215,13 @@ class AppState {
   findOpen = $state(false)
   /** Message ids whose replies started streaming in this window (artifacts auto-open for these). */
   liveIds = new SvelteSet<string>()
-  sidebarOpen = $state(true)
+  /** A phone's width (over remote access): the sidebar lies over the chat, and starts closed. */
+  narrow = typeof matchMedia === 'function' && matchMedia('(max-width: 640px)').matches
+  sidebarOpen = $state(!this.narrow)
+  /** Over remote access: the connection to the computer ('online' always, in Tomo's own window). */
+  connection = $state<Connection>('online')
+  /** Bumped when remote access changed on the computer (a device paired, connected or went): Settings reads it again. */
+  remoteChanged = $state(0)
   /** Dragged by the sidebar's edge; kept across launches. */
   sidebarWidth = $state(Number(localStorage.getItem('chat-v2:sidebar-width')) || 252)
 
@@ -380,6 +387,8 @@ class AppState {
 
   /** Opens a tab (or goes to it, as given), on show in the panel. */
   private openTab(tab: PanelTab) {
+    // Over remote access the built-in browser is the computer's (a <webview> works only in Tomo's window).
+    if (tab.kind === 'browser' && api.remote.here) return
     const key = tabKey(tab)
     const at = this.panelTabs.findIndex((t) => tabKey(t) === key)
     if (at === -1) this.panelTabs.push(tab)
@@ -583,6 +592,7 @@ class AppState {
     api.chat.onEvent((e) => this.onEvent(e))
     api.browser.onEvent((e) => this.onBrowserEvent(e))
     api.updates.onEvent((s) => (this.update = s))
+    api.remote.onConnection((s) => (this.connection = s))
     void api.computer.supported().then((on) => (this.computerSupported = on))
     void api.computer.waiting().then((w) => (this.computerWait = w))
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
@@ -601,6 +611,31 @@ class AppState {
       if (key !== primary?.session.id && !this.sessions.some((s) => s.id === key)) this.setDraft(key, '')
     // Tomo opens on the primary bot's conversation, where everything is said to it.
     if (primary) this.setView(primary)
+  }
+
+  /**
+   * Over remote access, when the page couldn't be caught up after a drop (Tomo restarted, or the
+   * page was gone longer than the computer keeps events): what it shows is read again. A drop it
+   * can be caught up from never comes here: the missed events are sent instead.
+   */
+  private async resync() {
+    const open = this.view?.session
+    void api.computer.waiting().then((w) => (this.computerWait = w)).catch(() => {})
+    void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
+    void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
+    await Promise.all([
+      this.refreshSessions(),
+      this.refreshJobs(),
+      this.loadBots(),
+      this.loadSchedules(),
+      this.loadSkills(),
+      this.loadSettings(),
+      this.loadMcp(),
+      this.loadSecrets(),
+      ...(this.memory ? [this.loadMemory()] : []),
+      open?.kind === 'primary' ? this.reloadPrimary() : open ? this.reloadThread(open.id) : Promise.resolve(),
+      ...(this.jobDetail ? [this.loadJobDetail(this.jobDetail.job.id)] : [])
+    ])
   }
 
   async loadMcp() {
@@ -1611,6 +1646,18 @@ class AppState {
       this.threadChanged(e.sessionId)
       return
     }
+    if (e.type === 'sessions') {
+      this.refreshSessionsSoon()
+      return
+    }
+    if (e.type === 'remote') {
+      this.remoteChanged++
+      return
+    }
+    if (e.type === 'resync') {
+      void this.resync()
+      return
+    }
     if (e.type === 'bots') {
       void this.loadBots()
       return
@@ -1671,6 +1718,8 @@ class AppState {
       return
     }
     if (e.type === 'point') {
+      // Point marks the computer's screen, for the composer there.
+      if (api.remote.here) return
       this.pointing = e.active
       for (const a of e.attachments) this.addDraftAttachment(a)
       const [first, second] = e.attachments

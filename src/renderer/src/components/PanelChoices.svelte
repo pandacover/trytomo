@@ -24,11 +24,14 @@
   }
 </script>
 
-<button type="button" {role} class="menu-item" data-panel-choice="browser" onclick={browser}>
-  <Icon name="globe" size={16} />
-  <span class="min-w-0 flex-1 truncate">Browser</span>
-  {#if isOpen('browser')}<Icon name="check" size={16} />{/if}
-</button>
+<!-- Over remote access the built-in browser stays on the computer. -->
+{#if !window.api.remote.here}
+  <button type="button" {role} class="menu-item" data-panel-choice="browser" onclick={browser}>
+    <Icon name="globe" size={16} />
+    <span class="min-w-0 flex-1 truncate">Browser</span>
+    {#if isOpen('browser')}<Icon name="check" size={16} />{/if}
+  </button>
+{/if}
 <div class="menu-label mt-2">Artifacts in this chat</div>
 {#each artifacts as a (a.identifier)}
   <button type="button" {role} class="menu-item {a.versions.length > 1 ? '!h-12' : ''}" data-panel-choice="artifact:{a.identifier}" onclick={() => artifact(a)}>

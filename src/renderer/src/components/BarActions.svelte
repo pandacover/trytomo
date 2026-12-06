@@ -58,8 +58,9 @@
     >
       <Icon name="jobCard" size={16} />
     </button>
-  {:else if app.view && app.view.path.length > 0}
-    <!-- Export log: Tomo's conversation, for the user to send with an issue. A job's is in its menu. -->
+  {:else if app.view && app.view.path.length > 0 && !window.api.remote.here}
+    <!-- Export log: Tomo's conversation, for the user to send with an issue. A job's is in its menu.
+         It saves a file on the computer, so not over remote access. -->
     {@const id = app.view.session.id}
     <button
       class="icon-btn"
@@ -73,7 +74,8 @@
       <Icon name="download" size={16} />
     </button>
   {/if}
-  {#if app.settings}
+  <!-- Keeps the computer's window on top: nothing to pin over remote access. -->
+  {#if app.settings && !window.api.remote.here}
     {@const onTop = app.settings.settings.alwaysOnTop}
     <button
       class="icon-btn {onTop ? '!text-fg' : ''}"

@@ -1,3 +1,5 @@
+// Remote access: in a browser, the page's window.api comes over the network (lib/web.ts). First, before anything reads it.
+import './lib/web'
 import { mount } from 'svelte'
 import './app.css'
 // Applies the theme before first paint.

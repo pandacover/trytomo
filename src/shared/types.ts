@@ -1,4 +1,5 @@
 // Types shared by the main process, preload bridge and renderer.
+import type { Connection } from './sync'
 import type { ComputerDoing, ComputerMode, ComputerWait } from './computer'
 import type { UsageEvent, UsageShare, UsageView } from './usage'
 import type { ModuleId, Rules } from './rules'
@@ -430,6 +431,19 @@ export interface Settings {
   memoryModel: string
   /** Keeps the window above other apps on the same desktop. */
   alwaysOnTop: boolean
+  /**
+   * Other devices (Settings › Devices): Tomo serves itself on 127.0.0.1:`remotePort`, and each way
+   * of reaching it that is on carries it to the user's phone or other computers (main/providers).
+   */
+  remotePort: number
+  /** Tailscale Serve: https://<machine>.<tailnet>.ts.net:8443/, on the user's tailnet only. */
+  remoteTailscale: boolean
+  /** A Cloudflare quick tunnel: a public https://….trycloudflare.com address, new each time it starts. */
+  remoteCloudflare: boolean
+  /** The same Wi-Fi: Tomo also listens on this computer's private network address, over plain HTTP. */
+  remoteLan: boolean
+  /** Addresses the user runs themselves (a reverse proxy, another VPN) that lead to Tomo's port. */
+  remoteUrls: string[]
 }
 
 /** Who is signed in with ChatGPT. */
@@ -503,6 +517,79 @@ export type StreamEvent =
   | { type: 'presence'; presence: Record<string, Presence> }
   /** Point: the user is marking part of the screen (active), or finished; a finished mark brings its image and note for the next message. */
   | { type: 'point'; active: boolean; attachments: Attachment[]; error?: string }
+  /** The list of threads changed (one read, renamed, pinned): the sidebar reloads it. */
+  | { type: 'sessions' }
+  /** Remote access changed: a device paired, connected or went (Settings › Remote access on the computer). */
+  | { type: 'remote' }
+  /**
+   * The page over remote access couldn't be caught up after a drop (Tomo restarted, or the page was
+   * gone too long): it reloads what it shows. Made by the page's own bridge (lib/web.ts), never sent.
+   */
+  | { type: 'resync' }
+
+/** A way of reaching Tomo from another device (main/providers). */
+export type ProviderId = 'tailscale' | 'cloudflare' | 'lan' | 'custom'
+
+/** An address a provider offers Tomo at. */
+export interface ProviderLink {
+  url: string
+  /** How a person tells it apart in the QR picker: "Tailscale", "Wi-Fi 192.168.1.20", "tomo.example.com". */
+  label: string
+  /** The link a phone's camera opens: Tomo, paired. And that link as a QR code (SVG). */
+  pairUrl: string
+  qr: string
+  /** Own addresses: whether Tomo answered when the computer tried it (null: not tried yet). */
+  reaches?: boolean | null
+}
+
+/** Where a provider stands, in Settings › Devices. */
+export interface ProviderStatus {
+  id: ProviderId
+  on: boolean
+  /**
+   * off; starting (on its way); ready (has an address); action (needs the user: HTTPS to turn on,
+   * another app on its port); unavailable (its tool isn't installed or connected); error.
+   */
+  state: 'off' | 'starting' | 'ready' | 'action' | 'unavailable' | 'error'
+  /** What it says about itself now, in a sentence. */
+  note: string
+  links: ProviderLink[]
+  /** A page the user opens to get it going (Tailscale's HTTPS switch, cloudflared's download). */
+  openUrl?: string
+  openLabel?: string
+  /** The command it runs, for the user to run by hand instead. */
+  command?: string
+  /** "Try again" does something useful now (run serve again, restart the tunnel, look again). */
+  retry?: string
+}
+
+/** A page connected over remote access now. */
+export interface RemoteDevice {
+  /** As a person names it: "Safari on iPhone". */
+  device: string
+  /** When it connected (ISO). */
+  since: string
+  /** The way it came in: "Tailscale", "Cloudflare", "Wi-Fi", the address's host. */
+  via: string
+}
+
+/** Settings › Devices: Tomo on the user's other devices, and how they reach it. */
+export interface RemoteStatus {
+  /** Some way of reaching it is on, so the server runs. */
+  on: boolean
+  port: number
+  listening: boolean
+  /** Why it isn't listening though it's on (the port is taken). */
+  error?: string
+  /** The pairing code, as a person types it: xxxx-xxxx-xxxx. */
+  code: string
+  local: string
+  providers: ProviderStatus[]
+  /** The last device that paired since Tomo started, and when. */
+  paired?: { device: string; at: string }
+  /** The pages connected now. */
+  devices: RemoteDevice[]
+}
 
 export interface AppError {
   tag: string
@@ -728,6 +815,18 @@ export interface Api {
     download(): Promise<UpdateState>
     install(): Promise<UpdateState>
     onEvent(listener: (state: UpdateState) => void): () => void
+  }
+  /** Remote access (main/remote.ts): Tomo from another device on the user's tailnet. */
+  remote: {
+    /** True in a browser over remote access, false in Tomo's own window. */
+    readonly here: boolean
+    status(): Promise<RemoteStatus>
+    /** A new pairing code: every paired device is signed out. */
+    newCode(): Promise<RemoteStatus>
+    /** Gets a way of reaching Tomo going again: Tailscale's serve, a new tunnel, another look. */
+    retry(provider: ProviderId): Promise<RemoteStatus>
+    /** Over remote access: the connection to the computer, as it changes (the window is always online). */
+    onConnection(listener: (state: Connection) => void): () => void
   }
 }
 

@@ -323,7 +323,7 @@
     />
     <!-- Left: what to add or start (+, Point among them), then what this chat's bot may do and
          whether Tomo answers its approvals. Space alone groups them apart from the right. -->
-    <ComposerAddMenu onattach={() => fileInput?.click()} point={computerOn} onpointadded={() => textarea?.focus()} />
+    <ComposerAddMenu onattach={() => fileInput?.click()} point={computerOn && !window.api.remote.here} onpointadded={() => textarea?.focus()} />
     <ToolsChip />
     <span class="ml-auto"></span>
     <ModelPicker placement="up" value={model} onchange={onmodel} />

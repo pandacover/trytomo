@@ -1,0 +1,426 @@
+// Remote access's sync: the numbered log (main/syncLog.ts), the WebSocket server (main/websocket.ts,
+// main/remote.ts /api/sync) and the page's client (renderer lib/syncClient.ts), together over real
+// sockets. What it proves: every device hears the same events in the same order; one that dropped
+// off is sent exactly what it missed, without reloading; a resent call runs once; and only a
+// restart or a too-long absence makes a page reload.
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { connect as netConnect } from 'node:net'
+import { createServer as createNetServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { IpcResult } from '@shared/types'
+import { makeRemote, normalizeCode, type RemoteAccess } from '../src/main/remote'
+import { echoes } from '../src/main/remoteChannels'
+import { type SyncLog, makeSyncLog } from '../src/main/syncLog'
+import { frame } from '../src/main/websocket'
+import { SyncClient } from '../src/renderer/src/lib/syncClient'
+
+const freePort = () =>
+  new Promise<number>((resolve) => {
+    const s = createNetServer().listen(0, '127.0.0.1', () => {
+      const port = (s.address() as { port: number }).port
+      s.close(() => resolve(port))
+    })
+  })
+
+const until = async (ok: () => boolean, ms = 3000) => {
+  const end = Date.now() + ms
+  while (!ok()) {
+    if (Date.now() > end) throw new Error('timed out waiting')
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
+describe('the sync log', () => {
+  it('numbers entries in order, and sends a client what came after what it saw, less its own', () => {
+    const log = makeSyncLog({ epoch: 'e1' })
+    log.publish('chat:event', { n: 1 })
+    log.publish('chat:event', { n: 2 }, 'phone')
+    log.publish('chat:event', { n: 3 }, 'desk')
+    const back = log.since('e1', 1, 'phone')
+    expect(Array.isArray(back) && back.map((e) => e.seq)).toEqual([3])
+    expect(log.since('e1', 3, 'phone')).toEqual([])
+    expect(log.since(null, 0, 'phone')).toEqual([])
+    expect(log.since('e0', 1, 'phone')).toBe('restarted')
+    expect(log.since('e1', 9, 'phone')).toBe('restarted')
+  })
+  it("says a client is behind once the log no longer reaches back to what it missed", () => {
+    const log = makeSyncLog({ epoch: 'e', maxEntries: 3 })
+    for (let i = 0; i < 5; i++) log.publish('chat:event', i)
+    expect(log.since('e', 1, 'x')).toBe('behind')
+    const back = log.since('e', 2, 'x')
+    expect(Array.isArray(back) && back.map((e) => e.seq)).toEqual([3, 4, 5])
+  })
+  it('keeps nothing while remote access is off, and a page back after that reloads', () => {
+    const log = makeSyncLog({ epoch: 'e', keep: false })
+    expect(log.publish('chat:event', 1).line).toBe('')
+    log.keep(true)
+    log.publish('chat:event', 2)
+    expect(log.since('e', 0, 'x')).toBe('behind')
+    const back = log.since('e', 1, 'x')
+    expect(Array.isArray(back) && back.map((e) => e.seq)).toEqual([2])
+    log.keep(false)
+    expect(log.since('e', 1, 'x')).toBe('behind')
+  })
+  it('keeps to its size too', () => {
+    const log = makeSyncLog({ epoch: 'e', maxBytes: 200 })
+    for (let i = 0; i < 20; i++) log.publish('chat:event', 'x'.repeat(40))
+    expect(log.since('e', 10, 'x')).toBe('behind')
+    expect(Array.isArray(log.since('e', 18, 'x'))).toBe(true)
+  })
+})
+
+/** A WebSocket the way a paired page's browser opens one: with the cookie, from the server's own origin. */
+const pagedSocket = (cookie: string, origin: string) =>
+  class extends WebSocket {
+    constructor(url: string | URL) {
+      super(url, { headers: { cookie, origin } } as unknown as string[])
+    }
+  } as unknown as typeof WebSocket
+
+interface Seen {
+  seq: number
+  payload: unknown
+}
+
+describe('devices over remote access', () => {
+  const home = mkdtempSync(join(tmpdir(), 'tomo-sync-'))
+  let port = 0
+  let base = ''
+  let log: SyncLog
+  let remote: RemoteAccess
+  let cookie = ''
+  /** Every handler run: channel, args, and the page that made it. */
+  const runs: Array<{ channel: string; args: unknown[]; client: string }> = []
+  /** Calls held until the test lets them answer, by channel. */
+  const held = new Map<string, () => void>()
+  const clients: SyncClient[] = []
+
+  /** main's side, as index.ts has it: a call runs, then what it changed is echoed to the others. */
+  const start = async (epoch: string) => {
+    log = makeSyncLog({ epoch, maxEntries: 50 })
+    const l = log
+    remote = makeRemote({
+      invoke: async (channel, args, client) => {
+        runs.push({ channel, args, client })
+        // A slow call: answered when the test says.
+        if (channel === 'chat:stop' && args[0] === 'slow') await new Promise<void>((r) => held.set('slow:call', r))
+        const value = channel === 'jobs:send' ? { session: { id: 'primary' } } : { channel }
+        for (const e of echoes(channel, args, value)) l.publish('chat:event', e, client)
+        return { ok: true, value } as IpcResult<unknown>
+      },
+      log,
+      attachment: async () => null,
+      artifact: () => undefined,
+      page: { dir: home },
+      home,
+      providers: [],
+      heartbeatMs: 100,
+      silenceMs: 400
+    })
+    await remote.apply({ remotePort: port, remoteTailscale: false, remoteCloudflare: false, remoteLan: false, remoteUrls: [`http://127.0.0.1:${port}/`] })
+  }
+
+  beforeAll(async () => {
+    port = await freePort()
+    base = `http://127.0.0.1:${port}`
+    await start('run-1')
+    const code = normalizeCode((await remote.status()).code)
+    const res = await fetch(`${base}/pair?code=${code}`, { redirect: 'manual' })
+    cookie = (res.headers.get('set-cookie') ?? '').split(';')[0]!
+  })
+  afterEach(() => {
+    for (const c of clients.splice(0)) c.stop()
+  })
+  afterAll(async () => {
+    await remote.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  let made = 0
+  const device = (kind: string, extra: Partial<ConstructorParameters<typeof SyncClient>[0]> = {}) => {
+    const name = `${kind}-${++made}-0123456789`
+    const seen: Seen[] = []
+    const resyncs: number[] = []
+    const states: string[] = []
+    const c = new SyncClient({
+      url: `ws://127.0.0.1:${port}/api/sync`,
+      client: name,
+      WebSocket: pagedSocket(cookie, base),
+      onEvent: (_channel, payload) => seen.push({ seq: (c as unknown as { seq: number }).seq, payload }),
+      onResync: () => resyncs.push(Date.now()),
+      onConnection: (s) => states.push(s),
+      heartbeatMs: 100,
+      silenceMs: 400,
+      maxBackoffMs: 200,
+      ...extra
+    })
+    c.start()
+    clients.push(c)
+    return { c, seen, resyncs, states, name }
+  }
+  /** Cuts the page's connection as a network drop would: the client finds out and reconnects. */
+  const drop = (c: SyncClient) => (c as unknown as { ws: WebSocket | null }).ws?.close()
+
+  it('connects, runs calls in order, and answers each', async () => {
+    const a = device('phone')
+    await until(() => a.c.connection === 'online')
+    const answers = await Promise.all([a.c.call('sessions:list', []), a.c.call('sessions:get', ['s1']), a.c.call('chat:stop', ['m1'])])
+    expect(answers).toEqual([{ channel: 'sessions:list' }, { channel: 'sessions:get' }, { channel: 'chat:stop' }])
+    expect(runs.slice(-3).map((r) => r.channel)).toEqual(['sessions:list', 'sessions:get', 'chat:stop'])
+    expect(runs.at(-1)!.client).toBe(a.name)
+  })
+
+  it('refuses what only works at the computer, without running it', async () => {
+    const a = device('phone')
+    const before = runs.length
+    await expect(a.c.call('browser:attach', [1])).rejects.toThrow('built-in browser')
+    await expect(a.c.call('made:up', [])).rejects.toThrow()
+    expect(runs.length).toBe(before)
+  })
+
+  it('tells every device the same events in the same order, and not the one that made a change its own echo', async () => {
+    const a = device('phone')
+    const b = device('laptop')
+    await until(() => a.c.connection === 'online' && b.c.connection === 'online')
+    const from = log.seq()
+    log.publish('chat:event', { type: 'line', messageId: 'm', index: 0, text: 'one' })
+    await b.c.call('chat:send', [{ sessionId: 's9' }])
+    log.publish('chat:event', { type: 'line', messageId: 'm', index: 1, text: 'two' })
+    await until(() => a.seen.filter((s) => s.seq > from).length === 3 && b.seen.filter((s) => s.seq > from).length === 2)
+    const aSeqs = a.seen.filter((s) => s.seq > from).map((s) => s.seq)
+    const bSeqs = b.seen.filter((s) => s.seq > from).map((s) => s.seq)
+    expect(aSeqs).toEqual([from + 1, from + 2, from + 3])
+    // b made the change: it skips its own echo, and hears the rest in the same order as a.
+    expect(bSeqs).toEqual([from + 1, from + 3])
+    expect(a.seen.find((s) => s.seq === from + 2)!.payload).toEqual({ type: 'thread', sessionId: 's9' })
+  })
+
+  it('catches a device up on exactly what it missed after a drop, without reloading anything', async () => {
+    const a = device('phone')
+    const b = device('laptop')
+    await until(() => a.c.connection === 'online' && b.c.connection === 'online')
+    const runsBefore = runs.length
+    const from = log.seq()
+    // The phone loses its connection; the reconnect is slowed so the others carry on meanwhile.
+    const ws = (a.c as unknown as { ws: WebSocket }).ws
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket('tomo_remote=nope', base)
+    ws.close()
+    await until(() => a.c.connection !== 'online')
+    log.publish('chat:event', { type: 'line', messageId: 'm2', index: 0, text: 'while away 1' })
+    await b.c.call('jobs:rename', ['j1', 'New name'])
+    log.publish('chat:event', { type: 'line', messageId: 'm2', index: 1, text: 'while away 2' })
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket(cookie, base)
+    await until(() => a.c.connection === 'online', 5000)
+    await until(() => a.seen.filter((s) => s.seq > from).length === 3)
+    expect(a.seen.filter((s) => s.seq > from).map((s) => s.payload)).toEqual([
+      { type: 'line', messageId: 'm2', index: 0, text: 'while away 1' },
+      { type: 'jobs' },
+      { type: 'line', messageId: 'm2', index: 1, text: 'while away 2' }
+    ])
+    expect(a.seen.filter((s) => s.seq > from).map((s) => s.seq)).toEqual([from + 1, from + 2, from + 3])
+    // Caught up, not reloaded: no resync, and the phone asked for nothing again.
+    expect(a.resyncs).toEqual([])
+    expect(runs.slice(runsBefore).filter((r) => r.client === a.name)).toEqual([])
+  })
+
+  it('holds calls made offline and sends them, in order, once back', async () => {
+    const a = device('phone')
+    await until(() => a.c.connection === 'online')
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket('tomo_remote=nope', base)
+    drop(a.c)
+    await until(() => a.c.connection !== 'online')
+    const first = a.c.call('sessions:rename', ['s1', 'A'])
+    const second = a.c.call('sessions:rename', ['s1', 'B'])
+    await new Promise((r) => setTimeout(r, 300))
+    expect(runs.filter((r) => r.client === a.name)).toEqual([])
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket(cookie, base)
+    await Promise.all([first, second])
+    expect(runs.filter((r) => r.client === a.name).map((r) => r.args[1])).toEqual(['A', 'B'])
+  })
+
+  it('runs a call resent after a drop once, and answers it from that run', async () => {
+    const a = device('phone')
+    await until(() => a.c.connection === 'online')
+    const answer = a.c.call('chat:stop', ['slow'])
+    await until(() => held.has('slow:call'))
+    drop(a.c)
+    // The page resends it on the new connection; the computer is still running the first.
+    await until(() => a.c.connection === 'online' && (a.c as unknown as { failures: number }).failures === 0)
+    await new Promise((r) => setTimeout(r, 100))
+    held.get('slow:call')!()
+    held.delete('slow:call')
+    expect(await answer).toEqual({ channel: 'chat:stop' })
+    expect(runs.filter((r) => r.channel === 'chat:stop' && r.client === a.name)).toHaveLength(1)
+  })
+
+  it('answers a call id it has seen from what it ran, not by running it again', async () => {
+    const ws = new (pagedSocket(cookie, base))(`ws://127.0.0.1:${port}/api/sync`)
+    const got: Array<{ t: string; id?: number }> = []
+    ws.onmessage = (e) => got.push(JSON.parse(String(e.data)))
+    await new Promise((r) => (ws.onopen = r))
+    ws.send(JSON.stringify({ t: 'hello', client: 'raw-client-1', epoch: null, seq: 0 }))
+    ws.send(JSON.stringify({ t: 'call', id: 7, channel: 'sessions:rename', args: ['s', 'once'] }))
+    ws.send(JSON.stringify({ t: 'call', id: 7, channel: 'sessions:rename', args: ['s', 'once'] }))
+    await until(() => got.filter((m) => m.t === 'ret').length === 2)
+    expect(runs.filter((r) => r.client === 'raw-client-1')).toHaveLength(1)
+    ws.close()
+  })
+
+  it('reloads a page that was gone longer than the log reaches back', async () => {
+    const a = device('phone')
+    await until(() => a.c.connection === 'online')
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket('tomo_remote=nope', base)
+    drop(a.c)
+    await until(() => a.c.connection !== 'online')
+    for (let i = 0; i < 60; i++) log.publish('chat:event', { type: 'jobs' })
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket(cookie, base)
+    await until(() => a.resyncs.length === 1, 5000)
+    expect(a.c.position.seq).toBe(log.seq())
+  })
+
+  it('reloads after Tomo restarted, and fails a call the old run never answered', async () => {
+    const a = device('phone')
+    await until(() => a.c.connection === 'online')
+    const lost = a.c.call('chat:stop', ['slow'])
+    await until(() => held.has('slow:call'))
+    held.delete('slow:call')
+    // Tomo quits and starts again: a new log, a new run, on the same port, with the same pairing code.
+    await remote.close()
+    await start('run-2')
+    await expect(lost).rejects.toThrow('restarted')
+    await until(() => a.resyncs.length === 1, 5000)
+    expect(a.c.position.epoch).toBe('run-2')
+  })
+
+  it("keeps a page whose own timers are slowed (in the background): it answers the computer's pings", async () => {
+    // The page never pings by itself here; the server would drop it after 400 ms of silence.
+    const a = device('background', { heartbeatMs: 60_000, silenceMs: 60_000 })
+    await until(() => a.c.connection === 'online')
+    const states = a.states.length
+    await new Promise((r) => setTimeout(r, 1200))
+    expect(a.c.connection).toBe('online')
+    expect(a.states.length).toBe(states)
+  })
+
+  it('fails a call that waited too long, counting from the drop rather than from when it was made', async () => {
+    const a = device('slowdrop', { offlineLimitMs: 600 })
+    await until(() => a.c.connection === 'online')
+    const answer = a.c.call('chat:stop', ['slow']).then(() => 'answered', (e: Error) => e.name)
+    await until(() => held.has('slow:call'))
+    held.delete('slow:call')
+    // Older than the limit already, but it was online all along.
+    await new Promise((r) => setTimeout(r, 800))
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket('tomo_remote=nope', base)
+    drop(a.c)
+    const dropped = Date.now()
+    expect(await answer).toBe('Offline')
+    expect(Date.now() - dropped).toBeGreaterThanOrEqual(500)
+  })
+
+  it("lists the pages connected, and drops one that went silent", async () => {
+    const a = device('phone')
+    await until(() => a.c.connection === 'online')
+    await until(() => remote.devices().length >= 1)
+    const ws = new (pagedSocket(cookie, base))(`ws://127.0.0.1:${port}/api/sync`)
+    await new Promise((r) => (ws.onopen = r))
+    ws.send(JSON.stringify({ t: 'hello', client: 'silent-client-1', epoch: null, seq: 0 }))
+    const closed = new Promise((r) => (ws.onclose = r))
+    await until(() => remote.devices().length === 2)
+    // It never pings back: past silenceMs the server lets it go.
+    await closed
+    await until(() => remote.devices().length === 1)
+  })
+
+  it('takes a WebSocket only from a paired page of its own origin', async () => {
+    const tries = [
+      pagedSocket('', base),
+      pagedSocket(cookie, 'https://desk.ts.net'),
+      pagedSocket(cookie, 'https://evil.example')
+    ]
+    for (const WS of tries) {
+      const ws = new WS(`ws://127.0.0.1:${port}/api/sync`)
+      const opened = await new Promise<boolean>((r) => {
+        ws.onopen = () => r(true)
+        ws.onerror = () => r(false)
+        ws.onclose = () => r(false)
+      })
+      expect(opened).toBe(false)
+    }
+  })
+
+  it('sends a page that is no longer paired to the pairing page', async () => {
+    let unpaired = 0
+    const a = device('phone', {
+      WebSocket: pagedSocket('tomo_remote=old', base),
+      stillPaired: async () => (await fetch(`${base}/api/ping`, { headers: { cookie: 'tomo_remote=old' } })).status !== 401,
+      onUnpaired: () => unpaired++
+    })
+    await until(() => unpaired === 1, 5000)
+    expect(a.c.connection).toBe('offline')
+  })
+})
+
+describe('the page’s connection', () => {
+  it('gives up a connection that never gets through, and tries again', async () => {
+    // Takes the connection and never answers: a tailnet still waking.
+    const { createServer } = await import('node:net')
+    const sockets: unknown[] = []
+    const black = createServer((s) => sockets.push(s))
+    const port = await freePort()
+    await new Promise<void>((r) => black.listen(port, '127.0.0.1', () => r()))
+    const c = new SyncClient({ url: `ws://127.0.0.1:${port}/api/sync`, client: 'stuck-client-1', onEvent: () => {}, onResync: () => {}, connectTimeoutMs: 200, maxBackoffMs: 100 })
+    c.start()
+    await until(() => sockets.length >= 2, 5000)
+    c.stop()
+    black.close()
+  })
+})
+
+describe('the WebSocket server', () => {
+  // A raw client: masked frames, split as a network may split them.
+  it('reads fragmented, masked messages, answers pings, and sends long messages whole', async () => {
+    const { acceptWebSocket } = await import('../src/main/websocket')
+    const { createServer } = await import('node:http')
+    const got: string[] = []
+    let conn: ReturnType<typeof acceptWebSocket>
+    const server = createServer().on('upgrade', (req, socket, head) => {
+      conn = acceptWebSocket(req, socket, head, 1 << 20)
+      conn?.onMessage((t) => {
+        got.push(t)
+        conn?.send('x'.repeat(70_000))
+      })
+    })
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()))
+    const sock = netConnect(port, '127.0.0.1')
+    await new Promise((r) => sock.once('connect', r))
+    sock.write(`GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`)
+    let data = Buffer.alloc(0)
+    sock.on('data', (c: Buffer) => (data = Buffer.concat([data, c])))
+    await until(() => data.includes('\r\n\r\n'))
+    expect(data.toString()).toContain('Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=')
+    data = data.subarray(data.indexOf('\r\n\r\n') + 4)
+    const masked = (opcode: number, fin: boolean, text: string) => {
+      const payload = Buffer.from(text)
+      const mask = Buffer.from([1, 2, 3, 4])
+      const body = Buffer.from(payload.map((b, i) => b ^ mask[i & 3]!))
+      return Buffer.concat([Buffer.from([(fin ? 0x80 : 0) | opcode, 0x80 | payload.length]), mask, body])
+    }
+    const whole = Buffer.concat([masked(0x1, false, 'hel'), masked(0x9, true, 'p'), masked(0x0, true, 'lo ü')])
+    // Byte by byte: frames arrive split anywhere.
+    for (const b of whole) sock.write(Buffer.from([b]))
+    await until(() => got.length === 1 && data.length >= 3 + 10 + 70_000)
+    expect(got).toEqual(['hello ü'])
+    // The pong for the ping, then the long message with a 64-bit length.
+    expect(data.subarray(0, 3)).toEqual(Buffer.from([0x8a, 0x01, 'p'.charCodeAt(0)]))
+    const long = data.subarray(3)
+    expect(long[0]).toBe(0x81)
+    expect(long[1]).toBe(127)
+    expect(Number(long.readBigUInt64BE(2))).toBe(70_000)
+    expect(frame(0x1, Buffer.alloc(200))[1]).toBe(126)
+    sock.destroy()
+    server.close()
+  })
+})

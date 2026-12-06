@@ -11,6 +11,7 @@
   import { confirmRestart } from '@/lib/confirm.svelte'
   import SkillsSettings from './SkillsSettings.svelte'
   import SecretsSettings from './SecretsSettings.svelte'
+  import RemoteSettings from './RemoteSettings.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
   import UsageSettings from './UsageSettings.svelte'
@@ -30,7 +31,7 @@
   let scrolled = $state(false)
 
   // One tab at a time, picked from the list on the left. Missing the API key it needs, the account comes first.
-  type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'about'
+  type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'devices' | 'about'
   const tabs: Array<{ id: Tab; label: string; icon: IconName }> = [
     { id: 'account', label: 'Account', icon: 'key' },
     { id: 'usage', label: 'Usage', icon: 'gauge' },
@@ -43,13 +44,14 @@
     { id: 'memory', label: 'Memory', icon: 'brain' },
     { id: 'voice', label: 'Voice', icon: 'mic' },
     { id: 'appearance', label: 'Appearance', icon: 'type' },
+    { id: 'devices', label: 'Devices', icon: 'monitor' },
     { id: 'about', label: 'About', icon: 'info' }
   ]
   // The same tabs in three labelled groups: who you are, what the bots are and may do, and the app.
   const groups: Array<{ label: string; ids: Tab[] }> = [
     { label: 'Account', ids: ['account', 'usage'] },
     { label: 'Bots', ids: ['bots', 'skills', 'scheduled', 'connections', 'secrets'] },
-    { label: 'App', ids: ['model', 'memory', 'voice', 'appearance', 'about'] }
+    { label: 'App', ids: ['model', 'memory', 'voice', 'appearance', 'devices', 'about'] }
   ]
   const tabOf = (id: Tab) => tabs.find((t) => t.id === id)!
   const asked = takeSettingsTab()
@@ -75,10 +77,19 @@
     timer = setTimeout(() => void persist(snapshot), 450)
   })
 
+  /**
+   * Saves what this page changed, and only that: Settings may be open on another device too
+   * (Settings › Devices), and the whole form would put back what was changed there meanwhile.
+   */
+  let saved = { ...app.settings!.settings }
   const persist = async (settings: Settings) => {
+    const changed = Object.fromEntries(Object.entries(settings).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(saved[k as keyof Settings]))) as Partial<Settings>
+    if (Object.keys(changed).length === 0) return
     status = 'saving'
-    const view = await app.attempt(() => window.api.settings.update({ settings }))
+    const view = await app.attempt(() => window.api.settings.update({ settings: changed }))
     if (!view) return void (status = 'idle')
+    // What this page now knows it saved (a key changed elsewhere stays out of its next save).
+    saved = { ...saved, ...changed }
     app.settings = view
     status = 'saved'
     clearTimeout(savedTimer)
@@ -832,6 +843,10 @@
             </div>
           </div>
         </section>
+      {/if}
+
+      {#if tab === 'devices'}
+        <RemoteSettings {form} />
       {/if}
 
       {#if tab === 'about'}

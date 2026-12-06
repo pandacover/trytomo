@@ -1,3 +1,4 @@
+import { cleanUrl } from '@shared/devices'
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
 import { DEFAULT_MODEL, SMALL_MODEL, isOpenAIModel } from '@shared/models'
@@ -17,11 +18,20 @@ export const DEFAULT_SETTINGS: Settings = {
   artifactsEnabled: true,
   titleModel: SMALL_MODEL,
   memoryModel: SMALL_MODEL,
-  alwaysOnTop: false
+  alwaysOnTop: false,
+  // zero, beside it on the same machine, listens on 8137.
+  remotePort: 8138,
+  remoteTailscale: false,
+  remoteCloudflare: false,
+  remoteLan: false,
+  remoteUrls: []
 }
 
 /** Every effort, lowest first. */
 export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+
+/** A port a user's app may listen on: a whole number from 1024 to 65535. */
+const port = (v: unknown): number | undefined => (Number.isInteger(v) && (v as number) >= 1024 && (v as number) <= 65535 ? (v as number) : undefined)
 
 /**
  * Merges whatever is in config.json over the defaults. Values of the wrong type fall back to the
@@ -58,7 +68,14 @@ export const normalizeSettings = (raw: unknown): Settings => {
     artifactsEnabled: bool('artifactsEnabled', DEFAULT_SETTINGS.artifactsEnabled),
     titleModel: optionalModel('titleModel'),
     memoryModel: optionalModel('memoryModel'),
-    alwaysOnTop: bool('alwaysOnTop', DEFAULT_SETTINGS.alwaysOnTop)
+    alwaysOnTop: bool('alwaysOnTop', DEFAULT_SETTINGS.alwaysOnTop),
+    remotePort: port(input.remotePort) ?? DEFAULT_SETTINGS.remotePort,
+    remoteTailscale: bool('remoteTailscale', DEFAULT_SETTINGS.remoteTailscale),
+    remoteCloudflare: bool('remoteCloudflare', DEFAULT_SETTINGS.remoteCloudflare),
+    remoteLan: bool('remoteLan', DEFAULT_SETTINGS.remoteLan),
+    remoteUrls: Array.isArray(input.remoteUrls)
+      ? [...new Set(input.remoteUrls.flatMap((u) => (typeof u === 'string' ? (cleanUrl(u) ?? []) : [])))].slice(0, 8)
+      : DEFAULT_SETTINGS.remoteUrls
   }
 }
 

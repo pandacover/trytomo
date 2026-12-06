@@ -150,6 +150,14 @@ const api: Api = {
       return () => ipcRenderer.removeListener('usage:event', handler)
     }
   },
+  remote: {
+    here: false,
+    status: () => call('remote:status'),
+    newCode: () => call('remote:newCode'),
+    retry: (provider) => call('remote:retry', provider),
+    // The window talks to main over IPC: always connected.
+    onConnection: () => () => {}
+  },
   computer: {
     supported: () => call('computer:supported'),
     waiting: () => call('computer:waiting'),

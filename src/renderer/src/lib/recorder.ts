@@ -14,6 +14,8 @@ export interface Recording {
 }
 
 export const startRecording = async (): Promise<Recording> => {
+  // Browsers keep the microphone from plain-HTTP pages (Tomo at the Wi-Fi's address).
+  if (!navigator.mediaDevices) throw new Error('this address is plain HTTP, and browsers allow voice only over HTTPS. Open Tomo by Tailscale, Cloudflare or your own HTTPS address.')
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 }
   })

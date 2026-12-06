@@ -29,6 +29,11 @@
     void app.sidebarWidth
     panelWidth = clampPanel(untrack(() => panelWidth))
   })
+  // On a phone the sidebar lies over the chat: going to a thread closes it.
+  $effect(() => {
+    void app.view?.session.id
+    if (app.narrow) untrack(() => (app.sidebarOpen = false))
+  })
 
   const reduce = matchMedia('(prefers-reduced-motion: reduce)')
   /**
@@ -162,6 +167,9 @@
   <!-- Behind a modal nothing takes focus or clicks. -->
   <div class="flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen} in:fade={{ duration: 200 }}>
     <Sidebar />
+    {#if app.narrow && app.sidebarOpen}
+      <button class="fixed inset-0 z-30 bg-scrim" aria-label="Close the sidebar" transition:fade={{ duration: 200 }} onclick={() => (app.sidebarOpen = false)}></button>
+    {/if}
     <!-- The chat (and the panel beside it) fill the window to its top, right and bottom edges. -->
     <main class="relative flex min-w-0 flex-1">
       <div class="flex min-w-0 flex-1" inert={app.page !== 'chat'}>
@@ -232,6 +240,15 @@
     {#key app.skillDraft}<SkillReview draft={app.skillDraft} />{/key}
   {/if}
   <ConfirmDialog />
+{/if}
+
+<!-- Over remote access, while the connection to the computer is down: what the user does waits, and goes when it's back. -->
+{#if app.connection === 'offline'}
+  <div class="pointer-events-none fixed inset-x-0 top-[calc(var(--bar-h)+8px)] z-[60] flex justify-center px-4" transition:fade={{ duration: 150 }}>
+    <div class="t-strong flex h-8 items-center gap-2 rounded-full bg-solid px-4 text-caption text-on-solid shadow-float" role="status" data-connection="offline">
+      <span class="size-2 animate-pulse rounded-full bg-on-solid/70"></span>Reconnecting to Tomo on your computer…
+    </div>
+  </div>
 {/if}
 
 <div class="pointer-events-none fixed inset-x-0 bottom-6 z-[70] flex flex-col items-center gap-2 px-4">

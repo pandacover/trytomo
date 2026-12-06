@@ -423,6 +423,17 @@
 <JobMenu />
 
 <style>
+  /* On a phone (over remote access) the sidebar lies over the chat rather than beside it. */
+  @media (max-width: 640px) {
+    .side {
+      position: fixed;
+      inset-block: 0;
+      left: 0;
+      z-index: 40;
+      max-width: 85vw;
+      box-shadow: var(--shadow);
+    }
+  }
   /*
    * A row out of view skips style, layout and paint. With hundreds of chats, anything that touched
    * the whole list (the sidebar's inert switch as it opens and closes, a theme change) restyled

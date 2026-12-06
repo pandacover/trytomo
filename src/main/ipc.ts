@@ -3,11 +3,12 @@ import * as os from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, app, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import { Cause, Effect, type ManagedRuntime } from 'effect'
-import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
+import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, ProviderId, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
 import { isOpenAIModel } from '@shared/models'
 import { cleanModules, cleanRules } from '@shared/rules'
 import { cleanAvatar } from '@shared/bots'
-import { FileError, errorMessage } from './errors'
+import { FileError, RemoteError, errorMessage } from './errors'
+import type { RemoteAccess } from './remote'
 import { collectLog, exportLog, logFileName } from './logExport'
 import { checkForUpdates, downloadUpdate, installUpdate, updateState } from './updater'
 import { publishArtifact } from './protocols'
@@ -383,6 +384,7 @@ const handlers: Record<string, Handler> = {
       Effect.tap((view) =>
         Effect.sync(() => {
           for (const win of BrowserWindow.getAllWindows()) pinWindow(win, view.settings.alwaysOnTop)
+          void remoteAccess?.apply(view.settings)
         })
       )
     ),
@@ -462,19 +464,50 @@ const handlers: Record<string, Handler> = {
 /** Calls made while the app quits are never answered; the window closes before it could use one. */
 const unanswered = new Promise<never>(() => {})
 
-export const registerIpc = (runtime: ManagedRuntime.ManagedRuntime<MainServices, unknown>, quitting: () => boolean) => {
-  for (const [channel, handler] of Object.entries(handlers)) {
-    ipcMain.handle(channel, (_event, ...args: unknown[]): Promise<IpcResult<unknown>> =>
-      quitting() ? unanswered : runtime.runPromise(
-        Effect.suspend(() => handler(...args)).pipe(
-          Effect.map((value): IpcResult<unknown> => ({ ok: true, value })),
-          Effect.catch((e) => Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: e._tag, message: e.message } })),
-          Effect.catchCause((cause) =>
-            Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: 'Defect', message: errorMessage(Cause.squash(cause)) } })
+/** Remote access (remote.ts), once the app has made it. */
+let remoteAccess: RemoteAccess | null = null
+export const setRemoteAccess = (r: RemoteAccess) => {
+  remoteAccess = r
+}
+const remote = <A>(f: (r: RemoteAccess) => Promise<A>) =>
+  Effect.tryPromise({
+    try: () => (remoteAccess ? f(remoteAccess) : Promise.reject(new Error('Remote access is starting; try again in a moment.'))),
+    catch: (cause) => new RemoteError({ message: errorMessage(cause) })
+  })
+handlers['remote:status'] = () => remote((r) => r.status())
+handlers['remote:newCode'] = () => remote((r) => r.newCode())
+handlers['remote:retry'] = (id: unknown) => remote((r) => r.retry(id as ProviderId))
+
+/** Every channel a handler answers (remoteChannels.ts must say what remote access does with each). */
+export const channels = () => Object.keys(handlers)
+
+export type Invoke = (channel: string, args: unknown[]) => Promise<IpcResult<unknown>>
+
+/**
+ * Runs a channel's handler and answers as the window's call expects: what IPC does for the window,
+ * and remote access (remote.ts) for a paired device.
+ */
+export const makeInvoke =
+  (runtime: ManagedRuntime.ManagedRuntime<MainServices, unknown>, quitting: () => boolean): Invoke =>
+  (channel, args) => {
+    const handler = handlers[channel]
+    if (!handler) return Promise.resolve({ ok: false, error: { tag: 'Defect', message: `No such call: ${channel}` } })
+    return quitting()
+      ? unanswered
+      : runtime
+          .runPromise(
+            Effect.suspend(() => handler(...args)).pipe(
+              Effect.map((value): IpcResult<unknown> => ({ ok: true, value })),
+              Effect.catch((e) => Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: e._tag, message: e.message } })),
+              Effect.catchCause((cause) =>
+                Effect.succeed<IpcResult<unknown>>({ ok: false, error: { tag: 'Defect', message: errorMessage(Cause.squash(cause)) } })
+              )
+            )
           )
-        )
-        // A call still running when quitting starts is cut off by the shutdown; that is no error.
-      ).catch((e: unknown) => (quitting() ? unanswered : Promise.reject(e)))
-    )
+          // A call still running when quitting starts is cut off by the shutdown; that is no error.
+          .catch((e: unknown) => (quitting() ? unanswered : Promise.reject(e)))
   }
+
+export const registerIpc = (invoke: Invoke) => {
+  for (const channel of Object.keys(handlers)) ipcMain.handle(channel, (_event, ...args: unknown[]) => invoke(channel, args))
 }
