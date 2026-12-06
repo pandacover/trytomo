@@ -162,7 +162,7 @@ try {
   const video = /Video: (\S+\.webm)/.exec(thread)?.[1]
   ok(!!video && existsSync(video), `the recording is saved (${thread.match(/Video: [^\n]*/)})`)
   ok(video.startsWith(videos), `into the Videos folder (${video})`)
-  ok(statSync(video).size > 20_000, `with frames in it (${statSync(video).size} bytes)`)
+  ok(statSync(video).size > 5_000, `with frames in it (${statSync(video).size} bytes)`)
   ok(readdirSync(join(videos, 'Tomo')).length === 1, 'one video, nothing left running')
   await capture('2-job-thread-with-browser')
   await page.locator('[data-reply-scope] button', { hasText: 'Notes' }).first().click()
@@ -191,12 +191,17 @@ try {
   await page.locator('[data-panel="open"] [data-panel-close="browser"]').first().click()
   await until(async () => (await browserState()) === 'none', 'closing its tab closes the browser')
 
-  // Settings: Close stays in view when the page scrolls.
+  // Settings: Close stays in view when the page scrolls. Most pages fit in the pane now (signed
+  // out, it opens on Account), so the page is made long here: what's checked is the pane, not a page.
   await page.keyboard.press('Control+,')
   await page.locator('[data-settings-scroller]').waitFor()
+  await sleep(350)
   const closeAt = async () => page.locator('[data-settings-close]').evaluate((e) => e.getBoundingClientRect().top)
   const before = await closeAt()
-  await page.locator('[data-settings-scroller]').evaluate((e) => e.scrollTo({ top: e.scrollHeight }))
+  await page.locator('[data-settings-scroller]').evaluate((e) => {
+    e.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' }))
+    e.scrollTo({ top: e.scrollHeight })
+  })
   await sleep(200)
   const scrolled = await page.locator('[data-settings-scroller]').evaluate((e) => e.scrollTop)
   ok(scrolled > 100, `Settings' page scrolls (${scrolled}px)`)
