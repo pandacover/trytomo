@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
@@ -1356,6 +1356,57 @@ describe('rules', () => {
     await t.run(ComputerUse.use((c) => c.approve(waitsOf(t).at(-1)!.id, true)))
     await t.waitForDone(2)
     expect(out.filter((o) => o.startsWith('denied'))).toEqual([])
+    await t.runtime.dispose()
+  })
+})
+
+describe('sessions that went missing or were left behind', () => {
+  test('a session that lacks the checkpoint it was to resume at is planned without, once: the reply runs from the transcript', async () => {
+    let n = 0
+    const script: Script = async function* (t) {
+      n++
+      if (t.call.options.resume) throw Object.assign(new Error(`No message ${t.call.options.resumeSessionAt} in the session to resume from.`), { code: 'no_checkpoint' })
+      yield* t.text(`reply ${n}`)
+      yield t.result()
+    }
+    const t = setup(script)
+    const s = await t.run(newSession)
+    const one = await t.run(sendTo(s, s.rootId, 'First'))
+    await t.waitForDone(1)
+    await t.run(sendTo(s, one.path[1]!.message.id, 'Second'))
+    await t.waitForDone(2)
+    const calls = t.replies()
+    expect(calls).toHaveLength(3)
+    expect(calls[1]!.options.resume).toBe(calls[0]!.session)
+    expect(calls[2]!.options.resume).toBeUndefined()
+    expect(promptText(calls[2]!)).toContain('<user>\nFirst\n</user>')
+    expect(promptText(calls[2]!)).toContain('Second')
+    const view = await t.run(Chat.use((c) => c.view(s.id)))
+    expect(view.path[3]!.message).toMatchObject({ status: 'complete', content: 'reply 3' })
+    await t.runtime.dispose()
+  })
+
+  test("a reply that ended before its first checkpoint, run again in another session, leaves no file behind", async () => {
+    let n = 0
+    const script: Script = async function* (t) {
+      n++
+      if (n === 1) throw new Error('API Error: 400 refused')
+      yield* t.text('ok')
+      yield t.result()
+    }
+    const t = setup(script)
+    const s = await t.run(newSession)
+    const one = await t.run(sendTo(s, s.rootId, 'Hi'))
+    await t.waitForDone(1)
+    const first = t.replies()[0]!.session
+    const file = (id: string) => join(t.dir, 'sessions', `${id}.jsonl`)
+    expect(existsSync(file(first))).toBe(true)
+    await t.run(Chat.use((c) => c.continue({ sessionId: s.id, assistantId: one.path[1]!.message.id })))
+    await t.waitForDone(2)
+    const second = t.replies()[1]!.session
+    expect(second).not.toBe(first)
+    expect(existsSync(file(first))).toBe(false)
+    expect(existsSync(file(second))).toBe(true)
     await t.runtime.dispose()
   })
 })

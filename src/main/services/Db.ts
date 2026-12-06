@@ -647,6 +647,36 @@ export const makeDb = (file: string) => {
     return toMessages(rows)
   }
 
+  /** The last `count` messages of `messageId`'s lineage (the node included, the root not), root first. */
+  const recentLineage = (messageId: string, count: number): Message[] => {
+    const rows = all<MessageRow & { n: number }>(
+      `with recursive up(id, parent_id, role, n) as (
+         select id, parent_id, role, 0 from messages where id = ?
+         union all
+         select m.id, m.parent_id, m.role, u.n + 1 from up u join messages m on m.id = u.parent_id
+         where u.role != 'root' and u.n + 1 < ?
+       )
+       select m.*, u.n from up u join messages m on m.id = u.id where u.role != 'root' order by u.n desc`,
+      messageId,
+      count
+    )
+    return toMessages(rows)
+  }
+
+  /**
+   * The end of `messageId`'s lineage (root first), read from the end only as far back as `enough`
+   * needs: 16 messages, then 8 times as many each time, until `enough` says so or the root is
+   * reached. `enough` must hold of a longer end whenever it holds of a shorter one (it looks for
+   * something in it), so the result is the same as reading the whole lineage, then cutting it.
+   * A long chat's whole lineage, every message with its attachments, was read on every turn.
+   */
+  const lineageUntil = (messageId: string, enough: (end: readonly Message[]) => boolean): Message[] => {
+    for (let count = 16; ; count *= 8) {
+      const end = recentLineage(messageId, count)
+      if (end.length < count || enough(end)) return end
+    }
+  }
+
   /** Make `messageId` visible: point every ancestor's active child along its lineage. */
   const activate = (messageId: string) =>
     transaction(() => {
@@ -842,6 +872,8 @@ export const makeDb = (file: string) => {
     activeLeaf,
     activeTail,
     lineage,
+    recentLineage,
+    lineageUntil,
     activate,
     /** Durable append of one complete line; returns the line's index. */
     appendLine: (messageId: string, text: string): number =>
@@ -874,25 +906,37 @@ export const makeDb = (file: string) => {
     },
     /**
      * A reply starts writing to `session`. Its checkpoint stays only if it was already in that
-     * session (a reply continued in place); in another one it means nothing.
+     * session (a reply continued in place); in another one it means nothing. Returns the session it
+     * moves off when no message refers to that one any more (a reply that ended before its first
+     * checkpoint, run again elsewhere), so its file can go; else null.
      */
-    claimAgentSession: (messageId: string, session: string) => {
-      run(
-        'update messages set agent_uuid = case when agent_session = ? then agent_uuid end, agent_session = ? where id = ?',
-        session,
-        session,
-        messageId
-      )
-    },
+    claimAgentSession: (messageId: string, session: string): string | null =>
+      transaction(() => {
+        const before = one<{ agent_session: string | null }>('select agent_session from messages where id = ?', messageId)?.agent_session ?? null
+        run(
+          'update messages set agent_uuid = case when agent_session = ? then agent_uuid end, agent_session = ? where id = ?',
+          session,
+          session,
+          messageId
+        )
+        return before && before !== session && !one('select 1 from messages where agent_session = ?', before) ? before : null
+      }),
     checkpoint: (messageId: string, uuid: string) => {
       run('update messages set agent_uuid = ? where id = ?', uuid, messageId)
     },
     setAgentCost: (messageId: string, cost: number) => {
       run('update messages set agent_cost = ? where id = ?', cost, messageId)
     },
-    /** The reply that last started writing to a session. Chat forks copy no session, so it is always its own chat's. */
+    /**
+     * The reply that last started writing to a session. Chat forks copy no session, so it is always
+     * its own chat's. A reply that ended before its first checkpoint (stopped, or failed at once)
+     * left nothing to continue from, so it doesn't count: the next turn needn't fork for it.
+     */
     agentTip: (session: string): string | null =>
-      one<{ id: string }>('select id from messages where agent_session = ? order by seq desc limit 1', session)?.id ?? null,
+      one<{ id: string }>(
+        `select id from messages where agent_session = ? and (agent_uuid is not null or status = 'streaming') order by seq desc limit 1`,
+        session
+      )?.id ?? null,
     agentCost: (session: string): number =>
       one<{ cost: number | null }>('select max(agent_cost) as cost from messages where agent_session = ?', session)?.cost ?? 0,
     /**

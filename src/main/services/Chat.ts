@@ -11,7 +11,7 @@ import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
 import { playbookBlock } from '../reconciler'
 import { browserModule } from '../agent/browser'
-import { Agent, type Auth, type PromptBlock, type ReplyHooks } from '../agent/driver'
+import { Agent, type Auth, type PromptBlock, type ReplyHooks, SessionGone } from '../agent/driver'
 import { type PrimaryContext, judgeModel, primaryJudge, smallModelJudge } from '../agent/judge'
 import { deputyInstructions, deputyMayAnswer, deputyPrompt, parseDeputy } from '../agent/deputy'
 import { type ProgressNote, type WatchDeps, makeWatch, pauseNote } from '../agent/watch'
@@ -21,7 +21,7 @@ import { recallModule } from '../agent/recall'
 import { skillsHint } from '../agent/skills'
 import { matchSkills } from '@shared/skills'
 import { jobNotesBlock, noteModule } from '../agent/notes'
-import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fromBotText, planTurn, transcriptText } from '../agent/history'
+import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fromBotText, namesOf, plannable, planTurn, transcriptText } from '../agent/history'
 import { makeRollover } from './chatRollover'
 import type { ToolModuleFactory } from '../agent/module'
 import { type Gate, decide as decideAccess, ruled } from '../agent/rules'
@@ -64,13 +64,13 @@ export const cleanTitle = (reply: string): string | null => {
   return title.trim() ? titleFrom(title) : null
 }
 
-/** The model a chat's new reply runs on: the chat's, unless that is one from before OpenAI (a Claude model); else its bot's. */
-const chatModel = (session: Session, settings: Settings | null, botModel: string | null) =>
-  isOpenAIModel(session.model) ? session.model : isOpenAIModel(botModel) ? botModel : (settings?.defaultModel ?? null)
+/** The model a reply runs on: `model` (the chat's or the reply's), unless that is one from before OpenAI (a Claude model); else its bot's. */
+const chatModel = (model: string | null, settings: Settings | null, botModel: string | null) =>
+  isOpenAIModel(model) ? model : isOpenAIModel(botModel) ? botModel : (settings?.defaultModel ?? null)
 
 /** A new reply under `parentId`, streaming, on the model the chat's replies run on. */
 const newReply = (d: DbApi, session: Session, settings: Settings | null, parentId: string) =>
-  d.insertMessage({ sessionId: session.id, parentId, role: 'assistant', content: '', status: 'streaming', model: chatModel(session, settings, d.botOf(session.id).model) })
+  d.insertMessage({ sessionId: session.id, parentId, role: 'assistant', content: '', status: 'streaming', model: chatModel(session.model, settings, d.botOf(session.id).model) })
 
 /** The lower of two efforts. */
 export const lowerEffort = (a: Effort, b: Effort): Effort => (EFFORTS.indexOf(a) <= EFFORTS.indexOf(b) ? a : b)
@@ -365,13 +365,11 @@ export class Chat extends Context.Service<
        * The user message the reply gets: the turns its session doesn't have, then the message
        * itself. Continuing, a note asking for the rest comes last.
        */
-      const promptFor = Effect.fn('Chat.promptFor')(function* (plan: TurnPlan, partial: string | null, mode: Mode | null, pausedFor: string | null = null) {
+      const promptFor = Effect.fn('Chat.promptFor')(function* (plan: TurnPlan, partial: string | null, mode: Mode | null, pausedFor: string | null, nameOf: NameOf) {
         // A computer chat tells the model its mode with each message.
         const tag = (text: string) => (mode ? modeTag(mode, text) : text)
         const stored = yield* db.use((d) => d.storedAttachmentsFor(plan.turns.map((m) => m.id)))
-        // Bots' posts and messages are shown with who wrote them.
-        const names = yield* db.use((d) => new Map(d.listBots().map((b) => [b.id, b.name])))
-        const nameOf: NameOf = (id) => (id ? names.get(id) : undefined) ?? 'a bot'
+        // Bots' posts and messages are shown with who wrote them (nameOf).
         const blocks: PromptBlock[] = []
         // A fresh session after a topic divider: what the divider hands on comes first.
         if (plan.carried) blocks.push({ type: 'text', text: plan.carried })
@@ -536,15 +534,19 @@ export class Chat extends Context.Service<
           const settings = yield* settingsStore.get
           const session = yield* db.require('Session', (d) => d.getSession(assistant.sessionId))
           const bot = yield* db.use((d) => d.botOf(session.id))
-          const runOn = isOpenAIModel(assistant.model) ? assistant.model : isOpenAIModel(bot.model) ? bot.model : settings.defaultModel
+          const runOn = chatModel(assistant.model, settings, bot.model) ?? settings.defaultModel
           model = runOn
           const auth = yield* authFor(settings)
-          let lineage: readonly Message[] = yield* db.use((d) => d.lineage(assistant.parentId!))
+          // The bots, read once for the turn: who wrote what, and whether any has the computer.
+          const bots = yield* db.use((d) => d.listBots())
+          const nameOf = namesOf(bots)
+          /** Sessions found missing when this turn tried to resume them: planned as if they never were. */
+          const gone = new Set<string>()
+          const look = yield* db.use((d) => ({ point: d.agentPoint, tip: d.agentTip, cost: d.agentCost, exists: (s: string) => !gone.has(s) && agent.hasSession(s) }))
+          // Only the end of the chat the plan needs is read (back to a reply to resume, or a topic boundary).
+          let lineage: readonly Message[] = yield* db.use((d) => d.lineageUntil(assistant.parentId!, plannable(look)))
           // Tomo's chat, past its budget after a pause: an automatic boundary first (rollover.ts).
           if (opening && partial === null) lineage = yield* rollover.check(session, lineage)
-          const plan = yield* db.use((d) =>
-            planTurn(lineage, assistant, partial !== null, { point: d.agentPoint, tip: d.agentTip, cost: d.agentCost, exists: agent.hasSession })
-          )
           const usesComputer = computerOn(session, bot)
           // A new reply reads its message for what the user wants; continuing keeps the mode.
           const asked = partial === null ? lineage.at(-1) : undefined
@@ -558,21 +560,32 @@ export class Chat extends Context.Service<
           }
           // Tomo's chat has no computer: a "show me how" there is tagged, so it hands off a walkthrough
           // (start_job, mode teach) instead of writing the steps out.
-          const teamComputer = session.kind === 'primary' && computer.supported && (yield* db.use((d) => d.listBots().some((b) => b.modules.includes('computer'))))
+          const teamComputer = session.kind === 'primary' && computer.supported && bots.some((b) => b.modules.includes('computer'))
           const showMe = teamComputer && userAsked !== null && decideMode(userAsked, 'do') === 'teach'
-          const prompt = yield* promptFor(plan, partial, mode ?? (showMe ? 'teach' : null), pausedFor)
           // A job's thread: the bot sees where this job stands and what else the user has going.
           // The primary's own conversation, where it hands work off, sees the job list too.
           const jobs =
             (session.jobId || session.kind === 'primary') && partial === null ? yield* db.use((d) => jobsBlock(d.jobOfSession(session.id) ?? null, d.listJobs())) : ''
-          if (jobs) prompt.unshift({ type: 'text', text: jobs })
           // A new task that seems to fit a skill the user recorded: named in its turn, not the system
           // prompt (agent/skills.ts). Whoever wrote it: a job's thread is handed its task by a bot.
           const task = asked?.role === 'user' ? asked.content : null
-          if (task) {
-            const hint = yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), task))).pipe(Effect.orElseSucceed(() => ''))
+          const hint = task ? yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), task))).pipe(Effect.orElseSucceed(() => '')) : ''
+          /** Which session the reply runs in, and its prompt: what that session doesn't have yet. */
+          const prepare = Effect.gen(function* () {
+            // Planned again without a session that went missing: the end read may not reach far enough now.
+            if (gone.size > 0) lineage = yield* db.use((d) => d.lineageUntil(assistant.parentId!, plannable(look)))
+            const plan = yield* db.use((d) => planTurn(lineage, assistant, partial !== null, look))
+            const prompt = yield* promptFor(plan, partial, mode ?? (showMe ? 'teach' : null), pausedFor, nameOf)
+            if (jobs) prompt.unshift({ type: 'text', text: jobs })
             if (hint) prompt.unshift({ type: 'text', text: hint })
-          }
+            // Resumed in place, the session keeps its id; a fork or a fresh session gets a new one.
+            // Claimed before it runs, so a reply started meanwhile from the same place forks.
+            const sessionId = plan.resume && !plan.resume.fork ? plan.resume.session : randomUUID()
+            const freed = yield* db.use((d) => d.claimAgentSession(assistant.id, sessionId))
+            // The session this reply had claimed before, which nothing else uses: its file goes.
+            if (freed) agent.forget([freed])
+            return { plan, prompt, sessionId }
+          })
           // The profile as it was when this chat first asked, so the system prompt stays the same.
           const facts = settings.memoryModel ? yield* db.use((d) => d.profile(d.sessionMemoryRev(session.id))) : []
           // And the bot's playbook as it was then: refreshed when a job's thread starts, never mid-thread.
@@ -600,10 +613,6 @@ export class Chat extends Context.Service<
             .map((s) => s.trim())
             .filter(Boolean)
             .join('\n\n')
-          // Resumed in place, the session keeps its id; a fork or a fresh session gets a new one.
-          // Claimed before it runs, so a reply started meanwhile from the same place forks.
-          const sessionId = plan.resume && !plan.resume.fork ? plan.resume.session : randomUUID()
-          yield* db.use((d) => d.claimAgentSession(assistant.id, sessionId))
           if (mode) {
             computerReplies.set(assistant.id, mode)
             broadcaster.send({ type: 'computerMode', messageId: assistant.id, mode })
@@ -624,39 +633,63 @@ export class Chat extends Context.Service<
             },
             retry: (attempt) => broadcaster.send({ type: 'retrying', messageId: assistant.id, attempt }),
             // A bot's own thread: what other bots send it meanwhile steers this reply.
-            ...(session.kind === 'worker' ? { steer: () => steer(session.id) } : {})
+            ...(session.kind === 'worker' ? { steer: () => steer(session.id, nameOf) } : {})
           }
           replySteps.set(assistant.id, hooks.step)
           runningReplies.set(assistant.id, { messageId: assistant.id, sessionId: session.id, botId: bot.id, working: false })
           active()
-          const result = yield* Effect.tryPromise({
-            try: (signal) =>
-              agent.reply(
-                {
-                  sessionId: session.id,
-                  jobId: session.jobId,
-                  messageId: assistant.id,
-                  model: runOn,
-                  // Computer use makes many short click-and-look calls: the bot thinks at most what suits them.
-                  effort: usesComputer ? lowerEffort(bot.effort ?? settings.effort, effortFor(runOn)) : (bot.effort ?? settings.effort),
-                  instructions,
-                  profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
-                  prompt,
-                  session: { id: sessionId, resume: plan.resume, baseCost: plan.baseCost },
-                  modules: toolSets(session, bot, !!settings.memoryModel),
-                  auth,
-                  watch: (control) =>
-                    makeWatch(
-                      watchDeps(session, settings),
-                      { sessionId: session.id, messageId: assistant.id, task: lineage.findLast((m) => m.role === 'user')?.content ?? '' },
-                      control
-                    )
+          /**
+           * The reply, on a plan made just now. A session found missing as it starts (its file gone,
+           * or cut short by a crash) is planned without, once: the reply runs from the transcript
+           * instead of failing for good.
+           */
+          const attempt = (first: boolean) =>
+            Effect.gen(function* () {
+              const { plan, prompt, sessionId } = yield* prepare
+              return yield* Effect.tryPromise({
+                try: async (signal) => {
+                  try {
+                    return await reply(plan, prompt, sessionId, signal)
+                  } catch (e) {
+                    if (first && e instanceof SessionGone) return e
+                    throw e
+                  }
                 },
-                hooks,
-                signal
-              ),
-            catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
-          })
+                catch: (e) => new ProviderError({ provider: 'OpenAI', message: errorMessage(e) })
+              })
+            })
+          const reply = (plan: TurnPlan, prompt: PromptBlock[], sessionId: string, signal: AbortSignal) =>
+            agent.reply(
+              {
+                sessionId: session.id,
+                jobId: session.jobId,
+                messageId: assistant.id,
+                model: runOn,
+                // Computer use makes many short click-and-look calls: the bot thinks at most what suits them.
+                effort: usesComputer ? lowerEffort(bot.effort ?? settings.effort, effortFor(runOn)) : (bot.effort ?? settings.effort),
+                instructions,
+                profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
+                prompt,
+                session: { id: sessionId, resume: plan.resume, baseCost: plan.baseCost },
+                modules: toolSets(session, bot, !!settings.memoryModel),
+                auth,
+                watch: (control) =>
+                  makeWatch(
+                    watchDeps(session, settings),
+                    { sessionId: session.id, messageId: assistant.id, task: lineage.findLast((m) => m.role === 'user')?.content ?? '' },
+                    control
+                  )
+              },
+              hooks,
+              signal
+            )
+          let result = yield* attempt(true)
+          if (result instanceof SessionGone) {
+            yield* Effect.logWarning(`Resuming agent session ${result.session} failed (${result.message}); running from the chat's transcript instead.`)
+            gone.add(result.session)
+            result = yield* attempt(false)
+          }
+          if (result instanceof SessionGone) return yield* new ProviderError({ provider: 'OpenAI', message: result.message })
           runCost = result.usage?.cost ?? null
           if (result.usage) usage = sumUsage(usage, result.usage)
           if (result.sessionCost !== null) yield* db.use((d) => d.setAgentCost(assistant.id, result.sessionCost!))
@@ -885,15 +918,13 @@ export class Chat extends Context.Service<
        * steered, so it isn't answered again after the reply; one never taken (the reply called no
        * more tools) is answered after it, as before.
        */
-      const steer = (sessionId: string): string | null => {
+      const steer = (sessionId: string, nameOf: NameOf): string | null => {
         const ids = inbox.get(sessionId)
         if (!ids?.length) return null
         inbox.delete(sessionId)
         const turns = Effect.runSync(
           db
             .use((d) => {
-              const names = new Map(d.listBots().map((b) => [b.id, b.name]))
-              const nameOf: NameOf = (id) => (id ? names.get(id) : undefined) ?? 'a bot'
               return ids.flatMap((id) => {
                 const m = d.getMessage(id)
                 // Gone (a branch was dropped) or already answered some other way.
@@ -1028,7 +1059,8 @@ export class Chat extends Context.Service<
               if (!words) return null
               const reply = d.getMessage(request.owner.messageId)
               // A watch's wake carries values read from outside (main/watching.ts): never the user's words, so not the task.
-              const task = (reply?.parentId ? (d.lineage(reply.parentId).findLast((m) => m.role === 'user')?.content ?? '') : '').replace(
+              const lastAsked = (end: readonly Message[]) => end.findLast((m) => m.role === 'user')
+              const task = (reply?.parentId ? (lastAsked(d.lineageUntil(reply.parentId, (end) => lastAsked(end) !== undefined))?.content ?? '') : '').replace(
                 /<watched>[\s\S]*?<\/watched>/g,
                 '(values a watch read from outside, left out)'
               )
