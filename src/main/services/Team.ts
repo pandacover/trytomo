@@ -288,7 +288,7 @@ export class Team extends Context.Service<
               // primary opens nothing again by accident.
               const answering = sync((d) => {
                 const reply = d.getMessage(ctx.messageId)
-                const lineage = reply?.parentId ? d.lineage(reply.parentId) : []
+                const lineage = reply?.parentId ? d.lineageUntil(reply.parentId, (end) => end.some((m) => m.role !== 'user')) : []
                 const turns: Message[] = []
                 for (let i = lineage.length - 1; i >= 0 && lineage[i]!.role === 'user'; i--) turns.push(lineage[i]!)
                 return turns
@@ -505,8 +505,9 @@ export class Team extends Context.Service<
           // Only on the user's own words, from their own recent messages here: never a bot's, never made up.
           const said = sync((d) => {
             const reply = d.getMessage(ctx.messageId)
-            const lineage = reply?.parentId ? d.lineage(reply.parentId) : []
-            return lineage.filter((m) => m.role === 'user' && !m.authorBotId).slice(-6).map((m) => m.content)
+            const theirs = (end: readonly Message[]) => end.filter((m) => m.role === 'user' && !m.authorBotId)
+            const lineage = reply?.parentId ? d.lineageUntil(reply.parentId, (end) => theirs(end).length >= 6) : []
+            return theirs(lineage).slice(-6).map((m) => m.content)
           })
           const words = input.words.trim()
           if (!userSaid(words, said))
@@ -564,7 +565,8 @@ export class Team extends Context.Service<
             const job = d.getJob(thread.jobId)
             const bot = d.getBot(thread.botId)
             // Who asked: the nearest turn that wasn't a report (answering a report reports to whoever asked before it).
-            const asked = reply.parentId ? d.lineage(reply.parentId).findLast((m) => m.role === 'user' && m.post?.kind !== 'report') : undefined
+            const askedIn = (end: readonly Message[]) => end.findLast((m) => m.role === 'user' && m.post?.kind !== 'report')
+            const asked = reply.parentId ? askedIn(d.lineageUntil(reply.parentId, (end) => askedIn(end) !== undefined)) : undefined
             const requester = asked?.authorBotId ? d.getBot(asked.authorBotId) : undefined
             // What the reply made for whoever asked (a screenshot it saved) goes with its report.
             const files = (d.storedAttachmentsFor([reply.id]).get(reply.id) ?? []).map((a) => a.id)

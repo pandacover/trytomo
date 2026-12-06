@@ -17,9 +17,10 @@ export type Credentials =
   | { kind: 'apiKey'; key: string }
   /**
    * `invalidate`: OpenAI says the account is disconnected, so the sign-in is dropped.
-   * `refresh`: gets a new access token now, for one the API refused (401) before its expiry time.
+   * `refresh`: gets a new access token now, for `stale`, which the API refused (401) before its
+   * expiry time; the current one when it is already another (a refresh got there first).
    */
-  | { kind: 'chatgpt'; token: () => Promise<string>; invalidate?: () => void; refresh?: () => Promise<string> }
+  | { kind: 'chatgpt'; token: () => Promise<string>; invalidate?: () => void; refresh?: (stale: string) => Promise<string> }
 
 /** A text, image or PDF block of a user message or tool result. */
 export type ContentBlock =
@@ -49,8 +50,6 @@ export type SDKAssistantMessageError =
   | 'max_output_tokens'
   | 'invalid_request'
   | 'model_not_found'
-  | 'account_on_hold'
-  | 'verification_required'
   | 'unknown'
 
 export interface CallUsage {
@@ -125,7 +124,7 @@ export type PermissionResult = { behavior: 'allow'; updatedInput?: Record<string
 export type CanUseTool = (name: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string }) => Promise<PermissionResult>
 
 export type HookInput =
-  | { hook_event_name: 'PostToolUse'; session_id: string; tool_name: string; tool_input: unknown; tool_use_id: string; tool_response: unknown; agent_id?: string }
+  | { hook_event_name: 'PostToolUse'; session_id: string; tool_name: string; tool_input: unknown; tool_use_id: string; tool_response: unknown }
   | {
       hook_event_name: 'PostToolUseFailure'
       session_id: string
@@ -134,7 +133,6 @@ export type HookInput =
       tool_use_id: string
       error: string
       is_interrupt?: boolean
-      agent_id?: string
     }
 
 export interface HookJSONOutput {

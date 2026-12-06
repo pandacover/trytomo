@@ -609,13 +609,16 @@ export class ChatGptSession {
   }
 
   /**
-   * A new access token now, whatever the saved expiry says: the API refused the current one (it was
-   * revoked, or the clock is off). Shares a refresh already running; throws like token().
+   * A new access token now, whatever the saved expiry says: the API refused `stale` (it was
+   * revoked, or the clock is off). Shares a refresh already running, and when `stale` was already
+   * replaced (another request's refresh finished first) returns the current token without another
+   * refresh. Throws like token().
    */
-  async refreshNow(): Promise<string> {
+  async refreshNow(stale?: string): Promise<string> {
     if (this.dead) throw this.dead
     const c = this.creds
     if (!c || !c.accessToken) throw err('reauth_required', 'Not signed in to ChatGPT.')
+    if (stale !== undefined && c.accessToken !== stale && !this.refreshing) return c.accessToken
     this.refreshing ??= this.runRefresh(c).finally(() => {
       this.refreshing = null
     })
