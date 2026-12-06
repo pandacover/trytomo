@@ -15,6 +15,7 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync 
 import { readFile, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node:path'
+import { runProcess } from './proc'
 import { type FileHit, type Modifier, type Platform, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
 
 /** Computer use needs an X11 display; Wayland sessions (even with XWayland's DISPLAY) are not supported. */
@@ -448,68 +449,37 @@ export const makeLinuxPlatform = (opts: {
   let cancelGen = 0
   let dragging = false
 
-  const runBuf = (cmd: string, args: string[], o: RunOpts = {}): Promise<Buffer> =>
-    new Promise((resolve, reject) => {
-      const gen = cancelGen
-      let p: ChildProcess
-      try {
-        p = spawn(cmd, args, { stdio: [o.input ? 'pipe' : 'ignore', 'pipe', 'pipe'], env })
-      } catch (e) {
-        reject(e as Error)
-        return
-      }
-      track(p)
-      running.add(p)
-      if (o.killable) killable.add(p)
-      const out: Buffer[] = []
-      let err = ''
-      let timedOut = false
-      let settled = false
-      let hard: ReturnType<typeof setTimeout> | undefined
-      // SIGTERM first; a tool that ignores it (stuck in I/O on a hung network folder) gets SIGKILL,
-      // and if its pipes still don't close (a child it started holds them) the call ends anyway.
-      // It used to settle only on 'close', so such a tool held the reply until Stop.
-      const timer = setTimeout(() => {
-        timedOut = true
-        p.kill('SIGTERM')
-        hard = setTimeout(() => {
-          p.kill('SIGKILL')
-          hard = setTimeout(() => {
-            p.stdout?.destroy()
-            p.stderr?.destroy()
-            end(null)
-          }, killGrace)
-        }, killGrace)
-      }, o.timeoutMs ?? defaultTimeout)
-      const done = () => {
-        settled = true
-        clearTimeout(timer)
-        clearTimeout(hard)
+  const runBuf = async (cmd: string, args: string[], o: RunOpts = {}): Promise<Buffer> => {
+    const gen = cancelGen
+    // SIGTERM first; a tool that ignores it (stuck in I/O on a hung network folder) gets SIGKILL,
+    // and if its pipes still don't close (a child it started holds them) the call ends anyway.
+    const r = await runProcess(cmd, args, {
+      input: o.input,
+      env,
+      timeoutMs: o.timeoutMs ?? defaultTimeout,
+      kill: ['SIGTERM', 'SIGKILL'],
+      graceMs: killGrace,
+      started: (p) => {
+        track(p)
+        running.add(p)
+        if (o.killable) killable.add(p)
+      },
+      ended: (p) => {
         running.delete(p)
         killable.delete(p)
       }
-      p.stdout!.on('data', (d: Buffer) => out.push(d))
-      p.stderr!.setEncoding('utf8').on('data', (d: string) => {
-        if (err.length < 4096) err += d
-      })
-      p.stdin?.on('error', () => undefined)
-      p.on('error', (e: NodeJS.ErrnoException) => {
-        if (settled) return
-        done()
-        reject(e.code === 'ENOENT' ? new Error(`${cmd} is not installed (needed for computer use on Linux)`) : e)
-      })
-      p.on('close', (code) => end(code))
-      function end(code: number | null) {
-        if (settled) return
-        done()
-        if (gen !== cancelGen) return reject(cancelledError())
-        if (timedOut) return o.partialOnTimeout ? resolve(Buffer.concat(out)) : reject(new Error(`${cmd} timed out`))
-        if (o.failOnStderr?.test(err)) return reject(new Error(err.trim()))
-        if (code === 0 || (code !== null && o.okCodes?.includes(code))) return resolve(Buffer.concat(out))
-        reject(new Error(err.trim() || `${cmd} exited with ${code}`))
-      }
-      if (o.input) p.stdin!.end(o.input)
+    }).catch((e: NodeJS.ErrnoException) => {
+      throw e.code === 'ENOENT' ? new Error(`${cmd} is not installed (needed for computer use on Linux)`) : e
     })
+    if (gen !== cancelGen) throw cancelledError()
+    if (r.timedOut) {
+      if (o.partialOnTimeout) return r.out
+      throw new Error(`${cmd} timed out`)
+    }
+    if (o.failOnStderr?.test(r.err)) throw new Error(r.err.trim())
+    if (r.code === 0 || (r.code !== null && o.okCodes?.includes(r.code))) return r.out
+    throw new Error(r.err.trim() || `${cmd} exited with ${r.code}`)
+  }
 
   const run = async (cmd: string, args: string[], o: RunOpts = {}) => (await runBuf(cmd, args, o)).toString('utf8').trim()
 
