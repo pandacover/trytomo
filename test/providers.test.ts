@@ -212,8 +212,8 @@ describe('the server, by the Wi-Fi', () => {
         s.close(() => resolve(port))
       })
     })
-  it('listens on the address the Wi-Fi provider asks for too, and stops when it goes off', async () => {
-    // 127.0.0.2 stands for the Wi-Fi's address: another address of this computer.
+  // 127.0.0.2 stands for the Wi-Fi's address: another address of this computer. macOS has only 127.0.0.1.
+  it.skipIf(process.platform === 'darwin')('listens on the address the Wi-Fi provider asks for too, and stops when it goes off', async () => {
     const home = mkdtempSync(join(tmpdir(), 'tomo-lan-'))
     const remote = makeRemote({ invoke: async () => ({ ok: true, value: null }), log: makeSyncLog(), attachment: async () => null, artifact: () => undefined, page: { dir: home }, home, providers: [makeLan({ addresses: () => ['127.0.0.2'] })] })
     const port = await freePort()

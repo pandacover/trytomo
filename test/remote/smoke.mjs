@@ -28,7 +28,7 @@ if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
 const data = join(work, 'data')
 mkdirSync(data)
 const port = 18000 + Math.floor(Math.random() * 1000)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '', remotePort: port, remoteUrls: [`http://127.0.0.1:${port}/`] }))
+writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '', remotePort: port, remoteUrls: [`http://127.0.0.1:${port}/`, `http://localhost:${port}/`] }))
 
 const env = { ...process.env, CHAT_V2_HEADLESS: '1', TOMO_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'q.cjs'), OPENAI_API_KEY: 'sk-test' }
 delete env.ELECTRON_RUN_AS_NODE
@@ -66,7 +66,8 @@ const capture = async (name) => {
 const browserPath =
   process.env.TOMO_BROWSER ??
   ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)
-const browser = await chromium.launch({ executablePath: browserPath, headless: true })
+// tomo.test stands for the Wi-Fi's address: plain HTTP on a name that isn't this computer's, so the page has no secure context.
+const browser = await chromium.launch({ executablePath: browserPath, headless: true, args: ['--host-resolver-rules=MAP tomo.test 127.0.0.1'] })
 
 /** Every call a page makes over the sync socket, by channel, in order. */
 const callsOf = (page) => {
@@ -188,7 +189,8 @@ try {
   await win.click('nav[aria-label="Settings sections"] >> text=Devices')
   await until(async () => (await win.locator('[data-devices] .srow').count()) === 2, 'Settings › Devices on the computer lists the two devices')
   await capture('settings-devices')
-  ok((await win.locator('img[data-qr="custom"]').count()) === 1, 'Settings › Devices shows the QR code for the address that reaches Tomo')
+  ok((await win.locator('img[data-qr="custom"]').count()) === 1, 'Settings › Devices shows the QR code for an address that reaches Tomo')
+  ok((await win.locator('[role=radiogroup][aria-label="Connect by"] [role=radio]').count()) === 2, 'with two addresses, it offers a choice of which the QR code is for')
   await win.locator('[data-devices]').scrollIntoViewIfNeeded()
   await capture('settings-devices-pairing')
   await laptop.keyboard.press('Control+,').catch(() => {})
@@ -199,6 +201,22 @@ try {
     await laptop.keyboard.press('Escape')
   }
   await win.keyboard.press('Escape')
+
+  // A tablet on the Wi-Fi: plain HTTP, so no crypto.randomUUID, clipboard or microphone.
+  const tabletCtx = await browser.newContext({ viewport: { width: 820, height: 1180 } })
+  const tablet = await tabletCtx.newPage()
+  watch(tablet, 'tablet')
+  await tablet.goto(`http://tomo.test:${port}/pair?code=${code}`)
+  await tablet.waitForSelector('textarea', { timeout: 20_000 })
+  ok(await tablet.evaluate(() => !isSecureContext && !navigator.clipboard && !navigator.mediaDevices), 'a tablet pairs over plain HTTP, without a secure context')
+  await tablet.fill('textarea', 'hello over plain http')
+  await tablet.keyboard.press('Enter')
+  await until(async () => (await text(tablet)).includes('Echo: hello over plain http'), 'it sends a message and gets its reply')
+  await until(async () => (await text(phone)).includes('Echo: hello over plain http'), 'which the phone shows too')
+  await until(async () => (await win.evaluate(() => window.api.remote.status())).devices.some((d) => d.via === 'tomo.test'), 'the computer names the address the tablet came in by')
+  await tablet.locator('button[aria-label="Copy"]').last().click({ force: true })
+  await until(async () => (await tablet.locator('button[aria-label="Copied"]').count()) > 0, 'copying a reply works without the clipboard API')
+  await tabletCtx.close()
   ok(errors.length === 0, `no errors in the pages' consoles${errors.length ? `: ${errors.join(' | ')}` : ''}`)
 
   // Turned off on the computer: the devices lose it.

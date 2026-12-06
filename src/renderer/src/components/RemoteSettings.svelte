@@ -3,6 +3,7 @@
   // reaching it (main/providers/) are plain settings (`form`, saved by the Settings page), any
   // number at once; what each says, the QR codes and which devices are connected come from main,
   // read again when a change is saved or a device pairs, connects or goes (app.remoteChanged).
+  import { copyText } from '@/lib/clipboard'
   import { untrack } from 'svelte'
   import type { ProviderId, ProviderLink, ProviderStatus, RemoteStatus, Settings } from '@shared/types'
   import { cleanUrl, remoteOn } from '@shared/devices'
@@ -94,7 +95,7 @@
   }
   const copy = async (text: string, what: string) => {
     try {
-      await navigator.clipboard.writeText(text)
+      await copyText(text)
       app.toast(`${what} copied`, 'info')
     } catch {
       app.toast(`Couldn't copy the ${what.toLowerCase()}.`)

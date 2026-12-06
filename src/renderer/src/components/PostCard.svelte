@@ -4,6 +4,7 @@
   // labelled with its job, which it opens. The card names who wrote it and who it is for, and says
   // when it is waiting for the user's OK, was declined, or was stopped for bouncing. A watch's wake
   // (services/Scheduler.ts) shows what changed, field by field, then the bot's own message.
+  import { copyText } from '@/lib/clipboard'
   import type { Attachment, Job, Message } from '@shared/types'
   import { parseWatchWake } from '@shared/schedules'
   import AttachmentChip from './AttachmentChip.svelte'
@@ -36,7 +37,7 @@
 
   let copied = $state(false)
   const copy = async () => {
-    await navigator.clipboard.writeText(message.content)
+    await copyText(message.content)
     copied = true
     setTimeout(() => (copied = false), 1400)
   }

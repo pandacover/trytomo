@@ -13,6 +13,7 @@
  * try, before the name existed, for minutes.
  */
 import { type ChildProcess, spawn } from 'node:child_process'
+import { lookup as dnsLookup } from 'node:dns'
 import { Resolver } from 'node:dns/promises'
 import type { LookupFunction } from 'node:net'
 import { request } from 'node:https'
@@ -57,7 +58,9 @@ cloudflareDns.setServers(['1.1.1.1', '1.0.0.1'])
 const lookup: LookupFunction = (host, options, done) => {
   cloudflareDns.resolve4(host).then(
     (ips) => (options.all ? done(null, ips.map((address) => ({ address, family: 4 }))) : done(null, ips[0]!, 4)),
-    (e: NodeJS.ErrnoException) => done(e, '', 4)
+    (e: NodeJS.ErrnoException) =>
+      // Not there yet: asked again shortly. Cloudflare's DNS out of reach (a network that allows only its own): the computer's.
+      e.code === 'ENOTFOUND' || e.code === 'ENODATA' ? done(e, '', 4) : dnsLookup(host, options, done)
   )
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { copyText } from '@/lib/clipboard'
   import { tip } from '@/lib/tooltip'
   import { untrack } from 'svelte'
   import { parseContentCached, type ContentBlock } from '@shared/artifacts'
@@ -152,7 +153,7 @@
   }
 
   const copy = async () => {
-    await navigator.clipboard.writeText(message.content)
+    await copyText(message.content)
     copied = true
     setTimeout(() => (copied = false), 1400)
   }
