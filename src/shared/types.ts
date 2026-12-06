@@ -677,7 +677,6 @@ export interface Api {
     setStatus(id: string, status: JobStatus): Promise<void>
     /** The bots on a job, their threads, and its notes. */
     detail(id: string): Promise<JobDetail>
-    rename(id: string, title: string): Promise<void>
     remove(id: string): Promise<void>
     /** Approvals on the job go to the user again, not Tomo. */
     stopApproving(id: string): Promise<void>

@@ -245,7 +245,6 @@ const handlers: Record<string, Handler> = {
   'jobs:newTopic': () => Jobs.use((j) => j.newTopic),
   'jobs:setStatus': (id, status) => Jobs.use((j) => j.setStatus(str(id, 'id'), status === 'done' ? 'done' : 'open')),
   'jobs:detail': (id) => Team.use((t) => t.detail(str(id, 'id'))),
-  'jobs:rename': (id, title) => dbUse((d) => d.renameJob(str(id, 'id'), str(title, 'title').trim() || NEW_SESSION_TITLE)),
   'jobs:remove': (id) => Jobs.use((j) => j.remove(str(id, 'id'))),
   // The user takes approvals back from Tomo on a job (Tomo turns it on only when they tell it to).
   'jobs:stopApproving': (id) => dbUse((d) => d.setJobApprover(str(id, 'id'), null)),

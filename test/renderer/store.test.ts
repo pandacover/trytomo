@@ -61,7 +61,6 @@ interface Store {
   setDraft(key: string, text: string): void
   draftText(key: string): string
   rename(id: string, title: string): Promise<void>
-  renameJob(id: string, title: string): Promise<void>
   pin(id: string, on: boolean): Promise<void>
   setJobStatus(id: string, status: Job['status']): Promise<void>
   stopApproving(id: string): Promise<void>
@@ -236,9 +235,9 @@ describe('renaming', () => {
     expect(calls.filter((c) => c === 'sessions.list').length).toBeGreaterThan(0)
   })
 
-  test('renaming a job from its id shows at once and rolls back on failure', async () => {
-    handlers.set('jobs.rename', fails('nope'))
-    const done = app.renameJob('job-b', 'Taxes')
+  test("renaming a job's thread that isn't open shows on the job at once and rolls back on failure", async () => {
+    handlers.set('sessions.rename', fails('nope'))
+    const done = app.rename('b', 'Taxes')
     expect(app.jobs.find((j) => j.id === 'job-b')!.title).toBe('Taxes')
     await done
     expect(app.jobs.find((j) => j.id === 'job-b')!.title).toBe('Title b')

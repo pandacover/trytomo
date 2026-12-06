@@ -654,12 +654,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     setStandingApprover: (words: string | null) => {
       run('update bots set approves_for_user = case when id = ? then ? else null end', primaryBot().id, words)
     },
-    /** Renames a job and its threads. */
-    renameJob: (id: string, title: string) =>
-      transaction(() => {
-        run('update jobs set title = ? where id = ?', title, id)
-        run(`update sessions set title = ? where job_id = ? and kind != 'primary'`, title, id)
-      }),
     /** Adds up what a job's replies used. */
     refreshJobUsage: (id: string): JobUsage => {
       const row = one<{ cost: number | null; tokens: number | null; replies: number }>(

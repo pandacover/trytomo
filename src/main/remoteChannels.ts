@@ -60,7 +60,6 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'jobs:newTopic': { echo: (a, v) => [...viewed(a, v), { type: 'jobs' }] },
   'jobs:setStatus': jobs,
   'jobs:detail': ok,
-  'jobs:rename': jobs,
   'jobs:remove': jobs,
   'jobs:stopApproving': jobs,
   'jobs:approve': jobs,

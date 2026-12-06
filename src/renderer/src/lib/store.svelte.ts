@@ -1066,17 +1066,6 @@ class AppState {
     }
   }
 
-  async renameJob(id: string, title: string) {
-    const threadId = this.jobs.find((j) => j.id === id)?.threadId ?? null
-    await this.optimistic(
-      `title:${threadId ?? id}`,
-      () => this.retitle(threadId, id, title),
-      () => api.jobs.rename(id, title),
-      () => void this.refreshSessions(),
-      () => void this.refreshSessions()
-    )
-  }
-
   /**
    * Takes a job and its threads off the list, and returns what puts them back. Nothing is thrown
    * away here: the draft goes once the main process has deleted the job.

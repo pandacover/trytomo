@@ -213,7 +213,7 @@ describe('devices over remote access', () => {
     ws.close()
     await until(() => a.c.connection !== 'online')
     log.publish('chat:event', { type: 'line', messageId: 'm2', index: 0, text: 'while away 1' })
-    await b.c.call('jobs:rename', ['j1', 'New name'])
+    await b.c.call('jobs:setStatus', ['j1', 'done'])
     log.publish('chat:event', { type: 'line', messageId: 'm2', index: 1, text: 'while away 2' })
     ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket(cookie, base)
     await until(() => a.c.connection === 'online', 5000)
