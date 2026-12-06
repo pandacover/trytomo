@@ -98,6 +98,7 @@ export interface ComputerUseOptions {
 /**
  * Content protection is turned on this long before the model's screenshot is captured: the
  * compositor leaves protected windows out from its next frame on, not the moment it is asked.
+ * After an action it is the last part of the settle (tools.ts `after`).
  */
 export const PROTECT_MS = 80
 
@@ -124,15 +125,27 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
    */
   let shooting = 0
   let shielded: Promise<void> = Promise.resolve()
-  const shielding = <A>(take: () => Promise<A>): Promise<A> => {
+  const protectMs = o.protectMs ?? PROTECT_MS
+  /**
+   * Counts a screenshot in (the first one turns protection on and starts its wait) and returns
+   * what counts it out again. An action's screenshot is counted in `protectMs` before its settle
+   * ends, so that wait runs inside the settle.
+   */
+  const shield = (): (() => void) => {
     if (shooting++ === 0) {
       overlay.protect(true)
-      const ms = o.protectMs ?? PROTECT_MS
-      shielded = ms > 0 ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve()
+      shielded = protectMs > 0 ? new Promise((r) => setTimeout(r, protectMs)) : Promise.resolve()
     }
-    return shielded.then(take).finally(() => {
+    let held = true
+    return () => {
+      if (!held) return
+      held = false
       if (--shooting === 0) overlay.protect(false)
-    })
+    }
+  }
+  const shielding = <A>(take: () => Promise<A>): Promise<A> => {
+    const letGo = shield()
+    return shielded.then(take).finally(letGo)
   }
   const p: Platform | null = o.platform ? Object.assign(Object.create(o.platform) as Platform, { screenshot: (...args: Parameters<Platform['screenshot']>) => shielding(() => o.platform!.screenshot(...args)) }) : null
   let acting: Owner | null = null
@@ -395,6 +408,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         signal: ctx.signal,
         count,
         ...(o.settleMs != null ? { settleMs: o.settleMs } : {}),
+        shield: { leadMs: protectMs, hold: shield },
         claim
       }),
       builtins: BUILTIN_TOOLS,
