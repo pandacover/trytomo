@@ -213,6 +213,15 @@ describe('the tool runner (macOS and Linux)', () => {
     expect(Date.now() - t0).toBeLessThan(3000)
   })
 
+  test('a killed tool whose child still holds its output does not hold the call', async () => {
+    // The child inherits the pipes and lives 3 s; 'close' waits for it, the call doesn't.
+    const script = "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'inherit' }); setInterval(() => {}, 1000)"
+    const t0 = Date.now()
+    const r = await runProcess(me, ['-e', script], { timeoutMs: 400, kill: ['SIGKILL'], graceMs: 300 })
+    expect(r).toMatchObject({ timedOut: true, code: null })
+    expect(Date.now() - t0).toBeLessThan(2000)
+  })
+
   test('a tool that is not there fails to start', async () => {
     const e = await runProcess('no-such-tool-anywhere', [], opts).then(
       () => null,

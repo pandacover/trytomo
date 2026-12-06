@@ -102,6 +102,17 @@ try {
   const tomo = bots.find((b) => b.isPrimary)
   await page.evaluate((id) => window.api.bots.update(id, { modules: ['browser'] }), tomo.id)
   ok(true, `Tomo (${tomo.id}) may use the browser`)
+  // What the panel tells the browser about being on show (off show, the assistant's cursor doesn't
+  // wait to glide): the call's handler is wrapped to listen in.
+  await app.evaluate(({ ipcMain }) => {
+    const real = ipcMain._invokeHandlers.get('browser:shown')
+    globalThis.shownSaid = []
+    ipcMain._invokeHandlers.set('browser:shown', (event, on) => {
+      globalThis.shownSaid.push(on)
+      return real(event, on)
+    })
+  })
+  const shownSaid = async () => (await app.evaluate(() => globalThis.shownSaid)).at(-1)
 
   await send('browse: the test page')
   await until(async () => (await guestUrl()).startsWith(pageUrl), "Tomo's own thread opens the test page in the browser")
@@ -118,6 +129,7 @@ try {
   const during = { panel: await panelState(), browser: await browserState(), toggle: await page.locator('[data-panel-toggle]').getAttribute('aria-pressed') }
   ok(during.panel === 'parked' && during.toggle === 'false', `Tomo's chat shows no panel while the job's thread browses (${JSON.stringify(during)})`)
   ok(during.browser === 'away', 'the browser runs out of sight, mounted but not on show')
+  await until(async () => (await shownSaid()) === false, 'and the browser is told nobody can see it')
   const steps = await page.locator('[data-reply-scope]').allInnerTexts()
   ok(!steps.some((t) => /Waiting 7s|Opened 127\.0\.0\.1|Waited|Tomo is browsing/.test(t)), "none of the job thread's browser steps show in Tomo's chat")
   const streaming = (await replies().last().innerText()).trim()
@@ -138,6 +150,7 @@ try {
   // The job's thread has the browser, its steps and its artifact.
   await jobRow().first().click()
   await until(async () => (await panelState()) === 'open' && (await browserState()) === 'shown', "opening the job shows the browser in its thread's panel")
+  await until(async () => (await shownSaid()) === true, 'and the browser is told it is on show')
   const thread = (await replyTexts()).join('\n')
   ok(/Opened: ok/.test(thread) && /Waited: ok/.test(thread), `the page loaded and the wait ran while out of sight (${thread.match(/Opened: [^\n]*|Waited: [^\n]*/g)})`)
   ok(/Screenshot: ok/.test(thread), `a screenshot taken out of sight came back (${thread.match(/Screenshot: [^\n]*/)})`)
@@ -162,6 +175,7 @@ try {
   await until(async () => (await panelState()) === 'open', "Tomo's own panel opens from the toggle")
   ok((await tabs()).length === 0, `with nothing of the job's in it (${await tabs()})`)
   ok((await browserState()) === 'away', 'the browser stays mounted out of sight for the job')
+  await until(async () => (await shownSaid()) === false, 'and is told so')
   await capture('3-tomo-panel-empty')
   await page.locator('[data-panel-toggle]').click()
   await until(async () => (await panelState()) === 'parked', 'and closes again')

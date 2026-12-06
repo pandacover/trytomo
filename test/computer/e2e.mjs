@@ -102,6 +102,17 @@ try {
   ok(true, 'and its freshly loaded page shows Point')
   await early.keyboard.press('Escape')
   await until(async () => (await early.locator('[data-point]').count()) === 0, 'Esc ends it')
+  // From here on, what is sent to the overlay's window is noted: it is no chat window, so the
+  // app's broadcasts (stream text, updater state, browser frames) aren't for it.
+  await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('computer-overlay.html'))
+    const send = w.webContents.send.bind(w.webContents)
+    globalThis.overlayGot = []
+    w.webContents.send = (channel, ...args) => {
+      globalThis.overlayGot.push(channel)
+      return send(channel, ...args)
+    }
+  })
 
   // Computer work isn't done in Tomo's chat: Tomo hands it to itself, and it runs in its own thread
   // on a job, which the rest of this test talks to directly.
@@ -462,6 +473,8 @@ try {
   await sleep(500)
   const left = await draft()
   ok(left.length === 0, `removing a Point's image removes its note too (left: ${left.join(', ') || 'none'})`)
+  const overlayGot = [...new Set(await app.evaluate(() => globalThis.overlayGot))]
+  ok(overlayGot.length > 0 && overlayGot.every((c) => c.startsWith('computer-overlay:')), `the overlay's window was sent only its own messages, none of the chat's (${overlayGot.join(', ')})`)
 } finally {
   await app.close()
 }
