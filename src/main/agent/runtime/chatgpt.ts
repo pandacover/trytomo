@@ -20,8 +20,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 export const AUTH_BASE = 'https://auth.openai.com'
 export const DEFAULT_PORT = 1455
-/** Only the ID token's issuer is accepted; it does not follow AuthDeps.authBase. */
-export const ISSUER = AUTH_BASE
 export const DYNAMIC_CLIENT_ID = 'dynamic_agent_client'
 export const PLAN_SCOPE = 'chatgpt.tokens.use.direct'
 export const DEFAULT_SCOPE = `openid profile email offline_access resource.invoke ${PLAN_SCOPE}`
@@ -284,7 +282,8 @@ export const verifyIdToken = async (deps: AuthDeps, token: string, expect: { cli
   const ok = rsaVerify('RSA-SHA256', Buffer.from(`${h}.${b}`), key, Buffer.from(sig, 'base64url'))
   if (!ok) throw bad('bad signature')
 
-  if (claims.iss !== ISSUER) throw bad('wrong issuer')
+  // Only OpenAI's own issuer is accepted: it does not follow AuthDeps.authBase.
+  if (claims.iss !== AUTH_BASE) throw bad('wrong issuer')
   const now = Math.floor(nowOf(deps) / 1000)
   if (typeof claims.exp !== 'number' || claims.exp + CLOCK_LEEWAY_S <= now) throw bad('expired')
   const aud = claims.aud

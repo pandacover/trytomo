@@ -433,7 +433,6 @@ const handlers: Record<string, Handler> = {
       yield* browser.recordReply({ ok: true, path, seconds: Math.round(Number(reply.seconds) || 0) })
       return path
     }),
-  'browser:reveal': (path) => Effect.sync(() => shell.showItemInFolder(str(path, 'path'))),
 
   // Usage: an API key's dollars, and replies paused at a limit.
   'usage:get': () => Usage.use((u) => u.view),
@@ -473,9 +472,6 @@ const remote = <A>(f: (r: RemoteAccess) => Promise<A>) =>
 handlers['remote:status'] = () => remote((r) => r.status())
 handlers['remote:newCode'] = () => remote((r) => r.newCode())
 handlers['remote:retry'] = (id: unknown) => remote((r) => r.retry(id as ProviderId))
-
-/** Every channel a handler answers (remoteChannels.ts must say what remote access does with each). */
-export const channels = () => Object.keys(handlers)
 
 export type Invoke = (channel: string, args: unknown[]) => Promise<IpcResult<unknown>>
 

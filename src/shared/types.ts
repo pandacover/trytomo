@@ -868,6 +868,5 @@ export interface BrowserApi {
   saveRecording(data: ArrayBuffer): Promise<string>
   /** Answers a `record` event. With a finished video, saves it and returns its path. */
   recordReply(reply: RecordReply): Promise<string | null>
-  reveal(path: string): Promise<void>
   onEvent(listener: (event: BrowserEvent) => void): () => void
 }
