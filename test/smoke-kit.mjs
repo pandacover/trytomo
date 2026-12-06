@@ -29,7 +29,8 @@ export const smoke = ({ script, usage = '[outDir]', name, query, computer, confi
   mkdirSync(outDir, { recursive: true })
   const work = mkdtempSync(join(tmpdir(), `${name ?? 'tomo-smoke'}-`))
   const bun = (what, ...argv) => {
-    if (spawnSync('bun', argv, { stdio: 'inherit', shell: true }).status !== 0) throw new Error(`${what} failed`)
+    // Run from this checkout's root, so a runner's script paths work from any folder.
+    if (spawnSync('bun', argv, { stdio: 'inherit', shell: true, cwd: scripts }).status !== 0) throw new Error(`${what} failed`)
   }
   const bundle = (src) => {
     if (!src) return undefined
