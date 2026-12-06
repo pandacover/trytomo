@@ -10,69 +10,12 @@
 //
 //   bun run build
 //   node test/workers/smoke.mjs <playwright-core dir> <outDir>
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { smoke } from '../smoke-kit.mjs'
 
-const [pwDir, outDir = join(tmpdir(), 'tomo-workers-smoke')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/workers/smoke.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
-
-const work = mkdtempSync(join(tmpdir(), 'tomo-workers-smoke-'))
-const bundle = spawnSync('bun', ['build', join(repo, 'test/workers/smoke-query.ts'), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, 'smoke-query.cjs')}`], { stdio: 'inherit', shell: true })
-if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'smoke-query.cjs') }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-
-const ok = (cond, what) => {
-  if (!cond) throw new Error(`FAILED: ${what}\n--- app output ---\n${log.slice(-60).join('\n')}`)
-  console.log(`ok: ${what}`)
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 12_000) => {
-  const t0 = Date.now()
-  while (!(await f().catch(() => false))) {
-    if (Date.now() - t0 > ms) ok(false, what)
-    await sleep(60)
-  }
-  ok(true, what)
-}
-/** A capture of the chat window. The hidden window paints only when captured, so this takes a few. */
-const capture = async (name) => {
-  try {
-    const png = await app.evaluate(async ({ BrowserWindow }) => {
-      const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
-      for (let i = 0; i < 6; i++) {
-        await w.webContents.capturePage()
-        await new Promise((r) => setTimeout(r, 120))
-      }
-      return (await w.webContents.capturePage()).toPNG().toString('base64')
-    })
-    writeFileSync(join(outDir, `${name}.png`), Buffer.from(png, 'base64'))
-  } catch (e) {
-    console.log(`(no capture of ${name}: ${String(e).split('\n')[0]})`)
-  }
-}
-
-const page = await app.firstWindow()
-const errors = []
-page.on('pageerror', (e) => errors.push(String(e)))
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
+const { data, outDir, errors, ok, sleep, until, capture, setTheme, launch } = smoke({ script: 'test/workers/smoke.mjs', name: 'tomo-workers-smoke', query: 'test/workers/smoke-query.ts', wait: 12_000 })
+const { app, page } = await launch()
 
 const composer = page.locator('textarea').first()
 const send = async (text) => {
@@ -85,29 +28,21 @@ const reportWith = (text) => reports.filter({ hasText: text })
 const roster = page.locator('[data-roster] [data-roster-bot]')
 const card = page.locator('[data-approval-elsewhere] [data-computer-wait="approval"]')
 /** A job's row in the sidebar, in whichever section; shut sections are opened first. */
-/** Light or dark, from Settings › Appearance (the theme's only home). */
-const setThemeVia = async (page, name) => {
-  await page.keyboard.press('Control+,')
-  await page.locator('nav[aria-label="Settings sections"]').getByRole('button', { name: 'Appearance' }).click()
-  await page.locator('#settings-appearance').getByRole('radio', { name }).click()
-  await page.keyboard.press('Escape')
-  await page.locator('#settings-appearance').waitFor({ state: 'detached' })
-  await new Promise((r) => setTimeout(r, 300))
-}
 const jobRow = async (title) => {
   for (const head of await page.locator('aside [data-row^="section:"][aria-expanded="false"]').all()) await head.click()
   return page.locator('aside [data-row^="chat:"]', { hasText: title }).first()
 }
-const setTheme = (name) => setThemeVia(page, name)
 
 try {
   await composer.waitFor({ timeout: 15_000 })
   ok((await page.locator('[data-roster]').count()) === 0, 'with Tomo alone there is no roster')
 
   // Settings › Bots: two workers. Scout has no tools; Builder has the browser.
+  // Signed out (no key, no ChatGPT sign-in), Settings opens on Account; Bots is one click on.
   await page.keyboard.press('Control+,')
+  await until(async () => (await nav('Account').getAttribute('aria-current')) === 'page', 'signed out, Settings opens on Account')
+  await nav('Bots').click()
   await page.locator('[data-add-bot]').waitFor()
-  ok((await nav('Bots').getAttribute('aria-current')) === 'page', 'Settings opens on Bots')
   const addBot = async (name, instructions) => {
     await page.locator('[data-add-bot]').click()
     await page.locator('[data-bot-pick="New bot"]').waitFor()
@@ -226,6 +161,7 @@ try {
 
   // Deleting a bot.
   await page.keyboard.press('Control+,')
+  await nav('Bots').click()
   await page.locator('[data-bot-pick="Builder"]').click()
   await page.locator('[data-delete-bot]').click()
   await page.locator('[data-confirm-delete]').click()

@@ -577,7 +577,7 @@ export const exportLog = async (data: LogData, file: string, deps: ExportDeps): 
   const exportedAt = deps.now ?? Date.now()
   const all = [...data.threads.flatMap((t) => t.messages), ...data.primary]
 
-  // Every agent session the threads' replies ran in, whole, subagents' files included. The
+  // Every agent session the threads' replies ran in, whole. The
   // primary's conversation is one session across every job: only its replies about this one go in.
   const sessionsOf = (list: LoggedMessage[]) => new Set(list.flatMap((m) => (m.agentSession ? [m.agentSession] : [])))
   const whole = sessionsOf(data.threads.flatMap((t) => t.messages))

@@ -214,7 +214,15 @@ export class Scheduler extends Context.Service<
             const due = yield* db.use((d) => d.dueSchedules(now()))
             for (const s of due.filter((s) => !s.watch)) {
               if (closed) break
-              const done = yield* fire(s).pipe(quiet(`Schedule ${s.id} failed`, false))
+              const done = yield* fire(s).pipe(
+                // Its next run moves on, as a watch's does: one left due would spin the timer.
+                Effect.tapCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.void
+                    : db.use((d) => d.scheduleFailed(s.id, `The run failed: ${errorMessage(Cause.squash(cause))}`, now(), now() + MIN_INTERVAL_MS)).pipe(Effect.ignore)
+                ),
+                quiet(`Schedule ${s.id} failed`, false)
+              )
               touched = true
               if (done) ran++
             }

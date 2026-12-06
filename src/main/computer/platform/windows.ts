@@ -62,11 +62,14 @@ interface HostMsg {
 
 /**
  * How long a host call may run before it counts as hung. A UI Automation call can block for as
- * long as the app does (an Invoke that opens a modal dialog), which would hold the serial lane
- * for every later call. Control reads have time budgets but always finish their first branch.
+ * long as the app does, which would hold the serial lane for every later call. Control reads have
+ * time budgets but always finish their first branch.
  */
 export const hostTimeout = (method: string, params: Record<string, unknown> = {}): number => {
   if (method === 'sleep') return Number(params['ms'] ?? 100) + 10_000
+  // Typing takes about 5 ms a character, and setValue types the whole text in one call where the
+  // control has no value to set: a long text is not a hung host.
+  if (method === 'type' || method === 'setValue') return 15_000 + 20 * String(params['text'] ?? '').length
   if (method === 'uiTree' || method === 'elementAt' || method === 'sql') return 30_000
   // Only a note after an action: a slow app shouldn't hold the reply up for long.
   if (method === 'focused') return 5_000

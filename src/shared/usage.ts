@@ -1,6 +1,5 @@
 // Account usage, as the main process reports it to the renderer (src/main/usage). Tomo sets no
-// budgets of its own: it shows what OpenAI reports (a ChatGPT plan's windows, or an API key's
-// dollars), pauses a reply at a limit until it resets, and warns before work moves onto extra usage.
+// budgets of its own: it shows an API key's dollars, and pauses a reply at a limit until it resets.
 
 /**
  * A usage window: 'five_hour', 'seven_day', 'seven_day_opus', 'seven_day_sonnet',
@@ -9,29 +8,7 @@
  */
 export type WindowId = string
 
-export interface UsageWindow {
-  id: WindowId
-  label: string
-  /** Share of the window used, 0-100; null when OpenAI didn't say. */
-  percent: number | null
-  /** When the window resets (ms since the epoch). */
-  resetsAt: number | null
-  /** When this was last heard. */
-  at: number
-}
-
-/** Extra usage (the provider's overage): spend past the plan's limits, up to a monthly limit. */
-export interface ExtraUsage {
-  enabled: boolean
-  /** In the currency's major units (dollars); null when there is no limit. */
-  monthlyLimit: number | null
-  usedCredits: number | null
-  /** Share of the monthly limit used, 0-100. */
-  percent: number | null
-  currency: string
-}
-
-/** What the latest rate-limit event said. */
+/** A rate limit a reply hit (usage/sdk.ts signalFrom). */
 export interface LimitSignal {
   status: 'allowed' | 'allowed_warning' | 'rejected'
   window: WindowId | null
@@ -53,14 +30,6 @@ export interface UsagePause {
   createdAt: number
 }
 
-/** Extra usage is on and a window nears its limit: work past it moves onto extra usage. */
-export interface OverageWarning {
-  window: WindowId
-  percent: number | null
-  resetsAt: number | null
-  extra: ExtraUsage
-}
-
 /** API-equivalent dollars of the replies run with an API key. */
 export interface CostSummary {
   today: number
@@ -70,49 +39,14 @@ export interface CostSummary {
 
 export interface UsageView {
   auth: 'login' | 'apiKey'
-  /** OpenAI reports plan limits for this sign-in; null until it has been asked. */
-  limits: boolean | null
-  /** 'pro', 'max', 'team', 'enterprise'. */
-  plan: string | null
-  windows: UsageWindow[]
-  extra: ExtraUsage | null
-  signal: LimitSignal | null
-  warning: OverageWarning | null
   pauses: UsagePause[]
   cost: CostSummary
-  /** When OpenAI's usage meter was last read. */
-  checkedAt: number | null
-  /** Why the last read failed. */
-  error: string | null
-  refreshing: boolean
-}
-
-/** Something worth a quiet word once: a window nears its limit, or work is about to move onto extra usage. */
-export interface UsageNotice {
-  kind: 'warning' | 'overage'
-  window: WindowId | null
-  percent: number | null
-  resetsAt: number | null
-  extra: ExtraUsage | null
 }
 
 export type UsageEvent =
-  | { type: 'view'; view: UsageView; notice?: UsageNotice }
+  | { type: 'view'; view: UsageView }
   /** A paused reply continued by itself: a window showing its chat reloads it. */
   | { type: 'resumed'; sessionId: string; messageId: string; view: UsageView }
-
-/** A job's (for now: a chat's) estimated share of a window. */
-export interface UsageShare {
-  window: WindowId
-  label: string
-  /** Percentage points of the window this work used, estimated. */
-  percent: number
-  /** How full the window is now. */
-  total: number | null
-  resetsAt: number | null
-  /** Always true: OpenAI reports usage per account, not per request. */
-  estimate: true
-}
 
 const LABELS: Record<string, string> = {
   five_hour: '5-hour',
@@ -124,7 +58,7 @@ const LABELS: Record<string, string> = {
   overage: 'Extra usage'
 }
 
-export const windowLabel = (id: WindowId) => (id.startsWith('model:') ? `Weekly ${id.slice(6)}` : (LABELS[id] ?? id))
+const windowLabel = (id: WindowId) => (id.startsWith('model:') ? `Weekly ${id.slice(6)}` : (LABELS[id] ?? id))
 
 /** "5-hour limit", "weekly limit": the window as a sentence names it. */
 export const limitName = (id: WindowId | null) => {
@@ -133,17 +67,6 @@ export const limitName = (id: WindowId | null) => {
   const label = windowLabel(id)
   return `${label === 'Weekly' ? 'weekly' : label} limit`
 }
-
-/** How a share of a window reads in a sentence: "this 5-hour window", "this week". */
-export const windowPhrase = (id: WindowId) => (id === 'five_hour' ? 'this 5-hour window' : id === 'overage' ? 'extra usage this month' : 'this week')
-
-export const formatPercent = (p: number | null) => (p === null ? '–' : p > 0 && p < 1 ? '<1%' : `${Math.round(p)}%`)
-
-/** "about 12% of this week", for a job's estimated share. */
-export const shareLabel = (s: Pick<UsageShare, 'window' | 'percent'>) =>
-  s.percent <= 0
-    ? `none of ${windowPhrase(s.window)} yet`
-    : `${s.percent < 1 ? 'under 1' : `about ${Math.round(s.percent)}`}% of ${windowPhrase(s.window)}`
 
 export const formatMoney = (amount: number, currency = 'USD') => {
   try {
@@ -176,33 +99,3 @@ const count = (v: number) =>
 
 /** What a job's replies used: "12.4k tokens · $0.42" (API-equivalent dollars). */
 export const jobUsageLine = (u: { tokens: number; cost: number }) => `${count(u.tokens)} tokens · ${formatMoney(u.cost)}`
-
-/** A job's shares in a phrase: "about 6% of this 5-hour window, about 1% of this week". */
-export const sharesLine = (shares: readonly Pick<UsageShare, 'window' | 'percent'>[]) => shares.map(shareLabel).join(', ')
-
-/** "resets in 12 min", "resets Tue 9:00 AM". */
-export const resetPhrase = (at: number | null, now = Date.now()) => (at === null ? '' : at <= now ? 'reset' : `resets ${whenPhrase(at, now)}`)
-
-/** How full a window looks: past 80% it nears its limit, at 100% it's there. */
-export const tone = (percent: number | null): 'ok' | 'near' | 'full' => (percent === null ? 'ok' : percent >= 100 ? 'full' : percent >= 80 ? 'near' : 'ok')
-
-/** The window a compact meter shows: the fullest, the 5-hour one on a tie. */
-export const fullest = (windows: readonly UsageWindow[]): UsageWindow | null =>
-  windows.reduce<UsageWindow | null>((best, w) => (w.percent !== null && (best === null || (best.percent ?? -1) < w.percent) ? w : best), null)
-
-/** Extra usage spent so far: "$12.40 of $50 this month". */
-export const extraLine = (e: ExtraUsage) =>
-  e.usedCredits === null
-    ? e.monthlyLimit === null
-      ? 'No monthly limit'
-      : `${formatMoney(e.monthlyLimit, e.currency)} monthly limit`
-    : `${formatMoney(e.usedCredits, e.currency)}${e.monthlyLimit === null ? '' : ` of ${formatMoney(e.monthlyLimit, e.currency)}`} this month`
-
-/** The words of a notice. */
-export const noticeText = (n: UsageNotice, now = Date.now()) => {
-  const reset = n.resetsAt ? `, ${resetPhrase(n.resetsAt, now)}` : ''
-  const used = n.percent === null ? 'Nearly at' : `${formatPercent(n.percent)} of`
-  if (n.kind === 'overage')
-    return `${used} your ${limitName(n.window)}${reset}. Past it, work moves onto extra usage${n.extra ? ` (${extraLine(n.extra)})` : ''}.`
-  return `${used} your ${limitName(n.window)}${reset}.`
-}

@@ -1,42 +1,27 @@
 // Videos: attached and described to the model (services/Attachments.ts), seen through frames and
 // heard through a transcript (agent/video.ts, services/Videos.ts), end to end against a fake Claude
 // Code and a stand-in for ElevenLabs Scribe; plus the deputy's pure parts (agent/deputy.ts).
-import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { AppPaths } from '../src/main/services/AppPaths'
 import { Attachments, describeVideo } from '../src/main/services/Attachments'
-import { Broadcaster, Chat } from '../src/main/services/Chat'
+import { Chat } from '../src/main/services/Chat'
 import { Db } from '../src/main/services/Db'
 import { ElevenLabs } from '../src/main/services/ElevenLabs'
 import { Jobs } from '../src/main/services/Jobs'
 import { SettingsStore } from '../src/main/services/SettingsStore'
 import { videosLayer } from '../src/main/services/Videos'
-import { Agent } from '../src/main/agent/driver'
 import { DEFAULT_FRAMES, MAX_FRAMES, frameTimes, segmentWords, transcriptText } from '../src/main/agent/video'
 import { deputyMayAnswer, deputyPrompt, parseDeputy, userSaid } from '../src/main/agent/deputy'
-import { ComputerUse, noOverlay } from '../src/main/computer'
 import { isVideoRun, stepLine, summarizeSteps } from '../src/shared/steps'
-import { Browser } from '../src/main/services/Browser'
-import { type Script, fakeQuery } from './fakeQuery'
+import type { Script } from './fakeQuery'
+import { makeTestApp, useTempDirs } from './kit'
 
 setDefaultTimeout(30_000)
 
-const dirs: string[] = []
-const tempDir = () => {
-  const d = mkdtempSync(join(tmpdir(), 'tomo-video-'))
-  dirs.push(d)
-  return d
-}
-afterEach(() => {
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir } = useTempDirs('tomo-video-')
 
 describe('frame times', () => {
   test('spread evenly over the video, each in the middle of its share', () => {
@@ -220,20 +205,9 @@ describe('the video tools', () => {
   }
 
   const setup = () => {
-    const dir = tempDir()
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-    const fake = fakeQuery(script)
     const grabbed: Array<{ path: string; times: readonly number[]; edge: number; snap: number }> = []
-    const paths = AppPaths.layer(dir)
-    const settings = SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths))
-    const base = Layer.mergeAll(Db.layer(join(dir, 'chat.db')), settings, paths)
-    const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-    const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
     const probe = async () => ({ duration: 60, width: 1280, height: 720 })
-    const providers = Layer.mergeAll(agent, Attachments.layerWith(() => null, probe), computer, ElevenLabs.layer).pipe(Layer.provideMerge(base))
-    const broadcaster = Layer.succeed(Broadcaster, Broadcaster.of({ send: () => {} }))
-    const chat = Chat.layer.pipe(Layer.provide(providers), Layer.provide(broadcaster), Layer.provide(Layer.succeed(Browser, {} as never)))
-    const jobs = Jobs.layer.pipe(Layer.provideMerge(chat), Layer.provide(providers), Layer.provide(broadcaster))
+    const { dir, fake, ...app } = makeTestApp({ dir: tempDir(), script, attachments: Attachments.layerWith(() => null, probe), extra: ElevenLabs.layer })
     const videos = videosLayer({
       probe,
       // A slow video (its name says so) runs out of time after two frames.
@@ -242,8 +216,8 @@ describe('the video tools', () => {
         const slow = grabbed.length === 4
         return { frames: (slow ? times.slice(0, 2) : times).map((time) => ({ time, data: 'AAAA' })), partial: slow }
       }
-    }).pipe(Layer.provide(Layer.mergeAll(chat, providers)))
-    const runtime = ManagedRuntime.make(Layer.mergeAll(jobs, videos, providers))
+    }).pipe(Layer.provide(Layer.mergeAll(app.chat, app.providers)))
+    const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, videos, app.providers))
     const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Attachments | SettingsStore>) => runtime.runPromise(eff)
     const reply = async (text: string, attachmentIds: string[] = []) => {
       await run(Jobs.use((j) => j.send({ text, attachmentIds })))

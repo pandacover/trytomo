@@ -46,9 +46,6 @@ const inputOf = (c: McpServerChange): McpServerInput | { error: string } => {
   }
 }
 
-/** The window's own settings, as the app tools change them. */
-export type WindowSetting = { theme: 'system' | 'light' | 'dark' } | { textSize: 'compact' | 'default' | 'large' }
-
 export const appSettingsLayer = (hooks: { settingsChanged: (s: Settings) => void }) =>
   Layer.effectDiscard(
     Effect.gen(function* () {

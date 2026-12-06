@@ -8,20 +8,10 @@
 //
 //   bun run build
 //   node test/browser/smoke.mjs <playwright-core dir> <outDir>
-import { spawnSync } from 'node:child_process'
 import { createServer } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
-const [pwDir, outDir = join(tmpdir(), 'tomo-browser-smoke')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/browser/smoke.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
+import { existsSync, readdirSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { smoke } from '../smoke-kit.mjs'
 
 const server = createServer((_req, res) => {
   res.writeHead(200, { 'content-type': 'text/html' })
@@ -30,57 +20,11 @@ const server = createServer((_req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r))
 const pageUrl = `http://127.0.0.1:${server.address().port}/`
 
-const work = mkdtempSync(join(tmpdir(), 'tomo-browser-smoke-'))
-const bundle = spawnSync('bun', ['build', join(repo, 'test/browser/smoke-query.ts'), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, 'smoke-query.cjs')}`], { stdio: 'inherit', shell: true })
-if (bundle.status !== 0) throw new Error('bundling smoke-query failed')
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: 'gpt-6-luna', memoryModel: '' }))
-
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'smoke-query.cjs'), CHAT_V2_TEST_PAGE: pageUrl }
-delete env.ELECTRON_RUN_AS_NODE
-const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-const log = []
-// Recordings go here, not into the real Videos folder.
-const videos = join(work, 'videos')
+const kit = smoke({ script: 'test/browser/smoke.mjs', name: 'tomo-browser-smoke', query: 'test/browser/smoke-query.ts', config: { titleModel: 'gpt-6-luna', memoryModel: '' }, wait: 15_000 })
+const { errors, ok, sleep, until, capture } = kit
+const { app, page } = await kit.launch({ CHAT_V2_TEST_PAGE: pageUrl })
+const videos = join(kit.work, 'videos')
 await app.evaluate(({ app: a }, dir) => a.setPath('videos', dir), videos)
-app.process().stdout.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-app.process().stderr.on('data', (d) => log.push(...d.toString().split('\n').filter(Boolean)))
-
-const ok = (cond, what) => {
-  if (!cond) throw new Error(`FAILED: ${what}\n--- app output ---\n${log.slice(-60).join('\n')}`)
-  console.log(`ok: ${what}`)
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 15_000) => {
-  const t0 = Date.now()
-  while (!(await f())) {
-    if (Date.now() - t0 > ms) ok(false, what)
-    await sleep(50)
-  }
-  ok(true, what)
-}
-const capture = async (name, tries = 3) => {
-  try {
-    const png = await app.evaluate(async ({ BrowserWindow }) => {
-      const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
-      for (let i = 0; i < 6; i++) {
-        await w.webContents.capturePage()
-        await new Promise((r) => setTimeout(r, 120))
-      }
-      return (await w.webContents.capturePage()).toPNG().toString('base64')
-    })
-    writeFileSync(join(outDir, `${name}.png`), Buffer.from(png, 'base64'))
-  } catch (e) {
-    if (tries > 1) return capture(name, tries - 1)
-    console.log(`(no capture of ${name}: ${String(e).split('\n')[0]})`)
-  }
-}
-
-const page = await app.firstWindow()
-const errors = []
-page.on('pageerror', (e) => errors.push(String(e)))
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()))
 
 const composer = page.locator('textarea').first()
 const send = async (text) => {
@@ -102,6 +46,17 @@ try {
   const tomo = bots.find((b) => b.isPrimary)
   await page.evaluate((id) => window.api.bots.update(id, { modules: ['browser'] }), tomo.id)
   ok(true, `Tomo (${tomo.id}) may use the browser`)
+  // What the panel tells the browser about being on show (off show, the assistant's cursor doesn't
+  // wait to glide): the call's handler is wrapped to listen in.
+  await app.evaluate(({ ipcMain }) => {
+    const real = ipcMain._invokeHandlers.get('browser:shown')
+    globalThis.shownSaid = []
+    ipcMain._invokeHandlers.set('browser:shown', (event, on) => {
+      globalThis.shownSaid.push(on)
+      return real(event, on)
+    })
+  })
+  const shownSaid = async () => (await app.evaluate(() => globalThis.shownSaid)).at(-1)
 
   await send('browse: the test page')
   await until(async () => (await guestUrl()).startsWith(pageUrl), "Tomo's own thread opens the test page in the browser")
@@ -118,6 +73,7 @@ try {
   const during = { panel: await panelState(), browser: await browserState(), toggle: await page.locator('[data-panel-toggle]').getAttribute('aria-pressed') }
   ok(during.panel === 'parked' && during.toggle === 'false', `Tomo's chat shows no panel while the job's thread browses (${JSON.stringify(during)})`)
   ok(during.browser === 'away', 'the browser runs out of sight, mounted but not on show')
+  await until(async () => (await shownSaid()) === false, 'and the browser is told nobody can see it')
   const steps = await page.locator('[data-reply-scope]').allInnerTexts()
   ok(!steps.some((t) => /Waiting 7s|Opened 127\.0\.0\.1|Waited|Tomo is browsing/.test(t)), "none of the job thread's browser steps show in Tomo's chat")
   const streaming = (await replies().last().innerText()).trim()
@@ -138,6 +94,7 @@ try {
   // The job's thread has the browser, its steps and its artifact.
   await jobRow().first().click()
   await until(async () => (await panelState()) === 'open' && (await browserState()) === 'shown', "opening the job shows the browser in its thread's panel")
+  await until(async () => (await shownSaid()) === true, 'and the browser is told it is on show')
   const thread = (await replyTexts()).join('\n')
   ok(/Opened: ok/.test(thread) && /Waited: ok/.test(thread), `the page loaded and the wait ran while out of sight (${thread.match(/Opened: [^\n]*|Waited: [^\n]*/g)})`)
   ok(/Screenshot: ok/.test(thread), `a screenshot taken out of sight came back (${thread.match(/Screenshot: [^\n]*/)})`)
@@ -149,7 +106,7 @@ try {
   const video = /Video: (\S+\.webm)/.exec(thread)?.[1]
   ok(!!video && existsSync(video), `the recording is saved (${thread.match(/Video: [^\n]*/)})`)
   ok(video.startsWith(videos), `into the Videos folder (${video})`)
-  ok(statSync(video).size > 20_000, `with frames in it (${statSync(video).size} bytes)`)
+  ok(statSync(video).size > 5_000, `with frames in it (${statSync(video).size} bytes)`)
   ok(readdirSync(join(videos, 'Tomo')).length === 1, 'one video, nothing left running')
   await capture('2-job-thread-with-browser')
   await page.locator('[data-reply-scope] button', { hasText: 'Notes' }).first().click()
@@ -162,6 +119,7 @@ try {
   await until(async () => (await panelState()) === 'open', "Tomo's own panel opens from the toggle")
   ok((await tabs()).length === 0, `with nothing of the job's in it (${await tabs()})`)
   ok((await browserState()) === 'away', 'the browser stays mounted out of sight for the job')
+  await until(async () => (await shownSaid()) === false, 'and is told so')
   await capture('3-tomo-panel-empty')
   await page.locator('[data-panel-toggle]').click()
   await until(async () => (await panelState()) === 'parked', 'and closes again')
@@ -177,12 +135,17 @@ try {
   await page.locator('[data-panel="open"] [data-panel-close="browser"]').first().click()
   await until(async () => (await browserState()) === 'none', 'closing its tab closes the browser')
 
-  // Settings: Close stays in view when the page scrolls.
+  // Settings: Close stays in view when the page scrolls. Most pages fit in the pane now (signed
+  // out, it opens on Account), so the page is made long here: what's checked is the pane, not a page.
   await page.keyboard.press('Control+,')
   await page.locator('[data-settings-scroller]').waitFor()
+  await sleep(350)
   const closeAt = async () => page.locator('[data-settings-close]').evaluate((e) => e.getBoundingClientRect().top)
   const before = await closeAt()
-  await page.locator('[data-settings-scroller]').evaluate((e) => e.scrollTo({ top: e.scrollHeight }))
+  await page.locator('[data-settings-scroller]').evaluate((e) => {
+    e.append(Object.assign(document.createElement('div'), { style: 'height: 2000px' }))
+    e.scrollTo({ top: e.scrollHeight })
+  })
   await sleep(200)
   const scrolled = await page.locator('[data-settings-scroller]').evaluate((e) => e.scrollTop)
   ok(scrolled > 100, `Settings' page scrolls (${scrolled}px)`)

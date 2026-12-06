@@ -5,45 +5,14 @@
 //
 //   bun run build
 //   node test/settle/smoke.mjs <playwright-core dir> [outDir]
-import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { smoke } from '../smoke-kit.mjs'
 
-const [pwDir, outDir = join(tmpdir(), 'tomo-settle-smoke')] = process.argv.slice(2)
-if (!pwDir) throw new Error('usage: node test/settle/smoke.mjs <playwright-core dir> [outDir]')
-const repo = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
-const require = createRequire(import.meta.url)
-const { _electron } = require(resolve(pwDir))
-mkdirSync(outDir, { recursive: true })
-const work = mkdtempSync(join(tmpdir(), 'tomo-settle-smoke-'))
-const bundle = spawnSync('bun', ['build', join(repo, 'test/settle/smoke-query.ts'), '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, 'q.cjs')}`], { stdio: 'inherit', shell: true })
-if (bundle.status !== 0) throw new Error('bundling failed')
-const data = join(work, 'data')
-mkdirSync(data)
-writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-const env = { ...process.env, CHAT_V2_HEADLESS: '1', CHAT_V2_FAKE_QUERY: join(work, 'q.cjs'), OPENAI_API_KEY: 'sk-test' }
-delete env.ELECTRON_RUN_AS_NODE
-
-const ok = (cond, what) => {
-  if (!cond) throw new Error(`FAILED: ${what}`)
-  console.log(`ok: ${what}`)
-}
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
-const until = async (f, what, ms = 15_000) => {
-  const t0 = Date.now()
-  while (!(await f())) {
-    if (Date.now() - t0 > ms) ok(false, what)
-    await sleep(80)
-  }
-  ok(true, what)
-}
+const kit = smoke({ script: 'test/settle/smoke.mjs', name: 'tomo-settle-smoke', query: 'test/settle/smoke-query.ts', wait: 15_000 })
+const { data, ok, sleep, until, capture } = kit
 const launch = async () => {
-  const app = await _electron.launch({ executablePath: require(join(repo, 'node_modules/electron')), args: [repo, `--user-data-dir=${data}`], env })
-  const page = await app.firstWindow()
+  const { app, page } = await kit.launch({ OPENAI_API_KEY: 'sk-test' })
   await page.waitForSelector('textarea', { timeout: 30_000 })
   await sleep(600)
   return { app, page }
@@ -82,24 +51,14 @@ for (const t of ['light', 'dark']) {
   await page.evaluate((t) => (document.documentElement.dataset.theme = t), t)
   const box = await page.locator('[data-section=settled]').boundingBox()
   const clip = { x: 0, y: Math.round(box.y - 40), width: Math.round(box.x + box.width + 12), height: Math.round(box.height + 60) }
-  const shot = await app.evaluate(async ({ BrowserWindow }, clip) => {
-    const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
-    for (let i = 0; i < 6; i++) await w.webContents.capturePage()
-    return (await w.webContents.capturePage(clip)).toPNG().toString('base64')
-  }, clip)
-  writeFileSync(join(outDir, `settled-${t}.png`), Buffer.from(shot, 'base64'))
+  await capture(`settled-${t}`, { clip })
 }
 await page.evaluate(() => (document.documentElement.dataset.theme = 'light'))
 await finish.click()
 await until(() => page.locator('[data-confirm]').count().then((n) => n === 1), 'it asks first')
 const body = await page.locator('[data-confirm]').textContent()
 ok(body.includes('Alpha job') && body.includes('Beta job') && !body.includes('Gamma job'), 'naming the jobs it would finish')
-const png = await app.evaluate(async ({ BrowserWindow }) => {
-  const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
-  for (let i = 0; i < 6; i++) await w.webContents.capturePage()
-  return (await w.webContents.capturePage()).toPNG().toString('base64')
-})
-writeFileSync(join(outDir, 'confirm.png'), Buffer.from(png, 'base64'))
+await capture('confirm')
 await page.locator('[data-confirm] button', { hasText: 'Finish 2' }).click()
 await until(() => Promise.resolve(statuses()['Alpha job'] === 'done' && statuses()['Beta job'] === 'done'), 'confirmed, both are finished')
 ok(statuses()['Gamma job'] === 'open', 'the one with unread news stays open')

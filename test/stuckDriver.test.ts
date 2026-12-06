@@ -1,9 +1,7 @@
 // The driver with a stuck watch: nudges ride on tool results through PostToolUse hooks, a pause
 // at a hook ends the query (continue: false), and a pause anywhere else interrupts it, or aborts
 // it when the query can't be interrupted. Run through fakeQuery, which calls hooks as Claude Code does.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { createSdkMcpServer, tool } from '../src/main/agent/runtime'
 import { z } from 'zod'
@@ -11,11 +9,9 @@ import { type ReplyRequest, makeAgent } from '../src/main/agent/driver'
 import type { ToolModuleFactory } from '../src/main/agent/module'
 import { type Pause, makeWatch } from '../src/main/agent/watch'
 import { type Script, fakeQuery } from './fakeQuery'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
+const { tempDir } = useTempDirs('tomo-stuck-')
 
 /** A tool set with a tool that always fails and one that always says the same. */
 const tools: ToolModuleFactory = () => ({
@@ -31,8 +27,7 @@ const tools: ToolModuleFactory = () => ({
 })
 
 const run = async (script: Script, opts: { interruptible?: boolean } = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-stuck-'))
-  dirs.push(dir)
+  const dir = tempDir()
   const fake = fakeQuery(script)
   const agent = makeAgent({ query: opts.interruptible === false ? fake.plain : fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
   const pauses: Pause[] = []

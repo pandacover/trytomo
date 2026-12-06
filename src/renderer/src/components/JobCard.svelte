@@ -32,12 +32,10 @@
   import { tip } from '@/lib/tooltip'
   import { slide } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
-  import { meter } from '@/lib/meter.svelte'
-  import { formatPercent, jobUsageLine, shareLabel, sharesLine } from '@shared/usage'
+  import { jobUsageLine } from '@shared/usage'
   import { everyText, nextRunText, readingsOf, ruleText, watchAddress } from '@shared/schedules'
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
   import Icon from './Icon.svelte'
-  import UsageBar from './UsageBar.svelte'
 
   let { floating = false }: { floating?: boolean } = $props()
 
@@ -51,14 +49,7 @@
   const ownerName = $derived(app.primaryBot?.name ?? 'Tomo')
   const hasOverride = $derived(app.chat.systemPrompt != null)
 
-  $effect(() => {
-    if (job) void meter.loadJob(job.id)
-  })
-  const shares = $derived(job ? (meter.shares.get(job.id) ?? []) : [])
-  /** The meter shows the job's share of the 5-hour window (else the first it has). */
-  const lead = $derived(shares.find((s) => s.window === 'five_hour') ?? shares[0] ?? null)
   const spent = $derived(job?.usage && job.usage.replies > 0 ? jobUsageLine(job.usage) : '')
-  const usageLine = $derived([spent, sharesLine(shares.filter((s) => s !== lead && s.percent > 0))].filter(Boolean).join(' · '))
 
   const KIND_LABELS: Record<string, string> = { state: 'Where things stand', left: "What's left", files: 'Files touched', decision: 'Decision', progress: 'Progress' }
 
@@ -103,17 +94,11 @@
     <div class="jc-sep"></div>
   {/if}
 
-  <div class="jc-usage" use:tip={lead ? `${shareLabel(lead)}, an estimate` : 'What this job has used'} data-job-usage>
+  <div class="jc-usage" use:tip={'What this job has used'} data-job-usage>
     <span class="lead"><Icon name="gauge" size={16} /></span>
     <span class="t-strong">Usage</span>
-    {#if lead}
-      <UsageBar percent={lead.percent} class="flex-1" />
-      <span class="t-caption text-fg-3 tabular-nums">{formatPercent(lead.percent)}</span>
-    {:else}
-      <span class="sum t-caption">{spent || 'None yet'}</span>
-    {/if}
+    <span class="sum t-caption">{spent || 'None yet'}</span>
   </div>
-  {#if lead && usageLine}<p class="jc-sub t-caption">{usageLine}</p>{/if}
 
   {#if schedules.length}
     <div class="jc-fold">
@@ -314,10 +299,6 @@
   }
   .jc-row[aria-expanded='true'] > :global(svg:last-child) {
     transform: rotate(180deg);
-  }
-  .jc-sub {
-    padding: 0 8px 8px 32px;
-    color: var(--fg-3);
   }
   .jc-body {
     display: flex;

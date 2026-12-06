@@ -64,21 +64,37 @@ export const topicStart = (lineage: readonly Pick<Message, 'role' | 'post'>[]): 
 export const carriedText = (mark: Pick<Message, 'role' | 'post' | 'content'>) =>
   isRollover(mark) ? `<earlier_conversation>\n${mark.content.trim()}\n</earlier_conversation>` : `<earlier_topics>\n${mark.content.trim()}\n</earlier_topics>`
 
+const resumableIn = (look: SessionLookup) => (m: Message) => {
+  if (m.role !== 'assistant') return null
+  const p = look.point(m.id)
+  return p?.uuid && look.exists(p.session) ? { session: p.session, at: p.uuid } : null
+}
+
+/**
+ * Whether `end`, the end of a lineage, holds all planTurn needs of it: a reply it can resume, or a
+ * topic boundary. Before neither, the plan carries every turn since the root.
+ */
+export const plannable =
+  (look: SessionLookup) =>
+  (end: readonly Message[]): boolean => {
+    const resumable = resumableIn(look)
+    return topicStart(end) >= 0 || end.some((m) => resumable(m) !== null)
+  }
+
 /**
  * Plans the reply to the user message that ends `lineage` (root first). `reply` is the
  * assistant message being written; `continuing` when it already has text to carry on from.
- * Nothing before the last topic divider in `lineage` is resumed or carried.
+ * Nothing before the last topic divider in `lineage` is resumed or carried. `lineage` may be just
+ * its end, as long as that is `plannable`.
  */
 export const planTurn = (lineage: readonly Message[], reply: Message, continuing: boolean, look: SessionLookup): TurnPlan => {
-  const resumable = (m: Message) => {
-    if (m.role !== 'assistant') return null
-    const p = look.point(m.id)
-    return p?.uuid && look.exists(p.session) ? { session: p.session, at: p.uuid } : null
+  const resumable = resumableIn(look)
+  const from = (m: Message, p: { session: string; at: string }) => {
+    // The reply being written may have claimed the session already (Continue after it ended before
+    // its first checkpoint): going on from it is still in place, not a fork.
+    const tip = look.tip(p.session)
+    return { resume: { ...p, fork: tip !== m.id && tip !== reply.id }, baseCost: look.cost(p.session) }
   }
-  const from = (m: Message, p: { session: string; at: string }) => ({
-    resume: { ...p, fork: look.tip(p.session) !== m.id },
-    baseCost: look.cost(p.session)
-  })
   // A reply cut off after its first checkpoint: its own session has everything up to there.
   const own = continuing ? resumable(reply) : null
   if (own) return { ...from(reply, own), turns: [], carried: null }
@@ -97,6 +113,12 @@ export const HISTORY_NOTE =
 
 /** A bot's name for a prompt, by id; an unknown (deleted) bot is "a bot". */
 export type NameOf = (botId: string | null) => string
+
+/** NameOf for these bots. */
+export const namesOf = (bots: ReadonlyArray<{ id: string; name: string }>): NameOf => {
+  const names = new Map(bots.map((b) => [b.id, b.name]))
+  return (id) => (id ? names.get(id) : undefined) ?? 'a bot'
+}
 
 /** The job a bot's turn is about, when it arrives outside the job (in the primary's conversation). */
 export interface TurnJob {

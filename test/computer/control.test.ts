@@ -126,4 +126,43 @@ describe('Control', () => {
     const r = await Effect.runPromise(Effect.result(c.keys('enter')))
     expect(r._tag === 'Failure' && r.failure._tag).toBe('UserTookOver')
   })
+
+  test('macOS: putting text in a control clicks it, and that is not taken for the user grabbing the mouse', async () => {
+    // As macos.ts does it: a click in the middle of the element (100,100 40x20), then the keys.
+    const mac = (f: ReturnType<typeof fakePlatform>): Partial<Platform> => ({
+      name: 'macos',
+      setValue: async () => {
+        f.moveMouse(120, 110)
+        return 'replaced'
+      }
+    })
+    const f = fakePlatform()
+    Object.assign(f.p, mac(f))
+    const c = makeControl(f.p)
+    await Effect.runPromise(c.click(10, 10, 'left', 1))
+    expect(await Effect.runPromise(c.setValue(3, 'hello'))).toBe('replaced')
+    // It used to fail here with UserTookOver: the pointer was no longer where the click left it.
+    await Effect.runPromise(c.keys('enter'))
+    expect(f.calls.at(-1)).toBe('keys enter')
+    // The user moving away afterwards still is a takeover.
+    f.moveMouse(500, 500)
+    const r = await Effect.runPromise(Effect.result(c.keys('enter')))
+    expect(r._tag === 'Failure' && r.failure._tag).toBe('UserTookOver')
+  })
+
+  test('Windows: putting text in a control by UI Automation leaves the takeover check as it was', async () => {
+    const rects: number[] = []
+    const f = fakePlatform({
+      elementRect: async (id) => {
+        rects.push(id)
+        return { x: 100, y: 100, width: 40, height: 20 }
+      }
+    })
+    const c = makeControl(f.p)
+    await Effect.runPromise(c.click(10, 10, 'left', 1))
+    expect(await Effect.runPromise(c.setValue(3, 'hello'))).toBe('set')
+    expect(rects).toEqual([])
+    await Effect.runPromise(c.keys('enter'))
+    expect(f.calls.at(-1)).toBe('keys enter')
+  })
 })

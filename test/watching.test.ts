@@ -3,7 +3,7 @@
 // never sent where (no secrets over http or on to a redirect, nothing but http(s)).
 import { describe, expect, test } from 'bun:test'
 import type { Watch } from '../src/shared/schedules'
-import { type CheckDeps, alreadyThere, atPath, changes, checkWatch, checksText, parseGithub, readWatch, shouldWake, valuesBlock, watchSecrets } from '../src/main/watching'
+import { type CheckDeps, MAX_BODY, alreadyThere, atPath, changes, checkWatch, checksText, parseGithub, readWatch, shouldWake, valuesBlock, watchSecrets } from '../src/main/watching'
 
 type Init = Parameters<CheckDeps['fetch']>[1]
 const TOKEN = 'ghp_' + 'Z9'.repeat(18)
@@ -104,6 +104,31 @@ describe('checking', () => {
     const down: CheckDeps = { fetch: async () => Promise.reject(new TypeError('fetch failed')), withSecrets: (t) => ({ text: t }) }
     expect(await checkWatch(w, down)).toMatchObject({ ok: false, lasting: false })
     expect(await checkWatch(w, web({ 'https://a.test/': () => new Response('x', { headers: { 'content-length': '5000000' } }) }).deps)).toMatchObject({ ok: false, lasting: true })
+  })
+
+  test('an answer sent with no length is read only up to the most read, then let go', async () => {
+    let pulled = 0
+    let cancelled = false
+    const chunk = new TextEncoder().encode('a'.repeat(64 * 1024))
+    // Never ends: a server streaming for as long as the check would wait.
+    const endless = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start: (c) => c.enqueue(new TextEncoder().encode('Version v2.3.1 ')),
+          pull: (c) => {
+            pulled += chunk.length
+            c.enqueue(chunk)
+          },
+          cancel: () => void (cancelled = true)
+        })
+      )
+    let scrubbed = 0
+    const { deps } = web({ 'https://page.test/': endless })
+    const r = await checkWatch({ kind: 'url', url: 'https://page.test/', match: 'v(\\d+\\.\\d+\\.\\d+)' }, { ...deps, scrub: (t) => ((scrubbed = t.length), t) })
+    expect(r).toEqual({ ok: true, values: { match: '2.3.1' } })
+    expect(scrubbed).toBe(MAX_BODY)
+    expect(pulled).toBeLessThan(MAX_BODY + 4 * chunk.length)
+    expect(cancelled).toBe(true)
   })
 
   test('a GitHub pull request: its state and head, and its checks summed up; a token goes as a header', async () => {

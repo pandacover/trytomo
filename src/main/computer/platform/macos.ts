@@ -2,10 +2,12 @@
 // a Mac yet. It uses only tools that ship with the OS: `osascript -l JavaScript` (CoreGraphics
 // events, System Events), `screencapture`, `sips`, `mdfind` and `open`. Coordinates are points.
 // Needs Accessibility and Screen Recording permission for Tomo.
-import { type ChildProcess, spawn } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import type { ChildProcess } from 'node:child_process'
+import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { jpegSize } from './linux'
+import { runProcess } from './proc'
 import { type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
 /** Called with every process the adapter starts (set by makeMacPlatform), so quitting can end them. */
@@ -16,54 +18,26 @@ export const MAC_TIMEOUT_MS = 20_000
 /** After a timeout's SIGKILL, how long before the call stops waiting for the pipes to close. */
 const MAC_KILL_GRACE_MS = 2_000
 
-const run = (cmd: string, args: string[], input?: string, timeoutMs = MAC_TIMEOUT_MS): Promise<string> =>
-  new Promise((resolve, reject) => {
-    const p = spawn(cmd, args, { stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
-    track(p)
-    let out = ''
-    let err = ''
-    let timedOut = false
-    let settled = false
-    let hard: ReturnType<typeof setTimeout> | undefined
-    // SIGKILL ends the tool, but 'close' also waits for anything it started that still holds the
-    // pipes (an app osascript launched), so the call ends on its own a little later.
-    const timer = setTimeout(() => {
-      timedOut = true
-      p.kill('SIGKILL')
-      hard = setTimeout(() => {
-        p.stdout?.destroy()
-        p.stderr?.destroy()
-        end(null)
-      }, MAC_KILL_GRACE_MS)
-    }, timeoutMs)
-    p.stdout!.setEncoding('utf8').on('data', (d: string) => (out += d))
-    p.stderr!.setEncoding('utf8').on('data', (d: string) => (err += d))
-    p.stdin?.on('error', () => undefined)
-    p.on('error', (e) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      clearTimeout(hard)
-      reject(e)
-    })
-    p.on('close', (code) => end(code))
-    function end(code: number | null) {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      clearTimeout(hard)
-      if (timedOut)
-        return reject(new Error(`${cmd} didn't finish within ${Math.round(timeoutMs / 1000)} s (the app may be showing a dialog or not responding), so it was stopped. Look at the screen before going on.`))
-      code === 0 ? resolve(out.trim()) : reject(new Error(err.trim() || `${cmd} failed`))
-    }
-    if (input) p.stdin!.end(input)
-  })
+/** Runs one of the OS's tools and gives back what it printed. SIGKILL at the timeout: nothing here has anything to save. */
+const run = async (cmd: string, args: string[], input?: string, timeoutMs = MAC_TIMEOUT_MS): Promise<string> => {
+  const r = await runProcess(cmd, args, { input, timeoutMs, kill: ['SIGKILL'], graceMs: MAC_KILL_GRACE_MS, started: (p) => track(p) })
+  if (r.timedOut)
+    throw new Error(`${cmd} didn't finish within ${Math.round(timeoutMs / 1000)} s (the app may be showing a dialog or not responding), so it was stopped. Look at the screen before going on.`)
+  if (r.code !== 0) throw new Error(r.err.trim() || `${cmd} failed`)
+  return r.out.toString('utf8').trim()
+}
+export type MacTool = typeof run
+/** What runs the tools: `run`, or a test's stand-in (set by makeMacPlatform). */
+let tool: MacTool = run
 
 /** Run a JXA snippet; the snippet's return value is JSON-encoded back. */
 const jxa = async <T>(body: string): Promise<T> => {
-  const out = await run('osascript', ['-l', 'JavaScript', '-'], `function run(){ return JSON.stringify((function(){ ${body} })()) }`)
+  const out = await tool('osascript', ['-l', 'JavaScript', '-'], `function run(){ return JSON.stringify((function(){ ${body} })()) }`)
   return (out ? JSON.parse(out) : null) as T
 }
+
+/** ui_elements stops looking after this long and says the list is cut short, as on Windows. */
+const UI_TREE_BUDGET_MS = 2500
 
 /** How many ui_elements entries are kept, so ids from the last few lists still resolve. */
 const MAX_KEPT = 2000
@@ -130,10 +104,20 @@ export const macCombo = (combo: string): { mods: string[] } & ({ code: number } 
 const MOUSE_FLAGS: Record<Modifier, number> = { shift: 0x20000, ctrl: 0x40000, alt: 0x80000, cmd: 0x100000 }
 export const mouseFlags = (mods: ReadonlyArray<Modifier> = []) => mods.reduce((f, m) => f | (MOUSE_FLAGS[m] ?? 0), 0)
 
-/** Width and height of an image, as sips reports them (undefined where it doesn't). */
-const sipsSize = async (file: string) => {
-  const out = await run('sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', file])
-  return [/pixelWidth:\s*(\d+)/.exec(out)?.[1], /pixelHeight:\s*(\d+)/.exec(out)?.[1]] as const
+/** Width and height of a PNG, from the first 24 bytes of the file. */
+export const pngSize = (head: Buffer): { width: number; height: number } => {
+  if (head.length < 24 || head.readUInt32BE(0) !== 0x89504e47) throw new Error('Screenshot is not a PNG')
+  return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) }
+}
+const pngSizeOf = async (file: string) => {
+  const f = await open(file, 'r')
+  try {
+    const head = Buffer.alloc(24)
+    const { bytesRead } = await f.read(head, 0, 24, 0)
+    return pngSize(head.subarray(0, bytesRead))
+  } finally {
+    await f.close()
+  }
 }
 
 const mouse = (events: Array<[type: number, x: number, y: number, clickState?: number]>, button = 0, flags = 0) =>
@@ -165,9 +149,10 @@ export const buildMdfindQuery = (q: SearchQuery): string => {
 /** Text field roles, whose text type_text replaces. */
 const MAC_FIELDS = new Set(['TextField', 'TextArea', 'ComboBox'])
 
-/** `ownerPid` is Tomo's main process: its windows are never targets. */
-export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProcess) => void }): Platform => {
+/** `ownerPid` is Tomo's main process: its windows are never targets. `run` (tests) stands in for the OS's tools. */
+export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProcess) => void; run?: MacTool }): Platform => {
   if (opts.track) track = opts.track
+  tool = opts.run ?? run
   let remembered = ''
   const ids = makeElementIds<UiElement>()
 
@@ -217,7 +202,10 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     },
     restoreFocus: async () => {
       const f = await frontApp()
-      if (own(f) && remembered) await jxa(`Application(${JSON.stringify(remembered)}).activate(); return null`)
+      // Another app is in front already (or there is none to go back to): that is the answer, and
+      // it isn't asked for a second time. This runs before every action.
+      if (!own(f) || !remembered) return { title: f.title, process: f.name }
+      await jxa(`Application(${JSON.stringify(remembered)}).activate(); return null`)
       return target()
     },
     foreground: target,
@@ -246,27 +234,31 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     },
     screenshot: async (maxWidth, o = {}) => {
       const dir = await mkdtemp(join(tmpdir(), 'chat-v2-shot-'))
-      const file = join(dir, 'shot.jpg')
+      const png = join(dir, 'shot.png')
+      const jpg = join(dir, 'shot.jpg')
       const r = o.region
       try {
         // -C draws the pointer in. A region (-R, in points) is captured at the display's pixel density.
         const where = r ? [`-R${Math.round(r.x)},${Math.round(r.y)},${Math.max(1, Math.round(r.width))},${Math.max(1, Math.round(r.height))}`] : ['-m']
-        await run('screencapture', ['-x', '-C', ...where, '-t', 'jpg', file])
-        const [w, h] = await sipsSize(file)
-        const px = Number(w ?? maxWidth)
-        const py = Number(h ?? 0)
+        // While the capture runs, the frame and the app in front are read. -m captures the primary
+        // display (the one with the menu bar): screens[0], not mainScreen, which is the display
+        // with keyboard focus and would scale every point wrong with the app on another display.
+        const [, screen, window] = await Promise.all([
+          tool('screencapture', ['-x', '-C', ...where, '-t', 'png', png]),
+          r
+            ? { width: r.width, height: r.height }
+            : jxa<{ width: number; height: number }>(`
+          ObjC.import('AppKit'); const f = $.NSScreen.screens.objectAtIndex(0).frame;
+          return { width: f.size.width, height: f.size.height };`),
+          target()
+        ])
+        const { width: px, height: py } = await pngSizeOf(png)
         const k = Math.min(1, maxWidth / px, o.maxHeight && py ? o.maxHeight / py : 1)
-        if (k < 1) await run('sips', ['--resampleWidth', String(Math.max(1, Math.round(px * k))), file])
-        const [iw, ih] = await sipsSize(file)
-        const imageWidth = Number(iw)
-        const imageHeight = Number(ih)
-        const screen = r
-          ? { width: r.width, height: r.height }
-          : await jxa<{ width: number; height: number }>(`
-          ObjC.import('AppKit'); const f = $.NSScreen.mainScreen.frame;
-          return { width: f.size.width, height: f.size.height };`)
-        const data = (await readFile(file)).toString('base64')
-        return { data, mime: 'image/jpeg', imageWidth, imageHeight, screen: { x: r?.x ?? 0, y: r?.y ?? 0, ...screen }, window: await target() }
+        // Made a JPEG once, at its final size: a JPEG shrunk and saved again smears small text.
+        await tool('sips', ['-s', 'format', 'jpeg', ...(k < 1 ? ['--resampleWidth', String(Math.max(1, Math.round(px * k)))] : []), png, '--out', jpg])
+        const image = await readFile(jpg)
+        const { width: imageWidth, height: imageHeight } = jpegSize(image)
+        return { data: image.toString('base64'), mime: 'image/jpeg', imageWidth, imageHeight, screen: { x: r?.x ?? 0, y: r?.y ?? 0, ...screen }, window }
       } finally {
         await rm(dir, { recursive: true, force: true })
       }
@@ -335,7 +327,11 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         const valued = new Set(['AXCheckBox','AXRadioButton','AXTab','AXTextField','AXTextArea','AXComboBox','AXSlider','AXPopUpButton']);
         let all = [];
         try { all = win.entireContents() } catch (e) {}
+        // Each element below costs several round trips to its app; a window with thousands of
+        // them (a browser, an editor) gives a list cut short rather than running into the timeout.
+        const t0 = Date.now();
         for (const el of all) {
+          if (Date.now() - t0 > ${UI_TREE_BUDGET_MS}) { truncated = true; break; }
           try {
             const role = el.role(); if (!want.has(role)) continue;
             const name = el.name() || el.description() || el.title() || '';
@@ -383,7 +379,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     },
     elementAt: async () => null,
     search: async (q) => {
-      const out = await run('mdfind', ['-onlyin', homedir(), buildMdfindQuery(q)]).catch(() => '')
+      const out = await tool('mdfind', ['-onlyin', homedir(), buildMdfindQuery(q)]).catch(() => '')
       const limit = Math.min(q.limit ?? 25, 100)
       const paths = out
         .split('\n')
@@ -399,9 +395,9 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     },
     open: async (target) => {
       const looksLikePath = /^(\/|~|[a-z][a-z0-9+.-]*:)/i.test(target)
-      await run('open', looksLikePath ? [target.replace(/^~/, homedir())] : ['-a', target])
+      await tool('open', looksLikePath ? [target.replace(/^~/, homedir())] : ['-a', target])
     },
-    reveal: async (path) => void (await run('open', ['-R', path])),
+    reveal: async (path) => void (await tool('open', ['-R', path])),
     dispose: () => {}
   }
 }

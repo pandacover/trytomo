@@ -16,6 +16,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 - Has a built-in browser that Tomo can use. It blocks ad and tracker hosts listed in `src/shared/blocklist.ts`.
 - Uses your computer on Windows and macOS: Tomo looks at the screen, uses your apps and finds your files, or shows you each step to do yourself. See [Computer use](#computer-use).
 - Transcribes voice input. Hold the mic button, or press `Ctrl+M` to start and stop.
+- Works from your phone or another computer, while the app runs, with every device in sync: over [Tailscale](https://tailscale.com), a Cloudflare tunnel, the same Wi-Fi, or an address of your own. See [Other devices](#other-devices).
 
 ## Run it from source
 
@@ -54,6 +55,30 @@ There is nothing to switch: each message is read for what you want.
 - On Windows, a window running as administrator drops Tomo's input, and Tomo says so.
 - On macOS, Tomo needs Accessibility and Screen Recording permission. This side hasn't run on a Mac yet.
 
+## Other devices
+
+You can use Tomo from your phone or another computer. The desktop app stays the one place your chats live: each device connects to it, and chats, jobs, attachments, voice input and approvals all work there. The server is `src/main/remote.ts`; the page's side is `src/renderer/src/lib/web.ts` and `syncClient.ts`.
+
+Tomo listens on `127.0.0.1:8138` (the port is in Settings). Open **Settings › Devices** and turn on one or more ways for devices to reach it. Each lives in `src/main/providers/`, and any number can be on at once:
+
+| Way | What it does | Good for |
+| --- | --- | --- |
+| **Tailscale** | Runs `tailscale serve --bg --https=8443 http://127.0.0.1:8138`, so `https://<this machine>.<tailnet>.ts.net:8443/` reaches Tomo over HTTPS from your tailnet only. Tailscale keeps serving it after restarts, and port 443 stays free for whatever else uses it. The first time, Tailscale may ask you to turn on HTTPS for the tailnet; Settings links to that page. Something else already at :8443 is only replaced when you press **Replace it**. | Your own devices, anywhere. Needs Tailscale on the phone. |
+| **Cloudflare tunnel** | Runs `cloudflared tunnel --url http://127.0.0.1:8138` while Tomo is open, and shows the QR code once Tomo answers at the new `https://<words>.trycloudflare.com` address (a minute or so). The address changes each time Tomo starts. | Any phone, from anywhere, with nothing to install. It's on the open internet: anyone with the address reaches the pairing page, and only the code lets them in. |
+| **Same Wi-Fi** | Also listens on this computer's private network address, `http://192.168.x.x:8138/`. | Home. Plain HTTP, so anyone on the network can see the traffic, and browsers turn voice input off there. |
+| **Your own address** | You point a reverse proxy, named tunnel or VPN at `http://127.0.0.1:8138` and add its address. Tomo makes its QR code, and says whether Tomo answers there. | A fixed address you already run. |
+
+Scan a ready way's **QR code** with the phone: Tomo opens there, paired. Without a camera, open the address and type the pairing code. One code covers every way, and the browser stays paired. **New code** signs every device out. Settings lists the devices connected now, and which way each came in.
+
+How devices stay in sync:
+
+- Each open page keeps one WebSocket to the computer (`/api/sync`), and reconnects by itself: at once when the page comes back to the front or the network returns, and when the computer has gone quiet for 40 seconds.
+- Everything the computer tells its window goes into one numbered log (`src/main/syncLog.ts`) in the order it happened, and every device hears it in that order. After a drop, a device says the last number it saw and is sent what came after, so it catches up instead of reloading. It reloads what it shows only if Tomo restarted meanwhile, or the device was away longer than the log reaches back (5,000 events).
+- Calls go up the same socket in the order you made them. Made while offline, they wait up to a minute and go once the connection is back; the page shows them at once, as it does in the window. A call resent after a drop runs once: the computer answers it from the run it already had.
+- What one device changes reaches the others as an event (`src/main/remoteChannels.ts` lists, for every call, whether a device may make it and what the others hear).
+
+A browser that isn't paired only gets the pairing page, and wrong codes are limited to ten a minute. Calls over HTTP need a header other sites' pages can't send, and the WebSocket only opens from Tomo's own address. The built-in browser and Point stay on the computer. So do things that open a dialog or a file there, like Export log. Saving an image from a device downloads it instead. On a phone-sized screen the sidebar opens over the chat.
+
 ## Where your data lives
 
 Tomo keeps its files in `%APPDATA%\chat-v2` on Windows, `~/Library/Application Support/chat-v2` on macOS, and `~/.config/chat-v2` on Linux. The folder keeps the app's old name, chat-v2, so data from before the rename stays where it was. Browser recordings go to `Videos/Tomo`.
@@ -62,10 +87,11 @@ Tomo keeps its files in `%APPDATA%\chat-v2` on Windows, `~/Library/Application S
 - `secrets.json` holds the encrypted API keys.
 - `chat.db` holds chats, branches, and memory.
 - `attachments/` holds uploaded files.
+- `remote.json` holds the pairing code for other devices.
 - `sessions/` holds the agent sessions each chat's turns resume from, one JSONL file each.
 - `chatgpt.json` holds the encrypted ChatGPT sign-in.
 
-For tests, `CHAT_V2_FAKE_QUERY` names a module whose `query` stands in for the runtime's, `CHAT_V2_FAKE_COMPUTER` one whose `platform` stands in for the real computer, and `ELEVENLABS_BASE_URL` points voice input at a mock server. `CHAT_V2_HEADLESS=1` keeps the windows hidden. `node test/computer/e2e.mjs <playwright-core dir> [out dir]`, after `bun run build`, drives computer use in the hidden app with both.
+For tests (in an unpackaged build only), `CHAT_V2_FAKE_QUERY` names a module whose `query` stands in for the runtime's, `CHAT_V2_FAKE_COMPUTER` one whose `platform` stands in for the real computer, and `ELEVENLABS_BASE_URL` points voice input at a mock server. `CHAT_V2_HEADLESS=1` keeps the windows hidden. `node test/computer/e2e.mjs <playwright-core dir> [out dir]`, after `bun run build`, drives computer use in the hidden app with both. `node test/remote/smoke.mjs <playwright-core dir> [out dir]` pairs two browser pages with the hidden app and checks they stay in sync with its window, through a drop.
 
 ## Releases
 

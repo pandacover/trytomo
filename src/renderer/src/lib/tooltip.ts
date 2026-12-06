@@ -15,6 +15,8 @@ let el: HTMLDivElement | null = null
 let showTimer: ReturnType<typeof setTimeout> | undefined
 let warmUntil = 0
 let owner: HTMLElement | null = null
+/** The control a tooltip is about to show for, while its wait runs. */
+let waiting: HTMLElement | null = null
 /** The side the open tooltip asked for, kept to place it again when its size changes. */
 let openPlacement: 'top' | 'bottom' = 'top'
 
@@ -78,6 +80,7 @@ const show = (anchor: HTMLElement, input: TipInput) => {
 
 const hide = () => {
   clearTimeout(showTimer)
+  waiting = null
   if (!owner) return
   owner.removeAttribute('aria-describedby')
   owner = null
@@ -87,16 +90,30 @@ const hide = () => {
 
 const schedule = (anchor: HTMLElement, input: TipInput) => {
   clearTimeout(showTimer)
+  waiting = null
   if (!normalize(input)) return
   const delay = Date.now() < warmUntil || owner ? 0 : DELAY
-  showTimer = setTimeout(() => show(anchor, input), delay)
+  waiting = anchor
+  showTimer = setTimeout(() => {
+    waiting = null
+    show(anchor, input)
+  }, delay)
 }
 
 // Create the element up front so the first tooltip does not pay for it.
 if (document.body) ensure()
 else addEventListener('DOMContentLoaded', () => ensure(), { once: true })
 
-addEventListener('scroll', hide, true)
+// A tooltip goes when its control scrolls away under it, not on any scroll: the thread scrolls with
+// every line of a streaming reply, which kept every tooltip from showing while one ran.
+addEventListener(
+  'scroll',
+  (e) => {
+    const anchor = owner ?? waiting
+    if (anchor && e.target instanceof Node && e.target.contains(anchor)) hide()
+  },
+  true
+)
 addEventListener('keydown', (e) => e.key === 'Escape' && hide())
 addEventListener('blur', hide)
 

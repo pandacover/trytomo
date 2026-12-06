@@ -1,9 +1,8 @@
 // The user's own MCP servers (Settings › Connections): the shared rules, the store in mcp.json
 // (secrets never leave it unencrypted), the tool set a reply gets, the check behind Test, and the
 // driver: config passed to Claude Code, step lines for calls, and a line when a server won't connect.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Effect, Layer } from 'effect'
 import type { McpServerStatus } from '../src/main/agent/runtime'
@@ -17,17 +16,9 @@ import { rosterLines, teamInstructions } from '../src/main/agent/team'
 import { deputyMayAnswer } from '../src/main/agent/deputy'
 import type { Bot } from '../src/shared/types'
 import { fakeQuery } from './fakeQuery'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
-const tempDir = () => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-mcp-'))
-  dirs.push(dir)
-  return dir
-}
-
+const { tempDir } = useTempDirs('tomo-mcp-')
 const cipher = { encrypt: (s: string) => `enc:${Buffer.from(s).toString('hex')}`, decrypt: (s: string) => Buffer.from(s.slice(4), 'hex').toString() }
 const withStore = <A>(dir: string, f: (s: typeof McpStore.Service) => Effect.Effect<A, unknown>) =>
   Effect.runPromise(

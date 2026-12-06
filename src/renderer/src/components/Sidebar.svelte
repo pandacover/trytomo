@@ -7,7 +7,8 @@
   import type { Section } from '@/lib/sections'
   import { fade } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
-  import { app } from '@/lib/store.svelte'
+  import { focusSelect } from '@/lib/focus'
+  import { SIDEBAR_WIDTH, app } from '@/lib/store.svelte'
   import { confirmAction } from '@/lib/confirm.svelte'
   import { jobMenu } from '@/lib/jobMenu.svelte'
   import BarTitle from './BarTitle.svelte'
@@ -18,8 +19,11 @@
   import UpdateButton from './UpdateButton.svelte'
   import UsageMeter from './UsageMeter.svelte'
 
-  /** What the bar keeps free at its right end for its actions (BarActions: up to four buttons). */
-  const BAR_ACTIONS_ROOM = 160
+  /**
+   * What the bar keeps free at its right end for its actions (BarActions: up to four buttons; over
+   * remote access two at most, Job details and Panel, so a phone's title gets the rest).
+   */
+  const BAR_ACTIONS_ROOM = window.api.remote.here ? 88 : 160
 
   /**
    * Settled holds open jobs that went quiet beside finished ones: Finish N marks the quiet ones
@@ -156,13 +160,7 @@
   /** Renames a row in place (a double-click, or Rename in its menu). */
   const startRename = (s: Session, key: string) => jobMenu.startRename(s.id, 'row', key, s.title)
 
-  const focusSelect = (el: HTMLInputElement) => {
-    el.focus()
-    el.select()
-  }
-
   // Drag the right edge to resize; the width is kept across launches. Double-click resets it.
-  const DEFAULT_WIDTH = 256
   const clampWidth = (px: number) => Math.round(Math.max(208, Math.min(420, window.innerWidth - 640, px)))
   app.sidebarWidth = clampWidth(app.sidebarWidth)
   let resizing = $state(false)
@@ -331,7 +329,7 @@
     style="top: var(--card-top)"
     use:tip={'Drag to resize · double-click to reset'}
     onpointerdown={startResize}
-    ondblclick={() => setWidth(DEFAULT_WIDTH)}
+    ondblclick={() => setWidth(SIDEBAR_WIDTH)}
   ></div>
 
   <!-- Below the app bar, level with the cards' tops. Rows are 32 and touch; groups are 24 apart.
@@ -423,6 +421,17 @@
 <JobMenu />
 
 <style>
+  /* On a phone (over remote access) the sidebar lies over the chat rather than beside it. */
+  @media (max-width: 640px) {
+    .side {
+      position: fixed;
+      inset-block: 0;
+      left: 0;
+      z-index: 40;
+      max-width: 85vw;
+      box-shadow: var(--shadow);
+    }
+  }
   /*
    * A row out of view skips style, layout and paint. With hundreds of chats, anything that touched
    * the whole list (the sidebar's inert switch as it opens and closes, a theme change) restyled

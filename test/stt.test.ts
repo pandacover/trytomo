@@ -96,3 +96,29 @@ describe('voice settings', () => {
     expect(normalizeSettings({ sttModel: 'gpt-4o-mini-transcribe' }).sttModel).toBe('gpt-4o-mini-transcribe')
   })
 })
+
+describe('a ChatGPT sign-in that cannot give a token', () => {
+  test('is a refusal (Speech falls back to an API key or ElevenLabs), whether the token or its refresh fails', async () => {
+    const opts = (bearer: Parameters<typeof transcribeWithOpenAI>[2]['bearer'], answers: Array<{ status: number; body: unknown }>) => ({
+      model: 'gpt-4o-transcribe',
+      language: '',
+      bearer,
+      fetch: fakeFetch(answers).fetch
+    })
+    const fails = async () => {
+      throw new Error('Not signed in to ChatGPT.')
+    }
+    const token = await transcribeWithOpenAI(audio, 'audio/webm', opts({ kind: 'chatgpt', token: fails }, [])).catch((e) => e)
+    expect(token).toBeInstanceOf(SttError)
+    expect(token.refused).toBe(true)
+    const stale: string[] = []
+    const refresh = await transcribeWithOpenAI(
+      audio,
+      'audio/webm',
+      opts({ kind: 'chatgpt', token: async () => 'at-1', refresh: async (s) => (stale.push(s), fails()) }, [{ status: 401, body: { error: { message: 'expired' } } }])
+    ).catch((e) => e)
+    expect(refresh).toBeInstanceOf(SttError)
+    expect(refresh.refused).toBe(true)
+    expect(stale).toEqual(['at-1'])
+  })
+})

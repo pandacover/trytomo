@@ -216,7 +216,13 @@ export const MIGRATIONS: string[] = [
   // Skills (services/skillsDb.ts): ways of doing a task, recorded from a chat and saved by the user.
   SKILLS_MIGRATION,
   // Watches (main/watching.ts): schedules whose runs are checks the app makes, waking a bot only on a change.
-  WATCHES_MIGRATION
+  WATCHES_MIGRATION,
+  // Replies still streaming (asked per thread by listSessions and the reconciler's tick) and files by
+  // path, found without reading every row. And the job a bot's turn in the primary's conversation is
+  // about, kept as it is delivered (jobsDb.jobOfTurn), so it isn't searched for each time it is shown.
+  `create index if not exists messages_streaming on messages(session_id) where status = 'streaming';
+  create index if not exists attachments_path on attachments(path);
+  alter table messages add column about_job_id text;`
 ]
 
 interface SessionRow {
@@ -390,11 +396,7 @@ export const makeDb = (file: string) => {
   const statements = new Map<string, StatementSync>()
   const prepare = (sql: string) => {
     let statement = statements.get(sql)
-    if (!statement) {
-      // `in (?, ?, …)` lists make a new statement per length; don't keep those forever.
-      if (statements.size >= 256) statements.clear()
-      statements.set(sql, (statement = db.prepare(sql)))
-    }
+    if (!statement) statements.set(sql, (statement = db.prepare(sql)))
     return statement
   }
   const all = <T>(sql: string, ...params: SQLInputValue[]) => prepare(sql).all(...params) as unknown as T[]
@@ -407,9 +409,11 @@ export const makeDb = (file: string) => {
    */
   const pathCache = new Map<string, { rootId: string; ids: string[] }>()
   const MOVES_PATH = /active_child_id|parent_id|delete\s+from\s+(messages|sessions)/i
+  const unmatchedTurns = new Set<string>()
   const run = (sql: string, ...params: SQLInputValue[]) => {
     // A new row changes no conversation by itself (a message's parent is set to show it apart).
     if (MOVES_PATH.test(sql) && !/^\s*insert\s/i.test(sql)) pathCache.clear()
+    if (/delete\s+from\s+(jobs|messages|sessions)/i.test(sql)) unmatchedTurns.clear()
     return prepare(sql).run(...params)
   }
 
@@ -431,8 +435,8 @@ export const makeDb = (file: string) => {
   const attachmentsFor = (messageIds: readonly string[]): Map<string, StoredAttachment[]> => {
     if (messageIds.length === 0) return new Map()
     const rows = all<AttachmentRow>(
-      `select * from attachments where message_id in (${messageIds.map(() => '?').join(',')}) order by created_at`,
-      ...messageIds
+      'select * from attachments where message_id in (select value from json_each(?)) order by created_at',
+      JSON.stringify(messageIds)
     )
     return groupBy(rows, (r) => r.message_id!, toAttachment)
   }
@@ -464,8 +468,7 @@ export const makeDb = (file: string) => {
     run('delete from message_lines where message_id = ?', messageId)
   }
 
-  const toMessages = (rows: MessageRow[]): Message[] => {
-    const atts = attachmentsFor(rows.map((r) => r.id))
+  const toMessages = (rows: MessageRow[], atts = attachmentsFor(rows.map((r) => r.id))): Message[] => {
     const lines = pendingLines(rows.filter((r) => r.role === 'assistant').map((r) => r.id))
     return rows.map((r) => ({
       id: r.id,
@@ -647,15 +650,48 @@ export const makeDb = (file: string) => {
     return toMessages(rows)
   }
 
+  /** The last `count` messages of `messageId`'s lineage (the node included, the root not), root first. */
+  const recentLineage = (messageId: string, count: number): Message[] => {
+    const rows = all<MessageRow & { n: number }>(
+      `with recursive up(id, parent_id, role, n) as (
+         select id, parent_id, role, 0 from messages where id = ?
+         union all
+         select m.id, m.parent_id, m.role, u.n + 1 from up u join messages m on m.id = u.parent_id
+         where u.role != 'root' and u.n + 1 < ?
+       )
+       select m.*, u.n from up u join messages m on m.id = u.id where u.role != 'root' order by u.n desc`,
+      messageId,
+      count
+    )
+    return toMessages(rows)
+  }
+
+  /**
+   * The end of `messageId`'s lineage (root first), read from the end only as far back as `enough`
+   * needs: 16 messages, then 8 times as many each time, until `enough` says so or the root is
+   * reached. `enough` must hold of a longer end whenever it holds of a shorter one (it looks for
+   * something in it), so the result is the same as reading the whole lineage, then cutting it.
+   * A long chat's whole lineage, every message with its attachments, was read on every turn.
+   */
+  const lineageUntil = (messageId: string, enough: (end: readonly Message[]) => boolean): Message[] => {
+    for (let count = 16; ; count *= 8) {
+      const end = recentLineage(messageId, count)
+      if (end.length < count || enough(end)) return end
+    }
+  }
+
   /** Make `messageId` visible: point every ancestor's active child along its lineage. */
-  const activate = (messageId: string) =>
-    transaction(() => {
-      let cursor = one<MessageRow>('select * from messages where id = ?', messageId)
-      while (cursor?.parent_id) {
-        run('update messages set active_child_id = ? where id = ?', cursor.id, cursor.parent_id)
-        cursor = one<MessageRow>('select * from messages where id = ?', cursor.parent_id)
-      }
-    })
+  const activate = (messageId: string) => {
+    run(
+      `with recursive up(id, parent_id) as (
+         select id, parent_id from messages where id = ?
+         union all
+         select m.id, m.parent_id from up join messages m on m.id = up.parent_id
+       )
+       update messages set active_child_id = up.id from up where messages.id = up.parent_id and messages.active_child_id is not up.id`,
+      messageId
+    )
+  }
 
   /** Another row for attachment `id`, bound to `messageId`: branches and forks keep their files apart. */
   const copyAttachment = (id: string, messageId: string) =>
@@ -729,7 +765,7 @@ export const makeDb = (file: string) => {
       return unreferenced(paths, agentSessions)
     })
 
-  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage })
+  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns })
 
   return {
     ...jobs,
@@ -797,7 +833,7 @@ export const makeDb = (file: string) => {
         sessionId
       )
       const files = attachmentsFor(rows.map((r) => r.id))
-      const messages = toMessages(rows)
+      const messages = toMessages(rows, files)
       return rows.map((r, i) => ({
         ...messages[i]!,
         agentSession: r.agent_session,
@@ -809,6 +845,9 @@ export const makeDb = (file: string) => {
     /** A job's threads: its shared ones first, then the bots' own, each in the order they were made. */
     jobThreads: (jobId: string): Session[] =>
       all<SessionRow>(`select * from sessions where job_id = ? order by kind != 'shared', created_at, rowid`, jobId).map(toSession),
+    /** Every bot's own thread on a job, the latest first. */
+    workerThreads: (): Session[] =>
+      all<SessionRow>(`select * from sessions where kind = 'worker' and job_id is not null and bot_id is not null order by updated_at desc`).map(toSession),
     streamingIds: (sessionId: string): string[] =>
       all<{ id: string }>(`select id from messages where session_id = ? and status = 'streaming'`, sessionId).map((r) => r.id),
     getMessage,
@@ -842,6 +881,8 @@ export const makeDb = (file: string) => {
     activeLeaf,
     activeTail,
     lineage,
+    recentLineage,
+    lineageUntil,
     activate,
     /** Durable append of one complete line; returns the line's index. */
     appendLine: (messageId: string, text: string): number =>
@@ -874,25 +915,37 @@ export const makeDb = (file: string) => {
     },
     /**
      * A reply starts writing to `session`. Its checkpoint stays only if it was already in that
-     * session (a reply continued in place); in another one it means nothing.
+     * session (a reply continued in place); in another one it means nothing. Returns the session it
+     * moves off when no message refers to that one any more (a reply that ended before its first
+     * checkpoint, run again elsewhere), so its file can go; else null.
      */
-    claimAgentSession: (messageId: string, session: string) => {
-      run(
-        'update messages set agent_uuid = case when agent_session = ? then agent_uuid end, agent_session = ? where id = ?',
-        session,
-        session,
-        messageId
-      )
-    },
+    claimAgentSession: (messageId: string, session: string): string | null =>
+      transaction(() => {
+        const before = one<{ agent_session: string | null }>('select agent_session from messages where id = ?', messageId)?.agent_session ?? null
+        run(
+          'update messages set agent_uuid = case when agent_session = ? then agent_uuid end, agent_session = ? where id = ?',
+          session,
+          session,
+          messageId
+        )
+        return before && before !== session && !one('select 1 from messages where agent_session = ?', before) ? before : null
+      }),
     checkpoint: (messageId: string, uuid: string) => {
       run('update messages set agent_uuid = ? where id = ?', uuid, messageId)
     },
     setAgentCost: (messageId: string, cost: number) => {
       run('update messages set agent_cost = ? where id = ?', cost, messageId)
     },
-    /** The reply that last started writing to a session. Chat forks copy no session, so it is always its own chat's. */
+    /**
+     * The reply that last started writing to a session. Chat forks copy no session, so it is always
+     * its own chat's. A reply that ended before its first checkpoint (stopped, or failed at once)
+     * left nothing to continue from, so it doesn't count: the next turn needn't fork for it.
+     */
     agentTip: (session: string): string | null =>
-      one<{ id: string }>('select id from messages where agent_session = ? order by seq desc limit 1', session)?.id ?? null,
+      one<{ id: string }>(
+        `select id from messages where agent_session = ? and (agent_uuid is not null or status = 'streaming') order by seq desc limit 1`,
+        session
+      )?.id ?? null,
     agentCost: (session: string): number =>
       one<{ cost: number | null }>('select max(agent_cost) as cost from messages where agent_session = ?', session)?.cost ?? 0,
     /**

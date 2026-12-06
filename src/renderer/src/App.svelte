@@ -22,12 +22,26 @@
   // Pixel width, kept by the panel's contents while it slides in and out.
   let panelWidth = $state(Math.round(window.innerWidth * 0.44))
   // The chat keeps at least 388px beside the sidebar, whatever width the sidebar was dragged to.
+  // On a phone the panel covers the chat, edge to edge.
   const clampPanel = (px: number) =>
-    Math.round(Math.min(window.innerWidth - 388 - (app.sidebarOpen ? app.sidebarWidth : 0), Math.max(360, px)))
+    app.narrow ? window.innerWidth : Math.round(Math.min(window.innerWidth - 388 - (app.sidebarOpen ? app.sidebarWidth : 0), Math.max(360, px)))
   $effect(() => {
+    void app.narrow
     void app.sidebarOpen
     void app.sidebarWidth
     panelWidth = clampPanel(untrack(() => panelWidth))
+  })
+  // A phone turned on its side, or a window made narrow: the layout follows.
+  $effect(() => {
+    const q = matchMedia('(max-width: 640px)')
+    const follow = () => (app.narrow = q.matches)
+    q.addEventListener('change', follow)
+    return () => q.removeEventListener('change', follow)
+  })
+  // On a phone the sidebar lies over the chat: going to a thread, Search or Settings closes it.
+  $effect(() => {
+    void [app.view?.session.id, app.findOpen, app.settingsOpen]
+    if (app.narrow) untrack(() => (app.sidebarOpen = false))
   })
 
   const reduce = matchMedia('(prefers-reduced-motion: reduce)')
@@ -100,6 +114,14 @@
     })
   })
 
+  // The browser is told whether its panel can be seen: parked, or behind another tab, the
+  // assistant's cursor has nobody to glide for, and its clicks don't wait for it.
+  $effect(() => {
+    if (!app.browserAlive) return
+    const shown = !parked && app.browserOpen && app.activeTab?.kind === 'browser'
+    void window.api.browser.shown(shown).catch(() => undefined)
+  })
+
   onMount(async () => {
     await app.init()
     ready = true
@@ -162,13 +184,16 @@
   <!-- Behind a modal nothing takes focus or clicks. -->
   <div class="flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen} in:fade={{ duration: 200 }}>
     <Sidebar />
+    {#if app.narrow && app.sidebarOpen}
+      <button class="fixed inset-0 z-30 bg-scrim" aria-label="Close the sidebar" transition:fade={{ duration: 200 }} onclick={() => (app.sidebarOpen = false)}></button>
+    {/if}
     <!-- The chat (and the panel beside it) fill the window to its top, right and bottom edges. -->
     <main class="relative flex min-w-0 flex-1">
       <div class="flex min-w-0 flex-1" inert={app.page !== 'chat'}>
         <ChatView />
         <div
           bind:this={panelEl}
-          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute inset-y-0 right-0 opacity-0' : 'relative'}"
+          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute inset-y-0 right-0 opacity-0' : app.narrow ? 'absolute inset-y-0 right-0 z-20' : 'relative'}"
           style="width: {panelWidth}px"
           inert={!app.panelOpen}
           aria-hidden={!app.panelOpen || undefined}
@@ -182,7 +207,7 @@
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize panel"
-                class="group absolute bottom-0 left-0 z-10 w-2 cursor-col-resize"
+                class="group absolute bottom-0 left-0 z-10 w-2 cursor-col-resize max-sm:hidden"
                 style="top: var(--bar-h)"
                 onpointerdown={startResize}
               >
@@ -232,6 +257,15 @@
     {#key app.skillDraft}<SkillReview draft={app.skillDraft} />{/key}
   {/if}
   <ConfirmDialog />
+{/if}
+
+<!-- Over remote access, while the connection to the computer is down: what the user does waits, and goes when it's back. -->
+{#if app.connection === 'offline'}
+  <div class="pointer-events-none fixed inset-x-0 top-[calc(var(--bar-h)+8px)] z-[60] flex justify-center px-4" transition:fade={{ duration: 150 }}>
+    <div class="t-strong flex h-8 items-center gap-2 rounded-full bg-solid px-4 text-caption text-on-solid shadow-float" role="status" data-connection="offline">
+      <span class="size-2 animate-pulse rounded-full bg-on-solid/70"></span>Reconnecting to Tomo on your computer…
+    </div>
+  </div>
 {/if}
 
 <div class="pointer-events-none fixed inset-x-0 bottom-6 z-[70] flex flex-col items-center gap-2 px-4">

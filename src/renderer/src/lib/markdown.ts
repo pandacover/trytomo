@@ -1,5 +1,5 @@
 import DOMPurify from 'dompurify'
-import { Marked, type Tokens } from 'marked'
+import { Marked, type Token, type Tokens, type TokensList } from 'marked'
 import { escapeHtml, highlighter } from './highlight.svelte'
 
 const languageOf = (lang: string | undefined) => (lang ?? '').trim().split(/\s+/)[0] ?? ''
@@ -32,15 +32,6 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
     node.setAttribute('rel', 'noreferrer')
   }
 })
-
-/**
- * While a reply streams, an unclosed ``` fence would swallow the rest of the
- * message, so close it temporarily for rendering.
- */
-const closeOpenFence = (md: string) => {
-  const fences = md.match(/^\s*(```|~~~)/gm)
-  return fences && fences.length % 2 === 1 ? `${md}\n\`\`\`` : md
-}
 
 // Set once: passing the config to every sanitize() call made DOMPurify parse it again each time,
 // about a fifth of the time it took to open a long chat.
@@ -89,13 +80,60 @@ const useCache = (highlighted: boolean) => {
 const WHOLE = 'w'
 const BLOCK = 'b'
 
-export const renderMarkdown = (md: string, streaming = false): string => {
-  const source = streaming ? closeOpenFence(md) : md
-  return sanitize(marked.parse(source, { async: false }) as string)
-}
+// A fence still open at the end of the text needs no closing here: the lexer ends it there.
+export const renderMarkdown = (md: string): string => sanitize(marked.parse(md, { async: false }) as string)
 
 /** Top-level blocks whose HTML is complete on its own (raw HTML can open a tag in one block and close it in another). */
 const SELF_CONTAINED = new Set(['space', 'paragraph', 'heading', 'code', 'list', 'blockquote', 'table', 'hr'])
+
+/** A whole message as its top-level blocks. */
+export const lexAll = (md: string): TokensList => marked.lexer(md)
+
+/**
+ * A lexer for a message that grows. Lexing the whole message again for every streamed line made a
+ * long reply cost more with each line (30 ms a line at 2,000 lines of prose). While text is only
+ * added at the end, the blocks before the second-to-last can't change, so they are kept and only
+ * the text after them is lexed. Everything is lexed whole when the message is finished, when the
+ * text isn't the last call's with more added, when it holds a carriage return (the lexer drops
+ * those, so the blocks' sources no longer add up to the text), and when the new part defines a
+ * reference link or holds a block that isn't self-contained: those reach across blocks.
+ */
+export const tailLexer = (lex: (md: string) => TokensList = lexAll) => {
+  let stable: Token[] = []
+  /** The text the kept blocks came from: the start of the message. */
+  let head = ''
+  const reset = () => {
+    stable = []
+    head = ''
+  }
+  return (md: string, streaming: boolean): TokensList => {
+    if (!streaming || !md.startsWith(head) || md.includes('\r')) reset()
+    if (!streaming) return lex(md)
+    const tail = head ? md.slice(head.length) : md
+    const lexed = lex(tail)
+    let length = 0
+    for (const t of lexed) length += t.raw.length
+    if (length !== tail.length || Object.keys(lexed.links).length > 0 || lexed.some((t) => !SELF_CONTAINED.has(t.type))) {
+      if (!head) return lexed
+      reset()
+      return lex(md)
+    }
+    const all = (head ? stable.concat(lexed) : lexed) as TokensList
+    all.links = lexed.links
+    // The last two blocks can still change (a line under a paragraph makes it a heading, a list
+    // takes in what follows it); the ones before them are final.
+    let seen = 0
+    let cut = 0
+    for (let i = all.length - 1; i >= 0 && cut === 0; i--) if (all[i]!.type !== 'space' && ++seen === 2) cut = i
+    if (cut > stable.length) {
+      let kept = head.length
+      for (let i = stable.length; i < cut; i++) kept += all[i]!.raw.length
+      stable = all.slice(0, cut)
+      head = md.slice(0, kept)
+    }
+    return all
+  }
+}
 
 /**
  * A code block still being written, as its language and its code in pieces of CODE_CHUNK lines
@@ -119,8 +157,9 @@ const CODE_CHUNK = 40
  */
 export const blockRenderer = () => {
   let cache = new Map<string, string>()
-  /** Whole pieces of the code block being written, by language and text. */
-  let pieces = new Map<string, string>()
+  const lex = tailLexer()
+  /** The whole pieces of the code block being written: their language, their text and each one's HTML. */
+  let pieces = { lang: '', text: '', html: [] as string[] }
   // The last call's input and output: a message re-renders with the same text whenever its chat
   // reloads (a send, a branch switch, a model change), and finished messages keep no cache.
   let lastMd: string | null = null
@@ -133,7 +172,7 @@ export const blockRenderer = () => {
       lastHighlighted = highlighted
       lastMd = null
       cache = new Map()
-      pieces = new Map()
+      pieces = { lang: '', text: '', html: [] }
     }
     if (md === lastMd && streaming === lastStreaming) return lastBlocks
     lastMd = md
@@ -144,19 +183,18 @@ export const blockRenderer = () => {
 
   function writingCode(code: Tokens.Code): WritingCode {
     const language = languageOf(code.lang)
-    const lines = code.text.split('\n')
-    const next = new Map<string, string>()
-    const chunks: string[] = []
-    for (let at = 0; at < lines.length; at += CODE_CHUNK) {
-      const whole = at + CODE_CHUNK < lines.length
-      const text = lines.slice(at, at + CODE_CHUNK).join('\n') + (whole ? '\n' : '')
-      const key = `${language}\u0000${text}`
-      const html = (whole ? pieces.get(key) : undefined) ?? highlightCode(text, language)
-      if (whole) next.set(key, html)
-      chunks.push(html)
+    // Only the lines after the whole pieces are looked at: splitting the whole block again for
+    // every line made a long one cost more with each line.
+    if (language !== pieces.lang || !code.text.startsWith(pieces.text)) pieces = { lang: language, text: '', html: [] }
+    const lines = code.text.slice(pieces.text.length).split('\n')
+    let at = 0
+    // A piece is whole once a line follows it.
+    for (; at + CODE_CHUNK < lines.length; at += CODE_CHUNK) {
+      const text = lines.slice(at, at + CODE_CHUNK).join('\n') + '\n'
+      pieces.text += text
+      pieces.html.push(highlightCode(text, language))
     }
-    pieces = next
-    return { lang: language || 'text', chunks }
+    return { lang: language || 'text', chunks: [...pieces.html, highlightCode(lines.slice(at).join('\n'), language)] }
   }
 
   function render(md: string, streaming: boolean): Block[] {
@@ -166,11 +204,11 @@ export const blockRenderer = () => {
       cache = new Map()
       return known
     }
-    const tokens = marked.lexer(streaming ? closeOpenFence(md) : md)
+    const tokens = lex(md, streaming)
     // Reference-style link definitions apply across blocks, so render those messages whole.
     if (Object.keys(tokens.links).length > 0 || tokens.some((t) => !SELF_CONTAINED.has(t.type))) {
       cache = new Map()
-      const whole = [renderMarkdown(md, streaming)]
+      const whole = [renderMarkdown(md)]
       if (!streaming) keep(WHOLE + md, whole)
       return whole
     }
@@ -196,7 +234,7 @@ export const blockRenderer = () => {
       if (html) blocks.push(html)
     }
     if (!streaming) keep(WHOLE + md, blocks as string[])
-    if (writing === -1 || tokens[writing]?.type !== 'code') pieces = new Map()
+    if (writing === -1 || tokens[writing]?.type !== 'code') pieces = { lang: '', text: '', html: [] }
     // Keep only this pass's blocks, so a streaming block's earlier versions don't pile up,
     // and nothing once the message is finished (it doesn't render again).
     cache = streaming ? next : new Map()

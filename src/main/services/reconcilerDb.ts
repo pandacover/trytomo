@@ -128,7 +128,8 @@ export const makeReconcilerDb = ({ all, one, run, transaction, getSession, activ
   pendingReconcileCount: (): number => one<{ n: number }>(`select count(*) as n ${PENDING}`)?.n ?? 0,
 
   /** When anything was last written in any thread: the app counts as idle a while after. */
-  lastActivityAt: (): number | null => one<{ at: number | null }>(`select max(created_at) as at from messages where role != 'root'`)?.at ?? null,
+  // The newest row is the latest written (rows are added in time order), found without reading every one.
+  lastActivityAt: (): number | null => one<{ at: number }>(`select created_at as at from messages where role != 'root' order by seq desc limit 1`)?.at ?? null,
 
   anyStreaming: (): boolean => !!one(`select 1 from messages where status = 'streaming' limit 1`),
 

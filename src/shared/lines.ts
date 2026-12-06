@@ -30,6 +30,3 @@ export const makeLineBuffer = (): LineBuffer => {
     }
   }
 }
-
-/** Joins persisted lines back into message content. */
-export const joinLines = (lines: readonly string[]): string => lines.join('\n')

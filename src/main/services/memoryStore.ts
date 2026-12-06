@@ -285,17 +285,24 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
     }
   }
 
-  /** After a record gets a new name, links elsewhere that name it can now find it. */
-  const relinkNamed = () => {
-    for (const { id } of all<{ id: number }>(`select id from memory_current where body like '%[[%'`)) relink(id)
-  }
+  /**
+   * After records get new names, links elsewhere that name them can now find them: those of records
+   * that can see them (in the same scope, or anywhere for a profile record; see `relink`).
+   */
+  const relinkNamed = (renamed: number[]) =>
+    all<{ id: number }>(
+      `select c.id from memory_current c where c.body like '%[[%' and exists (
+         select 1 from memory_records r where r.id in (select value from json_each(?))
+           and (r.scope = 'profile' or (r.scope = c.scope and r.scope_id is c.scope_id)))`,
+      JSON.stringify(renamed)
+    ).map((r) => r.id)
 
   /** Writes puts and hides closes as one revision. */
   const apply = (puts: Put[], closes: number[], origin: MemoryOrigin): { rev: number; ids: number[] } => {
     const rev = revision(origin)
     const now = Date.now()
     for (const id of closes) close(id, rev)
-    let renamed = false
+    const renamed: number[] = []
     const ids = puts.map((p) => {
       let id = p.id
       if (id === undefined) {
@@ -310,7 +317,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
             now
           ).lastInsertRowid
         )
-        renamed ||= !!p.title || (p.aliases?.length ?? 0) > 0
+        if (p.title || (p.aliases?.length ?? 0) > 0) renamed.push(id)
       } else if (p.title !== undefined || p.aliases !== undefined) {
         const changed = run(
           `update memory_records set title = coalesce(?, title), aliases = coalesce(?, aliases)
@@ -321,7 +328,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
           p.title ?? null,
           p.aliases ? JSON.stringify(p.aliases) : null
         ).changes
-        renamed ||= Number(changed) > 0
+        if (Number(changed) > 0) renamed.push(id)
       }
       close(id, rev)
       run(
@@ -337,8 +344,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       )
       return id
     })
-    if (renamed) relinkNamed()
-    else for (const id of ids) relink(id)
+    for (const id of new Set([...ids, ...(renamed.length ? relinkNamed(renamed) : [])])) relink(id)
     return { rev, ids }
   }
 

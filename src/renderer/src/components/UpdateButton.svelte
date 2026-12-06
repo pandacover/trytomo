@@ -9,7 +9,7 @@
   import { ago } from '@/lib/time'
   import { onDestroy } from 'svelte'
   import { fade } from '@/lib/motion'
-  import { TIP_DELAY } from '@/lib/tooltip'
+  import { hoverPopover } from '@/lib/hoverPopover.svelte'
   import { app } from '@/lib/store.svelte'
   import { confirmRestart } from '@/lib/confirm.svelte'
   import Icon from './Icon.svelte'
@@ -53,30 +53,23 @@
 
   // The popover: fixed to the viewport so the sidebar's overflow can't clip it.
   let button: HTMLButtonElement | undefined = $state()
-  let open = $state(false)
-  let pos = $state({ left: 0, bottom: 0 })
-  let timer: ReturnType<typeof setTimeout> | undefined
   // The relative time is re-read while the popover is open.
   let tick = $state(0)
   let ticker: ReturnType<typeof setInterval> | undefined
   const WIDTH = 248
-
-  const show = () => {
-    clearTimeout(timer)
-    timer = setTimeout(() => {
-      if (!button) return
-      const r = button.getBoundingClientRect()
-      pos = { left: Math.max(8, Math.min(innerWidth - WIDTH - 8, r.left)), bottom: innerHeight - r.top + 8 }
+  const popover = hoverPopover(
+    () => button,
+    WIDTH,
+    () => {
       tick++
-      open = true
       clearInterval(ticker)
       ticker = setInterval(() => tick++, 30_000)
-    }, TIP_DELAY)
-  }
+    }
+  )
+  const show = popover.show
   const hide = () => {
-    clearTimeout(timer)
     clearInterval(ticker)
-    open = false
+    popover.hide()
   }
   onDestroy(hide)
   // The row goes once the update is done with; its popover goes with it.
@@ -134,11 +127,11 @@
   </button>
 {/if}
 
-{#if open && u}
+{#if popover.open && u}
   <div
     role="tooltip"
     class="popover-surface fixed z-[100] rounded-lg p-4 text-caption text-fg-2"
-    style="left: {pos.left}px; bottom: {pos.bottom}px; width: {WIDTH}px"
+    style="left: {popover.pos.left}px; bottom: {popover.pos.bottom}px; width: {WIDTH}px"
   >
     {#key tick}
       {#if status === 'unsupported'}

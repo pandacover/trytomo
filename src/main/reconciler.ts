@@ -9,6 +9,7 @@
 // the conflict rule, and when a run is due. services/Reconciler.ts calls the model and saves the plan
 // through memoryStore.reconcile, as one revision written by 'reconciler'.
 import type { MemoryRecord, MemoryRecordType, MemoryScope } from '@shared/types'
+import { ellipsize } from '@shared/steps'
 import { grounded, isSensitive, plainBody } from './memory'
 import { MEMORY_LIMIT, sameText } from './services/memoryStore'
 
@@ -120,7 +121,6 @@ const day = (at: number) => {
   const d = new Date(at)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
-const clip = (text: string, n: number) => (text.length > n ? `${text.slice(0, n - 1).trimEnd()}…` : text)
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /** The reconciler's user turn. Records keep their own ids; jobs are numbered from 1. */
@@ -157,7 +157,7 @@ const cleanText = (raw: unknown, scope: 'profile' | 'bot'): string | null => {
   if (scope === 'profile') text = text.replace(/^(?:the\s+)?user(?:['’]s)?\s+/i, '')
   text = text.charAt(0).toUpperCase() + text.slice(1)
   if (text.length < 3) return null
-  text = clip(text, TEXT_CHARS)
+  text = ellipsize(text, TEXT_CHARS)
   return /[.!?…]$/.test(text) ? text : `${text}.`
 }
 

@@ -2,25 +2,17 @@
 // limits, tool results are saved as each call ends and actions are marked before they start (so a
 // crash never tells the model an action that ran didn't), and a user's MCP server that exits is
 // started again.
-import { afterEach, describe, expect, test } from 'bun:test'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { RequestFailed, requestWithRetry } from '../src/main/http'
 import { sseEvents } from '../src/main/agent/runtime/client'
 import { INTERRUPTED_RUNNING, inputOf, readEntries, type Entry } from '../src/main/agent/runtime/sessions'
 import { createSdkMcpServer, query, sessionFile, tool, type FetchFn, type Options, type SDKMessage, type SDKUserMessage } from '../src/main/agent/runtime'
+import { useTempDirs } from './kit'
 
-const dirs: string[] = []
-afterEach(() => {
-  for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true })
-})
-const tempDir = () => {
-  const d = mkdtempSync(join(tmpdir(), 'tomo-network-'))
-  dirs.push(d)
-  return d
-}
+const { tempDir } = useTempDirs('tomo-network-')
 
 const enc = new TextEncoder()
 const USAGE = { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 0 } }

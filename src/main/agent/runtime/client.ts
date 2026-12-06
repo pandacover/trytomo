@@ -10,9 +10,12 @@
 //   retryable drop (query.ts picks the reply up where it stopped);
 // - an access token refused before its expiry (401): a ChatGPT sign-in gets a fresh one and the
 //   request goes again, once;
+// - a ChatGPT sign-in that can't give a token (signed out, plan not granted, …): not retried, it
+//   is the sign-in that failed, not the server; only a refresh that couldn't reach OpenAI is;
 // - 429, 5xx, overload and connection errors: retried with exponential backoff and jitter, or after
 //   what Retry-After asked.
 import type { Credentials, FetchFn, SDKAssistantMessageError } from './types'
+import { ChatGptAuthError } from './chatgpt'
 
 export const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
 
@@ -67,6 +70,13 @@ export class ApiError extends Error {
 }
 
 export const abortError = () => Object.assign(new Error('The reply was stopped'), { name: 'AbortError' })
+
+/**
+ * A ChatGPT sign-in that can't give a token: a sign-in failure, unless it only couldn't reach
+ * OpenAI (null then: retried like any connection error).
+ */
+const signInFailure = (e: unknown): ApiError | null =>
+  e instanceof ChatGptAuthError && e.code !== 'network' ? new ApiError('authentication_failed', e.message, null, e.code) : null
 
 /** The kind of failure an HTTP status and error code mean. */
 export const classify = (status: number | null, code: string | null, message: string): { kind: SDKAssistantMessageError; retryable: boolean } => {
@@ -227,8 +237,9 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
     let timedOut = false
     const timer = setTimeout(() => ((timedOut = true), request.abort()), waitMs)
     const close = () => (o.signal.removeEventListener('abort', onAbort), request.abort())
+    let token = ''
     try {
-      const token = await bearer(o.credentials)
+      token = await bearer(o.credentials)
       const res = await f(url, {
         method: 'POST',
         headers: {
@@ -248,14 +259,21 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
       // A ChatGPT token refused before its expiry (revoked, clock skew): a fresh one, once.
       else if (failure.status === 401 && o.credentials.kind === 'chatgpt' && o.credentials.refresh && !refreshed) {
         refreshed = true
+        let refreshFailed: unknown = null
         try {
-          await o.credentials.refresh()
+          await o.credentials.refresh(token)
         } catch (e) {
-          if ((e as { code?: string }).code === 'reauth_required') throw new ApiError('authentication_failed', (e as Error).message)
-          throw failure
+          refreshFailed = e
         }
-        o.onRetry?.(attempt + 1, 'The sign-in was refreshed.')
-        continue
+        if (!refreshFailed) {
+          o.onRetry?.(attempt + 1, 'The sign-in was refreshed.')
+          continue
+        }
+        const signIn = signInFailure(refreshFailed)
+        if (signIn) throw signIn
+        // OpenAI couldn't be reached to refresh: tried again like a dropped connection, refresh included.
+        refreshed = false
+        failure = new ApiError('server_error', `Connection error: ${(refreshFailed as Error)?.message ?? String(refreshFailed)}`, null, null, true)
       }
     } catch (e) {
       clearTimeout(timer)
@@ -263,7 +281,8 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
       if (o.signal.aborted) throw abortError()
       if (e instanceof ApiError) throw e
       // A sign-in that can't produce a token is not worth retrying.
-      if ((e as { code?: string }).code === 'reauth_required') throw new ApiError('authentication_failed', (e as Error).message)
+      const signIn = signInFailure(e)
+      if (signIn) throw signIn
       failure = timedOut
         ? new ApiError('server_error', `The API didn't answer within ${Math.round(waitMs / 1000)}s.`, null, 'headers_timeout', true)
         : new ApiError('server_error', `Connection error: ${(e as Error).message}`, null, null, true)

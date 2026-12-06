@@ -34,6 +34,13 @@ export interface ElectronOverlayOptions {
   refocus?: () => void
 }
 
+/**
+ * The overlay's windows. They live, hidden, until the app quits, and aren't chat windows: nothing
+ * that counts, shows or tells "the app's windows" means them.
+ */
+const overlays = new WeakSet<BrowserWindow>()
+export const isOverlayWindow = (w: BrowserWindow) => overlays.has(w)
+
 /** How often the pointer is checked while the overlay is up. */
 const POLL_MS = 40
 /** Presses that answer a wait; they come with the wait's id. */
@@ -48,6 +55,8 @@ export interface ElectronOverlay extends OverlayPort {
   readonly point: (display: Display | null) => void
   /** Called when the user presses Point in the notch. */
   readonly onPointPress: (listener: () => void) => void
+  /** Called when the overlay's page is lost (it crashed, hung or failed to load) and so let go of the mouse. */
+  readonly onPageLost: (listener: () => void) => void
   /** The chat window, back in front (restored if minimised). */
   readonly showChat: () => void
 }
@@ -66,6 +75,7 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
   /** The display the user is pointing on (Point mode), else null. */
   let pointOn: Display | null = null
   const pointListeners: Array<() => void> = []
+  const lostListeners: Array<() => void> = []
   const pressed = () => {
     for (const f of stopListeners) f()
   }
@@ -145,6 +155,7 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
         backgroundThrottling: false
       }
     })
+    overlays.add(w)
     w.setAlwaysOnTop(true, 'screen-saver')
     w.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
     w.setIgnoreMouseEvents(true)
@@ -158,6 +169,8 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
       pointOn = null
       hits = []
       take(false, false)
+      // Point ends too: its session held the global Esc key, which no page was left to answer.
+      for (const f of lostListeners) f()
     }
     w.webContents.on('render-process-gone', letGo)
     w.webContents.on('did-fail-load', letGo)
@@ -262,6 +275,7 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
       }
     },
     onPointPress: (f) => void pointListeners.push(f),
+    onPageLost: (f) => void lostListeners.push(f),
     showChat,
     stopKey: (on) => {
       if (on === holdingKey) return

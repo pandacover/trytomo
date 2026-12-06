@@ -1,35 +1,21 @@
 // Waits that could never end (docs/concurrency.md): each test here hung or wedged a thread before
 // its fix. A thread is wedged when a row says `streaming` with no generation behind it (every later
 // message is held behind it until a restart), or when a turn is held with nothing left to answer it.
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import type { StreamEvent } from '../src/shared/types'
-import { AppPaths } from '../src/main/services/AppPaths'
-import { Attachments } from '../src/main/services/Attachments'
-import { Broadcaster, Chat } from '../src/main/services/Chat'
+import { Chat } from '../src/main/services/Chat'
 import { Db, type DbApi } from '../src/main/services/Db'
 import { Browser } from '../src/main/services/Browser'
-import { SettingsStore } from '../src/main/services/SettingsStore'
-import { Agent } from '../src/main/agent/driver'
-import { ComputerUse, noOverlay } from '../src/main/computer'
-import { type Script, fakeQuery } from './fakeQuery'
+import type { Script } from './fakeQuery'
 import { createSdkMcpServer } from '../src/main/agent/runtime'
+import { makeTestApp, useTempDirs } from './kit'
 
 setDefaultTimeout(20_000)
 
-const dirs: string[] = []
-const runtimes: Array<{ dispose: () => Promise<void> }> = []
-afterEach(async () => {
-  for (const r of runtimes.splice(0)) await r.dispose().catch(() => {})
-  for (const d of dirs.splice(0)) {
-    try {
-      rmSync(d, { recursive: true, force: true })
-    } catch {}
-  }
-})
+const { tempDir, runtimes } = useTempDirs('tomo-deadlock-')
 
 type Run = <A, E>(eff: Effect.Effect<A, E, Chat | Db>) => Promise<A>
 
@@ -44,12 +30,7 @@ export const chatSetup = (
     agent?: { moduleEndMs?: number }
   } = {}
 ) => {
-  const dir = mkdtempSync(join(tmpdir(), 'tomo-deadlock-'))
-  dirs.push(dir)
-  writeFileSync(join(dir, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
-  const events: StreamEvent[] = []
-  const fake = fakeQuery(script)
-  const paths = AppPaths.layer(dir)
+  const dir = tempDir()
   const rawDb = Db.layer(join(dir, 'chat.db'))
   const db = opts.wrapDb
     ? Layer.effect(
@@ -63,22 +44,11 @@ export const chatSetup = (
         })
       ).pipe(Layer.provide(rawDb))
     : rawDb
-  const base = Layer.mergeAll(db, SettingsStore.layer({ encrypt: (s) => s, decrypt: (s) => s }).pipe(Layer.provide(paths)), paths)
-  const agent = Agent.layer({ query: fake.query, sessionsDir: join(dir, 'sessions'), chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test', ...opts.agent })
-  const computer = ComputerUse.layer({ platform: null, overlay: noOverlay, remember: async () => {} })
-  const providers = Layer.mergeAll(agent, Attachments.layer, computer).pipe(Layer.provideMerge(base))
   let runtime: ManagedRuntime.ManagedRuntime<Chat | Db, unknown>
   const run: Run = (eff) => runtime.runPromise(eff)
   const fork = (eff: Effect.Effect<unknown, unknown, Chat | Db>) => void runtime.runFork(eff)
-  const broadcaster = Broadcaster.of({
-    send: (e) => {
-      events.push(e)
-      opts.onEvent?.(e, run, fork)
-    }
-  })
-  runtime = ManagedRuntime.make(
-    Layer.mergeAll(Chat.layer.pipe(Layer.provide(providers), Layer.provide(Layer.succeed(Broadcaster, broadcaster)), Layer.provide(Layer.succeed(Browser, {} as never))), providers)
-  ) as never
+  const { events, fake, ...app } = makeTestApp({ dir, script, db, agent: opts.agent, onEvent: (e) => opts.onEvent?.(e, run, fork) })
+  runtime = ManagedRuntime.make(Layer.mergeAll(app.chat, app.providers)) as never
   runtimes.push(runtime)
   const d = <A>(f: (d: DbApi) => A) => run(Db.use((x) => x.use(f)))
   const until = async (ok: () => boolean | Promise<boolean>, what: string, ms = 5000) => {
@@ -284,8 +254,7 @@ describe('held turns', () => {
 describe('SQLite across processes', () => {
   test('a write waits for another process to let go of chat.db instead of failing at once', async () => {
     const { makeDb } = await import('../src/main/services/Db')
-    const dir = mkdtempSync(join(tmpdir(), 'tomo-busy-'))
-    dirs.push(dir)
+    const dir = tempDir()
     const file = join(dir, 'chat.db')
     const db = makeDb(file)
     // Another process takes the write lock and holds it for 400 ms (a second copy of the app, say).
@@ -315,8 +284,7 @@ describe('SQLite across processes', () => {
 
   test('a transaction that fails leaves none open, so later writes still commit', async () => {
     const { makeDb } = await import('../src/main/services/Db')
-    const dir = mkdtempSync(join(tmpdir(), 'tomo-tx-'))
-    dirs.push(dir)
+    const dir = tempDir()
     const file = join(dir, 'chat.db')
     const db = makeDb(file)
     expect(() => db.createSession({ title: null as never, model: null, systemPrompt: null, forkedFromSessionId: null })).toThrow()
@@ -333,8 +301,7 @@ describe('child processes', () => {
   test("reading the login shell's PATH ends even when the profile leaves a process holding its output", async () => {
     if (process.platform === 'win32') return
     const { readLoginPath } = await import('../src/main/agent/mcp')
-    const dir = mkdtempSync(join(tmpdir(), 'tomo-shell-'))
-    dirs.push(dir)
+    const dir = tempDir()
     // A "shell" whose profile starts a daemon that inherits stdout, then runs the command and exits.
     const shell = join(dir, 'fake-shell')
     writeFileSync(shell, '#!/bin/sh\nsleep 5 &\nexec /bin/sh -c "$2"\n', { mode: 0o755 })
@@ -405,8 +372,7 @@ describe('desktop tools that ignore their timeout', () => {
   test('Linux: a stuck tool is killed and the call ends', async () => {
     if (process.platform === 'win32') return
     const { makeLinuxPlatform } = await import('../src/main/computer/platform/linux')
-    const dir = mkdtempSync(join(tmpdir(), 'tomo-xdotool-'))
-    dirs.push(dir)
+    const dir = tempDir()
     stubborn(dir, 'xdotool')
     const before = process.env.PATH
     process.env.PATH = `${dir}:${before}`
@@ -430,8 +396,7 @@ describe('desktop tools that ignore their timeout', () => {
   test('macOS: a killed tool whose child holds the pipe still ends the call', async () => {
     if (process.platform === 'win32') return
     const { runMacTool } = await import('../src/main/computer/platform/macos')
-    const dir = mkdtempSync(join(tmpdir(), 'tomo-osascript-'))
-    dirs.push(dir)
+    const dir = tempDir()
     const tool = stubborn(dir, 'osascript')
     const t0 = Date.now()
     const result = await Promise.race([
