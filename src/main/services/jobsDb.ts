@@ -357,33 +357,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     })
 
   /**
-   * Takes a user turn and everything under it (its replies, and anything after) out of its thread.
-   * Returns the files and agent sessions nothing else refers to.
-   */
-  const removeTurn = (messageId: string): { files: string[]; agentSessions: string[] } =>
-    transaction(() => {
-      const target = one<{ parent_id: string | null }>('select parent_id from messages where id = ?', messageId)
-      if (!target?.parent_id) return { files: [], agentSessions: [] }
-      const ids = all<{ id: string }>(
-        `with recursive sub(id) as (select ? union all select m.id from messages m join sub on m.parent_id = sub.id) select id from sub`,
-        messageId
-      ).map((r) => r.id)
-      const list = JSON.stringify(ids)
-      const paths = all<{ path: string }>('select distinct path from attachments where message_id in (select value from json_each(?))', list).map((r) => r.path)
-      const sessions = all<{ s: string }>(
-        'select distinct agent_session as s from messages where id in (select value from json_each(?)) and agent_session is not null',
-        list
-      ).map((r) => r.s)
-      run('delete from messages where id in (select value from json_each(?))', list)
-      // The parent shows its newest remaining child, or none.
-      run(
-        `update messages set active_child_id = (select id from messages c where c.parent_id = messages.id order by c.seq desc limit 1) where id = ?`,
-        target.parent_id
-      )
-      return unreferenced(paths, sessions)
-    })
-
-  /**
    * New topic in the primary's conversation: a divider (agent/history.ts isTopicStart) after which
    * its next reply starts a fresh agent session. It goes after the reply on show, running or
    * not; turns waiting at the end for a reply (held while one ran) go after it, so they open the
@@ -719,7 +692,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     primaryPath,
     newTopic,
     rollOver,
-    removeTurn,
     /** Jobs that lost every thread (an empty one cleared at startup). */
     pruneOrphanJobs: (): number => Number(run('delete from jobs where not exists (select 1 from sessions s where s.job_id = jobs.id)').changes)
   }

@@ -212,21 +212,6 @@ describe('the migration to bots and jobs', () => {
     db.close()
   })
 
-  test('taking a turn out of its thread leaves the thread as it was before it', () => {
-    const db = makeDb(join(tempDir(), 'chat.db'))
-    const { thread } = db.createJob({ title: 'x', botId: 'tomo' })
-    const u1 = db.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: 'one', status: 'complete' })
-    const a1 = db.insertMessage({ sessionId: thread.id, parentId: u1.id, role: 'assistant', content: 'One', status: 'complete' })
-    const u2 = db.insertMessage({ sessionId: thread.id, parentId: a1.id, role: 'user', content: 'two', status: 'complete' })
-    db.insertMessage({ sessionId: thread.id, parentId: u2.id, role: 'assistant', content: 'Two', status: 'complete' })
-    db.removeTurn(u2.id)
-    expect(db.activePath(db.getSession(thread.id)!).map((n) => n.message.content)).toEqual(['one', 'One'])
-    expect(db.getMessage(a1.id)!.activeChildId).toBeNull()
-    db.removeTurn(u1.id)
-    expect(db.activePath(db.getSession(thread.id)!)).toEqual([])
-    db.close()
-  })
-
   test('a New topic divider goes after the reply on show, before turns still waiting, and only once', () => {
     const db = makeDb(join(tempDir(), 'chat.db'))
     const primary = db.primarySession()
@@ -413,7 +398,7 @@ const setup = (config: Record<string, unknown> = { titleModel: 'gpt-6-luna', mem
     expect(ok()).toBe(true)
   }
   const doneCount = () => events.filter((e) => e.type === 'done').length
-  return { runtime, run, d, calls: fake.calls, events, settle, doneCount }
+  return { runtime, run, d, dir, calls: fake.calls, events, settle, doneCount }
 }
 
 const send = (text: string) => Jobs.use((j) => j.send({ text, attachmentIds: [] }))
@@ -599,7 +584,10 @@ describe('talking to the primary bot', () => {
       ['report', 'tomo', 'tomo']
     ])
     // The turn keeps its job from when it was delivered: found with the post it repeats taken out.
-    await t.d((x) => x.removeTurn(x.activePath(x.getSession(job!.threadId!)!).at(-1)!.message.id))
+    const post = await t.d((x) => x.activePath(x.getSession(job!.threadId!)!).at(-1)!.message.id)
+    const raw = new DatabaseSync(join(t.dir, 'chat.db'))
+    raw.prepare('delete from messages where id = ?').run(post)
+    raw.close()
     expect(await t.d((x) => x.jobOfTurn(conversation[2]!.message.id))).toEqual({ id: job!.id, title: 'Bake bread again' })
     await t.runtime.dispose()
   })
