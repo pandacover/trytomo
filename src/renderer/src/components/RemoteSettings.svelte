@@ -6,7 +6,7 @@
   import { copyText } from '@/lib/clipboard'
   import { untrack } from 'svelte'
   import type { ProviderId, ProviderLink, ProviderStatus, RemoteStatus, Settings } from '@shared/types'
-  import { cleanUrl, remoteOn } from '@shared/devices'
+  import { cleanUrl, remoteOn, urlProblem } from '@shared/devices'
   import { app } from '@/lib/store.svelte'
   import { confirmAction } from '@/lib/confirm.svelte'
   import { ago } from '@/lib/time'
@@ -37,8 +37,9 @@
     void [s.remotePort, s.remoteTailscale, s.remoteCloudflare, s.remoteLan, s.remoteUrls.join(' '), app.remoteChanged]
     void look()
   })
-  // Something on is still on its way (a tunnel starting, HTTPS being turned on, an address not tried yet): look every few seconds.
-  const waiting = $derived(remote?.providers.some((p) => p.on && (p.state === 'starting' || p.state === 'action')) ?? false)
+  // Something on is still on its way (a tunnel starting, an address not tried yet): look every few seconds. One waiting on
+  // the user ('action') isn't looked at again until they act or it says it moved on (HTTPS turned on; app.remoteChanged).
+  const waiting = $derived(remote?.providers.some((p) => p.on && p.state === 'starting') ?? false)
   $effect(() => {
     if (!waiting) return
     const timer = setInterval(() => void look(), 4000)
@@ -69,7 +70,7 @@
   }
   const addUrl = () => {
     const url = cleanUrl(urlText)
-    if (!url) return app.toast('That isn’t a web address. Type one like https://tomo.example.com.')
+    if (!url) return app.toast(urlProblem(urlText) ?? 'That isn’t a web address.')
     if (!form.remoteUrls.includes(url)) form.remoteUrls = [...form.remoteUrls, url]
     urlText = ''
   }

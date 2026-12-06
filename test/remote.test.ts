@@ -86,6 +86,11 @@ describe('what a paired device may call', () => {
       expect(refusal(c)).toBeString()
     for (const c of ['chat:send', 'jobs:send', 'sessions:get', 'computer:approve', 'asks:answer']) expect(refusal(c)).toBeUndefined()
   })
+  // REMOTE-10: CHANNELS['constructor'] is Object's, and looked allowed.
+  it("knows no channel by an object's own names, and takes bytes over HTTP only", () => {
+    for (const c of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'attachments:add', 'stt:transcribe']) expect(refusal(c)).toBeString()
+    expect(echoes('constructor', [], null)).toEqual([])
+  })
   it('echoes what a call changed to the other places Tomo is open', () => {
     expect(echoes('chat:send', [{ sessionId: 's1' }], null)).toEqual([{ type: 'thread', sessionId: 's1' }])
     expect(echoes('jobs:send', [{}], { session: { id: 'p' } })).toEqual([{ type: 'thread', sessionId: 'p' }, { type: 'jobs' }])
@@ -274,6 +279,29 @@ describe('the server', () => {
     await remote.apply(off(port))
     expect((await remote.status()).listening).toBe(false)
     expect(await fetch(base).catch(() => 'refused')).toBe('refused')
+  })
+})
+
+// REMOTE-8: one failed apply left the queue rejected, and every later one failed with it.
+describe('settings applied one after another', () => {
+  it('goes on applying after one failed', async () => {
+    let fail = true
+    const flaky: MakeProvider = (changed) => ({
+      ...fakeTailnet(changed),
+      hosts: () => {
+        if (!fail) return []
+        fail = false
+        throw new Error('no network')
+      }
+    })
+    const home = mkdtempSync(join(tmpdir(), 'tomo-remote-queue-'))
+    const remote = makeRemote({ invoke: async () => ({ ok: true, value: null }), log: makeSyncLog(), attachment: async () => null, artifact: () => undefined, page: { dir: home }, home, providers: [flaky] })
+    const port = await freePort()
+    await expect(remote.apply(config(port))).rejects.toThrow('no network')
+    await remote.apply(config(port))
+    expect((await remote.status()).listening).toBe(true)
+    await remote.close()
+    rmSync(home, { recursive: true, force: true })
   })
 })
 

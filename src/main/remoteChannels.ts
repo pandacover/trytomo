@@ -95,8 +95,8 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'chat:switchBranch': { echo: sessionArg },
   'chat:linesSince': ok,
 
-  // Bytes: over HTTP (remote.ts /api/upload), not the socket.
-  'attachments:add': ok,
+  // Bytes: over HTTP (remote.ts /api/upload, which runs it directly), never the socket.
+  'attachments:add': { refuse: 'Files attach over /api/upload.' },
   'attachments:addVideoFile': atComputer('Videos from disk attach on the computer.'),
   'attachments:discard': ok,
   'attachments:saveAs': atComputer('Saving asks where on the computer; from here, the file downloads instead.'),
@@ -119,8 +119,8 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'settings:openConfigFile': atComputer('That file opens on the computer.'),
 
   'stt:microphone': atComputer('The microphone here is the browser’s to ask for.'),
-  // Bytes: over HTTP (remote.ts /api/transcribe).
-  'stt:transcribe': ok,
+  // Bytes: over HTTP (remote.ts /api/transcribe, which runs it directly), never the socket.
+  'stt:transcribe': { refuse: 'Speech is sent over /api/transcribe.' },
 
   'artifacts:publish': ok,
 
@@ -160,14 +160,15 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
 
 /** Why a paired device may not make this call, or undefined when it may. */
 export const refusal = (channel: string): string | undefined => {
-  const c = CHANNELS[channel]
+  // Own keys only: 'constructor' or '__proto__' are no channels.
+  const c = Object.hasOwn(CHANNELS, channel) ? CHANNELS[channel] : undefined
   if (!c) return 'Tomo on the computer doesn’t take that call from another device.'
   return 'refuse' in c ? c.refuse : undefined
 }
 
 /** What the other places Tomo is open hear after a call ran: see the top of this file. */
 export const echoes = (channel: string, args: unknown[], value: unknown): StreamEvent[] => {
-  const c = CHANNELS[channel]
+  const c = Object.hasOwn(CHANNELS, channel) ? CHANNELS[channel] : undefined
   return c && 'echo' in c && c.echo ? c.echo(args, value) : []
 }
 
