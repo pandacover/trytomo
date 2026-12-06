@@ -4,7 +4,7 @@
 // A schedule goes with its bot and its job (on delete cascade); finishing a job cancels its
 // schedules (Jobs.setStatus). Nothing here runs anything: the scheduler reads what is due.
 import { randomUUID } from 'node:crypto'
-import type { Sql } from './sql'
+import { type Sql, parseJson } from './sql'
 import type { Schedule, ScheduleRule, ScheduleStatus, Watch, WatchState } from '@shared/schedules'
 
 export const SCHEDULES_MIGRATION = `create table schedules (
@@ -93,21 +93,12 @@ interface ScheduleRow {
 const ruleOf = (r: ScheduleRow): ScheduleRule =>
   r.kind === 'interval' ? { kind: 'interval', everyMs: r.every_ms ?? 0 } : r.kind === 'cron' ? { kind: 'cron', cron: r.cron ?? '' } : { kind: 'once', at: r.at ?? 0 }
 
-const json = <A>(text: string | null): A | null => {
-  if (!text) return null
-  try {
-    return JSON.parse(text) as A
-  } catch {
-    return null
-  }
-}
-
 const watchOf = (r: ScheduleRow): { watch: Watch | null; watchState: WatchState | null } => {
-  const watch = json<Watch>(r.watch)
+  const watch = parseJson<Watch | null>(r.watch, null)
   if (!watch) return { watch: null, watchState: null }
   return {
     watch,
-    watchState: { seen: json(r.watch_seen), latest: json(r.watch_latest), checkedAt: r.watch_checked_at, error: r.watch_error, failures: r.watch_failures ?? 0 }
+    watchState: { seen: parseJson(r.watch_seen, null), latest: parseJson(r.watch_latest, null), checkedAt: r.watch_checked_at, error: r.watch_error, failures: r.watch_failures ?? 0 }
   }
 }
 
@@ -234,6 +225,13 @@ export const makeSchedulesDb = ({ all, one, run, transaction }: Sql) => {
         else end(id, 'done', after.ended, firedAt)
         return Number(one<{ id: number }>('insert into schedule_runs (schedule_id, fired_at, self) select id, ?, coalesce(created_by = bot_id, 0) from schedules where id = ? returning id', firedAt, id)?.id ?? 0)
       }),
+    /**
+     * A run that failed before it was saved: why, and its next try at `next`. Only while it is still
+     * due, so a run saved before the failure keeps the next run it was given.
+     */
+    scheduleFailed: (id: string, error: string, now: number, next: number) => {
+      run(`update schedules set last_error = ?, next_run_at = ?, updated_at = ? where id = ? and status = 'active' and next_run_at <= ?`, error, next, now, id, now)
+    },
     /** What a run delivered: the turn it put in a thread (and the job a new-job run opened), or why it couldn't. */
     deliveredScheduleRun: (runId: number, scheduleId: string, out: { messageId: string; jobId: string | null } | { error: string }) =>
       transaction(() => {

@@ -196,6 +196,30 @@ const unreachable = (e: unknown) => {
 
 const lasting = (status: number) => status === 401 || status === 404 || status === 410
 
+/**
+ * The body as text, at most MAX_BODY bytes of it. One sent without a length (chunked) stops being
+ * read there, rather than streaming on into memory for as long as the server likes.
+ */
+const readCapped = async (res: Response): Promise<string> => {
+  if (!res.body) return (await res.text()).slice(0, MAX_BODY)
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let text = ''
+  let bytes = 0
+  try {
+    while (bytes < MAX_BODY) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const part = value.subarray(0, MAX_BODY - bytes)
+      bytes += part.length
+      text += decoder.decode(part, { stream: true })
+    }
+    return text + decoder.decode()
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+}
+
 /** One GET: the parsed answer, or why not. */
 const get = async (deps: CheckDeps, url: string, headers: Record<string, string>, secret: boolean): Promise<{ ok: true; text: string; json: unknown } | Extract<CheckResult, { ok: false }>> => {
   const resolved: Record<string, string> = {}
@@ -230,7 +254,7 @@ const get = async (deps: CheckDeps, url: string, headers: Record<string, string>
   let text: string
   try {
     // Scrubbed whole, before anything is read out of it or cut short: a secret it echoes stays masked.
-    const raw = (await res.text()).slice(0, MAX_BODY)
+    const raw = await readCapped(res)
     text = deps.scrub ? deps.scrub(raw) : raw
   } catch (e) {
     return { ok: false, error: `The answer was cut off: ${(e as Error)?.message ?? e}`, lasting: false }

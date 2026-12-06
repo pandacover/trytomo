@@ -284,7 +284,7 @@ const raiseForApproval = () => {
 const makeRuntime = () => {
   const root = app.getPath('userData')
   const paths = AppPaths.layer(root)
-  const db = Db.layer(join(root, 'chat.db'))
+  const db = Layer.unwrap(AppPaths.use((p) => Effect.succeed(Db.layer(p.dbFile)))).pipe(Layer.provide(paths))
   const settings = SettingsStore.layer(cipher).pipe(Layer.provide(paths))
   // The user's MCP servers (Settings › Connections), their tokens encrypted like API keys.
   const mcp = McpStore.layer(cipher).pipe(Layer.provide(paths))

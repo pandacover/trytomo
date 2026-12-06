@@ -132,14 +132,11 @@ export class Reconciler extends Context.Service<
       /** The daily run, when the app has been idle a while and something new has finished. */
       const tick = Effect.gen(function* () {
         const settings = yield* settingsStore.get.pipe(Effect.orElseSucceed(() => null))
-        const s = yield* db.use((d) => ({
-          lastRun: d.lastReconcilerRun(),
-          lastActivityAt: d.lastActivityAt(),
-          busy: running || d.anyStreaming(),
-          pending: d.pendingReconcileCount()
-        }))
-        const due = dueToRun({ now: Date.now(), startedAt, memoryOn: !!settings?.memoryModel, ...s })
-        if (due.due) yield* run('idle')
+        const known = { now: Date.now(), startedAt, memoryOn: !!settings?.memoryModel, busy: running, lastRun: yield* db.use((d) => d.lastReconcilerRun()) }
+        // Usually memory is off or it ran today: the messages are read only when that isn't so.
+        if (!dueToRun({ ...known, lastActivityAt: null, pending: 1 }).due) return
+        const s = yield* db.use((d) => ({ lastActivityAt: d.lastActivityAt(), busy: running || d.anyStreaming(), pending: d.pendingReconcileCount() }))
+        if (dueToRun({ ...known, ...s }).due) yield* run('idle')
       }).pipe(quiet('Memory review failed', undefined))
       yield* Effect.forkScoped(Effect.forever(Effect.sleep(TICK).pipe(Effect.andThen(tick))))
 

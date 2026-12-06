@@ -216,7 +216,13 @@ export const MIGRATIONS: string[] = [
   // Skills (services/skillsDb.ts): ways of doing a task, recorded from a chat and saved by the user.
   SKILLS_MIGRATION,
   // Watches (main/watching.ts): schedules whose runs are checks the app makes, waking a bot only on a change.
-  WATCHES_MIGRATION
+  WATCHES_MIGRATION,
+  // Replies still streaming (asked per thread by listSessions and the reconciler's tick) and files by
+  // path, found without reading every row. And the job a bot's turn in the primary's conversation is
+  // about, kept as it is delivered (jobsDb.jobOfTurn), so it isn't searched for each time it is shown.
+  `create index if not exists messages_streaming on messages(session_id) where status = 'streaming';
+  create index if not exists attachments_path on attachments(path);
+  alter table messages add column about_job_id text;`
 ]
 
 interface SessionRow {
@@ -390,11 +396,7 @@ export const makeDb = (file: string) => {
   const statements = new Map<string, StatementSync>()
   const prepare = (sql: string) => {
     let statement = statements.get(sql)
-    if (!statement) {
-      // `in (?, ?, …)` lists make a new statement per length; don't keep those forever.
-      if (statements.size >= 256) statements.clear()
-      statements.set(sql, (statement = db.prepare(sql)))
-    }
+    if (!statement) statements.set(sql, (statement = db.prepare(sql)))
     return statement
   }
   const all = <T>(sql: string, ...params: SQLInputValue[]) => prepare(sql).all(...params) as unknown as T[]
@@ -407,9 +409,11 @@ export const makeDb = (file: string) => {
    */
   const pathCache = new Map<string, { rootId: string; ids: string[] }>()
   const MOVES_PATH = /active_child_id|parent_id|delete\s+from\s+(messages|sessions)/i
+  const unmatchedTurns = new Set<string>()
   const run = (sql: string, ...params: SQLInputValue[]) => {
     // A new row changes no conversation by itself (a message's parent is set to show it apart).
     if (MOVES_PATH.test(sql) && !/^\s*insert\s/i.test(sql)) pathCache.clear()
+    if (/delete\s+from\s+(jobs|messages|sessions)/i.test(sql)) unmatchedTurns.clear()
     return prepare(sql).run(...params)
   }
 
@@ -431,8 +435,8 @@ export const makeDb = (file: string) => {
   const attachmentsFor = (messageIds: readonly string[]): Map<string, StoredAttachment[]> => {
     if (messageIds.length === 0) return new Map()
     const rows = all<AttachmentRow>(
-      `select * from attachments where message_id in (${messageIds.map(() => '?').join(',')}) order by created_at`,
-      ...messageIds
+      'select * from attachments where message_id in (select value from json_each(?)) order by created_at',
+      JSON.stringify(messageIds)
     )
     return groupBy(rows, (r) => r.message_id!, toAttachment)
   }
@@ -464,8 +468,7 @@ export const makeDb = (file: string) => {
     run('delete from message_lines where message_id = ?', messageId)
   }
 
-  const toMessages = (rows: MessageRow[]): Message[] => {
-    const atts = attachmentsFor(rows.map((r) => r.id))
+  const toMessages = (rows: MessageRow[], atts = attachmentsFor(rows.map((r) => r.id))): Message[] => {
     const lines = pendingLines(rows.filter((r) => r.role === 'assistant').map((r) => r.id))
     return rows.map((r) => ({
       id: r.id,
@@ -678,14 +681,17 @@ export const makeDb = (file: string) => {
   }
 
   /** Make `messageId` visible: point every ancestor's active child along its lineage. */
-  const activate = (messageId: string) =>
-    transaction(() => {
-      let cursor = one<MessageRow>('select * from messages where id = ?', messageId)
-      while (cursor?.parent_id) {
-        run('update messages set active_child_id = ? where id = ?', cursor.id, cursor.parent_id)
-        cursor = one<MessageRow>('select * from messages where id = ?', cursor.parent_id)
-      }
-    })
+  const activate = (messageId: string) => {
+    run(
+      `with recursive up(id, parent_id) as (
+         select id, parent_id from messages where id = ?
+         union all
+         select m.id, m.parent_id from up join messages m on m.id = up.parent_id
+       )
+       update messages set active_child_id = up.id from up where messages.id = up.parent_id and messages.active_child_id is not up.id`,
+      messageId
+    )
+  }
 
   /** Another row for attachment `id`, bound to `messageId`: branches and forks keep their files apart. */
   const copyAttachment = (id: string, messageId: string) =>
@@ -759,7 +765,7 @@ export const makeDb = (file: string) => {
       return unreferenced(paths, agentSessions)
     })
 
-  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage })
+  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns })
 
   return {
     ...jobs,
@@ -827,7 +833,7 @@ export const makeDb = (file: string) => {
         sessionId
       )
       const files = attachmentsFor(rows.map((r) => r.id))
-      const messages = toMessages(rows)
+      const messages = toMessages(rows, files)
       return rows.map((r, i) => ({
         ...messages[i]!,
         agentSession: r.agent_session,
@@ -839,6 +845,9 @@ export const makeDb = (file: string) => {
     /** A job's threads: its shared ones first, then the bots' own, each in the order they were made. */
     jobThreads: (jobId: string): Session[] =>
       all<SessionRow>(`select * from sessions where job_id = ? order by kind != 'shared', created_at, rowid`, jobId).map(toSession),
+    /** Every bot's own thread on a job, the latest first. */
+    workerThreads: (): Session[] =>
+      all<SessionRow>(`select * from sessions where kind = 'worker' and job_id is not null and bot_id is not null order by updated_at desc`).map(toSession),
     streamingIds: (sessionId: string): string[] =>
       all<{ id: string }>(`select id from messages where session_id = ? and status = 'streaming'`, sessionId).map((r) => r.id),
     getMessage,

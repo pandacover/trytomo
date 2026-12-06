@@ -147,6 +147,22 @@ describe('records', () => {
     db.close()
   })
 
+  test("a record named later is linked from the records that can see it: its own job's, or every one for a profile record", () => {
+    const db = openDb()
+    const one = db.writeNote('job-1', { kind: 'decision', text: 'Follow [[Plan]].' }).id
+    const two = db.writeNote('job-2', { kind: 'decision', text: 'Follow [[Plan]] too.' }).id
+    const linked = (id: number) => db.getRecord(id)!.links.map((l) => l.id)
+    const jobPlan = db.writeNote('job-1', { kind: 'decision', text: 'Ship weekly.', title: 'Plan' }).id
+    expect(linked(one)).toEqual([jobPlan])
+    expect(linked(two)).toEqual([])
+    add(db, { fact: 'Plans everything.', type: 'person', title: 'Plan' })
+    const profilePlan = db.profile().find((r) => r.title === 'Plan')!.id
+    // A job's own record wins over the profile's of the same name.
+    expect(linked(one)).toEqual([jobPlan])
+    expect(linked(two)).toEqual([profilePlan])
+    db.close()
+  })
+
   test('a fact learned again after it was removed comes back under its old id', () => {
     const db = openDb()
     add(db, 'Likes tea.')

@@ -197,6 +197,8 @@ export interface JobsDbDeps extends Sql {
   pathNodes: (session: Session, ids: string[]) => PathNode[]
   insertMessage: (m: NewMessage) => Message
   getMessage: (id: string) => Message | undefined
+  /** Turns jobOfTurn found no job for by their text; makeDb empties it when jobs or messages are deleted. */
+  unmatchedTurns: Set<string>
 }
 
 /** What a new message row may carry (Db.ts insertMessage). */
@@ -214,7 +216,7 @@ export interface NewMessage {
 /** The primary's conversation shows this many of its latest turns. */
 export const PRIMARY_TURNS = 80
 
-export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage }: JobsDbDeps) => {
+export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns }: JobsDbDeps) => {
   const primaryBot = (): Bot => {
     const row = one<BotRow>('select * from bots where is_primary = 1')
     if (row) return toBot(row)
@@ -469,15 +471,21 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
   }
 
   /**
-   * The job a bot's turn in the primary's conversation is about: the job whose shared thread holds
-   * the same post (a report or message is posted there, then delivered). Null for any other turn.
+   * The job a bot's turn in the primary's conversation is about: the one recorded as it was delivered
+   * (Team.toPrimary). Turns from before that was kept: the job whose shared thread holds the same post
+   * (a report or message is posted there, then delivered). Null for any other turn.
    */
   const jobOfTurn = (messageId: string): { id: string; title: string } | null => {
-    const turn = one<{ seq: number; author_bot_id: string | null; post_kind: string | null; content: string; kind: string }>(
-      `select m.seq, m.author_bot_id, m.post_kind, m.content, s.kind from messages m join sessions s on s.id = m.session_id where m.id = ?`,
+    const turn = one<{ seq: number; author_bot_id: string | null; post_kind: string | null; content: string; kind: string; about_job_id: string | null; about_title: string | null }>(
+      `select m.seq, m.author_bot_id, m.post_kind, m.content, s.kind, m.about_job_id, j.title as about_title
+         from messages m join sessions s on s.id = m.session_id left join jobs j on j.id = m.about_job_id where m.id = ?`,
       messageId
     )
     if (!turn?.author_bot_id || !turn.post_kind || turn.kind !== 'primary') return null
+    if (turn.about_job_id) return turn.about_title === null ? null : { id: turn.about_job_id, title: turn.about_title }
+    // A post that is gone stays gone (any made later comes after the turn): its search, through
+    // everything the bot wrote, isn't made again.
+    if (unmatchedTurns.has(messageId)) return null
     const row = one<{ id: string; title: string }>(
       `select j.id, j.title from messages m join sessions s on s.id = m.session_id join jobs j on j.id = s.job_id
         where m.author_bot_id = ? and m.seq < ? and m.role = 'assistant' and m.post_kind = ? and m.content = ? and s.kind = 'shared'
@@ -487,6 +495,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
       turn.post_kind,
       turn.content
     )
+    if (!row) unmatchedTurns.add(messageId)
     return row ?? null
   }
 
@@ -556,6 +565,10 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     },
     seqOf,
     jobOfTurn,
+    /** A turn delivered to the primary's conversation is about `jobId` (jobOfTurn). */
+    setTurnJob: (messageId: string, jobId: string) => {
+      run('update messages set about_job_id = ? where id = ?', jobId, messageId)
+    },
     /**
      * Threads that may end on turns nothing answered yet (held while a reply ran): those with a user
      * turn answered by nothing, or followed only by another turn or a post. Chat.drain checks each.
@@ -617,13 +630,17 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     },
     updateBot: (id: string, patch: BotPatch) => {
       const now = Date.now()
-      if (patch.name !== undefined) run('update bots set name = ?, updated_at = ? where id = ?', patch.name, now, id)
-      if (patch.instructions !== undefined) run('update bots set instructions = ?, updated_at = ? where id = ?', patch.instructions, now, id)
-      if (patch.model !== undefined) run('update bots set model = ?, updated_at = ? where id = ?', patch.model, now, id)
-      if (patch.effort !== undefined) run('update bots set effort = ?, updated_at = ? where id = ?', patch.effort, now, id)
-      if (patch.avatar !== undefined) run('update bots set avatar = ?, updated_at = ? where id = ?', patch.avatar, now, id)
-      if (patch.modules !== undefined) run('update bots set modules = ?, updated_at = ? where id = ?', JSON.stringify(cleanModules(patch.modules)), now, id)
-      if (patch.rules !== undefined) run('update bots set rules = ?, updated_at = ? where id = ?', JSON.stringify(cleanRules(patch.rules)), now, id)
+      const columns = {
+        name: patch.name,
+        instructions: patch.instructions,
+        model: patch.model,
+        effort: patch.effort,
+        avatar: patch.avatar,
+        modules: patch.modules === undefined ? undefined : JSON.stringify(cleanModules(patch.modules)),
+        rules: patch.rules === undefined ? undefined : JSON.stringify(cleanRules(patch.rules))
+      }
+      for (const [column, value] of Object.entries(columns))
+        if (value !== undefined) run(`update bots set ${column} = ?, updated_at = ? where id = ?`, value, now, id)
     },
     /** Fills in the primary from Settings once: its instructions, model and effort start as today's. */
     seedPrimary: (from: { systemPrompt: string; defaultModel: string; effort: Effort }): boolean => {
