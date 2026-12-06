@@ -532,7 +532,8 @@ app.whenReady().then(async () => {
   void rt
     .runPromise(SettingsStore.use((s) => s.get))
     .then(
-      (s) => remote?.apply(s),
+      // A failed apply is logged in remote.ts.
+      (s) => remote?.apply(s).catch(() => {}),
       (e: unknown) => console.warn(`[remote] settings unreadable: ${String(e)}`)
     )
   setAppMenu()
