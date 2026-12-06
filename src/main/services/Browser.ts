@@ -57,6 +57,8 @@ const SHOT_MAX_WIDTH = 1280
  * 60 fps page sent twice that, each a base64 JPEG over two IPC hops.
  */
 export const FRAME_MS = 30
+/** How long the panel's cursor takes to glide to a point, which a click, typing or scroll waits for. */
+export const CURSOR_GLIDE_MS = 360
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
 export const SNAPSHOT_JS = `(() => {
@@ -312,6 +314,8 @@ export interface BrowserApi {
   readonly evaluate: (code: string) => Effect.Effect<string, BrowserError>
   readonly elementAt: (x: number, y: number) => Effect.Effect<ElementInfo | null, BrowserError>
   readonly screencast: (on: boolean) => Effect.Effect<void, BrowserError>
+  /** The panel saying whether anyone can see it (false while it is parked behind another chat or tab). */
+  readonly shown: (on: boolean) => Effect.Effect<void>
   /** Starts recording the panel for the assistant (the panel encodes the video). */
   readonly startRecording: Effect.Effect<void, BrowserError>
   /** Stops the assistant's recording and returns the saved file; null when none was made. */
@@ -365,6 +369,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           heldFrame = null
         }, Math.max(0, wait))
       }
+      // Whether the panel is on show, as it last said; until it says, it is taken to be.
+      let onShow = true
       // Whether the panel is recording for the assistant, and a recording of its that ended
       // without being asked to (the user pressed stop, or it ran out of time).
       let agentRecording = false
@@ -472,11 +478,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
       const snapshotOf = (wc: WebContents) => exec<PageSnapshot>(wc, SNAPSHOT_JS)
 
-      // The overlay cursor glides to the point before the real event fires.
+      // The overlay cursor glides to the point before the real event fires. With the panel off
+      // show (a job's thread drives it behind another chat) and nothing recording it, nobody
+      // sees the glide, so nothing waits for it.
       const moveCursor = (x: number, y: number) =>
         Effect.promise(async () => {
           emit({ type: 'cursor', x, y, click: false })
-          await sleep(360)
+          if (onShow || casting || agentRecording) await sleep(CURSOR_GLIDE_MS)
         })
 
       const mouseClick = (wc: WebContents, x: number, y: number) =>
@@ -680,6 +688,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           }),
 
         elementAt: (x, y) => Effect.flatMap(ensure, (wc) => exec<ElementInfo | null>(wc, elementAtJs(x, y))),
+
+        shown: (on) => Effect.sync(() => void (onShow = on)),
 
         screencast: (on) =>
           Effect.gen(function* () {

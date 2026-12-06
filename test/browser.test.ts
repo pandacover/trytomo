@@ -3,7 +3,7 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import { Effect, ManagedRuntime } from 'effect'
 import type { BrowserEvent } from '../src/shared/types'
-import { Browser, FRAME_MS, parseKeys } from '../src/main/services/Browser'
+import { Browser, CURSOR_GLIDE_MS, FRAME_MS, parseKeys } from '../src/main/services/Browser'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -144,6 +144,29 @@ describe('the browser service', () => {
       ['Input.dispatchKeyEvent', 'keyDown', 'Enter', 13],
       ['Input.dispatchKeyEvent', 'keyUp', 'Enter', 13]
     ])
+  })
+
+  test('a click waits for the cursor to glide only when someone can see it', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const click = async () => {
+      const t0 = performance.now()
+      await rt.runPromise(b.click({ x: 10, y: 10 }))
+      return performance.now() - t0
+    }
+    // Until the panel says otherwise it is on show. (A click also waits for the page to settle,
+    // seen or not, so the glide is the difference between the two.)
+    const seen = await click()
+    await rt.runPromise(b.shown(false))
+    const unseen = await click()
+    expect(seen - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
+    // Off show but recorded: the video shows the glide.
+    await rt.runPromise(b.screencast(true))
+    expect((await click()) - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
+    await rt.runPromise(b.screencast(false))
+    expect((await click()) - unseen).toBeLessThan(CURSOR_GLIDE_MS / 2)
+    await rt.runPromise(b.shown(true))
+    expect((await click()) - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
   })
 
   test('screencast frames are thinned by time, every one is acknowledged, and the last one always arrives', async () => {

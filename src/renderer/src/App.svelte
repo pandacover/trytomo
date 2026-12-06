@@ -105,6 +105,14 @@
     })
   })
 
+  // The browser is told whether its panel can be seen: parked, or behind another tab, the
+  // assistant's cursor has nobody to glide for, and its clicks don't wait for it.
+  $effect(() => {
+    if (!app.browserAlive) return
+    const shown = !parked && app.browserOpen && app.activeTab?.kind === 'browser'
+    void window.api.browser.shown(shown).catch(() => undefined)
+  })
+
   onMount(async () => {
     await app.init()
     ready = true

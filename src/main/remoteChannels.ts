@@ -134,6 +134,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'browser:capture': atComputer('The built-in browser is on the computer.'),
   'browser:elementAt': atComputer('The built-in browser is on the computer.'),
   'browser:screencast': atComputer('The built-in browser is on the computer.'),
+  'browser:shown': atComputer('The built-in browser is on the computer.'),
   'browser:saveRecording': atComputer('The built-in browser is on the computer.'),
   'browser:recordReply': atComputer('The built-in browser is on the computer.'),
   'browser:reveal': atComputer('The built-in browser is on the computer.'),
