@@ -62,7 +62,6 @@ export class SyncClient {
   private pending = new Map<number, Pending>()
   private state: Connection = 'connecting'
   private heard = 0
-  private pinged = 0
   /** When the connection was last lost (0 while online). */
   private offlineSince = 0
   private connectTimer: ReturnType<typeof setTimeout> | undefined
@@ -176,7 +175,8 @@ export class SyncClient {
     }, this.connectTimeoutMs)
     ws.onopen = () => {
       this.heard = Date.now()
-      ws.send(JSON.stringify({ t: 'hello', client: this.o.client, epoch: this.epoch, seq: this.seq } satisfies ClientMessage))
+      const done = Math.min(this.nextId, ...this.pending.keys())
+      ws.send(JSON.stringify({ t: 'hello', client: this.o.client, epoch: this.epoch, seq: this.seq, done } satisfies ClientMessage))
     }
     ws.onmessage = (e: MessageEvent) => {
       if (this.ws !== ws) return
@@ -285,13 +285,8 @@ export class SyncClient {
 
   private tick() {
     const now = Date.now()
-    if (this.ws?.readyState === this.WS.OPEN) {
-      if (now - this.heard > this.silenceMs) return this.drop()
-      if (now - this.pinged >= this.heartbeatMs) {
-        this.pinged = now
-        this.send({ t: 'ping' })
-      }
-    }
+    // The computer pings every few seconds and this page answers (`receive`): silence means it's gone.
+    if (this.ws?.readyState === this.WS.OPEN && now - this.heard > this.silenceMs) return this.drop()
     if (this.state === 'online') return
     // Calls held too long without a connection fail, and the page takes back what it showed for them.
     for (const p of [...this.pending.values()]) {

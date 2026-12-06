@@ -7,7 +7,8 @@
  * It listens on 127.0.0.1, and on the private network addresses too while the Wi-Fi provider is
  * on; the others carry 127.0.0.1 to where devices are. A device pairs once by scanning a QR code
  * Settings shows (a link to one of those addresses, holding the pairing code) or typing the code,
- * and keeps it as a cookie; the code is one for all of them, and a new one signs every device out.
+ * and keeps a token of its own as a cookie (never the code: plain-HTTP Wi-Fi can be overheard); the
+ * code is one for all of them, and a new one signs every device out.
  *
  * The computer is the one source of truth and every device is a client of it. The page is Tomo's
  * own renderer; where the window's preload gives it `window.api` over IPC, the page's lib/web.ts
@@ -23,7 +24,7 @@
  *
  * No Electron here, so tests drive it with stand-ins.
  */
-import { randomInt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -34,7 +35,8 @@ import { type RemoteConfig, remoteOn } from '@shared/devices'
 import { type MakeProvider, type Provider, type ProviderEnv, defaultProviders } from './providers'
 import { type ClientMessage, HEARTBEAT_MS, SILENCE_MS, type ServerMessage } from '@shared/sync'
 import { qrSvg } from './qr'
-import { refusal } from './remoteChannels'
+import { COMMAND_CHANNELS, commandRefusal, refusal } from './remoteChannels'
+import type { McpServerView } from '@shared/mcp'
 import type { Entry, SyncLog } from './syncLog'
 import { type WebSocketConn, acceptWebSocket } from './websocket'
 
@@ -61,6 +63,8 @@ export interface RemoteDeps {
   /** Heartbeat timings; shorter in tests. */
   readonly heartbeatMs?: number
   readonly silenceMs?: number
+  /** How often the Wi-Fi's address is looked at while that provider is on; shorter in tests. */
+  readonly addressCheckMs?: number
 }
 
 export interface RemoteAccess {
@@ -86,10 +90,15 @@ export const showCode = (code: string): string => code.match(/.{1,4}/g)?.join('-
 /** zero's is zero_remote; cookies don't keep to a port, and both live at this machine's name. */
 const COOKIE = 'tomo_remote'
 /** What puts Tomo on a home screen: served before pairing (browsers often ask without the cookie), as it holds nothing private. */
-const PUBLIC = /^\/(icon\.png|manifest\.webmanifest)$/
-/** Wrong codes allowed a minute, from everyone together: guessing 60 bits at this rate never ends. */
+const PUBLIC = /^\/icon\.png$/
+/**
+ * Wrong codes answered a minute, from everyone together; past it they're turned away unread. The
+ * right code always pairs, so a stranger on a public tunnel can't lock the owner out. That means
+ * the limit doesn't slow a guesser who keeps going: the code's 60 bits are what keep it safe.
+ */
 const TRIES_PER_MINUTE = 10
-const MAX_JSON_BYTES = 8 * 1024 * 1024
+/** Paired devices kept at once: a browser that cleared its cookies pairs again as a new one. */
+const MAX_SESSIONS = 50
 /** An upload from the page (Attachments' audio limit; a longer video attaches on the computer). */
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
@@ -209,15 +218,35 @@ const inside = (dir: string, name: string): string | undefined => {
 
 export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   const file = join(deps.home, 'remote.json')
-  const loadCode = () => {
+  const load = () => {
     try {
-      const c = normalizeCode(String((JSON.parse(readFileSync(file, 'utf8')) as { code?: unknown }).code ?? ''))
-      if (c.length === CODE_LENGTH) return c
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as { code?: unknown; sessions?: unknown }
+      const c = normalizeCode(String(saved.code ?? ''))
+      if (c.length === CODE_LENGTH) return { code: c, sessions: Array.isArray(saved.sessions) ? saved.sessions.filter((h): h is string => typeof h === 'string') : [] }
     } catch {}
     return undefined
   }
-  const saveCode = (c: string) => writeFileSync(file, JSON.stringify({ code: c }, null, 2))
-  let code = loadCode() ?? ''
+  const saved = load()
+  let code = saved?.code ?? ''
+  /**
+   * The paired devices' cookies, hashed: each device gets a random token of its own when it pairs.
+   * Oldest first; the oldest go past MAX_SESSIONS.
+   */
+  const sessions: string[] = saved?.sessions.slice(-MAX_SESSIONS) ?? []
+  const save = () => writeFileSync(file, JSON.stringify({ code, sessions }, null, 2))
+  const hashed = (token: string) => createHash('sha256').update(token).digest('hex')
+  const isPaired = (req: IncomingMessage) => {
+    const token = cookieOf(req)
+    return token !== '' && sessions.includes(hashed(token))
+  }
+  /** A new device's token, kept (hashed) until a new code signs every device out. */
+  const newSession = () => {
+    const token = randomBytes(32).toString('base64url')
+    sessions.push(hashed(token))
+    sessions.splice(0, Math.max(0, sessions.length - MAX_SESSIONS))
+    save()
+    return token
+  }
 
   /** A server for each address it listens on: 127.0.0.1, and the Wi-Fi's while that provider is on. */
   const servers = new Map<string, Server>()
@@ -227,7 +256,8 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   const LOCAL = '127.0.0.1'
   /** Pages connected over /api/sync, and Vite's live-reload sockets in development. */
   const pages = new Map<WebSocketConn, RemoteDevice & { client: string }>()
-  const sockets = new Set<Duplex>()
+  /** Upgraded sockets, by the address they came in on: they outlive their server's close. */
+  const sockets = new Map<Duplex, string>()
   const failures: number[] = []
   let paired: RemoteStatus['paired']
   const changed = () => deps.onChange?.()
@@ -246,21 +276,26 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       })
       res.end(pairPage(message))
     }
-    if (!typed && same(cookieOf(req), code)) {
+    if (!typed && isPaired(req)) {
       res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store' })
       return res.end()
     }
     if (!typed) return page(200)
-    if (failures.length >= TRIES_PER_MINUTE) return page(429, 'Too many wrong codes. Wait a minute, then try again.')
     if (!same(normalizeCode(typed), code)) {
+      if (failures.length >= TRIES_PER_MINUTE) return page(429, 'Too many wrong codes. Wait a minute, then try again.')
       failures.push(now)
       return page(401, "That code isn't the one Tomo shows. Check it and try again.")
     }
     paired = { device: deviceName(String(req.headers['user-agent'] ?? '')), at: new Date().toISOString() }
     changed()
+    // Paired already (the QR link opened again): its token stays, and no new one crowds out the others.
+    if (isPaired(req)) {
+      res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store' })
+      return res.end()
+    }
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''
     // A year; Lax so a link to Tomo from another app still arrives signed in.
-    res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=${code}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${secure}` })
+    res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=${newSession()}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${secure}` })
     res.end()
   }
 
@@ -282,15 +317,25 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
     mine.seen = now
     const had = mine.calls.get(id)
     if (had) return had
-    const no = refusal(channel)
-    const result: Promise<IpcResult<unknown>> = no
-      ? Promise.resolve({ ok: false, error: { tag: 'Remote', message: no } })
-      : deps.invoke(channel, args, client).catch((e: unknown) => ({ ok: false, error: { tag: 'Defect', message: String(e instanceof Error ? e.message : e) } }))
+    const result: Promise<IpcResult<unknown>> = (async (): Promise<IpcResult<unknown>> => {
+      const no = refusal(channel) ?? (COMMAND_CHANNELS.has(channel) ? await commandRefusal(channel, args, () => mcpServers(client)) : undefined)
+      return no ? { ok: false, error: { tag: 'Remote', message: no } } : deps.invoke(channel, args, client)
+    })().catch((e: unknown) => ({ ok: false, error: { tag: 'Defect', message: String(e instanceof Error ? e.message : e) } }))
     mine.calls.set(id, result)
     void result.then(() => setTimeout(() => mine.calls.delete(id), KEEP_ANSWER_MS).unref?.())
     // Ids only grow: the oldest go first.
     if (mine.calls.size > RAN_PER_CLIENT) mine.calls.delete(mine.calls.keys().next().value!)
     return result
+  }
+  const mcpServers = async (client: string): Promise<McpServerView[] | undefined> => {
+    const r = await deps.invoke('mcp:list', [], client)
+    return r.ok && Array.isArray(r.value) ? (r.value as McpServerView[]) : undefined
+  }
+  /** The page has the answers of its calls below `done` (its hello says): they won't be asked for again. */
+  const forget = (client: string, done: unknown) => {
+    const mine = ran.get(client)
+    if (!mine || !Number.isSafeInteger(done)) return
+    for (const id of [...mine.calls.keys()]) if (id < (done as number)) mine.calls.delete(id)
   }
 
   /** A page whose connection stopped taking what is written to it: past this, it's cut off, and catches up when it's back. */
@@ -303,6 +348,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
     let client: string | undefined
     let unlisten: (() => void) | undefined
     let heard = Date.now()
+    let closed = false
     const send = (m: ServerMessage | string) => {
       if (conn.buffered() > MAX_BUFFERED) return conn.close(1013, 'too far behind')
       conn.send(typeof m === 'string' ? m : JSON.stringify(m))
@@ -313,6 +359,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
     }, heartbeatMs)
     beat.unref?.()
     conn.onClose(() => {
+      closed = true
       clearInterval(beat)
       unlisten?.()
       if (pages.delete(conn)) changed()
@@ -329,12 +376,17 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       if (m.t === 'hello') {
         if (client !== undefined || typeof m.client !== 'string' || !/^[\w-]{8,64}$/.test(m.client)) return conn.close(1008, 'bad hello')
         client = m.client
+        forget(client, m.done)
         const device = deviceName(String(req.headers['user-agent'] ?? ''))
         // All in this one turn: what it missed, then where the log is, then live entries; nothing published in between.
-        const missed = deps.log.since(typeof m.epoch === 'string' ? m.epoch : null, Number(m.seq) || 0, client)
+        let missed = deps.log.since(typeof m.epoch === 'string' ? m.epoch : null, Number(m.seq) || 0, client)
+        // More than the connection may hold: it reloads instead of being cut off halfway through.
+        if (Array.isArray(missed) && missed.reduce((n, e) => n + e.line.length, conn.buffered()) > MAX_BUFFERED) missed = 'behind'
         if (Array.isArray(missed)) for (const e of missed) send(e.line)
         const reset = missed === 'restarted' || missed === 'behind' ? missed : null
         send({ t: 'welcome', epoch: deps.log.epoch, seq: deps.log.seq(), reset, device })
+        // Cut off while catching up: it's gone, and isn't listed or told anything more.
+        if (closed) return
         const mine = client
         unlisten = deps.log.listen((e: Entry) => {
           if (e.origin !== mine) send(e.line)
@@ -462,9 +514,9 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
     req.pipe(out)
   }
   /** Vite's live reload in development, over a WebSocket of its own. */
-  const hmr = (req: IncomingMessage, socket: Duplex, head: Buffer, devUrl: string) => {
+  const hmr = (req: IncomingMessage, socket: Duplex, head: Buffer, devUrl: string, host: string) => {
     const { target, headers } = devTarget(devUrl, req)
-    sockets.add(socket)
+    sockets.set(socket, host)
     socket.on('close', () => sockets.delete(socket))
     socket.on('error', () => socket.destroy())
     const out = httpRequest({ hostname: target.hostname, port: target.port, path: req.url, method: req.method, headers })
@@ -483,20 +535,20 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
     out.end()
   }
   /** A WebSocket: the page's sync connection, or Vite's in development. Only from a paired page of this server. */
-  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, host: string) => {
     const path = new URL(req.url ?? '/', 'http://tomo').pathname
-    if (!same(cookieOf(req), code) || !sameOrigin(req)) {
+    if (!isPaired(req) || !sameOrigin(req)) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       return
     }
     if (path === '/api/sync') {
       const conn = acceptWebSocket(req, socket, head)
       if (!conn) return
-      sockets.add(socket)
+      sockets.set(socket, host)
       socket.on('close', () => sockets.delete(socket))
       return sync(conn, req)
     }
-    if ('devUrl' in deps.page) return hmr(req, socket, head, deps.page.devUrl)
+    if ('devUrl' in deps.page) return hmr(req, socket, head, deps.page.devUrl, host)
     socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n')
   }
 
@@ -509,7 +561,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       res.writeHead(200, { ...BASE, 'content-type': MIME['.webmanifest']!, 'cache-control': 'no-store' })
       return res.end(MANIFEST)
     }
-    const paired = same(cookieOf(req), code)
+    const paired = isPaired(req)
     if (m === 'GET' && PUBLIC.test(path) && 'dir' in deps.page) return sendFile(res, path.slice(1))
     if (!paired && !PUBLIC.test(path)) {
       if (path.startsWith('/api/')) return json(res, 401, { error: "this device isn't paired with Tomo; reload to pair it" })
@@ -531,7 +583,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   const signOutStreams = () => {
     for (const conn of [...pages.keys()]) conn.close(1008, 'signed out')
     pages.clear()
-    for (const s of sockets) s.destroy()
+    for (const s of sockets.keys()) s.destroy()
     sockets.clear()
     changed()
   }
@@ -563,7 +615,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
           else res.end()
         })
       })
-      s.on('upgrade', upgrade)
+      s.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => upgrade(req, socket, head, host))
       s.once('error', (e: NodeJS.ErrnoException) => {
         hostErrors[host] = e.code === 'EADDRINUSE' ? `Port ${port} is taken; pick another.` : `Can't listen on ${host}:${port}: ${e.message}`
         done()
@@ -580,45 +632,74 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   let listeningOn: string[] = []
   let listeningPort = 0
 
-  // Settings change one at a time, in order.
-  let queue = Promise.resolve()
-  const apply = (next: RemoteConfig) =>
-    (queue = queue.then(async () => {
-      config = { ...next, remoteUrls: [...next.remoteUrls] }
-      on = remoteOn(next)
-      const hosts = hostsFor(next)
-      const same = hosts.length === listeningOn.length && hosts.every((h) => listeningOn.includes(h)) && next.remotePort === listeningPort
-      // Unchanged settings don't retry a port that was taken: turning it off and on again does.
-      if (!same || (on && servers.size === 0 && Object.keys(hostErrors).length === 0)) {
-        // A device that turned something off, or moved the port, gets its answer before its connection goes.
-        if (servers.size && next.remotePort !== listeningPort) await new Promise((r) => setTimeout(r, 1000))
-        if (next.remotePort !== listeningPort || !on) {
-          if (!on || servers.size) signOutStreams()
-          await stopAll()
-          for (const k of Object.keys(hostErrors)) delete hostErrors[k]
-        } else {
-          // Same port: only the addresses that came or went (the Wi-Fi turned on or off, or changed).
-          for (const [h, s] of [...servers]) if (!hosts.includes(h)) {
-            servers.delete(h)
-            s.close()
-            s.closeAllConnections()
-          }
-          for (const k of Object.keys(hostErrors)) if (!hosts.includes(k)) delete hostErrors[k]
-        }
-        // The log keeps events only while devices may connect.
-        deps.log.keep(on)
-        if (on && !code) {
-          // The first time something is turned on, there's a code.
-          code = newCode()
-          saveCode(code)
-        }
-        for (const h of hosts) if (!servers.has(h)) await listen(h, next.remotePort)
-        listeningOn = hosts
-        listeningPort = next.remotePort
+  // Settings change one at a time, in order; one that failed doesn't stop the ones after it.
+  let queue: Promise<unknown> = Promise.resolve()
+  const serial = <A>(f: () => Promise<A>): Promise<A> => {
+    const next = queue.then(f)
+    queue = next.catch((e: unknown) => console.warn(`[remote] ${String(e)}`))
+    return next
+  }
+  const moved = (hosts: string[]) => hosts.length !== listeningOn.length || hosts.some((h) => !listeningOn.includes(h))
+
+  /** While the Wi-Fi is on, its address is looked at now and then: a laptop that changes networks listens on the new one. */
+  let addressCheck: ReturnType<typeof setInterval> | undefined
+  const watchAddresses = (watch: boolean) => {
+    if (!watch) {
+      clearInterval(addressCheck)
+      addressCheck = undefined
+      return
+    }
+    addressCheck ??= setInterval(() => {
+      // On a timer nothing waits on: what goes wrong is logged, never thrown (apply logs its own).
+      try {
+        if (on && moved(hostsFor(config))) apply(config).catch(() => {})
+      } catch (e) {
+        console.warn(`[remote] ${String(e)}`)
       }
-      const e = env()
-      await Promise.all(providers.map((p) => p.apply(config, e).catch((err: unknown) => console.warn(`[remote] ${p.id}: ${String(err)}`))))
-    }))
+    }, deps.addressCheckMs ?? 30_000)
+    addressCheck.unref?.()
+  }
+
+  const applyNow = async (next: RemoteConfig) => {
+    config = { ...next, remoteUrls: [...next.remoteUrls] }
+    on = remoteOn(next)
+    const hosts = hostsFor(next)
+    watchAddresses(on && next.remoteLan)
+    const same = !moved(hosts) && next.remotePort === listeningPort
+    // Unchanged settings don't retry a port that was taken: turning it off and on again does.
+    if (!same || (on && servers.size === 0 && Object.keys(hostErrors).length === 0)) {
+      // A device that turned something off, or moved the port, gets its answer before its connection goes.
+      if (servers.size && next.remotePort !== listeningPort) await new Promise((r) => setTimeout(r, 1000))
+      if (next.remotePort !== listeningPort || !on) {
+        if (!on || servers.size) signOutStreams()
+        await stopAll()
+        for (const k of Object.keys(hostErrors)) delete hostErrors[k]
+      } else {
+        // Same port: only the addresses that came or went (the Wi-Fi turned on or off, or changed).
+        for (const [h, s] of [...servers]) if (!hosts.includes(h)) {
+          servers.delete(h)
+          s.close()
+          s.closeAllConnections()
+          // closeAllConnections leaves upgraded sockets be: a device on the Wi-Fi would keep its connection.
+          for (const [socket, host] of sockets) if (host === h) socket.destroy()
+        }
+        for (const k of Object.keys(hostErrors)) if (!hosts.includes(k)) delete hostErrors[k]
+      }
+      // The log keeps events only while devices may connect.
+      deps.log.keep(on)
+      if (on && !code) {
+        // The first time something is turned on, there's a code.
+        code = newCode()
+        save()
+      }
+      for (const h of hosts) if (!servers.has(h)) await listen(h, next.remotePort)
+      listeningOn = hosts
+      listeningPort = next.remotePort
+    }
+    const e = env()
+    await Promise.all(providers.map((p) => p.apply(config, e).catch((err: unknown) => console.warn(`[remote] ${p.id}: ${String(err)}`))))
+  }
+  const apply = (next: RemoteConfig) => serial(() => applyNow(next))
 
   /** How a page came in, from the host it asked for. */
   const viaOf = (req: IncomingMessage) => {
@@ -634,7 +715,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   const status = async (): Promise<RemoteStatus> => {
     await queue
     // The Wi-Fi's address changed since (another network): listen on the new one.
-    if (on && hostsFor(config).some((h) => !listeningOn.includes(h))) await apply(config)
+    if (on && moved(hostsFor(config))) await apply(config)
     const e = env()
     const reports = await Promise.all(providers.map((p) => p.report(e)))
     const list: ProviderStatus[] = reports.map(({ urls, ...r }) => ({
@@ -669,18 +750,29 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       await queue
       code = newCode()
       paired = undefined
-      saveCode(code)
+      sessions.length = 0
+      save()
       // Paired devices hold the old code: their streams end, and their next call asks them to pair again.
       signOutStreams()
       return status()
     },
     retry: async (id) => {
-      await queue
-      await providers.find((p) => p.id === id)?.retry(env())
+      const p = providers.find((x) => x.id === id)
+      await serial(async () => {
+        // An address that came since is listened on, and one that failed is tried again.
+        if (on && moved(hostsFor(config))) await applyNow(config)
+        for (const h of on ? (p?.hosts?.(config) ?? []) : [])
+          if (!servers.has(h)) {
+            delete hostErrors[h]
+            await listen(h, config.remotePort)
+          }
+        await p?.retry(env())
+      })
       return status()
     },
     close: async () => {
       await queue
+      watchAddresses(false)
       await Promise.all(providers.map((p) => p.close()))
       signOutStreams()
       await stopAll()

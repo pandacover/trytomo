@@ -9,6 +9,7 @@ import { cleanModules, cleanRules } from '@shared/rules'
 import { cleanAvatar } from '@shared/bots'
 import { FileError, RemoteError, errorMessage } from './errors'
 import type { RemoteAccess } from './remote'
+import { remoteKey } from '@shared/devices'
 import { collectLog, exportLog, logFileName } from './logExport'
 import { checkForUpdates, downloadUpdate, installUpdate, updateState } from './updater'
 import { publishArtifact } from './protocols'
@@ -376,7 +377,12 @@ const handlers: Record<string, Handler> = {
       Effect.tap((view) =>
         Effect.sync(() => {
           for (const win of BrowserWindow.getAllWindows()) pinWindow(win, view.settings.alwaysOnTop)
-          void remoteAccess?.apply(view.settings)
+          // Only when one of its settings changed: Tailscale's status is two processes. A failure is logged there.
+          const key = remoteKey(view.settings)
+          if (remoteAccess && key !== appliedRemote) {
+            appliedRemote = key
+            void remoteAccess.apply(view.settings).catch(() => {})
+          }
         })
       )
     ),
@@ -458,6 +464,8 @@ const unanswered = new Promise<never>(() => {})
 
 /** Remote access (remote.ts), once the app has made it. */
 let remoteAccess: RemoteAccess | null = null
+/** Its settings as last handed to it from a save (remoteKey). */
+let appliedRemote = ''
 export const setRemoteAccess = (r: RemoteAccess) => {
   remoteAccess = r
 }
@@ -482,7 +490,7 @@ export type Invoke = (channel: string, args: unknown[]) => Promise<IpcResult<unk
 export const makeInvoke =
   (runtime: ManagedRuntime.ManagedRuntime<MainServices, unknown>, quitting: () => boolean): Invoke =>
   (channel, args) => {
-    const handler = handlers[channel]
+    const handler = Object.hasOwn(handlers, channel) ? handlers[channel] : undefined
     if (!handler) return Promise.resolve({ ok: false, error: { tag: 'Defect', message: `No such call: ${channel}` } })
     return quitting()
       ? unanswered

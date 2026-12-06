@@ -14,8 +14,12 @@
 import type { IpcResult } from './types'
 
 export type ClientMessage =
-  /** First on every connection: who this page is, and the last entry it saw (seq 0 and no epoch: none). */
-  | { t: 'hello'; client: string; epoch: string | null; seq: number }
+  /**
+   * First on every connection: who this page is, and the last entry it saw (seq 0 and no epoch:
+   * none). `done`: every call of this page numbered below it has had its answer, which the computer
+   * need not keep for a resend any more.
+   */
+  | { t: 'hello'; client: string; epoch: string | null; seq: number; done?: number }
   | { t: 'call'; id: number; channel: string; args: unknown[] }
   | { t: 'ping' }
   /** The answer to the computer's ping. */

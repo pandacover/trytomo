@@ -8,18 +8,25 @@ import { createServer as createNetServer } from 'node:net'
 import type { ChildProcess } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type RemoteConfig, cleanUrl, remoteOn } from '@shared/devices'
+import { type RemoteConfig, cleanUrl, remoteKey, remoteOn, urlProblem } from '@shared/devices'
 import { makeCloudflare, tunnelArgs, tunnelUrl } from '../src/main/providers/cloudflare'
 import { makeCustom } from '../src/main/providers/custom'
 import { isPrivate, makeLan, privateAddresses } from '../src/main/providers/lan'
 import { type Tailnet, makeTailscale } from '../src/main/providers/tailscale'
 import type { ProviderEnv } from '../src/main/providers/types'
-import { makeRemote } from '../src/main/remote'
+import { makeRemote, normalizeCode } from '../src/main/remote'
 import { makeSyncLog } from '../src/main/syncLog'
 
 const config = (more: Partial<RemoteConfig> = {}): RemoteConfig => ({ remotePort: 8138, remoteTailscale: false, remoteCloudflare: false, remoteLan: false, remoteUrls: [], ...more })
 const env = (more: Partial<ProviderEnv> = {}): ProviderEnv => ({ port: 8138, listening: true, bound: [], hostErrors: {}, ...more })
 const tick = () => new Promise((r) => setTimeout(r, 10))
+const waitFor = async (ok: () => boolean | Promise<boolean>, ms = 3000) => {
+  const end = Date.now() + ms
+  while (!(await ok())) {
+    if (Date.now() > end) throw new Error('timed out waiting')
+    await tick()
+  }
+}
 
 describe('settings', () => {
   it('runs the server while any way is on', () => {
@@ -29,8 +36,21 @@ describe('settings', () => {
   it('cleans a typed address', () => {
     expect(cleanUrl(' tomo.example.com ')).toBe('https://tomo.example.com/')
     expect(cleanUrl('http://10.0.0.5:8138')).toBe('http://10.0.0.5:8138/')
-    expect(cleanUrl('https://host/tomo?x=1#y')).toBe('https://host/tomo/')
+    expect(cleanUrl('https://host/?x=1#y')).toBe('https://host/')
     for (const bad of ['', 'ftp://host', 'https://user:pw@host', 'not a url']) expect(cleanUrl(bad)).toBeUndefined()
+  })
+  it('turns down an address with a path, and says why: Tomo answers only at the root', () => {
+    // Its page asks for /api/sync and /pair, never /tomo/api/sync.
+    for (const path of ['https://host/tomo', 'https://host/tomo/?x=1']) {
+      expect(cleanUrl(path)).toBeUndefined()
+      expect(urlProblem(path)).toContain('/tomo')
+    }
+    expect(urlProblem('not a url')).toContain('isn’t a web address')
+    expect(urlProblem('tomo.example.com')).toBeUndefined()
+  })
+  it('tells a change to remote access from one that leaves it alone', () => {
+    expect(remoteKey(config())).toBe(remoteKey({ ...config(), remoteUrls: [] }))
+    for (const more of [{ remoteLan: true }, { remotePort: 9000 }, { remoteUrls: ['https://x/'] }]) expect(remoteKey(config(more))).not.toBe(remoteKey(config()))
   })
 })
 
@@ -227,6 +247,54 @@ describe('the server, by the Wi-Fi', () => {
     expect((await remote.status()).on).toBe(false)
     expect(await fetch(`http://127.0.0.2:${port}/api/ping`).catch(() => 'refused')).toBe('refused')
     expect(await fetch(`http://127.0.0.1:${port}/api/ping`).catch(() => 'refused')).toBe('refused')
+    await remote.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  // REMOTE-2: Node's closeAllConnections leaves upgraded sockets open.
+  it.skipIf(process.platform === 'darwin')('cuts off a device on the Wi-Fi when the Wi-Fi goes off, while another way stays on', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tomo-lan-off-'))
+    const port = await freePort()
+    const remote = makeRemote({ invoke: async () => ({ ok: true, value: null }), log: makeSyncLog(), attachment: async () => null, artifact: () => undefined, page: { dir: home }, home, providers: [makeLan({ addresses: () => ['127.0.0.2'] })] })
+    // Your own address keeps the server up on 127.0.0.1.
+    const both = config({ remotePort: port, remoteLan: true, remoteUrls: [`http://127.0.0.1:${port}/`] })
+    await remote.apply(both)
+    const lan = `http://127.0.0.2:${port}`
+    const code = normalizeCode((await remote.status()).code)
+    const cookie = ((await fetch(`${lan}/pair?code=${code}`, { redirect: 'manual' })).headers.get('set-cookie') ?? '').split(';')[0]!
+    const ws = new WebSocket(`ws://127.0.0.2:${port}/api/sync`, { headers: { cookie, origin: lan } } as unknown as string[])
+    await new Promise((r) => (ws.onopen = r))
+    ws.send(JSON.stringify({ t: 'hello', client: 'phone-0123456789', epoch: null, seq: 0 }))
+    await waitFor(() => remote.devices().length === 1)
+    const closed = new Promise((r) => (ws.onclose = r))
+    await remote.apply({ ...both, remoteLan: false })
+    await closed
+    expect(ws.readyState).toBe(WebSocket.CLOSED)
+    await waitFor(() => remote.devices().length === 0)
+    expect((await remote.status()).listening).toBe(true)
+    await remote.close()
+    rmSync(home, { recursive: true, force: true })
+  })
+
+  // REMOTE-7: the address was only looked at again while Settings was open.
+  it.skipIf(process.platform === 'darwin')('listens on a new Wi-Fi address by itself, and "Try again" listens again where it failed', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tomo-lan-move-'))
+    const port = await freePort()
+    let addresses = ['127.0.0.2']
+    const remote = makeRemote({ invoke: async () => ({ ok: true, value: null }), log: makeSyncLog(), attachment: async () => null, artifact: () => undefined, page: { dir: home }, home, providers: [makeLan({ addresses: () => addresses })], addressCheckMs: 30 })
+    // Something else has the port at the next address.
+    const blocker = createNetServer().listen(port, '127.0.0.3')
+    await new Promise((r) => blocker.once('listening', r))
+    await remote.apply(config({ remotePort: port, remoteLan: true }))
+    expect(await fetch(`http://127.0.0.2:${port}/api/ping`).then(() => 'answers')).toBe('answers')
+    // Another network: no one opened Settings.
+    addresses = ['127.0.0.3']
+    await waitFor(async () => (await fetch(`http://127.0.0.2:${port}/api/ping`).catch(() => 'refused')) === 'refused')
+    expect((await remote.status()).providers[0]).toMatchObject({ state: 'error', retry: 'Try again' })
+    await new Promise((r) => blocker.close(r))
+    const s = await remote.retry('lan')
+    expect(s.providers[0]).toMatchObject({ state: 'ready' })
+    expect(await fetch(`http://127.0.0.3:${port}/api/ping`).then(() => 'answers')).toBe('answers')
     await remote.close()
     rmSync(home, { recursive: true, force: true })
   })
