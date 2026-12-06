@@ -234,6 +234,13 @@ export const makeSchedulesDb = ({ all, one, run, transaction }: Sql) => {
         else end(id, 'done', after.ended, firedAt)
         return Number(one<{ id: number }>('insert into schedule_runs (schedule_id, fired_at, self) select id, ?, coalesce(created_by = bot_id, 0) from schedules where id = ? returning id', firedAt, id)?.id ?? 0)
       }),
+    /**
+     * A run that failed before it was saved: why, and its next try at `next`. Only while it is still
+     * due, so a run saved before the failure keeps the next run it was given.
+     */
+    scheduleFailed: (id: string, error: string, now: number, next: number) => {
+      run(`update schedules set last_error = ?, next_run_at = ?, updated_at = ? where id = ? and status = 'active' and next_run_at <= ?`, error, next, now, id, now)
+    },
     /** What a run delivered: the turn it put in a thread (and the job a new-job run opened), or why it couldn't. */
     deliveredScheduleRun: (runId: number, scheduleId: string, out: { messageId: string; jobId: string | null } | { error: string }) =>
       transaction(() => {

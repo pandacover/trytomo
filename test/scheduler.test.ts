@@ -5,6 +5,7 @@
 // schedule that opens a new job on each run.
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
@@ -493,6 +494,29 @@ describe('the timer never stops for good', () => {
     expect(await t.tick()).toBe(0)
     // Before the fix, `firing` stayed set (Effect.gen skips a JS finally on failure) and this was 0 forever.
     expect(await t.tick()).toBe(1)
+    await t.until(() => t.idle(), 'the wake-up reply')
+    await t.dispose()
+  })
+
+  test('a run that fails before it is saved moves its next run on, rather than staying due and spinning the timer', async () => {
+    const t = setup()
+    await t.addBot({ name: 'Grower', instructions: 'Grows an X account.' })
+    await handOff(t, 'sched {"message":"Run the next growth session","every_minutes":90}')
+    t.clock.now += 90 * MIN
+    // Saving the run fails, as a write can (a full disk, a lock held too long).
+    const raw = new DatabaseSync(join(t.dir, 'chat.db'))
+    raw.exec(`create trigger no_runs before insert on schedule_runs begin select raise(abort, 'disk I/O error'); end;`)
+    expect(await t.tick()).toBe(0)
+    const [s] = await t.schedules()
+    expect(s).toMatchObject({ runs: 0, nextRunAt: t.clock.now + MIN_INTERVAL_MS })
+    expect(s!.lastError).toContain('disk I/O error')
+    expect(await t.d((x) => x.dueSchedules(t.clock.now))).toEqual([])
+    // Once writes work again, it runs at its next try.
+    raw.exec('drop trigger no_runs')
+    raw.close()
+    t.clock.now += MIN_INTERVAL_MS
+    expect(await t.tick()).toBe(1)
+    expect((await t.schedules())[0]).toMatchObject({ runs: 1, lastError: null, nextRunAt: t.clock.now + 90 * MIN })
     await t.until(() => t.idle(), 'the wake-up reply')
     await t.dispose()
   })
