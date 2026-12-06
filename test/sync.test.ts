@@ -13,7 +13,7 @@ import type { IpcResult } from '@shared/types'
 import { makeRemote, normalizeCode, type RemoteAccess } from '../src/main/remote'
 import { echoes } from '../src/main/remoteChannels'
 import { type SyncLog, makeSyncLog } from '../src/main/syncLog'
-import { frame } from '../src/main/websocket'
+import { acceptWebSocket, frame } from '../src/main/websocket'
 import { SyncClient } from '../src/renderer/src/lib/syncClient'
 
 const freePort = () =>
@@ -268,6 +268,28 @@ describe('devices over remote access', () => {
     ws.close()
   })
 
+  // REMOTE-12: a page's answers were kept 3 minutes (up to 200, some whole threads) whether it had them or not.
+  it('lets go of the answers a page says it has had, once it says so in its hello', async () => {
+    const open = async (hello: Record<string, unknown>) => {
+      const ws = new (pagedSocket(cookie, base))(`ws://127.0.0.1:${port}/api/sync`)
+      const got: Array<{ t: string }> = []
+      ws.onmessage = (e) => got.push(JSON.parse(String(e.data)))
+      await new Promise((r) => (ws.onopen = r))
+      ws.send(JSON.stringify({ t: 'hello', client: 'raw-client-2', epoch: null, seq: 0, ...hello }))
+      ws.send(JSON.stringify({ t: 'call', id: 1, channel: 'sessions:rename', args: ['s', 'twice'] }))
+      await until(() => got.some((m) => m.t === 'ret'))
+      ws.close()
+    }
+    const ran = () => runs.filter((r) => r.client === 'raw-client-2').length
+    await open({})
+    // Still unanswered as far as the page knows: answered from the first run.
+    await open({ done: 1 })
+    expect(ran()).toBe(1)
+    // It had that answer: the id is free (a page numbering from 1 again after a reload would reuse it).
+    await open({ done: 2 })
+    expect(ran()).toBe(2)
+  })
+
   it('reloads a page that was gone longer than the log reaches back', async () => {
     const a = device('phone')
     await until(() => a.c.connection === 'online')
@@ -422,5 +444,103 @@ describe('the WebSocket server', () => {
     expect(frame(0x1, Buffer.alloc(200))[1]).toBe(126)
     sock.destroy()
     server.close()
+  })
+})
+
+describe('the WebSocket server, at its edges', () => {
+  const handshake = 'GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'
+  const serve = async (onConn: (conn: NonNullable<ReturnType<typeof acceptWebSocket>>, socket: import('node:stream').Duplex) => void) => {
+    const { createServer } = await import('node:http')
+    const server = createServer().on('upgrade', (req, socket, head) => {
+      const conn = acceptWebSocket(req, socket, head)
+      if (conn) onConn(conn, socket)
+    })
+    const port = await freePort()
+    await new Promise<void>((r) => server.listen(port, '127.0.0.1', () => r()))
+    const sock = netConnect(port, '127.0.0.1')
+    await new Promise((r) => sock.once('connect', r))
+    sock.write(handshake)
+    await new Promise((r) => sock.once('data', r))
+    return { server, sock }
+  }
+
+  // REMOTE-3: upgraded sockets are half open; a peer's FIN left ours open for good.
+  it('ends its side when the peer ends its own without a close frame', async () => {
+    let server: Awaited<ReturnType<typeof serve>> | undefined
+    let socket: import('node:stream').Duplex | undefined
+    let closes = 0
+    server = await serve((conn, s) => {
+      socket = s
+      conn.onClose(() => closes++)
+    })
+    server.sock.end()
+    await until(() => socket?.destroyed === true)
+    expect(closes).toBe(1)
+    server.server.close()
+  })
+
+  // REMOTE-9: joined chunk by chunk, an 8 MB message took a third of a second.
+  it('reads a big message that comes in many small chunks', async () => {
+    const got: string[] = []
+    const { server, sock } = await serve((conn) => conn.onMessage((t) => got.push(t)))
+    const text = 'abcdefgh'.repeat(512 * 1024)
+    const payload = Buffer.from(text)
+    const mask = Buffer.from([9, 8, 7, 6])
+    const head = Buffer.alloc(14)
+    head[0] = 0x81
+    head[1] = 0x80 | 127
+    head.writeBigUInt64BE(BigInt(payload.length), 2)
+    mask.copy(head, 10)
+    const whole = Buffer.concat([head, Buffer.from(payload.map((b, i) => b ^ mask[i & 3]!))])
+    for (let i = 0; i < whole.length; i += 16 * 1024) sock.write(whole.subarray(i, i + 16 * 1024))
+    await until(() => got.length === 1, 10_000)
+    expect(got[0]!.length).toBe(text.length)
+    expect(got[0] === text).toBe(true)
+    sock.destroy()
+    server.close()
+  })
+})
+
+describe('a page far behind', () => {
+  // REMOTE-1: a catch-up past what a connection may hold cut it off mid-hello, and the page stayed
+  // listed with a listener on the log that nothing took away.
+  it('is told to reload rather than sent more than its connection holds, and leaves nothing behind', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'tomo-behind-'))
+    const log = makeSyncLog({ epoch: 'e1' })
+    let listening = 0
+    const counted: SyncLog = {
+      ...log,
+      listen: (l) => {
+        listening++
+        const stop = log.listen(l)
+        return () => {
+          listening--
+          stop()
+        }
+      }
+    }
+    const port = await freePort()
+    const base = `http://127.0.0.1:${port}`
+    const remote = makeRemote({ invoke: async () => ({ ok: true, value: 1 }), log: counted, attachment: async () => null, artifact: () => undefined, page: { dir: home }, home, providers: [] })
+    await remote.apply({ remotePort: port, remoteTailscale: false, remoteCloudflare: false, remoteLan: false, remoteUrls: [`${base}/`] })
+    const code = normalizeCode((await remote.status()).code)
+    const cookie = ((await fetch(`${base}/pair?code=${code}`, { redirect: 'manual' })).headers.get('set-cookie') ?? '').split(';')[0]!
+    for (let i = 0; i < 10; i++) log.publish('chat:event', { text: 'x'.repeat(1024 * 1024) })
+    const ws = new (pagedSocket(cookie, base))(`ws://127.0.0.1:${port}/api/sync`)
+    const got: Array<{ t: string; reset?: string | null }> = []
+    let closeCode = 0
+    ws.onmessage = (e) => got.push(JSON.parse(String(e.data)))
+    ws.onclose = (e) => (closeCode = e.code)
+    await new Promise((r) => (ws.onopen = r))
+    ws.send(JSON.stringify({ t: 'hello', client: 'phone-0123456789', epoch: 'e1', seq: 0 }))
+    await until(() => got.some((m) => m.t === 'welcome'))
+    expect(got.filter((m) => m.t === 'ev')).toHaveLength(0)
+    expect(got.find((m) => m.t === 'welcome')?.reset).toBe('behind')
+    expect(remote.devices()).toHaveLength(1)
+    ws.close()
+    await until(() => remote.devices().length === 0 && listening === 0)
+    expect(closeCode).not.toBe(1013)
+    await remote.close()
+    rmSync(home, { recursive: true, force: true })
   })
 })

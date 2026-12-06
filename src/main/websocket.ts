@@ -57,6 +57,11 @@ export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buff
   const closes: Array<() => void> = []
   let open = true
   let buffer: Buffer = head.length ? Buffer.from(head) : Buffer.alloc(0)
+  // Chunks that came since `buffer` was last read, joined only once there is enough for what
+  // `parse` waits on (`need` bytes): a big message in small chunks is joined once, not per chunk.
+  let chunks: Buffer[] = []
+  let chunkBytes = 0
+  let need = 2
   let parts: Buffer[] = []
   let partBytes = 0
 
@@ -83,7 +88,7 @@ export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buff
 
   const parse = () => {
     while (open) {
-      if (buffer.length < 2) return
+      if (buffer.length < 2) return void (need = 2)
       const b0 = buffer[0]!
       const b1 = buffer[1]!
       const fin = (b0 & 0x80) !== 0
@@ -92,18 +97,18 @@ export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buff
       let len = b1 & 0x7f
       let at = 2
       if (len === 126) {
-        if (buffer.length < 4) return
+        if (buffer.length < 4) return void (need = 4)
         len = buffer.readUInt16BE(2)
         at = 4
       } else if (len === 127) {
-        if (buffer.length < 10) return
+        if (buffer.length < 10) return void (need = 10)
         const big = buffer.readBigUInt64BE(2)
         if (big > BigInt(maxMessage)) return close(1009, 'message too big')
         len = Number(big)
         at = 10
       }
       if (len > maxMessage) return close(1009, 'message too big')
-      if (buffer.length < at + 4 + len) return
+      if (buffer.length < at + 4 + len) return void (need = at + 4 + len)
       const mask = buffer.subarray(at, at + 4)
       const payload = Buffer.from(buffer.subarray(at + 4, at + 4 + len))
       for (let i = 0; i < payload.length; i++) payload[i]! ^= mask[i & 3]!
@@ -131,11 +136,20 @@ export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buff
   }
 
   socket.on('data', (chunk: Buffer) => {
-    buffer = buffer.length ? Buffer.concat([buffer, chunk]) : chunk
+    chunks.push(chunk)
+    chunkBytes += chunk.length
+    if (buffer.length + chunkBytes < need) return
+    buffer = buffer.length || chunks.length > 1 ? Buffer.concat([buffer, ...chunks]) : chunk
+    chunks = []
+    chunkBytes = 0
     parse()
   })
   socket.on('close', finish)
-  socket.on('end', finish)
+  // Upgraded sockets stay half open: a peer that ends its side gets ours ended too.
+  socket.on('end', () => {
+    finish()
+    socket.end()
+  })
   socket.on('error', () => {
     finish()
     socket.destroy()

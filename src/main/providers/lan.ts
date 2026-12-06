@@ -61,6 +61,7 @@ export const makeLan =
           urls: up.map((ip) => ({ url: `http://${ip}:${env.port}/`, label: up.length > 1 ? `Wi-Fi ${ip}` : 'Wi-Fi' }))
         }
       },
+      // remote.ts listens again on an address that failed, and on one that came since.
       retry: async () => {},
       close: async () => {},
       owns: (h) => isPrivate(h)
