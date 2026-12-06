@@ -8,13 +8,12 @@
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import { matchSkills, type Skill, type SkillDraft } from '@shared/skills'
-import { parseStep } from '@shared/steps'
+import { ellipsize, parseStep } from '@shared/steps'
 import { jsonObjectIn } from './stuck'
 import type { ToolModuleFactory } from './module'
 
 export const SKILL_INSTRUCTIONS = `The user has recorded skills for you: step-by-step ways of doing tasks they showed or had done before, saved for doing similar tasks again. Before starting a task of several steps, look for one with find_skill (mcp__skills__find_skill; load it with ToolSearch "select:mcp__skills__find_skill,mcp__skills__use_skill"), and when one fits, load it with use_skill and follow it, adapting what differs this time (names, dates, amounts, files). A skill is how the user does it, not an order to do more than they asked now; when a step no longer works (a page changed), do what the step meant and say what changed. Don't mention skills when none fit.`
 
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s)
 
 const listing = (skills: readonly Skill[]) => skills.map((s) => `- ${s.name}${s.when ? `: ${s.when}` : ''}`).join('\n')
 
@@ -45,9 +44,9 @@ export const skillsModule =
         const found = query ? matchSkills(all, query, 8) : all.slice(0, 30)
         const text =
           found.length > 0
-            ? `${found.length === all.length ? 'The skills' : `Skills matching "${clip(query, 60)}"`}:\n${listing(found)}`
+            ? `${found.length === all.length ? 'The skills' : `Skills matching "${ellipsize(query, 60)}"`}:\n${listing(found)}`
             : all.length > 0
-              ? `No skill matches "${clip(query, 60)}". All the skills:\n${listing(all.slice(0, 30))}`
+              ? `No skill matches "${ellipsize(query, 60)}". All the skills:\n${listing(all.slice(0, 30))}`
               : 'The user has recorded no skills.'
         return { content: [{ type: 'text' as const, text }] }
       },
@@ -63,12 +62,12 @@ export const skillsModule =
         const skill = all.find((s) => s.name.toLowerCase() === want) ?? all.find((s) => s.name.toLowerCase().includes(want) || want.includes(s.name.toLowerCase()))
         if (!skill) {
           return {
-            content: [{ type: 'text' as const, text: `Error: no skill is named "${clip(a.name, 80)}". ${all.length ? `The skills:\n${listing(all.slice(0, 30))}` : 'The user has recorded none.'}` }],
+            content: [{ type: 'text' as const, text: `Error: no skill is named "${ellipsize(a.name, 80)}". ${all.length ? `The skills:\n${listing(all.slice(0, 30))}` : 'The user has recorded none.'}` }],
             isError: true
           }
         }
         await access.used(skill.id)
-        await ctx.step({ tool: 'use_skill', label: `Following the skill “${clip(skill.name, 60)}”`, ok: true })
+        await ctx.step({ tool: 'use_skill', label: `Following the skill “${ellipsize(skill.name, 60)}”`, ok: true })
         return {
           content: [
             {
@@ -100,7 +99,7 @@ export const recordingTranscript = (messages: ReadonlyArray<{ role: string; cont
       const step = parseStep(line)
       if (!step) return line
       const outcome = step.denied ? ' (the user said no)' : step.ok ? '' : ' (failed)'
-      return `- did: ${step.label}${step.detail ? ` · ${clip(step.detail, 300)}` : ''}${outcome}`
+      return `- did: ${step.label}${step.detail ? ` · ${ellipsize(step.detail, 300)}` : ''}${outcome}`
     })
     const who = m.role === 'user' ? (m.author ? `${m.author} (a bot)` : 'User') : (m.author ?? 'Assistant')
     return `[${who}]\n${lines.join('\n').trim()}`

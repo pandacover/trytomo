@@ -3,7 +3,7 @@ import type { WebContents } from 'electron'
 import { Context, Effect, Layer, Schema } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
 import { errorMessage } from '../errors'
-import { within } from '../bounded'
+import { sleep, within } from '../bounded'
 import { comboParts } from '../computer/platform/types'
 
 export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String }) {}
@@ -43,8 +43,6 @@ export interface Recording {
 
 /** The panel's answer to a `record` event, once a finished video has been written to `path`. */
 export type PanelReply = { ok: true; path?: string; seconds?: number } | { ok: false; error: string }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 /** Limits on waiting for the page: one of Tomo's own scripts, the assistant's code, and a debugger command or capture. */
 export const PAGE_SCRIPT_MS = 10_000

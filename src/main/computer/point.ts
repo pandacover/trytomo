@@ -12,7 +12,7 @@ import type { Attachment, IpcResult, NewAttachmentInput } from '@shared/types'
 import type { OverlayPointHit, OverlayPointMark } from '../../preload/computer-overlay'
 import type { ElectronOverlay } from './overlay'
 import type { Platform, PointHit } from './platform/types'
-import { orAfter, within } from '../bounded'
+import { orAfter, sleep, within } from '../bounded'
 import { cropFor, describePoint, dipToInput, drawMark, inputToDip, type PointDisplay } from './pointing'
 
 /** A screen capture as raw BGRA pixels. */
@@ -70,7 +70,6 @@ const crop = (b: Bitmap, r: { x: number; y: number; width: number; height: numbe
 }
 
 const stamp = () => new Date().toTimeString().slice(0, 8).replace(/:/g, '')
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** The platform's input space: physical pixels on Windows, DIPs (points) elsewhere, as overlay.ts has it. */

@@ -41,6 +41,8 @@ export const within = <A>(p: PromiseLike<A>, ms: number, what: string, onTimeout
     )
   })
 
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
 /** `p`, or `fallback` after `ms` (for waits whose result is optional). */
 export const orAfter = <A, B>(p: PromiseLike<A>, ms: number, fallback: B): Promise<A | B> =>
   within(p, ms, 'wait').catch((e: unknown) => {
