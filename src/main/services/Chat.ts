@@ -33,6 +33,7 @@ import { Db, type DbApi } from './Db'
 import { EFFORTS, SettingsStore } from './SettingsStore'
 import { limitName, type LimitSignal } from '@shared/usage'
 import { shouldPause } from '../usage/decide'
+import { signalFrom } from '../usage/sdk'
 import { Usage as AccountUsage } from '../usage/Usage'
 
 /** Pushes stream events to every open window. */
@@ -247,7 +248,7 @@ export class Chat extends Context.Service<
       const broadcaster = yield* Broadcaster
       const browser = yield* Browser
       const computer = yield* ComputerUse
-      // Usage limits and the meter (src/main/usage); optional, so a test without it runs as before.
+      // Usage: dollars and limit pauses (src/main/usage); optional, so a test without it runs as before.
       const meter = Option.getOrNull(yield* Effect.serviceOption(AccountUsage))
 
       // Open windows show what computer use waits on (an approval, a Show-me step) in its chat.
@@ -520,7 +521,7 @@ export class Chat extends Context.Service<
         // A continued reply keeps counting from what it already used.
         let usage: Usage | null = assistant.usage ? { ...assistant.usage } : null
         let model = assistant.model
-        // For the usage meter: when this run started, what it cost, and the last rate-limit event it saw.
+        // For usage: when this run started, what it cost, and the rate limit it hit.
         const startedAt = Date.now()
         let runCost: number | null = null
         let limit: LimitSignal | null = null
@@ -623,7 +624,7 @@ export class Chat extends Context.Service<
             attach: (file) => Effect.runPromise(attachToReply(assistant.id, file)),
             checkpoint: (uuid) => Effect.runSync(db.use((d) => d.checkpoint(assistant.id, uuid)).pipe(Effect.ignore)),
             rateLimit: (info) => {
-              limit = meter?.signal(info) ?? limit
+              limit = signalFrom(info) ?? limit
             },
             tool: (on) => {
               const r = runningReplies.get(assistant.id)

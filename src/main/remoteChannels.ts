@@ -141,10 +141,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'browser:reveal': atComputer('The built-in browser is on the computer.'),
 
   'usage:get': ok,
-  'usage:refresh': ok,
   'usage:cancelPause': jobs,
-  'usage:jobShare': ok,
-  'usage:share': ok,
 
   'computer:supported': ok,
   'computer:waiting': ok,

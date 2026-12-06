@@ -33,8 +33,7 @@ import type {
   SDKStreamEvent,
   SDKUserMessage,
   ToolResultBlock,
-  ToolUseBlock,
-  UsageReading
+  ToolUseBlock
 } from './types'
 
 const VERSION = '1.0.0'
@@ -971,12 +970,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         ...(s.serverInfo ? { serverInfo: s.serverInfo } : {}),
         ...(s.status === 'connected' ? { tools: s.listed } : {})
       })),
-    accountUsage: async (): Promise<UsageReading> => ({
-      // OpenAI shows no usage meter to apps: a ChatGPT plan's limits only show when a request is refused.
-      rate_limits_available: false,
-      subscription_type: o.credentials?.kind === 'chatgpt' ? 'chatgpt' : null,
-      rate_limits: null
-    }),
     close
   }) as Query
 }

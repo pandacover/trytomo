@@ -1,7 +1,7 @@
 // Types shared by the main process, preload bridge and renderer.
 import type { Connection } from './sync'
 import type { ComputerDoing, ComputerMode, ComputerWait } from './computer'
-import type { UsageEvent, UsageShare, UsageView } from './usage'
+import type { UsageEvent, UsageView } from './usage'
 import type { ModuleId, Rules } from './rules'
 import type { McpCheck, McpImportResult, McpServerInput, McpServerView } from './mcp'
 import type { Schedule } from './schedules'
@@ -796,13 +796,8 @@ export interface Api {
   /** Account usage: the plan's windows or an API key's dollars, and replies paused at a limit (shared/usage.ts). */
   usage: {
     get(): Promise<UsageView>
-    refresh(): Promise<UsageView>
     /** Keeps a reply paused at a limit from continuing by itself. */
     cancelPause(messageId: string): Promise<UsageView>
-    /** The estimated share of a window (default weekly) used by these chats. */
-    share(keys: string[], window?: string): Promise<UsageShare>
-    /** A job's estimated share of the 5-hour window and the week (its threads' replies); none with an API key. */
-    jobShare(jobId: string): Promise<UsageShare[]>
     onEvent(listener: (event: UsageEvent) => void): () => void
   }
   /** The window around the page: its buttons in the app bar follow the page's theme, dimmed under a modal's scrim. */

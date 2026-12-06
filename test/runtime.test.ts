@@ -591,17 +591,6 @@ describe('stopping', () => {
   })
 })
 
-describe('accountUsage', () => {
-  test('reports no usage meter', async () => {
-    const api = fakeApi()
-    const q = query({ prompt: (async function* () {})(), options: opts(api.fetch) })
-    const usage = await q.accountUsage()
-    expect(usage).toEqual({ rate_limits_available: false, subscription_type: null, rate_limits: null })
-    await collect(q)
-    expect(api.requests).toHaveLength(0)
-  })
-})
-
 describe('ChatGPT sign-in requests', () => {
   const chatgpt = { kind: 'chatgpt' as const, token: async () => 'chatgpt-token' }
 

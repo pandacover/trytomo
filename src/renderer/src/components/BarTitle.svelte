@@ -6,9 +6,8 @@
   // still drags.
   import { tip } from '@/lib/tooltip'
   import { app } from '@/lib/store.svelte'
-  import { meter } from '@/lib/meter.svelte'
   import { jobMenu } from '@/lib/jobMenu.svelte'
-  import { jobUsageLine, sharesLine } from '@shared/usage'
+  import { jobUsageLine } from '@shared/usage'
   import { fade } from '@/lib/motion'
   import { focusSelect } from '@/lib/focus'
   import Icon from './Icon.svelte'
@@ -17,15 +16,7 @@
   let { after = false }: { after?: boolean } = $props()
 
   const job = $derived(app.currentJob)
-  $effect(() => {
-    if (job) void meter.loadJob(job.id)
-  })
-  const usageTip = $derived.by(() => {
-    if (!job) return null
-    const parts = [job.usage && job.usage.replies > 0 ? jobUsageLine(job.usage) : '', sharesLine((meter.shares.get(job.id) ?? []).filter((s) => s.percent > 0))]
-    const line = parts.filter(Boolean).join(', ')
-    return line ? `Used ${line}${parts[1] ? ' (an estimate)' : ''}` : null
-  })
+  const usageTip = $derived(job?.usage && job.usage.replies > 0 ? `Used ${jobUsageLine(job.usage)}` : null)
   const open = $derived(!!job && jobMenu.isOpen(job.id, 'bar'))
   const renaming = $derived(!!job?.threadId && jobMenu.isRenaming(job.threadId, 'bar'))
 </script>

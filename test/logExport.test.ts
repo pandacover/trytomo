@@ -139,9 +139,8 @@ describe('export log', () => {
     open.push(db)
     const projects = join(dir, 'sessions')
     const agent = makeAgent({ query: (() => { throw new Error('no') }) as never, sessionsDir: projects, chatgptToken: async () => 'chatgpt-token', cwd: dir, clientApp: 'tomo/test' })
-    mkdirSync(join(projects, 'sess-1', 'subagents'), { recursive: true })
+    mkdirSync(projects, { recursive: true })
     writeFileSync(join(projects, 'sess-1.jsonl'), sessionFile('sess-1'))
-    writeFileSync(join(projects, 'sess-1', 'subagents', 'agent-x.jsonl'), '{"type":"user"}\n')
 
     const primary = db.primaryBot()
     const worker = db.createBot({ name: 'Scout' })
@@ -222,11 +221,11 @@ describe('export log', () => {
     const s = setup()
     const file = join(s.dir, 'out.zip')
     const result = await exportLog(collectLog(s.db, s.own.id)!, file, { transcripts: s.agent.transcripts, about, settings: null, now: Date.UTC(2026, 10, 26) })
-    expect(result).toMatchObject({ path: file, skipped: 1, transcripts: 3, attachments: 1 })
+    expect(result).toMatchObject({ path: file, skipped: 1, transcripts: 2, attachments: 1 })
     const got = unzip(file)
     const shotName = [...got.keys()].find((k) => k.startsWith('attachments/'))!
     expect([...got.keys()].sort()).toEqual(
-      [shotName, 'log.json', 'log.md', 'transcripts/sess-1.jsonl', 'transcripts/sess-1/subagents/agent-x.jsonl', 'transcripts/sess-p.excerpt.jsonl'].sort()
+      [shotName, 'log.json', 'log.md', 'transcripts/sess-1.jsonl', 'transcripts/sess-p.excerpt.jsonl'].sort()
     )
     expect(got.get('transcripts/sess-1.jsonl')!.toString()).toBe(sessionFile('sess-1'))
     // Of the primary's session, only the reply that started the job: its prompt, call, result and text.

@@ -1,9 +1,7 @@
-// The account's usage as the main process reports it (src/main/usage): the plan's windows or an
-// API key's dollars, replies paused at a limit, and the notices worth a quiet word. Read once when
-// the sidebar's meter mounts, then kept current by usage events; never polled.
-import { SvelteMap } from 'svelte/reactivity'
-import type { UsageEvent, UsagePause, UsageShare, UsageView } from '@shared/usage'
-import { noticeText } from '@shared/usage'
+// The account's usage as the main process reports it (src/main/usage): an API key's dollars and
+// replies paused at a limit. Read when the sidebar's meter mounts and when Settings › Usage opens,
+// then kept current by usage events; never polled.
+import type { UsageEvent, UsagePause, UsageView } from '@shared/usage'
 import { app } from './store.svelte'
 
 const api = window.api
@@ -13,15 +11,6 @@ class Meter {
   /** Settings opens on its Usage tab next time (the meter's click). */
   wantTab = false
   private started = false
-  /** Each job's estimated shares, by job id, for the jobs shown; read again after usage changes. */
-  shares = new SvelteMap<string, UsageShare[]>()
-  private sharesTimer: ReturnType<typeof setTimeout> | undefined
-
-  /** Reads a job's shares (a view of the job is showing it). */
-  async loadJob(jobId: string) {
-    const shares = await api.usage.jobShare(jobId).catch(() => null)
-    if (shares) this.shares.set(jobId, shares)
-  }
 
   /** The message is in the conversation open now: a job's thread, or a turn of Tomo's conversation. */
   private inView(messageId: string) {
@@ -48,9 +37,9 @@ class Meter {
     return this.view?.pauses.find((p) => p.messageId === messageId) ?? null
   }
 
-  /** Reads the meter again (a view of it opened). */
+  /** Reads it again (a view of it opened: today's dollars may be yesterday's). */
   async refresh() {
-    const v = await app.attempt(() => api.usage.refresh())
+    const v = await app.attempt(() => api.usage.get())
     if (v) this.view = v
   }
 
@@ -74,7 +63,6 @@ class Meter {
 
   private on(e: UsageEvent) {
     this.view = e.view
-    if (e.type === 'view' && e.notice) app.toast(noticeText(e.notice), 'info')
     // A paused reply runs again by itself: the conversation showing it reloads, to stream it. In
     // Tomo's conversation the reply is a turn of a job's thread, so it's found by message.
     if (e.type === 'resumed' && app.view && this.inView(e.messageId)) {
@@ -82,11 +70,6 @@ class Meter {
       if (app.isPrimary) void app.openPrimary()
       else void app.open(app.view.session.id)
     }
-    // Usage moved (a reply ended, a reading came): the shares shown are read again, once it settles.
-    clearTimeout(this.sharesTimer)
-    this.sharesTimer = setTimeout(() => {
-      for (const id of [...this.shares.keys()]) void this.loadJob(id)
-    }, 800)
   }
 }
 

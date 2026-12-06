@@ -297,7 +297,7 @@ const makeRuntime = () => {
     Layer.provideMerge(base)
   )
   const computer = computerLayer.pipe(Layer.provide(base))
-  // The usage meter and limit pauses (src/main/usage), which Chat reports replies to.
+  // Usage: an API key's dollars and limit pauses (src/main/usage), which Chat reports replies to.
   // CHAT_V2_MIN_PAUSE_MS (tests only): how soon a paused reply may continue, instead of a minute.
   const minPause = Number(process.env.CHAT_V2_MIN_PAUSE_MS)
   const timing = Number.isFinite(minPause) && minPause >= 0 ? { minPauseMs: minPause, marginMs: Math.min(minPause, 15_000) } : {}

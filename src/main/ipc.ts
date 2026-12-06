@@ -436,10 +436,8 @@ const handlers: Record<string, Handler> = {
     }),
   'browser:reveal': (path) => Effect.sync(() => shell.showItemInFolder(str(path, 'path'))),
 
-  // The usage meter: `get` answers at once from what is known and reads the meter if a read is due;
-  // `refresh` (a view of it opened) waits for that read.
-  'usage:get': () => Usage.use((u) => u.view.pipe(Effect.tap(() => Effect.forkDetach(u.refresh(false))))),
-  'usage:refresh': () => Usage.use((u) => u.refresh(true)),
+  // Usage: an API key's dollars, and replies paused at a limit.
+  'usage:get': () => Usage.use((u) => u.view),
   'usage:cancelPause': (messageId) =>
     Effect.gen(function* () {
       const id = str(messageId, 'messageId')
@@ -449,8 +447,6 @@ const handlers: Record<string, Handler> = {
       if (paused) yield* Chat.use((c) => c.pauseCancelled(id))
       return view
     }),
-  'usage:jobShare': (jobId) => Usage.use((u) => u.jobShare(str(jobId, 'jobId'))),
-  'usage:share': (keys, window) => Usage.use((u) => u.share({ keys: ids(keys), ...(typeof window === 'string' ? { window } : {}) })),
 
   'computer:supported': () => ComputerUse.use((c) => Effect.succeed(c.supported)),
   'computer:waiting': () => ComputerUse.use((c) => Effect.sync(c.waiting)),

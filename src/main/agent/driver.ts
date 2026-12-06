@@ -8,8 +8,7 @@
 // (in this app's data folder), and the next turn resumes the session of the reply it answers (see
 // history.ts).
 import { orAfter } from '../bounded'
-import { existsSync, readdirSync, rmSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { existsSync, rmSync } from 'node:fs'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
 import { abortError } from './runtime/client'
 import { sessionFile } from './runtime/sessions'
@@ -19,7 +18,7 @@ import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
 import { errorMessage } from '../errors'
 import { ownsTool, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
-import { type AccountReading, REJECTED, probeAccount, rateLimitOf } from '../usage/sdk'
+import { REJECTED } from '../usage/sdk'
 
 /** `query` from the runtime, or a stand-in in tests. */
 export type { QueryFn }
@@ -97,7 +96,7 @@ export interface ReplyHooks {
   attach(file: NewAttachmentInput): Promise<void>
   /** The newest entry of this reply in its session: where the next turn continues from. */
   checkpoint(uuid: string): void
-  /** A rate-limit event (SDKRateLimitInfo; see usage/sdk.ts), or a failure on a rate limit. */
+  /** A failure on a rate limit (usage/sdk.ts REJECTED). */
   rateLimit?(info: unknown): void
   /** A tool call started (true) or the last one running ended (false): the bot is working, or thinking again. */
   tool?(running: boolean): void
@@ -377,10 +376,8 @@ export interface AgentApi {
   readonly hasSession: (id: string) => boolean
   /** Deletes the files of sessions no chat needs any more. */
   readonly forget: (ids: readonly string[]) => void
-  /** A session's transcript files: its own, then its subagents' (kept beside it), each with a name relative to the session. */
+  /** A session's transcript file, with its name in the export log. */
   readonly transcripts: (id: string) => Array<{ path: string; name: string }>
-  /** Reads the account's usage meter, without calling a model (see usage/sdk.ts). */
-  readonly readUsage: (auth: Auth) => Promise<AccountReading>
   /** Connects to MCP servers as a reply would, without calling a model: how each went, and its tools. */
   readonly mcpStatus: (servers: Record<string, McpServerConfig>, timeoutMs?: number) => Promise<McpServerStatus[]>
 }
@@ -512,7 +509,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       const builtinCalls = new Map<string, Step>()
       // Tool calls waiting for their result, for the bot's presence.
       const pendingCalls = new Set<string>()
-      // A failure on a rate limit pauses the reply (services/Chat.ts) when no event said so already.
+      // A failure on a rate limit pauses the reply (services/Chat.ts).
       let rejected = false
       // How often the runtime retried a failing API request (a 500, an overload) before giving up.
       let retries = 0
@@ -526,12 +523,6 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         running = stream as { interrupt?: () => Promise<unknown> }
         for await (const m of stream) {
           if (abort.signal.aborted) break
-          const limit = rateLimitOf(m)
-          if (limit !== undefined) {
-            rejected ||= (limit as { status?: string }).status === 'rejected'
-            hooks.rateLimit?.(limit)
-            continue
-          }
           if (m.type === 'system' && m.subtype === 'api_retry') {
             retries = Math.max(retries, m.attempt)
             hooks.retry?.(m.attempt)
@@ -667,28 +658,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     reply,
     ask,
     hasSession: (id) => sessionFiles(id).length > 0,
-    transcripts: (id) =>
-      sessionFiles(id).flatMap((file) => {
-        const beside = file.replace(/\.jsonl$/, '')
-        const extra = existsSync(beside)
-          ? readdirSync(beside, { recursive: true, withFileTypes: true })
-              .filter((e) => e.isFile())
-              .map((e) => {
-                const path = join(e.parentPath, e.name)
-                return { path, name: `${id}/${relative(beside, path).replace(/\\/g, '/')}` }
-              })
-          : []
-        return [{ path: file, name: `${id}.jsonl` }, ...extra]
-      }),
-    readUsage: (auth) => probeAccount(deps.query, base(auth)),
+    transcripts: (id) => sessionFiles(id).map((path) => ({ path, name: `${id}.jsonl` })),
     mcpStatus: (servers, timeoutMs) => probeMcp(deps.query, base({ kind: 'login' }), servers, timeoutMs),
     forget: (ids) => {
-      for (const id of ids)
-        for (const file of sessionFiles(id)) {
-          rmSync(file, { force: true })
-          // A session's subagent transcripts are kept beside it.
-          rmSync(file.replace(/\.jsonl$/, ''), { recursive: true, force: true })
-        }
+      for (const id of ids) for (const file of sessionFiles(id)) rmSync(file, { force: true })
     }
   }
 }
