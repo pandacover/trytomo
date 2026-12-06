@@ -48,6 +48,7 @@ const fakeBrowser = (log: string[]) =>
       evaluate: () => Effect.succeed('42'),
       elementAt: () => Effect.succeed(null),
       screencast: () => Effect.void,
+      shown: () => Effect.void,
       startRecording: Effect.sync(() => void log.push('record start')),
       stopRecording: Effect.sync(() => (log.push('record stop'), { path: 'C:\\Videos\\Tomo\\recording-1.webm', seconds: 7 })),
       recordReply: () => Effect.void,

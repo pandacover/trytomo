@@ -183,7 +183,7 @@ export const browserModule =
       ),
       tool(
         'click',
-        'Click an element by ref, or a point in page pixels.',
+        'Click an element by ref, or a point: x and y in the pixels of the latest screenshot.',
         { ref: z.string().optional().describe('Element ref from the latest snapshot, such as e12'), x: z.number().optional(), y: z.number().optional() },
         (a) =>
           run('click', withSnap(a.ref ? `Clicked ${nameOf(a.ref)}` : `Clicked at ${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`, browser.click(a)))(),
@@ -203,7 +203,7 @@ export const browserModule =
       ),
       tool(
         'press',
-        'Press a key or chord in the page, e.g. Enter, Escape, Tab, ArrowDown, Control+A.',
+        'Press a key or chord in the page, e.g. Enter, Escape, Tab, ArrowDown, F5, Control+A, Shift+Tab. A key is one character or a key name; modifiers are Control, Shift, Alt and Meta.',
         { keys: z.string() },
         (a) => run('press', withSnap(`Pressed ${a.keys}`, browser.press(a.keys)))(),
         { searchHint: 'press a keyboard key or shortcut in the web page' }

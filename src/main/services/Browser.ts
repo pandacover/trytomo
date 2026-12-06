@@ -4,6 +4,7 @@ import { Context, Effect, Layer, Schema } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
 import { errorMessage } from '../errors'
 import { within } from '../bounded'
+import { comboParts } from '../computer/platform/types'
 
 export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String }) {}
 
@@ -49,6 +50,15 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 export const PAGE_SCRIPT_MS = 10_000
 export const PAGE_EVALUATE_MS = 30_000
 export const PAGE_COMMAND_MS = 10_000
+/** The model's screenshot is at most this wide. */
+const SHOT_MAX_WIDTH = 1280
+/**
+ * Screencast frames go on to the panel at most this often. Its recorder samples 30 a second, and a
+ * 60 fps page sent twice that, each a base64 JPEG over two IPC hops.
+ */
+export const FRAME_MS = 30
+/** How long the panel's cursor takes to glide to a point, which a click, typing or scroll waits for. */
+export const CURSOR_GLIDE_MS = 360
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
 export const SNAPSHOT_JS = `(() => {
@@ -208,23 +218,71 @@ const elementAtJs = (x: number, y: number) => `(() => {
   }
 })()`
 
-const KEYS: Record<string, { code: string; vk: number; text?: string }> = {
-  Enter: { code: 'Enter', vk: 13, text: '\r' },
-  Tab: { code: 'Tab', vk: 9 },
-  Escape: { code: 'Escape', vk: 27 },
-  Backspace: { code: 'Backspace', vk: 8 },
-  Delete: { code: 'Delete', vk: 46 },
-  ArrowUp: { code: 'ArrowUp', vk: 38 },
-  ArrowDown: { code: 'ArrowDown', vk: 40 },
-  ArrowLeft: { code: 'ArrowLeft', vk: 37 },
-  ArrowRight: { code: 'ArrowRight', vk: 39 },
-  Home: { code: 'Home', vk: 36 },
-  End: { code: 'End', vk: 35 },
-  PageUp: { code: 'PageUp', vk: 33 },
-  PageDown: { code: 'PageDown', vk: 34 },
-  Space: { code: 'Space', vk: 32, text: ' ' }
+interface PageKey {
+  key: string
+  code: string
+  vk: number
+  text?: string
 }
-const MODIFIERS: Record<string, number> = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Cmd: 4, Shift: 8 }
+/** Keys by name, in lower case (names are matched whatever their case), with the names the computer tools use too. */
+const KEYS: Record<string, PageKey> = {}
+const named = (names: string, key: string, vk: number, text?: string) => {
+  for (const n of names.split(' ')) KEYS[n] = { key, code: key === ' ' ? 'Space' : key, vk, ...(text ? { text } : {}) }
+}
+named('enter return', 'Enter', 13, '\r')
+named('tab', 'Tab', 9)
+named('escape esc', 'Escape', 27)
+named('backspace', 'Backspace', 8)
+named('delete del', 'Delete', 46)
+named('insert ins', 'Insert', 45)
+named('arrowup up', 'ArrowUp', 38)
+named('arrowdown down', 'ArrowDown', 40)
+named('arrowleft left', 'ArrowLeft', 37)
+named('arrowright right', 'ArrowRight', 39)
+named('home', 'Home', 36)
+named('end', 'End', 35)
+named('pageup pgup', 'PageUp', 33)
+named('pagedown pgdn', 'PageDown', 34)
+named('space spacebar', ' ', 32, ' ')
+for (let n = 1; n <= 12; n++) named(`f${n}`, `F${n}`, 111 + n)
+/** Punctuation keys (US layout): the key's code and virtual key, so chords like Control+/ reach the page as that key. */
+const PUNCT: Record<string, [code: string, vk: number]> = {
+  ';': ['Semicolon', 186], '=': ['Equal', 187], ',': ['Comma', 188], '-': ['Minus', 189], '.': ['Period', 190], '/': ['Slash', 191],
+  '+': ['Equal', 187], '`': ['Backquote', 192], '[': ['BracketLeft', 219], '\\': ['Backslash', 220], ']': ['BracketRight', 221], "'": ['Quote', 222]
+}
+const MODIFIERS: Record<string, number> = { alt: 1, option: 1, control: 2, ctrl: 2, meta: 4, cmd: 4, command: 4, win: 4, super: 4, shift: 8 }
+const KEY_HELP = 'Keys: one character, or Enter, Tab, Escape, Backspace, Delete, Insert, Space, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown, F1-F12. Modifiers: Control, Shift, Alt, Meta.'
+
+/**
+ * A key or chord ("Enter", "ctrl+a", "Shift+Tab", "Control++") as the page's key event. Names are
+ * matched whatever their case; one character keeps its own. A name that is no key or modifier is an
+ * error: it used to be sent as a key event for nothing, and reported as pressed.
+ */
+export const parseKeys = (combo: string): PageKey & { modifiers: number } => {
+  const parts = comboParts(combo.trim().replace(/\s*\+\s*/g, '+')).filter(Boolean)
+  const name = parts.pop() ?? ''
+  if (!name) throw new Error(`No key in "${combo}". ${KEY_HELP}`)
+  let modifiers = 0
+  for (const m of parts) {
+    const bit = MODIFIERS[m.toLowerCase()]
+    if (!bit) throw new Error(`Unknown modifier "${m}" in "${combo}". ${KEY_HELP}`)
+    modifiers |= bit
+  }
+  // With Ctrl, Alt or Meta held a key types nothing.
+  const chord = (modifiers & ~8) !== 0
+  const known = KEYS[name.toLowerCase()]
+  if (known) {
+    const { text, ...k } = known
+    return { ...k, modifiers, ...(text && !chord ? { text } : {}) }
+  }
+  if (Array.from(name).length !== 1) throw new Error(`Unknown key "${name}" in "${combo}". ${KEY_HELP}`)
+  const letter = /^[a-z]$/i.test(name)
+  // As a keyboard gives it: the capital with Shift, the small letter in a chord without it.
+  const key = letter ? (modifiers & 8 ? name.toUpperCase() : chord ? name.toLowerCase() : name) : name
+  const code = letter ? `Key${name.toUpperCase()}` : /^\d$/.test(name) ? `Digit${name}` : (PUNCT[name]?.[0] ?? '')
+  const vk = letter || /^\d$/.test(name) ? name.toUpperCase().charCodeAt(0) : (PUNCT[name]?.[1] ?? 0)
+  return { key, code, vk, modifiers, ...(chord ? {} : { text: key }) }
+}
 
 export const normalizeUrl = (input: string): string => {
   const s = input.trim()
@@ -256,6 +314,8 @@ export interface BrowserApi {
   readonly evaluate: (code: string) => Effect.Effect<string, BrowserError>
   readonly elementAt: (x: number, y: number) => Effect.Effect<ElementInfo | null, BrowserError>
   readonly screencast: (on: boolean) => Effect.Effect<void, BrowserError>
+  /** The panel saying whether anyone can see it (false while it is parked behind another chat or tab). */
+  readonly shown: (on: boolean) => Effect.Effect<void>
   /** Starts recording the panel for the assistant (the panel encodes the video). */
   readonly startRecording: Effect.Effect<void, BrowserError>
   /** Stops the assistant's recording and returns the saved file; null when none was made. */
@@ -286,6 +346,31 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       let guest: WebContents | null = null
       let waiting: Array<() => void> = []
       let casting = false
+      /**
+       * Page (CSS) pixels per pixel of the last full screenshot the model was given: 1 unless the
+       * page is wider than the image. A click by x and y is a point read off that image.
+       */
+      let shotScale = 1
+      // Screencast frames, thinned to one every FRAME_MS; the newest one held back is sent when its turn comes.
+      let frameAt = 0
+      let heldFrame: string | null = null
+      let frameTimer: ReturnType<typeof setTimeout> | undefined
+      const sendFrame = (data: string) => {
+        const wait = frameAt + FRAME_MS - Date.now()
+        if (wait <= 0 && !frameTimer) {
+          frameAt = Date.now()
+          return emit({ type: 'frame', data })
+        }
+        heldFrame = data
+        frameTimer ??= setTimeout(() => {
+          frameTimer = undefined
+          frameAt = Date.now()
+          emit({ type: 'frame', data: heldFrame! })
+          heldFrame = null
+        }, Math.max(0, wait))
+      }
+      // Whether the panel is on show, as it last said; until it says, it is taken to be.
+      let onShow = true
       // Whether the panel is recording for the assistant, and a recording of its that ended
       // without being asked to (the user pressed stop, or it ran out of time).
       let agentRecording = false
@@ -307,11 +392,15 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         emit({ type: 'open', sessionId: owner?.sessionId ?? null })
         return attempt('Opening the browser', () =>
           new Promise<WebContents>((resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('the browser panel did not open')), 12000)
-            waiting.push(() => {
+            const waiter = () => {
               clearTimeout(timer)
               resolve(live()!)
-            })
+            }
+            const timer = setTimeout(() => {
+              waiting = waiting.filter((w) => w !== waiter)
+              reject(new Error('the browser panel did not open'))
+            }, 12000)
+            waiting.push(waiter)
           })
         )
       })
@@ -374,9 +463,11 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             }
           )
           loaded.catch(() => undefined)
+          let giveUp: ReturnType<typeof setTimeout> | undefined
           try {
-            await Promise.race([parsed, loaded, sleep(15000)])
+            await Promise.race([parsed, loaded, new Promise((r) => (giveUp = setTimeout(r, 15000)))])
           } finally {
+            clearTimeout(giveUp)
             wc.off('dom-ready', ready)
           }
           // A load that already failed is reported; one still going is fine.
@@ -387,11 +478,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
       const snapshotOf = (wc: WebContents) => exec<PageSnapshot>(wc, SNAPSHOT_JS)
 
-      // The overlay cursor glides to the point before the real event fires.
+      // The overlay cursor glides to the point before the real event fires. With the panel off
+      // show (a job's thread drives it behind another chat) and nothing recording it, nobody
+      // sees the glide, so nothing waits for it.
       const moveCursor = (x: number, y: number) =>
         Effect.promise(async () => {
           emit({ type: 'cursor', x, y, click: false })
-          await sleep(360)
+          if (onShow || casting || agentRecording) await sleep(CURSOR_GLIDE_MS)
         })
 
       const mouseClick = (wc: WebContents, x: number, y: number) =>
@@ -410,14 +503,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
       const pressKeys = (wc: WebContents, combo: string) =>
         Effect.gen(function* () {
-          const parts = combo.split('+').map((p) => p.trim()).filter(Boolean)
-          const keyName = parts.pop() ?? ''
-          const modifiers = parts.reduce((m, p) => m | (MODIFIERS[p] ?? 0), 0)
-          const known = KEYS[keyName]
-          const key = known ? (keyName === 'Space' ? ' ' : keyName) : keyName
-          const code = known?.code ?? (key.length === 1 ? (/[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : /\d/.test(key) ? `Digit${key}` : '') : key)
-          const vk = known?.vk ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0)
-          const text = modifiers & ~8 ? undefined : (known?.text ?? (key.length === 1 ? key : undefined))
+          const { key, code, vk, modifiers, text } = yield* Effect.try({ try: () => parseKeys(combo), catch: (e) => fail(errorMessage(e)) })
           const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers }
           yield* cdp(wc, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) })
           yield* cdp(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
@@ -426,14 +512,22 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const shoot = (wc: WebContents, rect?: { x: number; y: number; width: number; height: number }) =>
         attempt('Screenshot', async () => {
           const r = rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) } : undefined
+          // The capture is in device pixels: 1.5 or 2 to a page pixel on a scaled display. The model's
+          // image of the whole viewport is made in page pixels, so a point read off it is the point to
+          // click (a region is only looked at, and the PNG keeps every pixel).
+          const cssWidth = r ? null : await run<number>(wc, 'innerWidth').catch(() => null)
           const image = await within(wc.capturePage(r), commandMs, 'The page')
+          const full = image.getSize().width
+          const width = Math.max(1, Math.min(Math.round(cssWidth || full), full, SHOT_MAX_WIDTH))
           // Each caller wants one of the two, and encoding blocks the main process
           // (a full-size PNG especially), so neither is encoded until it is read.
           let dataUrl: string | undefined
           let png: Uint8Array<ArrayBuffer> | undefined
           return {
             get dataUrl() {
-              return (dataUrl ??= `data:image/jpeg;base64,${(image.getSize().width > 1280 ? image.resize({ width: 1280 }) : image).toJPEG(72).toString('base64')}`)
+              // Wider than the image allows (or zoomed out): clicks are scaled back up.
+              if (cssWidth) shotScale = cssWidth / width
+              return (dataUrl ??= `data:image/jpeg;base64,${(width < full ? image.resize({ width }) : image).toJPEG(72).toString('base64')}`)
             },
             get png() {
               return (png ??= Uint8Array.from(image.toPNG()))
@@ -484,13 +578,14 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             if (!wc || wc.getType() !== 'webview') return Effect.fail(fail('Not a browser view'))
             guest = wc
             casting = false
+            shotScale = 1
             // A new panel isn't recording.
             agentRecording = false
             wc.debugger.on('message', (_e, method, params) => {
               if (method !== 'Page.screencastFrame') return
               // Every frame must be acknowledged or Chromium stops sending them.
               void wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: params.sessionId }).catch(() => undefined)
-              emit({ type: 'frame', data: params.data as string })
+              sendFrame(params.data as string)
             })
             wc.once('destroyed', () => {
               if (guest === wc) guest = null
@@ -545,7 +640,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const point = target.ref
               ? yield* center(wc, target.ref)
               : target.x !== undefined && target.y !== undefined
-                ? { x: target.x, y: target.y }
+                ? { x: target.x * shotScale, y: target.y * shotScale }
                 : yield* Effect.fail(fail('click needs a ref or x and y'))
             yield* mouseClick(wc, point.x, point.y)
             yield* settle(wc)
@@ -593,6 +688,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           }),
 
         elementAt: (x, y) => Effect.flatMap(ensure, (wc) => exec<ElementInfo | null>(wc, elementAtJs(x, y))),
+
+        shown: (on) => Effect.sync(() => void (onShow = on)),
 
         screencast: (on) =>
           Effect.gen(function* () {

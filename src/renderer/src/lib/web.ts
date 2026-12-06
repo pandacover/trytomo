@@ -96,6 +96,7 @@ const makeApi = (): Api => {
     capture: atTheComputer,
     elementAt: atTheComputer,
     screencast: atTheComputer,
+    shown: atTheComputer,
     saveRecording: atTheComputer,
     recordReply: atTheComputer,
     reveal: atTheComputer,

@@ -26,6 +26,19 @@ const TEXT_EXTENSIONS = new Set(
   ).split(' ')
 )
 
+/**
+ * The bytes a Range header asks for in a file of `size` bytes ("bytes=0-99", "bytes=100-",
+ * "bytes=-50"): null for no usable range (the whole file is the answer), 'none' where it lies
+ * outside the file.
+ */
+export const byteRange = (header: string | null, size: number): { start: number; end: number } | 'none' | null => {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '')
+  if (!m || (!m[1] && !m[2])) return null
+  const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]))
+  const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1
+  return start > end || start >= size ? 'none' : { start, end }
+}
+
 export const classify = (name: string, mime: string): AttachmentKind | null => {
   const ext = extname(name).slice(1).toLowerCase()
   if (IMAGE_MIMES.has(mime) || ['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext)) return 'image'
@@ -94,6 +107,8 @@ export class Attachments extends Context.Service<
     readonly addVideoFile: (input: { path: string; name: string; mime: string }) => Effect.Effect<Attachment, InvalidInput | FileError | DbError>
     readonly discard: (id: string) => Effect.Effect<void, DbError>
     readonly read: (id: string) => Effect.Effect<{ data: Uint8Array<ArrayBuffer>; mime: string }, NotFound | FileError | DbError>
+    /** Where a file is on disk and its type, to serve it without reading it into memory. */
+    readonly locate: (id: string) => Effect.Effect<{ path: string; mime: string }, NotFound | DbError>
     /** The files as content blocks: images and PDFs as the model reads them, text files inline. */
     readonly toBlocks: (attachments: readonly StoredAttachment[]) => Effect.Effect<PromptBlock[], FileError>
     readonly removeFiles: (paths: readonly string[]) => Effect.Effect<void>
@@ -180,6 +195,8 @@ export class Attachments extends Context.Service<
           return { data: Uint8Array.from(data), mime: a.mime }
         })
 
+        const locate = (id: string) => db.require('Attachment', (d) => d.getAttachment(id)).pipe(Effect.map((a) => ({ path: a.path, mime: a.mime })))
+
         const toBlocks = Effect.fn('Attachments.toBlocks')(function* (attachments: readonly StoredAttachment[]) {
           const blocks: PromptBlock[] = []
           for (const a of attachments) {
@@ -226,7 +243,7 @@ export class Attachments extends Context.Service<
           return blocks
         })
 
-        return Attachments.of({ add, addVideoFile, discard, read, toBlocks, removeFiles })
+        return Attachments.of({ add, addVideoFile, discard, read, locate, toBlocks, removeFiles })
       })
     )
   }

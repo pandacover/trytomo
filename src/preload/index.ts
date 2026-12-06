@@ -172,6 +172,7 @@ const api: Api = {
     capture: (rect) => call('browser:capture', rect),
     elementAt: (x, y) => call('browser:elementAt', x, y),
     screencast: (on) => call('browser:screencast', on),
+    shown: (on) => call('browser:shown', on),
     saveRecording: (data) => call('browser:saveRecording', data),
     recordReply: (reply) => call('browser:recordReply', reply),
     reveal: (path) => call('browser:reveal', path),

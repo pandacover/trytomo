@@ -322,6 +322,9 @@ export const makePointer = (o: PointerOptions) => {
       o.tell({ active: false, attachments: [], error: message(e) })
     }
   })
+  // The overlay's page went mid-Point: nothing is left to click or to hear Esc, so it is cancelled
+  // (its windows come back, and Esc goes back to the other apps).
+  o.overlay.onPageLost(() => cancel())
   // The chat's Point button and shortcut. Answered as the app's other calls are (IpcResult).
   ipcMain.handle('computer:point', (): IpcResult<boolean> => {
     try {

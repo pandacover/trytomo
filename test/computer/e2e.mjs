@@ -102,6 +102,17 @@ try {
   ok(true, 'and its freshly loaded page shows Point')
   await early.keyboard.press('Escape')
   await until(async () => (await early.locator('[data-point]').count()) === 0, 'Esc ends it')
+  // From here on, what is sent to the overlay's window is noted: it is no chat window, so the
+  // app's broadcasts (stream text, updater state, browser frames) aren't for it.
+  await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('computer-overlay.html'))
+    const send = w.webContents.send.bind(w.webContents)
+    globalThis.overlayGot = []
+    w.webContents.send = (channel, ...args) => {
+      globalThis.overlayGot.push(channel)
+      return send(channel, ...args)
+    }
+  })
 
   // Computer work isn't done in Tomo's chat: Tomo hands it to itself, and it runs in its own thread
   // on a job, which the rest of this test talks to directly.
@@ -393,6 +404,27 @@ try {
   ok((await layer.count()) === 0 && (await pointButton.getAttribute('aria-pressed')) === 'false', 'Point ends with the click')
   const names = await draft()
   ok(names.some((n) => /^point-\d{6}\.png$/.test(n)) && names.some((n) => /^point-\d{6}\.md$/.test(n)), `the chips are the image and the note (${names.join(', ')})`)
+  // The chip's thumbnail comes over attachment://, streamed from the file: whole, in part (a
+  // range, as media asks), and marked as safe to keep.
+  const thumb = () => page.evaluate(() => [...document.querySelectorAll('img')].filter((i) => i.src.startsWith('attachment://')).map((i) => ({ src: i.src, width: i.naturalWidth }))[0])
+  await until(async () => ((await thumb())?.width ?? 0) > 0, "the image chip's thumbnail loads over attachment://")
+  const served = await app.evaluate(async ({ net }, url) => {
+    const whole = await net.fetch(url)
+    const part = await net.fetch(url, { headers: { range: 'bytes=1-3' } })
+    const missing = await net.fetch('attachment://no-such-id/')
+    return {
+      status: whole.status,
+      type: whole.headers.get('content-type'),
+      cache: whole.headers.get('cache-control'),
+      bytes: (await whole.arrayBuffer()).byteLength,
+      partStatus: part.status,
+      part: Buffer.from(await part.arrayBuffer()).toString(),
+      range: part.headers.get('content-range'),
+      missing: missing.status
+    }
+  }, (await thumb()).src)
+  ok(served.status === 200 && served.type === 'image/png' && /immutable/.test(served.cache ?? ''), `attachment:// answers with the file's type and a cache header (${JSON.stringify(served)})`)
+  ok(served.partStatus === 206 && served.part === 'PNG' && served.missing === 404, 'a range gets that part of the file, and an unknown id is not found')
   // The image itself, as saved for the message: a PNG of the area around the control (360x220
   // DIPs at least), in the display's own pixels. Copied out for looking at.
   const scale = await app.evaluate(({ screen }) => (process.platform === 'win32' ? screen.getPrimaryDisplay().scaleFactor : 1))
@@ -400,6 +432,7 @@ try {
   const saved = readdirSync(join(data, 'attachments')).filter((f) => f.endsWith('.png')).map((f) => join(data, 'attachments', f))
   ok(saved.length === 1, 'one image was saved')
   const png = readFileSync(saved[0])
+  ok(served.bytes === png.length && served.range === `bytes 1-3/${png.length}`, 'the whole file is what attachment:// serves')
   const size = { w: png.readUInt32BE(16), h: png.readUInt32BE(20) }
   ok(png.subarray(1, 4).toString() === 'PNG' && Math.abs(size.w - 360 * factor) <= 2 && Math.abs(size.h - 220 * factor) <= 2, `the image is the marked crop (${size.w}x${size.h})`)
   writeFileSync(join(outDir, 'point-attached.png'), png)
@@ -440,6 +473,8 @@ try {
   await sleep(500)
   const left = await draft()
   ok(left.length === 0, `removing a Point's image removes its note too (left: ${left.join(', ') || 'none'})`)
+  const overlayGot = [...new Set(await app.evaluate(() => globalThis.overlayGot))]
+  ok(overlayGot.length > 0 && overlayGot.every((c) => c.startsWith('computer-overlay:')), `the overlay's window was sent only its own messages, none of the chat's (${overlayGot.join(', ')})`)
 } finally {
   await app.close()
 }

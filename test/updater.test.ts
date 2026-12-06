@@ -162,6 +162,58 @@ describe('update state machine', () => {
     expect(m.state().status).toBe('downloading')
   })
 
+  test('a check that fails while a download runs leaves the download alone', async () => {
+    const { m, fake, seen } = setup()
+    available(fake)
+    // The 30-minute check is in flight when the user clicks Download.
+    const quiet = m.check(false)
+    const downloading = m.download()
+    fake.emit('download-progress', { percent: 30 })
+    const e = new Error('net::ERR_INTERNET_DISCONNECTED')
+    fake.emit('error', e)
+    fake.check!.reject(e)
+    await quiet
+    expect(m.state()).toMatchObject({ status: 'downloading', percent: 30, error: null })
+    fake.emit('download-progress', { percent: 60 })
+    expect(m.state().percent).toBe(60)
+    // A second click joins the download instead of starting another.
+    expect(m.download()).toBe(downloading)
+    expect(fake.calls.filter((c) => c === 'download')).toHaveLength(1)
+    fake.emit('update-downloaded', { version: '0.1.11' })
+    fake.download!.resolve()
+    await downloading
+    expect(m.state().status).toBe('downloaded')
+    expect(seen.some((s) => s.error)).toBe(false)
+  })
+
+  test('a download that fails while a check is in flight still goes back to available', async () => {
+    const { m, fake } = setup()
+    available(fake)
+    const quiet = m.check(false)
+    const downloading = m.download()
+    const e = new Error('sha512 checksum mismatch')
+    fake.emit('error', e)
+    fake.download!.reject(e)
+    await downloading
+    expect(m.state()).toMatchObject({ status: 'available', percent: null, error: 'sha512 checksum mismatch' })
+    fake.check!.resolve()
+    await quiet
+    // Downloading again starts a new download.
+    void m.download()
+    expect(fake.calls.filter((c) => c === 'download')).toHaveLength(2)
+  })
+
+  test('a background check that fails says nothing', async () => {
+    const { m, fake, seen } = setup()
+    const quiet = m.check(false)
+    const e = new Error('net::ERR_INTERNET_DISCONNECTED')
+    fake.emit('error', e)
+    fake.check!.reject(e)
+    await quiet
+    expect(m.state()).toMatchObject({ status: 'idle', error: null })
+    expect(seen).toEqual([])
+  })
+
   test('clicking while a background check runs shows it, without starting another', async () => {
     const { m, fake } = setup()
     const quiet = m.check(false)

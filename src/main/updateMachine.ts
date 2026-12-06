@@ -9,7 +9,8 @@
 //
 // A failed check goes back to where it was (idle, or available) with the error; a failed download
 // goes back to available with the error; downloading again retries. Background checks run quietly:
-// they don't show the checking state, and they never interrupt a download or a finished one.
+// they don't show the checking state or their own failure, and they never interrupt a download or
+// a finished one.
 import type { UpdateState } from '@shared/types'
 
 /** What the machine needs from electron-updater's autoUpdater. */
@@ -92,6 +93,8 @@ export const updateMachine = (port: UpdaterPort, opts: UpdateMachineOptions) => 
     checkedAt: null
   }
   let checking = false
+  /** The download running now: a second click joins it. */
+  let downloading: Promise<UpdateState> | null = null
 
   const set = (patch: Partial<UpdateState>) => {
     state = { ...state, ...patch }
@@ -104,10 +107,10 @@ export const updateMachine = (port: UpdaterPort, opts: UpdateMachineOptions) => 
   /** A download started or finished: checks no longer change what's shown. */
   const busy = () => state.status === 'downloading' || state.status === 'downloaded' || state.status === 'installing'
 
+  /** A download or an install failed. A check answers for its own failure (see `check`). */
   const failed = (e: unknown) => {
     const error = describeUpdateError(e, platform)
-    if (state.status === 'checking') set({ status: rest(), error })
-    else if (state.status === 'downloading') set({ status: 'available', percent: null, error })
+    if (state.status === 'downloading') set({ status: 'available', percent: null, error })
     else if (state.status === 'installing') set({ status: 'downloaded', error })
     else set({ error })
   }
@@ -129,7 +132,12 @@ export const updateMachine = (port: UpdaterPort, opts: UpdateMachineOptions) => 
     if (state.status === 'installing') return
     set({ status: 'downloaded', next: info.version, percent: 100, error: null })
   })
-  port.on('error', failed)
+  // electron-updater emits an error and also rejects the call that failed. While a check is in
+  // flight the event may be the check's, which must not pass for a failed download: each call's
+  // own rejection says which it was.
+  port.on('error', (e) => {
+    if (!checking) failed(e)
+  })
 
   return {
     state: () => state,
@@ -149,24 +157,34 @@ export const updateMachine = (port: UpdaterPort, opts: UpdateMachineOptions) => 
         // Answered without either event (no feed to read): back to where it was.
         if (state.status === 'checking') set({ status: rest(), checkedAt: now() })
       } catch (e) {
-        failed(e)
+        // Only a check that is showing says it failed: a background one stays quiet, and a
+        // download started meanwhile is not this check's to fail.
+        if (current().status === 'checking') set({ status: rest(), error: describeUpdateError(e, platform) })
       } finally {
         checking = false
       }
       return state
     },
 
-    download: async () => {
-      if (state.status !== 'available') return state
+    download: (): Promise<UpdateState> => {
+      if (downloading) return downloading
+      if (state.status !== 'available') return Promise.resolve(state)
       set({ status: 'downloading', percent: 0, error: null })
-      try {
-        await port.downloadUpdate()
-        // Finished without update-downloaded (an event can't narrow `state`, so read it fresh).
-        if (current().status === 'downloading') set({ status: 'downloaded', percent: 100 })
-      } catch (e) {
-        failed(e)
-      }
-      return state
+      const run = (async () => {
+        try {
+          await port.downloadUpdate()
+          // Finished without update-downloaded (an event can't narrow `state`, so read it fresh).
+          if (current().status === 'downloading') set({ status: 'downloaded', percent: 100 })
+        } catch (e) {
+          failed(e)
+        }
+        return state
+      })()
+      downloading = run
+      void run.finally(() => {
+        if (downloading === run) downloading = null
+      })
+      return run
     },
 
     install: () => {

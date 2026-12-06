@@ -416,6 +416,7 @@ const handlers: Record<string, Handler> = {
     Browser.use((b) => b.screenshot(rect(r))).pipe(Effect.map((shot) => `data:image/png;base64,${Buffer.from(shot.png).toString('base64')}`)),
   'browser:elementAt': (x, y) => Browser.use((b) => b.elementAt(Number(x), Number(y))),
   'browser:screencast': (on) => Browser.use((b) => b.screencast(on === true)),
+  'browser:shown': (on) => Browser.use((b) => b.shown(on === true)),
   'browser:saveRecording': (data: ArrayBuffer) => Effect.sync(() => saveRecording(data)),
   // The panel answering the assistant's start or stop; a finished video is saved where the user's own go.
   'browser:recordReply': (reply: RecordReply) =>

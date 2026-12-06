@@ -868,6 +868,8 @@ export interface BrowserApi {
   capture(rect: { x: number; y: number; width: number; height: number }): Promise<string>
   elementAt(x: number, y: number): Promise<ElementInfo | null>
   screencast(on: boolean): Promise<void>
+  /** Tells the browser whether its panel can be seen: off show, the assistant's cursor doesn't wait to glide. */
+  shown(on: boolean): Promise<void>
   /** Writes a finished recording to disk and returns its path. */
   saveRecording(data: ArrayBuffer): Promise<string>
   /** Answers a `record` event. With a finished video, saves it and returns its path. */
