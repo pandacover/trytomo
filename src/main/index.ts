@@ -27,7 +27,7 @@ import { ChatGpt, makeChatGpt } from './services/ChatGpt'
 import { Agent, type AgentDeps, type QueryFn } from './agent/driver'
 import type { RunContext } from './agent/module'
 import { ComputerUse, type Platform, makePlatform, supported } from './computer'
-import { makeElectronOverlay } from './computer/overlay'
+import { isOverlayWindow, makeElectronOverlay } from './computer/overlay'
 import { type Bitmap, type Pointer, makePointer } from './computer/point'
 import { isSensitive } from './memory'
 import { Db } from './services/Db'
@@ -59,7 +59,7 @@ app.setName(process.platform === 'win32' ? 'Tomo' : 'chat-v2')
 // schedules and queue on chat.db's write lock. A second launch focuses the first copy's window.
 if (!app.requestSingleInstanceLock()) app.exit(0)
 app.on('second-instance', () => {
-  const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+  const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed() && !isOverlayWindow(w))
   if (!win) return
   if (win.isMinimized()) win.restore()
   win.show()
@@ -125,7 +125,7 @@ const DESK = 'desk'
 const sendWindows = (channel: string, payload: unknown) => {
   if (quitting) return
   for (const win of BrowserWindow.getAllWindows()) {
-    if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(channel, payload)
+    if (!win.isDestroyed() && !isOverlayWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(channel, payload)
   }
 }
 
@@ -542,7 +542,8 @@ app.whenReady().then(async () => {
   if (process.env.CHAT_V2_QUIT_TEST) quitTest()
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) void createWindow()
+    // The computer-use overlay stays, hidden, once it has been used: it isn't a window to come back to.
+    if (!BrowserWindow.getAllWindows().some((w) => !isOverlayWindow(w))) void createWindow()
   })
 })
 
