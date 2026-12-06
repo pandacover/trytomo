@@ -39,13 +39,17 @@ const gitOutput = (t: string) => {
 }
 const GIT_BRANCH_LIST = new Set(['-a', '-r', '-v', '-vv', '--all', '--remotes', '--verbose', '--list', '--show-current', '--no-color'])
 
-/** Per command: true if one of its arguments makes it write files or run something. */
+/**
+ * Per command: true if one of its arguments makes it write files or run something. Short flags
+ * combine (`tree -ao out` is `-a -o out`), so the unsafe letter is looked for inside a group, up to
+ * the first flag that takes the rest of the group as its value (`date -Iseconds` sets nothing).
+ */
 const UNSAFE_ARG: Record<string, (t: string) => boolean> = {
   find: (t) => /^-(delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(t),
   rg: (t) => /^--(pre|hostname-bin)(=|$)/.test(t),
-  tree: (t) => t.startsWith('-o'),
-  file: (t) => t === '-C' || t === '--compile',
-  date: (t) => /^(-s|--set)/.test(t),
+  tree: (t) => /^-[^-LPIHTo]*o/.test(t),
+  file: (t) => /^-[^-eFfmPC]*C/.test(t) || t === '--compile',
+  date: (t) => /^-[^-dfIrs]*s/.test(t) || t.startsWith('--set'),
   hostname: () => true,
   'git branch': (t) => !GIT_BRANCH_LIST.has(t),
   'git diff': gitOutput,
@@ -59,6 +63,9 @@ export const isReadOnlyCommand = (cmd: string): boolean => {
   // One command, one line: no chaining, redirection, substitution, subshells or line breaks, and no
   // expansion (${X:=--pre=sh}, {--pre=sh,}) that could become a flag after the check below.
   if (/[;&|><`(){}\r\n\0]|\$[^A-Za-z_]/.test(c)) return false
+  // A network path (\\host\share, //host/share) makes Windows sign in to that host, and a page's
+  // text could name the host: reading one asks first, whatever the command.
+  if (/(?:^|[ \t'"=])(?:\\\\|\/\/)[^\s\\/'"]|:\\\\[^\s\\/'"]/.test(c)) return false
   const m = /^(ls|dir|pwd|cat|type|head|tail|wc|stat|file|du|df|which|where|whoami|hostname|date|echo|find|grep|rg|tree|Get-ChildItem|Get-Content|Get-Item|git (?:status|log|diff|show|branch))(?:[ \t]|$)/i.exec(c)
   if (!m) return false
   const unsafe = UNSAFE_ARG[(m[1] ?? '').toLowerCase().replace(/[ \t]+/, ' ')]

@@ -467,6 +467,43 @@ describe('policy', () => {
       expect(isReadOnlyCommand(c)).toBe(false)
   })
 
+  test('shell policy: write flags inside a group of short flags, and network paths, ask first', () => {
+    for (const c of [
+      'tree -a -L 2',
+      'tree -Inode_modules',
+      'tree --noreport',
+      'file -b notes.txt',
+      'file -mC x',
+      'date -u',
+      'date -Iseconds',
+      'date -d tomorrow',
+      String.raw`cat C:\Users\me\notes.txt`,
+      'rg "https://example.com" docs',
+      'grep -r "a//b" src',
+      'ls /home/me'
+    ])
+      expect(isReadOnlyCommand(c)).toBe(true)
+    for (const c of [
+      'tree -ao out.txt',
+      'tree -aoout.txt',
+      'file -C',
+      'file -bC',
+      'file -Cm x',
+      'file --compile',
+      'date -us 2020-01-01',
+      'date --set=2020-01-01',
+      String.raw`cat \\host\share\x`,
+      String.raw`cat "\\host\share\x"`,
+      String.raw`type '\\host\share\x'`,
+      String.raw`Get-Content \\host\share\x`,
+      String.raw`Get-Content -Path:\\host\share\x`,
+      'ls //host/share',
+      String.raw`dir \\10.0.0.5\c$`,
+      String.raw`rg --file=\\host\pats foo`
+    ])
+      expect(isReadOnlyCommand(c)).toBe(false)
+  })
+
   test(`a runaway reply is stopped after ${MAX_TASK_TOOLS} tool calls`, async () => {
     const h = await harness()
     const r = await h.reply()
