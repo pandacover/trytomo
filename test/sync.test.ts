@@ -177,7 +177,11 @@ describe('devices over remote access', () => {
     const before = runs.length
     await expect(a.c.call('browser:attach', [1])).rejects.toThrow('built-in browser')
     await expect(a.c.call('made:up', [])).rejects.toThrow()
+    await expect(a.c.call('mcp:create', [{ name: 'x', command: 'calc' }])).rejects.toThrow('runs a command')
     expect(runs.length).toBe(before)
+    // A server at a URL is fine.
+    await a.c.call('mcp:create', [{ name: 'x', transport: 'http', url: 'https://x/' }])
+    expect(runs.at(-1)?.channel).toBe('mcp:create')
   })
 
   it('tells every device the same events in the same order, and not the one that made a change its own echo', async () => {

@@ -7,7 +7,8 @@
  * It listens on 127.0.0.1, and on the private network addresses too while the Wi-Fi provider is
  * on; the others carry 127.0.0.1 to where devices are. A device pairs once by scanning a QR code
  * Settings shows (a link to one of those addresses, holding the pairing code) or typing the code,
- * and keeps it as a cookie; the code is one for all of them, and a new one signs every device out.
+ * and keeps a token of its own as a cookie (never the code: plain-HTTP Wi-Fi can be overheard); the
+ * code is one for all of them, and a new one signs every device out.
  *
  * The computer is the one source of truth and every device is a client of it. The page is Tomo's
  * own renderer; where the window's preload gives it `window.api` over IPC, the page's lib/web.ts
@@ -23,7 +24,7 @@
  *
  * No Electron here, so tests drive it with stand-ins.
  */
-import { randomInt, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -34,7 +35,8 @@ import { type RemoteConfig, remoteOn } from '@shared/devices'
 import { type MakeProvider, type Provider, type ProviderEnv, defaultProviders } from './providers'
 import { type ClientMessage, HEARTBEAT_MS, SILENCE_MS, type ServerMessage } from '@shared/sync'
 import { qrSvg } from './qr'
-import { refusal } from './remoteChannels'
+import { COMMAND_CHANNELS, commandRefusal, refusal } from './remoteChannels'
+import type { McpServerView } from '@shared/mcp'
 import type { Entry, SyncLog } from './syncLog'
 import { type WebSocketConn, acceptWebSocket } from './websocket'
 
@@ -95,6 +97,8 @@ const PUBLIC = /^\/icon\.png$/
  * the limit doesn't slow a guesser who keeps going: the code's 60 bits are what keep it safe.
  */
 const TRIES_PER_MINUTE = 10
+/** Paired devices kept at once: a browser that cleared its cookies pairs again as a new one. */
+const MAX_SESSIONS = 50
 /** An upload from the page (Attachments' audio limit; a longer video attaches on the computer). */
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024
 
@@ -214,15 +218,35 @@ const inside = (dir: string, name: string): string | undefined => {
 
 export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   const file = join(deps.home, 'remote.json')
-  const loadCode = () => {
+  const load = () => {
     try {
-      const c = normalizeCode(String((JSON.parse(readFileSync(file, 'utf8')) as { code?: unknown }).code ?? ''))
-      if (c.length === CODE_LENGTH) return c
+      const saved = JSON.parse(readFileSync(file, 'utf8')) as { code?: unknown; sessions?: unknown }
+      const c = normalizeCode(String(saved.code ?? ''))
+      if (c.length === CODE_LENGTH) return { code: c, sessions: Array.isArray(saved.sessions) ? saved.sessions.filter((h): h is string => typeof h === 'string') : [] }
     } catch {}
     return undefined
   }
-  const saveCode = (c: string) => writeFileSync(file, JSON.stringify({ code: c }, null, 2))
-  let code = loadCode() ?? ''
+  const saved = load()
+  let code = saved?.code ?? ''
+  /**
+   * The paired devices' cookies, hashed: each device gets a random token of its own when it pairs.
+   * Oldest first; the oldest go past MAX_SESSIONS.
+   */
+  const sessions: string[] = saved?.sessions.slice(-MAX_SESSIONS) ?? []
+  const save = () => writeFileSync(file, JSON.stringify({ code, sessions }, null, 2))
+  const hashed = (token: string) => createHash('sha256').update(token).digest('hex')
+  const isPaired = (req: IncomingMessage) => {
+    const token = cookieOf(req)
+    return token !== '' && sessions.includes(hashed(token))
+  }
+  /** A new device's token, kept (hashed) until a new code signs every device out. */
+  const newSession = () => {
+    const token = randomBytes(32).toString('base64url')
+    sessions.push(hashed(token))
+    sessions.splice(0, Math.max(0, sessions.length - MAX_SESSIONS))
+    save()
+    return token
+  }
 
   /** A server for each address it listens on: 127.0.0.1, and the Wi-Fi's while that provider is on. */
   const servers = new Map<string, Server>()
@@ -252,7 +276,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       })
       res.end(pairPage(message))
     }
-    if (!typed && same(cookieOf(req), code)) {
+    if (!typed && isPaired(req)) {
       res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store' })
       return res.end()
     }
@@ -264,9 +288,14 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
     }
     paired = { device: deviceName(String(req.headers['user-agent'] ?? '')), at: new Date().toISOString() }
     changed()
+    // Paired already (the QR link opened again): its token stays, and no new one crowds out the others.
+    if (isPaired(req)) {
+      res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store' })
+      return res.end()
+    }
     const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''
     // A year; Lax so a link to Tomo from another app still arrives signed in.
-    res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=${code}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${secure}` })
+    res.writeHead(303, { ...BASE, location: '/', 'cache-control': 'no-store', 'set-cookie': `${COOKIE}=${newSession()}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Lax${secure}` })
     res.end()
   }
 
@@ -288,15 +317,19 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
     mine.seen = now
     const had = mine.calls.get(id)
     if (had) return had
-    const no = refusal(channel)
-    const result: Promise<IpcResult<unknown>> = no
-      ? Promise.resolve({ ok: false, error: { tag: 'Remote', message: no } })
-      : deps.invoke(channel, args, client).catch((e: unknown) => ({ ok: false, error: { tag: 'Defect', message: String(e instanceof Error ? e.message : e) } }))
+    const result: Promise<IpcResult<unknown>> = (async (): Promise<IpcResult<unknown>> => {
+      const no = refusal(channel) ?? (COMMAND_CHANNELS.has(channel) ? await commandRefusal(channel, args, () => mcpServers(client)) : undefined)
+      return no ? { ok: false, error: { tag: 'Remote', message: no } } : deps.invoke(channel, args, client)
+    })().catch((e: unknown) => ({ ok: false, error: { tag: 'Defect', message: String(e instanceof Error ? e.message : e) } }))
     mine.calls.set(id, result)
     void result.then(() => setTimeout(() => mine.calls.delete(id), KEEP_ANSWER_MS).unref?.())
     // Ids only grow: the oldest go first.
     if (mine.calls.size > RAN_PER_CLIENT) mine.calls.delete(mine.calls.keys().next().value!)
     return result
+  }
+  const mcpServers = async (client: string): Promise<McpServerView[] | undefined> => {
+    const r = await deps.invoke('mcp:list', [], client)
+    return r.ok && Array.isArray(r.value) ? (r.value as McpServerView[]) : undefined
   }
   /** The page has the answers of its calls below `done` (its hello says): they won't be asked for again. */
   const forget = (client: string, done: unknown) => {
@@ -504,7 +537,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   /** A WebSocket: the page's sync connection, or Vite's in development. Only from a paired page of this server. */
   const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer, host: string) => {
     const path = new URL(req.url ?? '/', 'http://tomo').pathname
-    if (!same(cookieOf(req), code) || !sameOrigin(req)) {
+    if (!isPaired(req) || !sameOrigin(req)) {
       socket.end('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n')
       return
     }
@@ -528,7 +561,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       res.writeHead(200, { ...BASE, 'content-type': MIME['.webmanifest']!, 'cache-control': 'no-store' })
       return res.end(MANIFEST)
     }
-    const paired = same(cookieOf(req), code)
+    const paired = isPaired(req)
     if (m === 'GET' && PUBLIC.test(path) && 'dir' in deps.page) return sendFile(res, path.slice(1))
     if (!paired && !PUBLIC.test(path)) {
       if (path.startsWith('/api/')) return json(res, 401, { error: "this device isn't paired with Tomo; reload to pair it" })
@@ -652,7 +685,7 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       if (on && !code) {
         // The first time something is turned on, there's a code.
         code = newCode()
-        saveCode(code)
+        save()
       }
       for (const h of hosts) if (!servers.has(h)) await listen(h, next.remotePort)
       listeningOn = hosts
@@ -712,7 +745,8 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       await queue
       code = newCode()
       paired = undefined
-      saveCode(code)
+      sessions.length = 0
+      save()
       // Paired devices hold the old code: their streams end, and their next call asks them to pair again.
       signOutStreams()
       return status()

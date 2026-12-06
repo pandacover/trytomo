@@ -45,7 +45,7 @@ export const makeLan =
       },
       report: async (env: ProviderEnv): Promise<ProviderReport> => {
         const base = { id: 'lan' as const, on, urls: [] }
-        if (!on) return { ...base, state: 'off', note: 'For a network you trust: phones on the same Wi-Fi open Tomo directly. Plain HTTP, so voice input is off there.' }
+        if (!on) return { ...base, state: 'off', note: 'For a network you trust: phones on the same Wi-Fi open Tomo directly. It’s plain HTTP: anyone else on that network could see what you send and get, and voice input is off there.' }
         const wanted = addresses()
         if (wanted.length === 0) return { ...base, state: 'unavailable', note: "This computer isn't on a network with a private address.", retry: 'Look again' }
         const failed = wanted.filter((ip) => env.hostErrors[ip])

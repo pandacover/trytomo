@@ -11,7 +11,8 @@ import { deviceName, makeRemote, normalizeCode, type RemoteAccess, showCode } fr
 import { enableLink, serveArgs, servedUrl, servesOther } from '../src/main/providers/tailscale'
 import type { MakeProvider } from '../src/main/providers/types'
 import { normalizeSettings } from '../src/main/services/SettingsStore'
-import { CHANNELS, SYNCED, echoes, refusal } from '../src/main/remoteChannels'
+import { CHANNELS, SYNCED, commandRefusal, echoes, refusal } from '../src/main/remoteChannels'
+import type { McpServerView } from '@shared/mcp'
 import { makeSyncLog } from '../src/main/syncLog'
 
 const config = (port: number, more: Partial<RemoteConfig> = {}): RemoteConfig => ({ remotePort: port, remoteTailscale: true, remoteCloudflare: false, remoteLan: false, remoteUrls: [], ...more })
@@ -90,6 +91,39 @@ describe('what a paired device may call', () => {
   it("knows no channel by an object's own names, and takes bytes over HTTP only", () => {
     for (const c of ['constructor', '__proto__', 'toString', 'hasOwnProperty', 'attachments:add', 'stt:transcribe']) expect(refusal(c)).toBeString()
     expect(echoes('constructor', [], null)).toEqual([])
+  })
+  // REMOTE-5: a device could define and run any command on the computer as an MCP server.
+  it('lets a device add and change servers at a URL, never a command the computer runs', async () => {
+    const server = (id: string, more: Partial<McpServerView>): McpServerView =>
+      ({ id, name: id, note: '', enabled: true, transport: 'stdio', command: 'npx', args: ['-y', 'pkg'], url: '', env: [{ key: 'TOKEN', set: true }], headers: [], access: 'ask', toolAccess: {}, bots: 'all', tools: null, lastCheck: null, createdAt: 0, updatedAt: 0, ...more }) as McpServerView
+    const servers = [server('cmd', {}), server('web', { transport: 'http', command: '', args: [], env: [], url: 'https://x/' })]
+    const no = (channel: string, ...args: unknown[]) => commandRefusal(channel, args, async () => servers)
+    // Adding
+    expect(await no('mcp:create', { name: 'a', transport: 'http', url: 'https://y/' })).toBeUndefined()
+    expect(await no('mcp:create', { name: 'a', command: 'calc' })).toBeString()
+    expect(await no('mcp:create', { name: 'a', transport: 'stdio', command: 'calc' })).toBeString()
+    // A kind Tomo doesn't know is dropped (ipc.ts mcpInput), leaving stdio: it counts as none.
+    for (const transport of ['bogus', 0, 'HTTP']) {
+      expect(await no('mcp:create', { name: 'a', transport, command: 'calc' })).toBeString()
+      expect(await no('mcp:update', 'cmd', { transport, command: 'calc' })).toBeString()
+    }
+    expect(await no('mcp:import', JSON.stringify({ mcpServers: { a: { url: 'https://y/' } } }))).toBeUndefined()
+    expect(await no('mcp:import', JSON.stringify({ mcpServers: { a: { url: 'https://y/' }, b: { command: 'calc' } } }))).toBeString()
+    // Changing: the form resends the command as it was, and that's fine.
+    expect(await no('mcp:update', 'cmd', { name: 'renamed', transport: 'stdio', command: 'npx', args: ['-y', 'pkg'], env: [{ key: 'TOKEN' }] })).toBeUndefined()
+    expect(await no('mcp:update', 'cmd', { enabled: false })).toBeUndefined()
+    expect(await no('mcp:update', 'cmd', { command: 'calc' })).toBeString()
+    expect(await no('mcp:update', 'cmd', { args: ['-y', 'other'] })).toBeString()
+    expect(await no('mcp:update', 'cmd', { env: [{ key: 'TOKEN', value: 'new' }] })).toBeString()
+    expect(await no('mcp:update', 'cmd', { env: [{ key: 'TOKEN' }, { key: 'NODE_OPTIONS', value: '' }] })).toBeString()
+    expect(await no('mcp:update', 'cmd', { transport: 'http', url: 'https://z/' })).toBeUndefined()
+    expect(await no('mcp:update', 'web', { url: 'https://w/', headers: [] })).toBeUndefined()
+    expect(await no('mcp:update', 'web', { transport: 'stdio', command: 'calc' })).toBeString()
+    // Testing runs the command.
+    expect(await no('mcp:test', 'cmd')).toBeString()
+    expect(await no('mcp:test', 'web')).toBeUndefined()
+    // The list unread: nothing is known of the server, so no.
+    expect(await commandRefusal('mcp:test', ['web'], async () => undefined)).toBeString()
   })
   it('echoes what a call changed to the other places Tomo is open', () => {
     expect(echoes('chat:send', [{ sessionId: 's1' }], null)).toEqual([{ type: 'thread', sessionId: 's1' }])
@@ -190,6 +224,9 @@ describe('the server', () => {
     expect(set).toContain('Secure')
     cookie = set.split(';')[0]!
     expect(cookie).toStartWith('tomo_remote=')
+    // A token of its own, not the code: plain-HTTP Wi-Fi can be overheard, and the code pairs anything.
+    expect(cookie).not.toContain(await code())
+    expect((await fetch(`${base}/api/ping`, { headers: { cookie: `tomo_remote=${await code()}` } })).status).toBe(401)
     expect(changes).toBeGreaterThan(0)
     expect((await remote.status()).paired?.device).toBe('Chrome on Android')
   })
@@ -254,8 +291,15 @@ describe('the server', () => {
   it('keeps its code across a restart', async () => {
     const before = await code()
     const again = makeRemote({ invoke, log, attachment: async () => null, artifact: () => undefined, page: { dir }, home, providers: [] })
-    await again.apply(config(await freePort()))
+    const port = await freePort()
+    await again.apply(config(port))
     expect(normalizeCode((await again.status()).code)).toBe(before)
+    // And its paired devices.
+    expect((await fetch(`http://127.0.0.1:${port}/api/ping`, { headers: { cookie } })).status).toBe(200)
+    // The QR link opened again by a paired browser keeps its token rather than adding another.
+    const again2 = await fetch(`http://127.0.0.1:${port}/pair?code=${before}`, { redirect: 'manual', headers: { cookie } })
+    expect(again2.status).toBe(303)
+    expect(again2.headers.get('set-cookie')).toBeNull()
     await again.close()
   })
 

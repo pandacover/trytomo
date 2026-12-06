@@ -11,6 +11,7 @@
  * is listed), so a call added later can't reach a phone until someone decides it should.
  */
 import type { StreamEvent } from '@shared/types'
+import { type McpServerView, parseMcpImport } from '@shared/mcp'
 
 type Echo = (args: unknown[], value: unknown) => StreamEvent[]
 /** A paired device may make the call; what the others hear after it ran. */
@@ -164,6 +165,47 @@ export const refusal = (channel: string): string | undefined => {
   const c = Object.hasOwn(CHANNELS, channel) ? CHANNELS[channel] : undefined
   if (!c) return 'Tomo on the computer doesn’t take that call from another device.'
   return 'refuse' in c ? c.refuse : undefined
+}
+
+/**
+ * MCP calls a device may make only for servers reached at a URL. A stdio server is a command the
+ * computer runs: one defined or changed from a device (or a cookie sniffed off plain-HTTP Wi-Fi)
+ * would run anything there. These are decided on the server they'd leave, which takes the saved list.
+ */
+export const COMMAND_CHANNELS = new Set(['mcp:create', 'mcp:update', 'mcp:import', 'mcp:test'])
+const RUNS_HERE = 'A server that runs a command on the computer is added, changed and tested there.'
+
+/** Why a device may not make this MCP call with these arguments; `list` reads the saved servers (undefined when it can't). */
+export const commandRefusal = async (channel: string, args: unknown[], list: () => Promise<readonly McpServerView[] | undefined>): Promise<string | undefined> => {
+  const input = (args[channel === 'mcp:update' ? 1 : 0] ?? {}) as Record<string, unknown>
+  // Read as ipc.ts mcpInput reads it: a kind it doesn't know is dropped, so the server keeps its own,
+  // and a new one starts out stdio (McpStore blankServer).
+  const stdio = (transport: unknown, otherwise: string = 'stdio') =>
+    (transport === 'stdio' || transport === 'http' || transport === 'sse' ? transport : otherwise) === 'stdio'
+  if (channel === 'mcp:create') return stdio(input.transport) ? RUNS_HERE : undefined
+  if (channel === 'mcp:import') {
+    const parsed = parseMcpImport(String(args[0] ?? ''))
+    return Array.isArray(parsed) && parsed.some((e) => 'input' in e && stdio(e.input.transport)) ? RUNS_HERE : undefined
+  }
+  const servers = await list()
+  if (!servers) return RUNS_HERE
+  const saved = servers.find((s) => s.id === args[0])
+  if (!saved) return undefined
+  if (channel === 'mcp:test') return saved.transport === 'stdio' ? RUNS_HERE : undefined
+  if (!stdio(input.transport, saved.transport)) return undefined
+  if (saved.transport !== 'stdio') return RUNS_HERE
+  // Saving the form resends the command as it was: only a different one is refused.
+  const strings = (x: unknown) => (Array.isArray(x) ? x.filter((a): a is string => typeof a === 'string') : [])
+  if (typeof input.command === 'string' && input.command.trim() !== saved.command) return RUNS_HERE
+  if (Array.isArray(input.args) && JSON.stringify(strings(input.args)) !== JSON.stringify(saved.args)) return RUNS_HERE
+  if (Array.isArray(input.env)) {
+    const pairs = (input.env as Array<{ key?: unknown; value?: unknown }>).filter((p) => typeof p?.key === 'string' && p.key.trim())
+    const keys = (list: string[]) => JSON.stringify([...list].sort())
+    if (keys(pairs.map((p) => String(p.key).trim())) !== keys(saved.env.map((e) => e.key))) return RUNS_HERE
+    // A value typed in changes it; an empty one left on a variable that has none leaves it as it was.
+    if (pairs.some((p) => typeof p.value === 'string' && (p.value !== '' || saved.env.find((e) => e.key === String(p.key).trim())?.set))) return RUNS_HERE
+  }
+  return undefined
 }
 
 /** What the other places Tomo is open hear after a call ran: see the top of this file. */
