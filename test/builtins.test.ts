@@ -264,3 +264,24 @@ describe('Bash', () => {
     expect((await run('Bash', { command: 'echo x' }, ctxFor(join(dir, 'missing')))).isError).toBe(true)
   })
 })
+
+describe('Grep with a pattern that backtracks without end', () => {
+  test('stops at the time limit with an error instead of hanging the app', async () => {
+    const dir = tempDir()
+    put(dir, 'a.txt', `${'a'.repeat(40)}b\n`, 1)
+    put(dir, 'b.txt', `${'a'.repeat(40)}b\n`, 1)
+    const started = Date.now()
+    const r = await run('Grep', { pattern: '(a+)+$' }, { ...ctxFor(dir), grepMatchMs: 200 })
+    expect(r.isError).toBe(true)
+    expect(text(r)).toContain('took longer than 0.2 s')
+    // One file over the limit ends the search: not a time limit per file.
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  test('count and files modes still count right without keeping the lines', async () => {
+    const dir = tempDir()
+    put(dir, 'a.txt', 'x\nx\ny\n', 1)
+    expect(text(await run('Grep', { pattern: 'x', output_mode: 'count' }, ctxFor(dir)))).toContain(`${join(dir, 'a.txt')}:2`)
+    expect(text(await run('Grep', { pattern: 'x', output_mode: 'content' }, ctxFor(dir)))).toContain(`${join(dir, 'a.txt')}:2:x`)
+  })
+})

@@ -16,6 +16,7 @@ import { join } from 'node:path'
 import { WebContentsView, app, ipcMain } from 'electron'
 import type { VideoInfo } from '@shared/types'
 import type { GrabRequest, GrabResult } from '@shared/video'
+import { TimedOut, within } from './bounded'
 
 /** The longest edge a frame goes to a model at (the models scale larger images down to about this). */
 export const FRAME_EDGE = 1024
@@ -31,18 +32,11 @@ const START_MS = 15_000
 /** The most one read may ask for (the reader asks for far less). */
 const MAX_READ = 32 * 1024 * 1024
 
-const timeout = <A>(p: Promise<A>, ms: number, what: string, onTimeout?: () => void) => {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  return Promise.race([
-    p,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        onTimeout?.()
-        reject(new Error(what))
-      }, ms)
-    })
-  ]).finally(() => clearTimeout(timer))
-}
+/** `p`, or a failure saying `what` after `ms`. */
+const timeout = <A>(p: Promise<A>, ms: number, what: string, onTimeout?: () => void) =>
+  within(p, ms, what, onTimeout).catch((e: unknown) => {
+    throw e instanceof TimedOut ? new Error(what) : e
+  })
 
 /** The video's length and picture size (as shown, turned by its rotation), or null when it can't be decoded here. */
 export const probeVideo = async (path: string): Promise<VideoInfo | null> => {

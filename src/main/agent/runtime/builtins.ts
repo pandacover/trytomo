@@ -7,7 +7,8 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
-import { basename, extname, isAbsolute, join, resolve } from 'node:path'
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { Script, createContext } from 'node:vm'
 import type { ContentBlock } from './types'
 
 export interface BuiltinContext {
@@ -17,6 +18,8 @@ export interface BuiltinContext {
   platform?: NodeJS.Platform
   /** Told of every process a command starts, so the app can stop it on quit. */
   track?: (child: ChildProcess) => void
+  /** Grep's time limit for the pattern over one file (default GREP_MATCH_MS). */
+  grepMatchMs?: number
 }
 
 export interface BuiltinResult {
@@ -337,6 +340,12 @@ const GREP_MAX_BYTES = 5 * 1024 * 1024
 const GREP_CAP = 100_000
 const GREP_LINE_CHARS = 2000
 const GREP_CONCURRENCY = 16
+/**
+ * How long the pattern may run over one file. The model's regex runs on the main process, where a
+ * pattern that backtracks without end would hang the whole app (Stop included), so it runs under a
+ * time limit (node:vm stops it) and one file going over ends the search.
+ */
+export const GREP_MATCH_MS = 2_000
 
 /** File types by name, as ripgrep's --type knows them (the common ones). */
 const TYPES: Record<string, string[]> = {
@@ -488,11 +497,28 @@ const Grep: Builtin = {
       files.sort()
     }
 
-    // Search them a few at a time, keeping results in path order.
+    // Search them a few at a time, keeping results in path order. Only content needs the lines kept.
+    const keepLines = mode === 'content'
     const results: Array<FileHits | null> = new Array(files.length).fill(null)
+    const matchMs = ctx.grepMatchMs ?? GREP_MATCH_MS
+    const sandbox = createContext({ match: matchingLines, re, multiline, lines: [] as string[], text: '' })
+    const matchScript = new Script('match(lines, text, re, multiline)')
+    const matchIn = (lines: string[], text: string): number[] | null => {
+      sandbox.lines = lines
+      sandbox.text = text
+      try {
+        return matchScript.runInContext(sandbox, { timeout: matchMs }) as number[]
+      } catch {
+        return null
+      } finally {
+        sandbox.lines = []
+        sandbox.text = ''
+      }
+    }
+    let tooSlow: string | null = null
     let next = 0
     const worker = async () => {
-      while (next < files.length && !ctx.signal.aborted) {
+      while (next < files.length && !ctx.signal.aborted && tooSlow === null) {
         const i = next++
         const abs = files[i]!
         const s = await stat(abs).catch(() => null)
@@ -502,12 +528,19 @@ const Grep: Builtin = {
         const text = buf.toString('utf8')
         const lines = text.split('\n').map((l) => l.replace(/\r$/, ''))
         if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
-        const hits = matchingLines(lines, text, re, multiline)
-        if (hits.length) results[i] = { abs, lines, hits }
+        if (tooSlow !== null) break
+        const hits = matchIn(lines, text)
+        if (hits === null) {
+          tooSlow = relative(ctx.cwd, abs) || abs
+          break
+        }
+        if (hits.length) results[i] = { abs, lines: keepLines ? lines : [], hits }
       }
     }
     await Promise.all(Array.from({ length: Math.min(GREP_CONCURRENCY, files.length) }, worker))
     if (ctx.signal.aborted) return fail('The search was aborted.')
+    if (tooSlow !== null)
+      return fail(`The pattern took longer than ${matchMs / 1000} s to run over ${tooSlow}, so the search was stopped. Make it simpler (nested repeats like (a+)+ can take forever).`)
     const matched = results.filter((r): r is FileHits => r !== null)
 
     const limited = (rows: string[], what: string) => {
