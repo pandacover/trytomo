@@ -1,5 +1,7 @@
 // Remote access: in a browser, the page's window.api comes over the network (lib/web.ts). First, before anything reads it.
 import './lib/web'
+// The screen: touch, what the keyboard leaves visible, and what Safari lacks (lib/device.ts).
+import './lib/device'
 import { mount } from 'svelte'
 import './app.css'
 // Applies the theme before first paint.

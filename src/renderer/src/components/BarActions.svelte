@@ -8,11 +8,11 @@
   // it runs to the edge. The controls sit on the chat's canvas, centred in the bar.
   import { untrack } from 'svelte'
   import { tip } from '@/lib/tooltip'
-  import { dimsBar } from '@/lib/theme.svelte'
-  import { fade, pop } from '@/lib/motion'
+  import { fade } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { voice } from '@/lib/voice.svelte'
   import Icon from './Icon.svelte'
+  import Modal from './Modal.svelte'
   import { jobCard } from './JobCard.svelte'
 
   /** Voice on a new chat clears the stage: the bar's actions step back, as the chat's header did. */
@@ -41,8 +41,9 @@
 <svelte:window onkeydown={(e) => e.key === 'Escape' && jobCard.editing && close()} />
 
 <div
-  class="app-no-drag bar-controls fixed top-0 z-[45] flex h-[var(--bar-h)] items-center transition-opacity duration-300 ease-out {stage ? 'pointer-events-none opacity-0' : ''}"
-  style="right: calc(var(--bar-right) + 8px)"
+  class="app-no-drag bar-controls fixed z-[45] flex items-center transition-opacity duration-300 ease-out {stage ? 'pointer-events-none opacity-0' : ''}"
+  style="right: calc(var(--bar-right) + 8px); top: var(--safe-t); height: calc(var(--bar-h) - var(--safe-t))"
+  bind:clientWidth={app.barActionsWidth}
   data-bar-actions
 >
   {#if inJob}
@@ -104,9 +105,7 @@
 </div>
 
 {#if jobCard.editing && inJob}
-  <div class="fixed inset-0 z-50 grid place-items-center p-6" role="dialog" aria-modal="true" aria-label="Instructions for this job" data-instructions-dialog>
-    <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close" transition:fade={{ duration: 150 }} onclick={close}></button>
-    <div class="glass-strong relative flex w-full max-w-[560px] flex-col gap-4 rounded-2xl p-6" transition:pop>
+  <Modal top="phone" width={560} card="glass-strong gap-4 rounded-2xl p-6 max-sm:p-4" onclose={close} role="dialog" aria-label="Instructions for this job" data-instructions-dialog>
       <div class="flex flex-col gap-1">
         <h2 class="t-title">Instructions for this job</h2>
         <p class="t-body text-fg-3">Replace {app.primaryBot?.name ?? 'Tomo'}’s instructions in this job only.</p>
@@ -116,7 +115,7 @@
         autofocus
         bind:value={promptDraft}
         rows="9"
-        class="w-full resize-y rounded-md bg-[var(--glass-bg)] px-4 py-2 font-mono text-caption shadow-[inset_0_0_0_1px_var(--line)] outline-none focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
+        class="min-h-40 w-full resize-y rounded-md bg-[var(--glass-bg)] px-4 py-2 font-mono text-caption shadow-[inset_0_0_0_1px_var(--line)] outline-none focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
       ></textarea>
       <div class="flex items-center gap-2">
         {#if hasOverride}
@@ -125,8 +124,7 @@
         <button class="btn quiet ml-auto" onclick={close}>Cancel</button>
         <button class="btn solid" onclick={() => savePrompt(promptDraft)}>Save</button>
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}
 
 <style>

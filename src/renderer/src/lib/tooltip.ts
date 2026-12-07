@@ -1,6 +1,11 @@
 // A single shared tooltip, used through the `tip` action instead of the native `title`
 // attribute (which cannot be styled). It keeps title's manner, though: it waits a moment under a
 // still pointer before showing, so passing over the UI never flashes one.
+//
+// On a touch screen nothing hovers: a finger's tap never shows one (on an iPhone, something shown
+// as a tap "hovers" would take that tap, and pressing would need a second). A press held still for
+// half a second shows it instead, for a few seconds, and the tap that ends the press doesn't press
+// the control. A control inside [data-longpress] (a job's row, whose press opens its menu) skips it.
 
 export type TipInput = string | { text: string; kbd?: string; placement?: 'top' | 'bottom' } | null | undefined
 
@@ -115,6 +120,8 @@ addEventListener(
   true
 )
 addEventListener('keydown', (e) => e.key === 'Escape' && hide())
+// A tooltip a press showed goes at the next touch elsewhere.
+addEventListener('pointerdown', (e) => owner && e.target instanceof Node && !owner.contains(e.target) && hide(), true)
 addEventListener('blur', hide)
 
 /**
@@ -128,14 +135,49 @@ export const tip = (node: HTMLElement, input: TipInput) => {
     if (data && !node.textContent?.trim() && !node.hasAttribute('data-tip-no-label')) node.setAttribute('aria-label', data.text)
   }
   label()
-  const enter = () => schedule(node, current)
+  const enter = (e: PointerEvent) => e.pointerType !== 'touch' && schedule(node, current)
   const leave = () => {
     if (owner === node || showTimer) hide()
   }
+  const pointerLeave = (e: PointerEvent) => e.pointerType !== 'touch' && leave()
   const focus = () => node.matches(':focus-visible') && schedule(node, current)
+  // A touch held still: the tooltip, and the tap that ends the press is swallowed.
+  let press: ReturnType<typeof setTimeout> | undefined
+  let from: [number, number] | null = null
+  let swallow = false
+  const down = (e: PointerEvent) => {
+    hide()
+    swallow = false
+    clearTimeout(press)
+    if (e.pointerType !== 'touch' || !normalize(current) || node.closest('[data-longpress]')) return
+    from = [e.clientX, e.clientY]
+    press = setTimeout(() => {
+      from = null
+      swallow = true
+      show(node, current)
+      setTimeout(() => owner === node && hide(), 3000)
+    }, 500)
+  }
+  const move = (e: PointerEvent) => {
+    if (from && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 10) up()
+  }
+  const up = () => {
+    clearTimeout(press)
+    from = null
+  }
+  const click = (e: MouseEvent) => {
+    if (!swallow) return
+    swallow = false
+    e.preventDefault()
+    e.stopImmediatePropagation()
+  }
   node.addEventListener('pointerenter', enter)
-  node.addEventListener('pointerleave', leave)
-  node.addEventListener('pointerdown', hide)
+  node.addEventListener('pointerleave', pointerLeave)
+  node.addEventListener('pointerdown', down)
+  node.addEventListener('pointermove', move)
+  node.addEventListener('pointerup', up)
+  node.addEventListener('pointercancel', up)
+  node.addEventListener('click', click, true)
   node.addEventListener('focus', focus)
   node.addEventListener('blur', leave)
   return {
@@ -151,9 +193,14 @@ export const tip = (node: HTMLElement, input: TipInput) => {
     },
     destroy() {
       if (owner === node) hide()
+      clearTimeout(press)
       node.removeEventListener('pointerenter', enter)
-      node.removeEventListener('pointerleave', leave)
-      node.removeEventListener('pointerdown', hide)
+      node.removeEventListener('pointerleave', pointerLeave)
+      node.removeEventListener('pointerdown', down)
+      node.removeEventListener('pointermove', move)
+      node.removeEventListener('pointerup', up)
+      node.removeEventListener('pointercancel', up)
+      node.removeEventListener('click', click, true)
       node.removeEventListener('focus', focus)
       node.removeEventListener('blur', leave)
     }

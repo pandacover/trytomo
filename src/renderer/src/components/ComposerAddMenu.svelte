@@ -11,6 +11,7 @@
   import { app } from '@/lib/store.svelte'
   import { tip } from '@/lib/tooltip'
   import Icon, { type IconName } from './Icon.svelte'
+  import { sheet, within } from '@/lib/sheet'
 
   let {
     onattach,
@@ -99,7 +100,7 @@
 <svelte:window
   onkeydown={onWindowKey}
   onpointerdown={(e) => {
-    if (open && root && !root.contains(e.target as Node)) open = false
+    if (open && !within(root, e.target)) open = false
   }}
 />
 
@@ -121,7 +122,7 @@
     {/if}
   </button>
   {#if open}
-    <div bind:this={list} class="menu up outline-none" role="menu" tabindex="-1" {onkeydown}>
+    <div bind:this={list} class="menu up outline-none" use:sheet role="menu" data-add-list tabindex="-1" {onkeydown}>
       {#each items as item, i (item.id)}
         <button
           type="button"
@@ -130,7 +131,7 @@
           tabindex="-1"
           class="menu-item tall {i === cursor ? 'on' : ''}"
           data-add={item.id}
-          onmouseenter={() => (cursor = i)}
+          onpointerenter={(e) => e.pointerType === 'mouse' && (cursor = i)}
           onclick={() => choose(i)}
         >
           <Icon name={item.icon} size={16} />

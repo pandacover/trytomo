@@ -1,13 +1,21 @@
-// The web app on phones: the built app (hidden, a seeded data folder, a scripted model) with remote
-// access on, and a phone paired with it. Every screen it can reach (home, sidebar, a job with wide
-// content, job menu, find, settings and each of its sections, the composer's menus) must fit the
-// screen: nothing wider than the phone unless it scrolls inside its own box, and tap targets that
-// work. Captures each screen to <outDir> at 390×844 and 360×740.
+// The web app on phones and tablets: the built app (hidden, a seeded data folder, a scripted model)
+// with remote access on, and a touch device paired with it. Every screen it can reach must fit the
+// screen and be usable by a finger:
+// - nothing wider than the screen unless it scrolls inside its own box;
+// - every control in an open menu, sheet or dialog can be scrolled to and is what a tap there hits;
+// - one tap opens a job (no hover-reveal in the stylesheets that would make an iPhone want two);
+// - menus open as sheets on a phone, and a tap on the scrim closes them without pressing what's under;
+// - a long press shows a control's tooltip without pressing it;
+// - Safari's missing APIs (requestIdleCallback) don't break the page.
+// Captures each screen to <outDir>: 390×844 and 360×740 phones, a phone on its side (844×390), and a
+// tablet (768×1024).
 //
 //   bun run build
 //   node test/remote/mobile.mjs <playwright-core dir> [outDir]
 //
-// TOMO_MOBILE_DEBUG=1 prints Playwright's call log when a step fails.
+// TOMO_BROWSER=<path> picks the Chromium-family browser (Edge or Chrome is found by default);
+// TOMO_ENGINE=webkit runs Playwright's WebKit instead (`playwright-core install webkit` first), the
+// engine an iPhone's Safari is. TOMO_MOBILE_DEBUG=1 prints Playwright's call log when a step fails.
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { smoke } from '../smoke-kit.mjs'
@@ -16,7 +24,7 @@ const port = 18000 + Math.floor(Math.random() * 1000)
 const kit = smoke({
   script: 'test/remote/mobile.mjs',
   name: 'tomo-mobile',
-  query: 'test/remote/smoke-query.ts',
+  query: 'test/remote/mobile-query.ts',
   config: { titleModel: '', memoryModel: '', remotePort: port, remoteUrls: [`http://127.0.0.1:${port}/`] },
   wait: 15_000,
   soft: true
@@ -25,10 +33,12 @@ const { pw, data, outDir, ok, sleep, until } = kit
 kit.bun('seeding', 'test/remote/mobile-seed.ts', join(data, 'chat.db'))
 const { app } = await kit.launch({ OPENAI_API_KEY: 'sk-test' })
 
+const webkit = process.env.TOMO_ENGINE === 'webkit'
 const browserPath =
   process.env.TOMO_BROWSER ??
   ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe', 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(existsSync)
-const browser = await pw.chromium.launch({ executablePath: browserPath, headless: true })
+const browser = webkit ? await pw.webkit.launch({ headless: true }) : await pw.chromium.launch({ executablePath: browserPath, headless: true })
+const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1'
 
 /** What sticks out past the screen's sides without a scrolling box of its own to hold it. */
 const overflow = (page) =>
@@ -50,7 +60,7 @@ const overflow = (page) =>
       const r = el.getBoundingClientRect()
       if (!r.width || !r.height) continue
       const s = getComputedStyle(el)
-      if (s.visibility === 'hidden' || Number(s.opacity) === 0 || s.position === 'fixed' && r.right <= 0) continue
+      if (s.visibility === 'hidden' || Number(s.opacity) === 0 || (s.position === 'fixed' && r.right <= 0)) continue
       if ((r.right > W + 1 || r.left < -1) && !clipped(el) && !el.closest('[inert]')) {
         out.push(`${el.tagName.toLowerCase()}${el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.') : ''} ${Math.round(r.left)}..${Math.round(r.right)}`)
       }
@@ -70,6 +80,84 @@ const overflow = (page) =>
     return [...new Set(out)].slice(0, 12)
   })
 
+/**
+ * Every control in what's open over the page (a sheet, a dialog, Settings): scrolled to, it must be
+ * on screen and be what a tap on it hits. A dialog that runs off the screen's edges, or a control
+ * a sheet or a header covers, fails here.
+ */
+const unreachable = (page) =>
+  page.evaluate(() => {
+    // The topmost layer only: what lies under a dialog's scrim is meant to be out of reach.
+    const sheets = [...document.querySelectorAll('[data-sheet]')]
+    const top = sheets.length ? sheets : [...document.querySelectorAll('.modal-card')].slice(-1)
+    const roots = top.length ? top : [...document.querySelectorAll('[role="dialog"][aria-label="Settings"] section')]
+    const bad = []
+    const name = (el) => `${el.tagName.toLowerCase()} "${(el.getAttribute('aria-label') ?? el.textContent ?? el.getAttribute('placeholder') ?? '').trim().slice(0, 28)}"`
+    for (const root of roots) {
+      for (const el of root.querySelectorAll('button, input, textarea, select, a[href], [role="option"], [role="menuitem"]')) {
+        if (el.closest('[inert], [aria-hidden="true"]') || el.matches('.sr-only, input[type="file"]') || !el.getClientRects().length) continue
+        const s = getComputedStyle(el)
+        if (s.visibility === 'hidden' || s.display === 'none' || Number(s.opacity) === 0) continue
+        el.scrollIntoView({ block: 'center', inline: 'nearest' })
+        const b = el.getBoundingClientRect()
+        if (b.width < 2 || b.height < 2) continue
+        const x = b.left + b.width / 2
+        const y = b.top + b.height / 2
+        if (x < 0 || x > innerWidth || y < 0 || y > innerHeight) {
+          bad.push(`${name(el)} off screen at ${Math.round(x)},${Math.round(y)}`)
+          continue
+        }
+        const hit = document.elementFromPoint(x, y)
+        if (!hit || !(hit === el || el.contains(hit) || hit.contains(el))) bad.push(`${name(el)} covered by ${hit ? name(hit) : 'nothing'}`)
+      }
+    }
+    return [...new Set(bad)].slice(0, 8)
+  })
+
+/**
+ * Hover rules that show something (display or visibility) outside @media (hover: hover). On an
+ * iPhone the first tap on such an element goes to the hover, and pressing takes a second tap.
+ */
+const hoverReveals = (page) =>
+  page.evaluate(() => {
+    const out = []
+    const walk = (rules, gated) => {
+      for (const r of rules) {
+        if (r instanceof CSSMediaRule) walk(r.cssRules, gated || /hover:\s*hover/.test(r.conditionText ?? r.media.mediaText))
+        else if (r.cssRules?.length && !(r instanceof CSSStyleRule)) walk(r.cssRules, gated)
+        else if (r instanceof CSSStyleRule) {
+          if (r.cssRules?.length) walk(r.cssRules, gated)
+          if (gated || !/:hover/.test(r.selectorText)) continue
+          const d = r.style.getPropertyValue('display')
+          const v = r.style.getPropertyValue('visibility')
+          if ((d && d !== 'none') || v === 'visible') out.push(r.selectorText)
+        }
+      }
+    }
+    for (const sheet of document.styleSheets) {
+      try {
+        walk(sheet.cssRules, false)
+      } catch {
+        // A sheet from elsewhere can't be read.
+      }
+    }
+    return out
+  })
+
+/** A press held still on `selector`, by touch (Chromium's touch events: WebKit has no way to send them). */
+const longPress = async (page, selector, ms = 800) => {
+  const cdp = await page.context().newCDPSession(page)
+  const b = await page.locator(selector).first().boundingBox()
+  const pt = { x: b.x + b.width / 2, y: b.y + b.height / 2 }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [pt] })
+  await sleep(ms)
+  const shown = await page.evaluate(() => document.getElementById('app-tooltip')?.dataset.open === 'true')
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+  await sleep(300)
+  await cdp.detach()
+  return shown
+}
+
 try {
   const win = await app.firstWindow()
   await win.waitForSelector('textarea', { timeout: 20_000 })
@@ -77,8 +165,16 @@ try {
   await until(async () => (await fetch(`${base}/api/ping`)).status === 401, 'the app listens on the remote port')
   const code = JSON.parse(readFileSync(join(data, 'remote.json'), 'utf8')).code
 
-  for (const [w, h] of [[390, 844], [360, 740]]) {
-    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, isMobile: true, hasTouch: true })
+  for (const [w, h] of [
+    [390, 844],
+    [360, 740],
+    [844, 390],
+    [768, 1024]
+  ]) {
+    const phone = w <= 640
+    const ctx = await browser.newContext({ viewport: { width: w, height: h }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, ...(webkit ? { userAgent: IPHONE } : {}) })
+    // Safari has no requestIdleCallback: the first phone runs without it in Chromium too.
+    if (w === 390 && !webkit) await ctx.addInitScript(() => delete window.requestIdleCallback)
     const page = await ctx.newPage()
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
@@ -87,7 +183,7 @@ try {
     const shot = async (name) => {
       await sleep(450)
       await page.screenshot({ path: join(outDir, `${w}-${name}.png`) })
-      const bad = await overflow(page)
+      const bad = [...(await overflow(page)), ...(await unreachable(page))]
       ok(bad.length === 0, `${w}px ${name} fits the screen${bad.length ? `: ${bad.join('; ')}` : ''}`)
     }
     const step = async (name, f) => {
@@ -104,31 +200,136 @@ try {
       if (await page.locator('aside.side[inert]').count()) await page.tap('[data-sidebar-toggle]')
       await sleep(400)
     }
+    /** A menu opened on a phone is a sheet; a tap on its scrim closes it, and only it. */
+    const sheetCloses = async (what, selector) => {
+      if (!phone) return page.keyboard.press('Escape')
+      if (!ok((await page.locator(`${selector}[data-sheet]`).count()) === 1, `${w}px ${what} opens as a sheet`)) return page.keyboard.press('Escape')
+      const view = page.locator('[data-chat-title]').first()
+      const title = await view.textContent().catch(() => null)
+      const side = await page.locator('aside.side[inert]').count()
+      // Right over the sidebar's button: a tap that went through would open the sidebar.
+      const b = await page.locator('[data-sidebar-toggle]').first().boundingBox()
+      await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2)
+      await sleep(700)
+      ok((await page.locator(selector).count()) === 0 && (await page.locator('.sheet-scrim').count()) === 0, `${w}px a tap on the scrim closes ${what}`)
+      ok((await view.textContent().catch(() => null)) === title && !(await page.locator('[role=dialog][aria-modal=true]').count()) && (await page.locator('aside.side[inert]').count()) === side, `${w}px that tap pressed nothing under the scrim`)
+    }
+    const send = async (text, wait) => {
+      await page.locator('textarea').fill(text)
+      await page.locator('button:has(.sr-only:text("Send"))').tap()
+      if (wait) await page.getByText(wait, { exact: false }).first().waitFor({ timeout: 15_000 })
+    }
+
+    if (w === 390) {
+      const reveals = await hoverReveals(page)
+      ok(reveals.length === 0, `no hover rule reveals something outside @media (hover: hover)${reveals.length ? `: ${reveals.join(' | ')}` : ''}`)
+    }
 
     await step('home', async () => {})
     await step('sidebar', openSidebar)
     await step('job', async () => {
       await page.locator('aside.side').getByText('Plan the Lisbon trip', { exact: false }).first().waitFor()
-      await page.getByText('Plan the Lisbon trip', { exact: false }).first().tap()
-      await page.getByText('Booking link').waitFor()
+      // One tap: on an iPhone, a row that revealed its ⋯ on hover took two.
+      await page.locator('aside.side').getByText('Plan the Lisbon trip', { exact: false }).first().tap()
+      await page.getByText('Booking link').waitFor({ timeout: 5000 })
+      if (phone) ok((await page.locator('aside.side[inert]').count()) === 1, `${w}px opening a job closes the sidebar`)
     })
-    await step('job-scrolled', () => page.evaluate(() => document.querySelector('[data-chat-scroll], .chat-scroll, main [class*=overflow-y-auto]')?.scrollBy(0, 4000)))
-    await step('job-menu', async () => {
-      await page.tap('[data-job-menu-trigger]')
-    })
-    await page.keyboard.press('Escape')
+    await step('job-scrolled', () => page.evaluate(() => document.querySelector('.thread')?.scrollBy(0, 4000)))
+    await step('job-menu', () => page.tap('[data-job-menu-trigger]'))
+    await sheetCloses('the job menu', '[data-job-menu]')
     await step('job-details', () => page.tap('[data-jobcard-toggle]'))
+    if (!phone) {
+      await page.tap('[data-jobcard-toggle]')
+      await sleep(300)
+    }
+    if (phone || w === 768) {
+      await step('instructions', async () => {
+        if (!(await page.locator('[data-jobcard]').count())) await page.tap('[data-jobcard-toggle]')
+        await page.locator('[data-jobcard]').getByText('Instructions').first().tap()
+        await page.tap('[data-job-instructions-edit]')
+        await page.locator('[data-instructions-dialog]').waitFor()
+      })
+      await page.keyboard.press('Escape')
+      await sleep(300)
+      if (await page.locator('[data-jobcard]').count()) await page.tap('[data-jobcard-toggle]')
+    }
     await step('panel', () => page.tap('[data-panel-toggle]'))
     await page.tap('[data-panel-toggle]').catch(() => {})
+    await sleep(400)
     await step('composer-add', () => page.tap('[data-add-menu] button[aria-label="Add"]'))
-    await page.keyboard.press('Escape')
-    await step('composer-typed', async () => {
-      await page.fill('textarea', 'A longer message from the phone, long enough to wrap onto two or three lines in the composer box.')
+    await sheetCloses('the add menu', '[data-add-list]')
+    await step('model-picker', () => page.tap('[data-model-picker] button'))
+    await sheetCloses('the model list', '[role=listbox]')
+    await step('tools', () => page.tap('button[data-tools]'))
+    await sheetCloses('the tools menu', '[data-tools-menu]')
+    if (phone && !webkit) {
+      ok(await longPress(page, '[data-jobcard-toggle]'), `${w}px a long press shows a control's tooltip`)
+      ok((await page.locator('[data-jobcard]').count()) === 0, `${w}px and doesn't press it`)
+    }
+    if (phone && !webkit) {
+      // A row that isn't open shows no ⋯ on a phone: a long press opens its menu instead, and doesn't open the job.
+      await openSidebar()
+      const title = await page.locator('[data-chat-title]').first().textContent().catch(() => null)
+      if (!(await page.locator('aside.side').getByText('Invoice script').count())) await page.tap('[data-row="section:pinned"]')
+      await page.locator('aside.side').getByText('Invoice script').first().waitFor({ timeout: 5000 })
+      await longPress(page, 'aside.side >> text=Invoice script')
+      ok((await page.locator('[data-job-menu][data-sheet]').count()) === 1, `${w}px a long press on a job's row opens its menu`)
+      ok((await page.locator('[data-job-menu-title]').textContent().catch(() => '')).includes('Invoice script'), `${w}px for that job`)
+      ok((await page.locator('[data-chat-title]').first().textContent().catch(() => null)) === title, `${w}px and doesn't open the job`)
+      await shot('row-longpress')
+      // Over Search: a tap on the scrim that went through would open it, and close the sidebar.
+      const search = await page.locator('aside.side').getByRole('button', { name: 'Search' }).boundingBox()
+      await page.touchscreen.tap(search.x + 40, search.y + search.height / 2)
+      await page.locator('.sheet-scrim').waitFor({ state: 'detached' }).catch(() => {})
+      await sleep(300)
+      ok(!(await page.locator('aside.side[inert]').count()) && !(await page.locator('[role=dialog][aria-modal=true]').count()), `${w}px closing the row's menu presses nothing under it (the sidebar stays open, Search stays shut)`)
+      await page.keyboard.press('Escape')
+      if (!(await page.locator('aside.side[inert]').count())) await page.tap('[data-sidebar-toggle]')
+      await page.locator('aside.side[inert]').waitFor({ timeout: 3000 }).catch(() => ok(false, `${w}px the sidebar closes`))
+
+      // Pinch-zoomed in, the app keeps its size (the visible part shrinks, the page doesn't).
+      const cdp = await page.context().newCDPSession(page)
+      const before = await page.evaluate(() => document.getElementById('app').getBoundingClientRect().height)
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
+      await sleep(400)
+      const zoomed = await page.evaluate(() => ({ h: document.getElementById('app').offsetHeight, kb: 'keyboard' in document.documentElement.dataset, scale: visualViewport.scale }))
+      await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+      await sleep(300)
+      await cdp.detach()
+      ok(zoomed.scale < 1.5 || (Math.abs(zoomed.h - before) <= 1 && !zoomed.kb), `${w}px pinch-zoom leaves the app's size alone (${Math.round(before)} → ${zoomed.h} at ×${zoomed.scale}${zoomed.kb ? ', keyboard set' : ''})`)
+    }
+    if (phone) {
+      // A phone's Return starts a new line; the send button sends.
+      await page.locator('textarea').fill('first line')
+      await page.locator('textarea').press('Enter')
+      ok((await page.locator('textarea').inputValue()) === 'first line\n', `${w}px Return in the composer starts a new line on a phone`)
+    }
+    await step('composer-typed', () => page.fill('textarea', 'A longer message from the phone, long enough to wrap onto two or three lines in the composer box.'))
+    const long = 'A longer message from the phone, long enough to wrap onto two or three lines in the composer box.'
+    await step('reply', () => send(long, 'Echo: A longer message'))
+    await step('edit', async () => {
+      await page.locator('[data-user-text]', { hasText: long }).last().scrollIntoViewIfNeeded()
+      await page.locator('[aria-label^="Edit"]').last().tap()
+      await sleep(300)
+      const fit = await page.locator('textarea[aria-label="Edit message"]').evaluate((el) => el.clientHeight >= el.scrollHeight - 1 && el.value.length > 0)
+      ok(fit, `${w}px editing a long message shows all of it`)
     })
-    await step('reply', async () => {
-      await page.keyboard.press('Enter')
-      await page.getByText('Echo: A longer message').first().waitFor()
-    })
+    await page.getByRole('button', { name: 'Cancel', exact: true }).tap().catch(() => {})
+    if (w === 390 || w === 844) {
+      await step('ask', () => send('pick a layout', 'Which layout'))
+      await step('ask-picked', async () => {
+        await page.locator('[data-option="One table"]').tap()
+        ok((await page.locator('[data-option="One table"][aria-checked=true]').count()) === 1, `${w}px one tap picks an option`)
+      })
+      await page.locator('[data-ask-send]').tap()
+      await page.getByText('Tool said: The user chose', { exact: false }).first().waitFor({ timeout: 10_000 }).catch(() => ok(false, `${w}px the ask's answer went`))
+      await step('wide', () => send('wide', 'three options'))
+      const table = await page.evaluate(() => {
+        const t = [...document.querySelectorAll('.prose-chat table')].at(-1)
+        return t ? { scrolls: t.scrollWidth > t.clientWidth, fits: t.getBoundingClientRect().right <= innerWidth } : null
+      })
+      ok(!!table && table.fits, `${w}px a wide table stays inside the screen, scrolling in itself${table?.scrolls ? ' (it scrolls)' : ''}`)
+    }
     await step('find', async () => {
       await openSidebar()
       await page.getByRole('button', { name: 'Search' }).tap()
@@ -141,12 +342,45 @@ try {
       await page.locator('button[aria-label^="Settings"]').first().tap()
       await page.locator('[role=dialog][aria-label=Settings]').waitFor()
     })
-    const sections = await page.locator('nav[aria-label="Settings sections"] button').allTextContents().catch(() => [])
+    if (!phone) {
+      // The phone's own Close and Back stay away when the list and the section sit side by side.
+      const extra = await page.evaluate(() =>
+        [...document.querySelectorAll('nav[aria-label="Settings sections"] .icon-btn[aria-label="Close settings"], [data-settings-back]')].filter((el) => el.getClientRects().length && getComputedStyle(el).display !== 'none').length
+      )
+      ok(extra === 0, `${w}px Settings shows the phone's Close and Back only on a phone (${extra} shown beside its list)`)
+    }
+    const sections = phone || w === 768 ? await page.locator('nav[aria-label="Settings sections"] button').allTextContents().catch(() => []) : []
     for (const s of sections.map((t) => t.trim()).filter(Boolean)) {
       await step(`settings-${s.toLowerCase().replace(/\W+/g, '-')}`, async () => {
         const nav = page.locator('nav[aria-label="Settings sections"]')
         if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
         await nav.getByRole('button', { name: s, exact: true }).tap()
+      })
+    }
+    if (phone) {
+      await step('settings-connections-add', async () => {
+        const nav = page.locator('nav[aria-label="Settings sections"]')
+        if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
+        await nav.getByRole('button', { name: 'Connections', exact: true }).tap()
+        await page.getByRole('button', { name: 'Add a server' }).tap()
+        await page.locator('#mcp-name').waitFor()
+      })
+      await step('settings-model-picker', async () => {
+        const nav = page.locator('nav[aria-label="Settings sections"]')
+        if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
+        await nav.getByRole('button', { name: 'Model', exact: true }).tap()
+        await page.locator('#settings-model [data-model-picker] button').first().tap()
+      })
+      ok((await page.locator('[role=listbox][data-sheet]').count()) === 1, `${w}px a model list inside Settings opens as a sheet`)
+      await page.touchscreen.tap(20, 120)
+      await sleep(700)
+      ok((await page.locator('[role=dialog][aria-label=Settings]').count()) === 1, `${w}px and its scrim closes only the list`)
+      await step('skill-review', async () => {
+        const nav = page.locator('nav[aria-label="Settings sections"]')
+        if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
+        await nav.getByRole('button', { name: 'Skills', exact: true }).tap()
+        await page.getByRole('button', { name: 'New skill' }).tap()
+        await page.locator('[data-skill-review]').waitFor()
       })
     }
     ok(errors.length === 0, `${w}px no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`)

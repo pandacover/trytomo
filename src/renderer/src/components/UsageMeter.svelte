@@ -73,7 +73,7 @@
         class="flex h-4 min-w-0 items-center gap-2 text-caption {pause ? 'text-danger' : 'text-fg-3'}"
         data-usage-meter
         role="presentation"
-        onpointerenter={show}
+        onpointerenter={(e) => e.pointerType !== 'touch' && show()}
         onpointerleave={hide}
       >
         {#if pause}

@@ -3,11 +3,10 @@
   // jobs that need you, then the latest others; typed, the jobs whose title matches, best first,
   // with the match in bold.
   import { NEED_LABELS, glyphOf, openEntry, sections, type Entry } from '@/lib/chats.svelte'
-  import { fade, pop } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
-  import { dimsBar } from '@/lib/theme.svelte'
   import { app } from '@/lib/store.svelte'
   import Icon from './Icon.svelte'
+  import Modal from './Modal.svelte'
   import StatusGlyph from './StatusGlyph.svelte'
 
   let query = $state('')
@@ -83,9 +82,7 @@
   const focus = (el: HTMLInputElement) => el.focus()
 </script>
 
-<div class="fixed inset-0 z-[55] flex items-start justify-center px-6 pt-24" role="dialog" aria-modal="true" aria-label="Search jobs">
-  <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close search" tabindex="-1" transition:fade={{ duration: 200 }} onclick={close}></button>
-  <div class="glass-strong relative w-[min(640px,100%)] overflow-hidden rounded-2xl" transition:pop={{ duration: 220 }}>
+<Modal z={55} width={640} top popMs={220} card="glass-strong !overflow-hidden rounded-2xl" scrimLabel="Close search" onclose={close} role="dialog" aria-label="Search jobs">
     <div class="flex h-16 items-center gap-2 px-6 text-fg-3 shadow-[inset_0_-1px_0_var(--line)]">
       <Icon name="search" size={16} />
       <input
@@ -99,7 +96,7 @@
       />
       <kbd class="studio-kbd">Esc</kbd>
     </div>
-    <div bind:this={list} class="max-h-[min(400px,56vh)] overflow-y-auto p-2" role="listbox" aria-label="Jobs">
+    <div bind:this={list} class="max-h-[400px] min-h-0 flex-1 overflow-y-auto p-2" role="listbox" aria-label="Jobs">
       {#if hits.length > 0}
         <span class="t-label block p-2">{q ? 'Jobs' : 'Recent'}</span>
       {:else}
@@ -129,5 +126,4 @@
       <span class="inline-flex items-center gap-1"><kbd class="studio-kbd">↵</kbd>Open</span>
       <span class="inline-flex items-center gap-1"><kbd class="studio-kbd">{shortcut('K')}</kbd>Search</span>
     </div>
-  </div>
-</div>
+</Modal>

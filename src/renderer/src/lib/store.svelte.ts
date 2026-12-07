@@ -235,6 +235,8 @@ class AppState {
   connection = $state<Connection>('online')
   /** Bumped when remote access changed on the computer (a device paired, connected or went): Settings reads it again. */
   remoteChanged = $state(0)
+  /** How wide the bar's actions at its right end are now (BarActions), which the title stops short of. */
+  barActionsWidth = $state(0)
   /** Dragged by the sidebar's edge; kept across launches. */
   sidebarWidth = $state(Number(localStorage.getItem('chat-v2:sidebar-width')) || SIDEBAR_WIDTH)
 

@@ -362,6 +362,9 @@
     }
   })
 
+  /** The composer's side margins: 32, or 12 on a phone, where every pixel of the line is wanted. */
+  const gutter = $derived(app.narrow ? 12 : 32)
+
   const mascotState = $derived(voice.phase === 'recording' || voice.phase === 'starting' ? 'listening' : voice.phase === 'transcribing' ? 'thinking' : '')
   const homeVoice = $derived(empty)
 </script>
@@ -399,7 +402,7 @@
     <div class="relative min-h-0 flex-1 transition-opacity duration-150 {app.opening !== null && app.opening !== view.session.id ? 'opacity-50' : ''}" data-opening={app.opening !== null && app.opening !== view.session.id ? '' : undefined}>
       <!-- The thread runs on under the composer's glass, and fades out in the strip below it. -->
       <div bind:this={scroller} {onscroll} class="thread h-full overflow-y-auto thread-fade" style="padding-right: {room}px">
-        <div bind:this={thread} class="mx-auto flex max-w-[720px] flex-col gap-8 px-8 pt-16" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
+        <div bind:this={thread} class="mx-auto flex max-w-[720px] flex-col gap-8 px-8 pt-16 max-sm:px-4" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
           {#each shown as node, i (node.message.id)}
             <!-- The last few always render, so a chat opens at its true end. -->
             <MessageItem
@@ -436,8 +439,8 @@
   <div
     bind:this={dock}
     bind:clientHeight={dockH}
-    class="dock z-[3] w-full shrink-0 pl-8 {empty ? 'relative' : 'absolute inset-x-0 bottom-0'} {empty && !stage ? '' : 'pb-6'}"
-    style="padding-right: {room + 32}px"
+    class="dock z-[3] w-full shrink-0 {empty ? 'relative' : 'absolute inset-x-0 bottom-0'}"
+    style="padding-left: {gutter}px; padding-right: {room + gutter}px; padding-bottom: {empty && !stage ? '0px' : `calc(${app.narrow ? 12 : 24}px + var(--safe-b))`}"
   >
    <div class="mx-auto w-full {empty ? 'max-w-[720px]' : 'max-w-[656px]'}">
     {#if askElsewhere && !elsewhere}

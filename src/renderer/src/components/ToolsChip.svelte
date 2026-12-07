@@ -11,6 +11,7 @@
   import { tip } from '@/lib/tooltip'
   import { openSettingsAt } from '@/lib/settingsNav'
   import Icon from './Icon.svelte'
+  import { sheet, within } from '@/lib/sheet'
 
   const computerOn = $derived(app.chat.computerEnabled && app.computerSupported)
   const botName = $derived(app.currentBot?.name ?? 'Tomo')
@@ -63,7 +64,7 @@
 
 <svelte:window
   onpointerdown={(e) => {
-    if (open && root && !root.contains(e.target as Node)) open = false
+    if (open && !within(root, e.target)) open = false
   }}
   onkeydown={(e) => {
     if (open && e.key === 'Escape' && !e.defaultPrevented) {
@@ -108,7 +109,7 @@
   </button>
 
   {#if open}
-    <div class="menu up" role="dialog" aria-label="{botName}'s tools" data-tools-menu>
+    <div class="menu up" use:sheet role="dialog" aria-label="{botName}'s tools" data-tools-menu>
       <div class="menu-label">{botName} can use</div>
       <div class="menu-item static">
         <Icon name="globe" size={16} />Browser<span class="state">{app.chat.browserEnabled ? 'On' : 'Off'}</span>

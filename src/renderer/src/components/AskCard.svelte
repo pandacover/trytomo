@@ -110,8 +110,8 @@
               aria-checked={on}
               data-option={o.label}
               onclick={() => pick(o.label)}
-              onpointerenter={() => (hovered = o.label)}
-              onpointerleave={() => (hovered = null)}
+              onpointerenter={(e) => e.pointerType === 'mouse' && (hovered = o.label)}
+              onpointerleave={(e) => e.pointerType === 'mouse' && (hovered = null)}
               onfocus={() => (hovered = o.label)}
               onblur={() => (hovered = null)}
             >

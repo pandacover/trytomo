@@ -138,7 +138,25 @@ const makeApi = (): Api => {
   }
 }
 
+/**
+ * Added to a phone's home screen, Tomo opens full screen like an app (the server's manifest), with
+ * its own icon, and the status bar in the canvas's colour.
+ */
+const installable = () => {
+  const head = document.head
+  const add = (tag: string, attrs: Record<string, string>) => head.append(Object.assign(document.createElement(tag), attrs))
+  add('link', { rel: 'manifest', href: '/manifest.webmanifest' })
+  add('link', { rel: 'apple-touch-icon', href: '/icon.png' })
+  add('meta', { name: 'apple-mobile-web-app-capable', content: 'yes' })
+  add('meta', { name: 'mobile-web-app-capable', content: 'yes' })
+  add('meta', { name: 'apple-mobile-web-app-title', content: 'Tomo' })
+  add('meta', { name: 'apple-mobile-web-app-status-bar-style', content: 'default' })
+  add('meta', { name: 'theme-color', content: '#fdfcfc', media: '(prefers-color-scheme: light)' })
+  add('meta', { name: 'theme-color', content: '#0f0f10', media: '(prefers-color-scheme: dark)' })
+}
+
 if (!('api' in window)) {
   ;(window as { api?: Api }).api = makeApi()
   document.documentElement.dataset.remote = ''
+  installable()
 }

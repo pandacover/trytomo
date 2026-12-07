@@ -297,33 +297,191 @@ body {
   --bar-left: 0px;
   /* Windows' buttons at the right end, as the window controls overlay reports them; none on a Mac. */
   --bar-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  /* A phone's insets (the notch, the home bar, the rounded corners in landscape); none in the window. */
+  --safe-t: 0px;
+  --safe-b: 0px;
+  --safe-l: 0px;
+  --safe-r: 0px;
+  /* The bar's controls: how tall, and how far down, so they sit centred below the notch. */
+  --bar-ctl: var(--h-sm);
+  --bar-ctl-top: calc(var(--safe-t) + (var(--bar-h) - var(--safe-t) - var(--bar-ctl)) / 2);
 }
 :root[data-platform='mac'] {
   --bar-left: 72px;
 }
-/* In a browser over remote access (lib/web.ts) there are no window buttons at either end. */
+/*
+ * In a browser over remote access (lib/web.ts): no window buttons at either end, and the page runs
+ * edge to edge (viewport-fit=cover in index.html), so what it shows keeps clear of the screen's
+ * insets. The app is sized to the part of the page that can be seen (lib/device.ts): with an iPhone's
+ * keyboard up, the composer sits on the keyboard and the bar stays at the top. Being transformed,
+ * #app is also what its fixed layers (the bar, sheets, dialogs) are fixed to.
+ */
 :root[data-remote] {
-  --bar-left: 0px;
-  --bar-right: 0px;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+  --bar-left: var(--safe-l);
+  --bar-right: var(--safe-r);
 }
-/* On a touch screen nothing hovers: what shows on hover (a message's Edit and Copy, a chip's
-   remove button) is always there, and keyboard hints, with no keyboard to press them, are not. */
+:root[data-remote][data-keyboard] {
+  --safe-b: 0px;
+}
+:root[data-remote],
+:root[data-remote] body {
+  overscroll-behavior: none;
+}
+:root[data-remote] #app {
+  height: var(--vvh, 100%);
+  transform: translateY(var(--vv-top, 0px));
+}
+/*
+ * On a touch screen (data-touch, lib/device.ts) nothing hovers, and a finger is wider than a
+ * pointer. What shows on hover (a message's Edit and Copy, a chip's remove button, a row's ⋯) is
+ * always there; keyboard hints, with no keyboard to press them, are not; over remote access controls
+ * are 40 square and menu rows 44 tall (the window keeps its sizes on a touch-screen laptop). A hover style that reveals something must sit under @media (hover: hover): on
+ * an iPhone, a tap that reveals something on hover is spent on the hover, and a second tap is needed
+ * to press (test/remote/mobile.mjs checks the stylesheets for it).
+ */
 @media (hover: none) {
-  .group-hover\:opacity-100,
-  .group-hover\/tab\:opacity-100 {
+  [class*='group-hover'][class*=':opacity-100'] {
     opacity: 1;
   }
 }
-@media (hover: none) and (pointer: coarse) {
-  :root kbd.studio-kbd,
-  [data-kbd-hints] {
-    display: none;
-  }
+:root[data-touch] .menu-item .hint {
+  display: none;
+}
+:root[data-touch] {
+  -webkit-tap-highlight-color: transparent;
+}
+:root[data-touch] :is(kbd.studio-kbd, button kbd, button .kbd, [data-kbd-hints]) {
+  display: none;
+}
+:root[data-touch] :is(button, a, summary, label, [role='button'], [role='option'], [role='switch'], [role='tab']) {
+  touch-action: manipulation;
+}
+/* A long press on a control is Tomo's (a tooltip, a row's menu); on a link it stays the phone's (copy, open). */
+:root[data-touch] :is(button, summary, label, [role='button'], [role='option'], [role='switch'], [role='tab']) {
+  -webkit-touch-callout: none;
+}
+:root[data-touch] button {
+  -webkit-user-select: none;
+  user-select: none;
+}
+:root[data-remote][data-touch] .icon-btn:not(.xs) {
+  width: 40px;
+  height: 40px;
+}
+:root[data-remote][data-touch] .icon-btn.xs {
+  width: var(--h-sm);
+  height: var(--h-sm);
+}
+:root[data-remote][data-touch] .menu-item {
+  height: 44px;
+}
+/* Over remote access on a phone or tablet, the bar is 48 tall below the notch, for 40 square controls. */
+:root[data-remote][data-touch] {
+  --bar-h: calc(48px + var(--safe-t));
+  --bar-ctl: 40px;
 }
 /* iOS zooms into a field whose text is under 16px when it takes focus, and stays zoomed. */
+:root[data-touch] :is(textarea, select, input:not([type='checkbox'], [type='radio'], [type='range'])) {
+  font-size: max(16px, 1em);
+}
+
+/*
+ * Sheets (lib/sheet.ts): on a phone, a menu rises from the bottom of the screen, full width, over a
+ * scrim. Its own placement (inline, or in its component's styles) gives way.
+ */
+.sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 84;
+  background: var(--scrim);
+  animation: fade-in 180ms var(--ease-out);
+}
+/* Its sheet closed by a press on it: it stays until that press's click has passed (lib/sheet.ts). */
+.sheet-scrim.leaving {
+  opacity: 0;
+  transition: opacity 150ms var(--ease-out);
+}
+.sheet.sheet {
+  position: fixed !important;
+  z-index: 85 !important;
+  inset: auto calc(8px + var(--safe-r)) calc(8px + var(--safe-b)) calc(8px + var(--safe-l)) !important;
+  width: auto !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  max-height: calc(var(--vvh, 100dvh) - var(--bar-h) - 16px) !important;
+  margin: 0 !important;
+  overflow-y: auto !important;
+  overscroll-behavior: contain;
+  transform: none !important;
+  padding: 8px;
+  border-radius: var(--r-md);
+  animation: sheet-in 260ms var(--ease-out) !important;
+}
+.sheet .menu-item {
+  height: 48px;
+}
+.sheet .menu-item.tall {
+  height: 56px;
+}
+@keyframes sheet-in {
+  from {
+    opacity: 0.4;
+    transform: translateY(24px);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/*
+ * Dialogs (components/Modal.svelte): centred over a scrim, never taller than the part of the screen
+ * that shows (what the keyboard covers left out), their content scrolling inside. `top` ones (Search,
+ * and those with fields to type in) hang from near the top, where the keyboard never reaches.
+ */
+.modal {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.modal.top {
+  align-items: start;
+  padding-top: 96px;
+}
+.modal-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: calc(var(--vvh, 100dvh) - 48px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.modal.top .modal-card {
+  max-height: calc(var(--vvh, 100dvh) - 120px);
+}
 @media (max-width: 640px) {
-  :root[data-remote] :is(textarea, input:not([type='checkbox'], [type='radio'], [type='range'])) {
-    font-size: max(16px, 1em);
+  .modal {
+    padding: calc(12px + var(--safe-t)) calc(12px + var(--safe-r)) calc(12px + var(--safe-b)) calc(12px + var(--safe-l));
+  }
+  .modal.top,
+  .modal.top-phone {
+    align-items: start;
+    padding-top: calc(var(--bar-h) + 8px);
+  }
+  .modal-card {
+    max-height: calc(var(--vvh, 100dvh) - 24px - var(--safe-t) - var(--safe-b));
+  }
+  .modal.top .modal-card,
+  .modal.top-phone .modal-card {
+    max-height: calc(var(--vvh, 100dvh) - var(--bar-h) - 20px - var(--safe-b));
   }
 }
 .app-drag {
@@ -519,6 +677,28 @@ button:disabled {
 }
 .prose-chat th {
   white-space: nowrap;
+}
+/*
+ * On a phone: a table too wide for the screen scrolls sideways, and shadows at its edges say there
+ * is more past them (they scroll away with the content as its end comes into view). Code wraps
+ * rather than scrolling, so a whole line reads at once.
+ */
+@media (max-width: 640px) {
+  .prose-chat table {
+    background:
+      linear-gradient(to right, var(--canvas) 30%, transparent) left / 32px 100% no-repeat local,
+      linear-gradient(to left, var(--canvas) 30%, transparent) right / 32px 100% no-repeat local,
+      radial-gradient(farthest-side at 0 50%, var(--ring-2), transparent) left / 12px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, var(--ring-2), transparent) right / 12px 100% no-repeat scroll;
+  }
+  .prose-chat th,
+  .prose-chat td {
+    padding-right: 12px;
+  }
+  .code-block pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
 }
 .prose-chat th {
   font-weight: 600;

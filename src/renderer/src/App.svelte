@@ -268,7 +268,8 @@
   </div>
 {/if}
 
-<div class="pointer-events-none fixed inset-x-0 bottom-6 z-[70] flex flex-col items-center gap-2 px-4">
+<!-- At the foot; on a phone at the top, under the bar, clear of the composer and the keyboard. -->
+<div class="pointer-events-none fixed inset-x-0 z-[70] flex flex-col items-center gap-2 px-4 bottom-[calc(24px+var(--safe-b))] max-sm:top-[calc(var(--bar-h)+8px)] max-sm:bottom-auto">
   {#each app.toasts as t (t.id)}
     <div
       class="t-strong pointer-events-auto flex min-h-10 max-w-[560px] items-center gap-2 rounded-full bg-solid py-1 pr-1 pl-4 text-on-solid shadow-float"

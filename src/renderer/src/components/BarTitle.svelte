@@ -23,7 +23,7 @@
 
 {#if !app.isPrimary && app.view}
   {@const view = app.view}
-  <span class="flex h-8 min-w-0 items-center gap-2 select-none" in:fade={{ duration: 160 }}>
+  <span class="flex min-w-0 items-center gap-2 select-none" style="height: var(--bar-ctl)" in:fade={{ duration: 160 }}>
     {#if after}<Icon name="chevronRight" size={16} class="shrink-0 text-fg-3" />{/if}
     {#if renaming && jobMenu.renaming}
       <input
@@ -71,7 +71,7 @@
     gap: 8px;
     min-width: 0;
     max-width: 420px;
-    height: var(--h-sm);
+    height: var(--bar-ctl);
     padding: 0 8px;
     border-radius: var(--r-sm);
     font-size: var(--t-body);
@@ -88,7 +88,7 @@
     width: 320px;
     min-width: 0;
     max-width: 100%;
-    height: var(--h-sm);
+    height: var(--bar-ctl);
     padding: 0 8px;
     border-radius: var(--r-sm);
     background: var(--wash);
