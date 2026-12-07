@@ -6,7 +6,9 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: attachment:; media-src 'self' blob:; frame-src artifact: 'self'; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'none'"
     />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- On a phone (remote access): the page runs under the notch and home bar (app.css keeps its
+         controls clear of them), and the keyboard shrinks the page instead of covering it. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <link rel="icon" href="./icon.png" />
     <title>Tomo</title>
   </head>

@@ -266,7 +266,8 @@
         {/each}
       </div>
     {/if}
-    <div class="grid grid-cols-[112px_1fr] items-center gap-x-4 gap-y-2">
+    <!-- Labels beside their fields; on a phone, above them. -->
+    <div class="mcp-form grid grid-cols-[112px_minmax(0,1fr)] items-center gap-x-4 gap-y-2 max-sm:grid-cols-[minmax(0,1fr)] max-sm:gap-y-1">
       <label for="mcp-name" class="font-medium">Name</label>
       <div class="flex items-center gap-2">
         <input
@@ -276,7 +277,7 @@
           onblur={() => (draft.name = slugMcpName(draft.name))}
           placeholder="github"
           spellcheck="false"
-          class="{field} w-[184px] font-mono"
+          class="{field} w-[184px] min-w-0 shrink font-mono"
         />
         <span class="min-w-0 truncate text-caption text-fg-4">Tools show as <code class="font-mono">mcp__{draft.name || 'name'}__…</code></span>
       </div>
@@ -586,6 +587,12 @@
   @keyframes spin {
     to {
       transform: rotate(360deg);
+    }
+  }
+  /* Stacked on a phone: a label sits close over its field, and the next pair starts clear of it. */
+  @media (max-width: 640px) {
+    .mcp-form > :is(label, span):not(:first-child) {
+      padding-top: 12px;
     }
   }
 </style>

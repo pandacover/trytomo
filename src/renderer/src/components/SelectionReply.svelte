@@ -5,6 +5,7 @@
   import { citation } from '@/lib/quote'
   import { app } from '@/lib/store.svelte'
   import Icon from './Icon.svelte'
+  import { isTouch } from '@/lib/device'
 
   // Select text in a reply and a Reply button appears over it. The button opens a one-line
   // input; Enter adds the quote and what was typed to the composer.
@@ -13,6 +14,7 @@
 
   /** The quoted text, kept because opening the input clears the window's selection. */
   let picked = $state<{ text: string; range: Range } | null>(null)
+  let settle: ReturnType<typeof setTimeout> | undefined
   let writing = $state(false)
   let reply = $state('')
   let pos = $state<{ left: number; top: number } | null>(null)
@@ -59,7 +61,8 @@
     const first = lines[0] ?? all
     const last = lines.at(-1) ?? all
     const { offsetWidth: w, offsetHeight: h } = box
-    const above = first.top - GAP - h >= view.top
+    // On a touch screen the phone's own menu (Copy, Look Up) sits above a selection: Reply goes under it.
+    const above = !isTouch() && first.top - GAP - h >= view.top
     const anchor = above ? first : last
     pos = {
       left: Math.min(Math.max(anchor.left + anchor.width / 2 - w / 2, view.left + GAP), view.right - w - GAP),
@@ -140,6 +143,15 @@
   onselectionchange={() => {
     // Typing in the input moves the selection there; only a cleared selection hides the button.
     if (picked && !writing && getSelection()?.isCollapsed) close()
+    // A finger selects with a long press and drags the handles, and lifts with no pointerup the
+    // page sees: the button comes once the selection rests.
+    if (!isTouch() || writing) return
+    clearTimeout(settle)
+    settle = setTimeout(() => {
+      if (writing) return
+      const next = read()
+      if (next) picked = next
+    }, 350)
   }}
 />
 

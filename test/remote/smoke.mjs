@@ -82,7 +82,8 @@ try {
 
   // A message from the phone: its reply streams on the phone, the laptop and the computer.
   await phone.fill('textarea', 'hello from the phone')
-  await phone.keyboard.press('Enter')
+  // A phone's Return starts a new line: its send button sends.
+  await phone.tap('button:has(.sr-only:text("Send"))')
   await until(async () => (await text(phone)).includes('Echo: hello from the phone'), 'a message from the phone gets its reply there')
   await until(async () => (await text(laptop)).includes('Echo: hello from the phone'), 'the laptop shows the same reply, live')
   await until(async () => (await text(win)).includes('Echo: hello from the phone'), "the computer's window shows it too")

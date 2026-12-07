@@ -86,7 +86,7 @@
     aria-busy={status === 'downloading' || status === 'installing'}
     aria-disabled={!['available', 'downloaded'].includes(status)}
     onclick={act}
-    onpointerenter={show}
+    onpointerenter={(e) => e.pointerType !== 'touch' && show()}
     onpointerleave={hide}
     onfocus={show}
     onblur={hide}

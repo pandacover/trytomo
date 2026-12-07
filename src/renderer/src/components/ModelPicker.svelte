@@ -2,6 +2,7 @@
   import { tick } from 'svelte'
   import { MODELS, modelName } from '@shared/models'
   import Icon from './Icon.svelte'
+  import { sheet, within } from '@/lib/sheet'
 
   let {
     value,
@@ -55,7 +56,7 @@
 
 <svelte:window
   onpointerdown={(e) => {
-    if (open && root && !root.contains(e.target as Node)) open = false
+    if (open && !within(root, e.target)) open = false
   }}
 />
 
@@ -75,6 +76,7 @@
     <ul
       bind:this={list}
       class="menu pick outline-none {placement === 'up' ? 'up' : 'down'}"
+      use:sheet
       role="listbox"
       tabindex="-1"
       {onkeydown}
@@ -85,7 +87,7 @@
             type="button"
             tabindex="-1"
             class="menu-item {m.note ? 'tall' : ''} {i === cursor ? 'on' : ''}"
-            onmouseenter={() => (cursor = i)}
+            onpointerenter={(e) => e.pointerType === 'mouse' && (cursor = i)}
             onclick={() => pick(m.id)}
           >
             <span class="min-w-0 flex-1">

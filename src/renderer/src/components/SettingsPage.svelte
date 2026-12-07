@@ -397,18 +397,18 @@
 {/snippet}
 
 <!-- Clear of the app bar, where the window's own buttons are. -->
-<div class="fixed inset-0 z-50 grid place-items-center p-6 pt-[var(--card-top)] max-sm:p-0" role="dialog" aria-modal="true" aria-label="Settings" data-listing={listing || undefined}>
+<div class="settings-wrap fixed inset-0 z-50 grid place-items-center p-6 pt-[var(--card-top)] max-sm:p-0" role="dialog" aria-modal="true" aria-label="Settings" data-listing={listing || undefined}>
   <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close settings" transition:fade={{ duration: 250 }} onclick={close}></button>
   <section
     use:focusSelf
     tabindex="-1"
-    class="glass-strong relative flex h-[min(720px,calc(100vh-var(--card-top)-24px))] w-[min(960px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none max-sm:h-dvh max-sm:w-screen max-sm:rounded-none"
+    class="settings-card glass-strong relative flex h-[min(720px,calc(var(--vvh,100vh)-var(--card-top)-24px))] w-[min(960px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none max-sm:h-full max-sm:w-full max-sm:rounded-none max-sm:pt-[var(--safe-t)]"
     transition:pop={{ duration: 300 }}
   >
-    <nav class="settings-nav flex w-[224px] shrink-0 flex-col overflow-y-auto bg-[var(--glass-side)] px-2 py-6" aria-label="Settings sections">
+    <nav class="settings-nav flex w-[224px] shrink-0 flex-col overflow-y-auto bg-[var(--glass-side)] px-2 py-6 max-sm:pb-[calc(24px+var(--safe-b))]" aria-label="Settings sections">
       <div class="flex items-center justify-between pb-6">
         <h2 class="t-title px-2">Settings</h2>
-        <button class="icon-btn sm:hidden" aria-label="Close settings" onclick={close}><Icon name="x" size={16} /></button>
+        <button class="icon-btn sm:!hidden" aria-label="Close settings" onclick={close}><Icon name="x" size={16} /></button>
       </div>
       {#each groups as g, gi (g.label)}
         <div class="flex flex-col {gi > 0 ? 'mt-6' : ''}" role="group" aria-label={g.label}>
@@ -431,8 +431,10 @@
     </nav>
 
     <div class="settings-body relative min-w-0 flex-1">
+      <!-- On a phone, a header strip under Back and Close once the page scrolls under them. -->
+      <div class="pointer-events-none absolute inset-x-0 top-0 z-[5] h-14 bg-[var(--glass-bg-strong)] shadow-[inset_0_-1px_0_var(--line)] backdrop-blur-xl transition-opacity duration-200 sm:hidden {scrolled ? 'opacity-100' : 'opacity-0'}" aria-hidden="true"></div>
       <!-- On a phone, back to the list of sections. -->
-      <button class="btn quiet sm absolute top-3 left-2 z-10 sm:hidden" data-settings-back onclick={() => (listing = true)}>
+      <button class="btn quiet sm absolute top-3 left-2 z-10 sm:!hidden" data-settings-back onclick={() => (listing = true)}>
         <Icon name="chevronLeft" size={16} />Settings
       </button>
       <!-- Outside the scroller, so Close stays put while the page scrolls under it. -->
@@ -440,12 +442,12 @@
         <span class="text-caption text-fg-3" aria-live="polite">
           {#if status === 'saving'}<span in:fade>Saving…</span>{:else if status === 'saved'}<span class="flex items-center gap-1" in:fade><Icon name="check" size={16} /> Saved</span>{/if}
         </span>
-        <button class="icon-btn transition-shadow {scrolled ? 'glass-float' : ''}" use:tip={{ text: 'Close', kbd: 'Esc' }} aria-label="Close settings" onclick={close}>
+        <button class="icon-btn transition-shadow {scrolled && !app.narrow ? 'glass-float' : ''}" use:tip={{ text: 'Close', kbd: 'Esc' }} aria-label="Close settings" onclick={close}>
           <Icon name="x" size={16} />
         </button>
       </div>
 
-    <div bind:this={scroller} class="settings-pane relative h-full overflow-y-auto px-10 pt-8 pb-12 text-body max-sm:px-4 max-sm:pt-16" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
+    <div bind:this={scroller} class="settings-pane relative h-full overflow-y-auto px-10 pt-8 pb-12 text-body max-sm:px-4 max-sm:pt-16 max-sm:pb-[calc(48px+var(--safe-b))]" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
       {#if tab === 'account'}
         <section id="settings-account">
           <header class="pane-head">
@@ -897,6 +899,19 @@
 </div>
 
 <style>
+  /* On a short screen (a phone on its side), Settings fills it, beside its list of sections. */
+  @media (max-height: 520px) and (min-width: 640px) {
+    .settings-wrap {
+      padding: 0;
+    }
+    .settings-card {
+      width: 100%;
+      height: 100%;
+      border-radius: 0;
+      padding-left: var(--safe-l);
+      padding-right: var(--safe-r);
+    }
+  }
   /* On a phone, Settings fills the screen and shows either its list of sections or one section. */
   @media (max-width: 639.98px) {
     .settings-nav {

@@ -8,6 +8,7 @@
   import { app } from '@/lib/store.svelte'
   import { clock, voice } from '@/lib/voice.svelte'
   import { applyEdit, listEditing } from '@/lib/textarea'
+  import { isTouch } from '@/lib/device'
   import AttachmentChip from './AttachmentChip.svelte'
   import Icon from './Icon.svelte'
   import Mascot from './Mascot.svelte'
@@ -43,6 +44,17 @@
   let dragging = $state(false)
   let focused = $state(false)
   let textarea: HTMLTextAreaElement | undefined = $state()
+  /**
+   * The box grows with its text by CSS (field-sizing). A browser without it (Safari before it
+   * shipped) would keep it one line tall, hiding what is typed: there script sizes it.
+   */
+  const sizedByCss = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')
+  $effect(() => {
+    void text
+    if (sizedByCss || !textarea) return
+    textarea.style.height = 'auto'
+    textarea.style.height = `${textarea.scrollHeight}px`
+  })
   let fileInput: HTMLInputElement | undefined = $state()
 
   // Push-to-talk (lib/voice.svelte.ts): hold the mic to talk, or click once to start and again to stop.
@@ -171,8 +183,10 @@
     if (!(await app.send(body, files))) giveBack(chat, body, files)
   }
 
+  // On a touch screen the keyboard has no Shift+Enter: Return starts a new line there, and the send button sends.
+  const returnSends = !isTouch()
   const onkeydown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && returnSends) {
       e.preventDefault()
       void submit()
     }
@@ -309,6 +323,7 @@
       onfocus={() => (focused = true)}
       onblur={() => (focused = false)}
       rows="1"
+      enterkeyhint={returnSends ? 'send' : 'enter'}
       placeholder={app.teaching ? 'Tell it what happened, or press Done' : placeholder}
       class="fit block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listenLine
         ? 'invisible'
@@ -356,6 +371,9 @@
       onpointerdown={micDown}
       onpointerup={micUp}
       onpointerleave={micUp}
+      onpointercancel={micUp}
+      oncontextmenu={(e) => e.preventDefault()}
+      style="touch-action: none"
     >
       {#if listenLine}
         <Mascot size={32} state={voice.phase === 'transcribing' ? 'thinking' : 'listening'} level={voice.recording ? voice.level : undefined} />

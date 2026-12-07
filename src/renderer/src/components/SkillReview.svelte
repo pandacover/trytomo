@@ -5,8 +5,7 @@
   import { untrack } from 'svelte'
   import { SKILL_NAME_CHARS, SKILL_STEPS_CHARS, SKILL_WHEN_CHARS, type SkillDraft } from '@shared/skills'
   import { app } from '@/lib/store.svelte'
-  import { fade, pop } from '@/lib/motion'
-  import { dimsBar } from '@/lib/theme.svelte'
+  import Modal from './Modal.svelte'
 
   let { draft }: { draft: SkillDraft } = $props()
 
@@ -51,9 +50,7 @@
   const field = 'w-full rounded-sm bg-[var(--glass-bg)] px-4 py-2 text-body shadow-[inset_0_0_0_1px_var(--line)] outline-none focus:shadow-[inset_0_0_0_1px_var(--line-2)]'
 </script>
 
-<div class="fixed inset-0 z-[80] grid place-items-center p-6" role="dialog" aria-modal="true" aria-labelledby="skill-review-title" data-skill-review>
-  <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close" tabindex="-1" transition:fade={{ duration: 150 }} onclick={close}></button>
-  <div class="glass-strong relative flex max-h-[88vh] w-full max-w-[624px] flex-col rounded-2xl p-6" transition:pop>
+<Modal z={80} width={624} top="phone" card="glass-strong rounded-2xl p-6 max-sm:p-4" onclose={close} role="dialog" aria-labelledby="skill-review-title" data-skill-review>
     <h2 id="skill-review-title" class="t-title">
       {draft.id ? 'Edit skill' : draft.sourceSessionId ? 'Save as a skill' : 'New skill'}
     </h2>
@@ -83,10 +80,9 @@
         </select>
       </label>
     </div>
-    <div class="mt-6 flex items-center gap-2">
-      <span class="text-caption text-fg-4">Never keep passwords or codes in a skill.</span>
+    <div class="mt-6 flex flex-wrap items-center gap-2">
+      <span class="text-caption text-fg-4 max-sm:w-full">Never keep passwords or codes in a skill.</span>
       <button class="btn ml-auto" onclick={close}>{draft.id ? 'Cancel' : 'Discard'}</button>
       <button class="btn solid" disabled={!canSave} onclick={save} data-skill-save>{saving ? 'Saving…' : 'Save skill'}</button>
     </div>
-  </div>
-</div>
+</Modal>

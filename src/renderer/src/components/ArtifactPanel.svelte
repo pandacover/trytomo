@@ -6,6 +6,10 @@
   import { app, type OpenArtifact } from '@/lib/store.svelte'
   import { tick, type Snippet } from 'svelte'
   import Icon from './Icon.svelte'
+  import { widthWatch } from '@/lib/device'
+  import { sheet } from '@/lib/sheet'
+  // A phone's keyboard or toolbar changes only the height: that doesn't close it.
+  const widened = widthWatch()
 
   /**
    * One artifact tab of the panel: `open` is the artifact and the version it shows, `active` whether
@@ -111,7 +115,7 @@
     if (menuOpen && !menu?.contains(e.target as Node) && !more?.contains(e.target as Node)) closeMenu()
   }}
   onblur={() => menuOpen && closeMenu()}
-  onresize={() => menuOpen && closeMenu()}
+  onresize={() => widened() && menuOpen && closeMenu()}
   onkeydown={(e) => {
     // Yield to dialogs and to any handler that already used the key.
     if (e.key !== 'Escape' || e.defaultPrevented || app.page !== 'chat' || !active || !app.panelOpen || document.querySelector('[aria-modal="true"]')) return
@@ -153,7 +157,7 @@
       </button>
     </header>
     {#if menuOpen}
-      <div bind:this={menu} class="menu" style="top: {menuAt.top}px; right: {menuAt.right}px" role="menu" tabindex="-1" aria-label="Artifact actions" data-artifact-actions onkeydown={onmenukey}>
+      <div bind:this={menu} use:sheet class="menu" style="top: {menuAt.top}px; right: {menuAt.right}px" role="menu" tabindex="-1" aria-label="Artifact actions" data-artifact-actions onkeydown={onmenukey}>
         <button role="menuitem" class="menu-item" data-artifact-reload onclick={() => run(reload)}><Icon name="refresh" size={16} />Reload</button>
         <button role="menuitem" class="menu-item" data-artifact-copy onclick={() => run(copy)}><Icon name="copy" size={16} />Copy HTML</button>
         <button role="menuitem" class="menu-item" data-artifact-download onclick={() => run(download)}><Icon name="download" size={16} />Download .html</button>

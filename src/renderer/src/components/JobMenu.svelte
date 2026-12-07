@@ -7,6 +7,10 @@
   import { app } from '@/lib/store.svelte'
   import { jobMenu, placeMenu, type JobMenuAt } from '@/lib/jobMenu.svelte'
   import Icon from './Icon.svelte'
+  import { widthWatch } from '@/lib/device'
+  import { sheet, sheetsOn } from '@/lib/sheet'
+  // A phone's keyboard or toolbar changes only the height: that doesn't close it.
+  const widened = widthWatch()
 
   const WIDTH = 272
 
@@ -82,13 +86,14 @@
     const t = e.target as Node
     if (at && root && !root.contains(t) && !at.trigger?.contains(t)) jobMenu.close()
   }}
-  onresize={() => jobMenu.close()}
+  onresize={() => widened() && jobMenu.close()}
   onblur={() => jobMenu.close()}
 />
 
 {#if at && job}
   <div
     bind:this={root}
+    use:sheet
     class="menu app-no-drag"
     style="left: {pos.left}px; top: {pos.top}px; width: {WIDTH}px"
     role={confirming ? 'alertdialog' : 'menu'}
@@ -113,6 +118,8 @@
         </div>
       </div>
     {:else}
+      <!-- A sheet rises from the screen's foot, away from the row or title it is about: it names the job. -->
+      {#if sheetsOn()}<div class="menu-label truncate" data-job-menu-title>{job.title}</div>{/if}
       <button class="menu-item" role="menuitem" data-job-action="pin" onclick={run(() => app.pin(threadId, !pinned))}>
         <Icon name="pin" />{pinned ? 'Unpin' : 'Pin to the sidebar'}
       </button>

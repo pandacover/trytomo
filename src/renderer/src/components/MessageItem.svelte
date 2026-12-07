@@ -25,6 +25,7 @@
   import PostCard from './PostCard.svelte'
   import { formatCost, usageDetail } from '@/lib/usage'
   import { listEditing } from '@/lib/textarea'
+  import { isTouch } from '@/lib/device'
 
   let {
     node,
@@ -177,11 +178,30 @@
       el.style.height = 'auto'
       el.style.height = `${Math.min(el.scrollHeight, 360)}px`
     }
+    // The text is bound in after this runs: sized again once it's there.
     fit()
+    requestAnimationFrame(() => {
+      fit()
+      el.setSelectionRange(el.value.length, el.value.length)
+    })
     el.focus()
     el.setSelectionRange(el.value.length, el.value.length)
     el.addEventListener('input', fit)
-    return { destroy: () => el.removeEventListener('input', fit) }
+    // Measured again when its width settles (the bubble widens to the full line as editing starts;
+    // on a phone that turns a long message's one line into several).
+    let width = el.clientWidth
+    const resized = new ResizeObserver(() => {
+      if (el.clientWidth === width) return
+      width = el.clientWidth
+      fit()
+    })
+    resized.observe(el)
+    return {
+      destroy: () => {
+        el.removeEventListener('input', fit)
+        resized.disconnect()
+      }
+    }
   }
 
   /** The retry the reply's model call is on, while its connection is being restored (0 when it isn't). */
@@ -257,7 +277,8 @@
             aria-label="Edit message"
             class="block w-full resize-none bg-transparent px-4 py-2 text-reading text-fg outline-none"
             onkeydown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+              // As in the composer: on a touch screen Return starts a new line, and Send sends.
+              if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !isTouch()) {
                 e.preventDefault()
                 submitEdit()
               }
@@ -410,10 +431,10 @@
       <PauseCard messageId={message.id} reason={message.error} {busy} />
     {:else if message.status === 'interrupted' || message.status === 'stopped' || message.status === 'error'}
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-body {message.status === 'error' ? 'text-danger' : 'text-fg-3'}" in:fade>
-        <span class="flex items-center gap-2">
-          {#if message.status === 'error'}<Icon name="alert" size={16} />{/if}
-          {notice[message.status]}
-          {#if message.error}<span class="text-fg-2">{message.error}</span>{/if}
+        <!-- The error's words run on after the notice, wrapping as one line of text does. -->
+        <span class="flex min-w-0 items-start gap-2">
+          {#if message.status === 'error'}<Icon name="alert" size={16} class="mt-[2px] shrink-0" />{/if}
+          <span class="min-w-0">{notice[message.status]}{#if message.error}{' '}<span class="text-fg-2">{message.error}</span>{/if}</span>
         </span>
         <!-- Primary last. -->
         <span class="flex items-center gap-2">

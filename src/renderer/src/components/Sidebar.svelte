@@ -8,6 +8,7 @@
   import { fade } from '@/lib/motion'
   import { shortcut } from '@/lib/keys'
   import { focusSelect } from '@/lib/focus'
+  import { longpress } from '@/lib/longpress'
   import { SIDEBAR_WIDTH, app } from '@/lib/store.svelte'
   import { confirmAction } from '@/lib/confirm.svelte'
   import { jobMenu } from '@/lib/jobMenu.svelte'
@@ -20,10 +21,16 @@
   import UsageMeter from './UsageMeter.svelte'
 
   /**
-   * What the bar keeps free at its right end for its actions (BarActions: up to four buttons; over
-   * remote access two at most, Job details and Panel, so a phone's title gets the rest).
+   * What the bar keeps free at its right end for its actions (BarActions: up to four buttons). Over
+   * remote access there are two at most, Job details and Panel, and their measured width is kept
+   * free, so a phone's title gets the rest.
    */
-  const BAR_ACTIONS_ROOM = window.api.remote.here ? 88 : 160
+  const barRoom = $derived(window.api.remote.here ? app.barActionsWidth + 16 : 160)
+  /** On a phone the sidebar lies over the chat at a phone's width, whatever width it was dragged to on a wider screen. */
+  let vw = $state(window.innerWidth)
+  const width = $derived(app.narrow ? Math.min(320, Math.round(vw * 0.85)) : app.sidebarWidth)
+  /** On a phone in a job, the bar is the job's title: the bot shows by its avatar, and New topic is in the sidebar. */
+  const compact = $derived(app.narrow && !app.isPrimary && !!app.view)
 
   /**
    * Settled holds open jobs that went quiet beside finished ones: Finish N marks the quiet ones
@@ -192,7 +199,7 @@
   }
 </script>
 
-<svelte:window onresize={() => (app.sidebarWidth = clampWidth(app.sidebarWidth))} />
+<svelte:window bind:innerWidth={vw} onresize={() => (app.sidebarWidth = clampWidth(app.sidebarWidth))} />
 
 <!-- A section's label: its count, and a chevron that is always there and turns as it folds. -->
 {#snippet head(id: Folding, label: string, count: number)}
@@ -222,13 +229,16 @@
   {@const status = glyphOf(need, e.job.id)}
   {@const where = { jobId: e.job.id, threadId: s.id, from: 'row' as const, key }}
   {@const menuOpen = jobMenu.isOpen(e.job.id, 'row', key)}
-  <!-- Right-click opens the job menu, as the ⋯ does. -->
+  <!-- Right-click opens the job menu, as the ⋯ does; on a touch screen, a long press. -->
   <div
     class="chat-row relative {active ? 'on' : ''}"
     role="presentation"
     data-job-row
     oncontextmenu={(ev) => {
       if (!jobMenu.isRenaming(s.id, 'row', key)) jobMenu.openAt(ev, ev.currentTarget, where)
+    }}
+    use:longpress={(ev, row) => {
+      if (!jobMenu.isRenaming(s.id, 'row', key)) jobMenu.openAt(ev, row, where)
     }}
   >
     {#if jobMenu.isRenaming(s.id, 'row', key) && jobMenu.renaming}
@@ -281,7 +291,7 @@
      after them over the same spot, or the window takes the click for a drag. -->
 <div
   class="app-no-drag bar-controls fixed z-[45] flex min-w-0"
-  style="top: calc((var(--bar-h) - var(--h-sm)) / 2); left: calc(var(--bar-left) + 8px); max-width: calc(100vw - var(--bar-left) - var(--bar-right) - {BAR_ACTIONS_ROOM}px); --presence-ring: var(--side)"
+  style="top: var(--bar-ctl-top); left: calc(var(--bar-left) + 8px); max-width: calc(100vw - var(--bar-left) - var(--bar-right) - {barRoom}px); --presence-ring: var(--side)"
 >
   <button
     class="icon-btn"
@@ -291,26 +301,28 @@
   >
     <Icon name="sidebar" size={16} />
   </button>
-  <button class="icon-btn" data-new-topic use:tip={{ text: 'New topic', kbd: shortcut('N') }} onclick={() => app.newSession()}>
-    <Icon name="compose" size={16} />
-  </button>
+  {#if !compact || app.sidebarOpen}
+    <button class="icon-btn" data-new-topic use:tip={{ text: 'New topic', kbd: shortcut('N') }} onclick={() => app.newSession()}>
+      <Icon name="compose" size={16} />
+    </button>
+  {/if}
   {#if !app.sidebarOpen}
     <!-- Whose conversation is open, while the sidebar that shows it is shut. Part of the bar: it
          moves the window like the rest of it. -->
     {#if app.currentBot}
       {@const bot = app.currentBot}
-      <span class="app-drag ml-2 flex h-8 min-w-0 items-center gap-2 pr-2 select-none" data-bar-bot in:fade={{ duration: 160 }}>
+      <span class="app-drag ml-2 flex min-w-0 items-center gap-2 select-none {compact ? 'shrink-0' : 'pr-2'}" style="height: var(--bar-ctl)" data-bar-bot use:tip={compact ? bot.name : null} in:fade={{ duration: 160 }}>
         <BotAvatar {bot} size={24} presence={app.presence[bot.id] ?? null} />
-        <span class="truncate text-body font-medium text-fg" data-bar-bot-name>{bot.name}</span>
+        {#if !compact}<span class="truncate text-body font-medium text-fg" data-bar-bot-name>{bot.name}</span>{/if}
       </span>
     {/if}
     <!-- And the job, in a job's thread: Tomo › Cat page. -->
-    <BarTitle after={!!app.currentBot} />
+    <BarTitle after={!!app.currentBot && !compact} />
   {/if}
 </div>
-{#if app.sidebarOpen}
+{#if app.sidebarOpen && !app.narrow}
   <!-- The job's title over the left edge of the chat. -->
-  <div class="fixed z-[45] flex min-w-0" style="top: calc((var(--bar-h) - var(--h-sm)) / 2); left: {app.sidebarWidth + 8}px; right: calc(var(--bar-right) + {BAR_ACTIONS_ROOM}px)">
+  <div class="fixed z-[45] flex min-w-0" style="top: var(--bar-ctl-top); left: {app.sidebarWidth + 8}px; right: calc(var(--bar-right) + {barRoom}px)">
     <BarTitle />
   </div>
 {/if}
@@ -318,14 +330,14 @@
 <aside
   bind:this={side}
   class="side relative flex h-full shrink-0 flex-col overflow-hidden bg-side {resizing ? 'cursor-col-resize select-none' : 'transition-[width,opacity] duration-[350ms] ease-out'}"
-  style="width: {app.sidebarOpen ? app.sidebarWidth : 0}px; opacity: {app.sidebarOpen ? 1 : 0}; --presence-ring: var(--side)"
+  style="width: {app.sidebarOpen ? width : 0}px; opacity: {app.sidebarOpen ? 1 : 0}; --presence-ring: var(--side)"
   inert={!app.sidebarOpen}
 >
   <div
     role="separator"
     aria-orientation="vertical"
     aria-label="Resize sidebar"
-    class="absolute right-0 bottom-0 z-10 w-2 cursor-col-resize"
+    class="absolute right-0 bottom-0 z-10 w-2 cursor-col-resize max-sm:hidden"
     style="top: var(--card-top)"
     use:tip={'Drag to resize · double-click to reset'}
     onpointerdown={startResize}
@@ -334,7 +346,7 @@
 
   <!-- Below the app bar, level with the cards' tops. Rows are 32 and touch; groups are 24 apart.
        The app's name isn't repeated here: Tomo, the row below, is already its name. -->
-  <div class="flex h-full flex-col px-2 pb-2" style="width: {app.sidebarWidth}px; padding-top: var(--card-top)">
+  <div class="side-inner flex h-full flex-col px-2" style="width: {width}px; padding-top: var(--card-top); padding-bottom: calc(8px + var(--safe-b))">
     <!-- The primary bot's conversation: everything said without picking a job goes here. New
          topic is in the bar, beside the sidebar toggle. -->
     <button class="nav-item {app.showingPrimary ? 'on' : ''}" data-primary-entry onclick={() => app.openPrimary()}>
@@ -431,6 +443,37 @@
       max-width: 85vw;
       box-shadow: var(--shadow);
     }
+  }
+  /*
+   * On a short screen (a phone on its side) the sections can't share the height: the jobs' list
+   * would be squeezed to nothing. The whole sidebar scrolls instead, each section at its full length.
+   */
+  @media (max-height: 520px) {
+    :global([data-remote]) .side-inner {
+      overflow-y: auto;
+      scrollbar-width: none;
+    }
+    :global([data-remote]) .side-inner > :global(*) {
+      flex-shrink: 0;
+    }
+    :global([data-remote]) .side-inner :global([data-section]) {
+      max-height: none;
+      flex: none;
+      min-height: auto;
+    }
+  }
+  /* On a phone or tablet rows are 44 tall, for a finger; section labels 32. */
+  :global([data-remote][data-touch]) .nav-item {
+    height: 44px;
+  }
+  :global([data-remote][data-touch]) .side-head {
+    height: var(--h-sm);
+  }
+  :global([data-remote][data-touch]) .row {
+    contain-intrinsic-block-size: auto 44px;
+  }
+  :global([data-remote][data-touch]) .more {
+    top: 6px;
   }
   /*
    * A row out of view skips style, layout and paint. With hundreds of chats, anything that touched
@@ -557,7 +600,14 @@
     background: linear-gradient(var(--wash), var(--wash)), var(--row-bg);
     color: var(--fg);
   }
-  .chat-row:hover .more,
+  /* Hover reveals it only where something hovers: on an iPhone, a tap that reveals something on
+     hover goes to the hover, and opening the job took a second tap. On a touch screen it shows on
+     the open row, and a long press on any row opens its menu, so the titles keep their room. */
+  @media (hover: hover) {
+    .chat-row:hover .more {
+      display: inline-grid;
+    }
+  }
   .chat-row.on .more,
   .chat-row:focus-within .more,
   .more[aria-expanded='true'] {

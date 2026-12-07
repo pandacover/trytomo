@@ -7,6 +7,7 @@
   import { app, tabKey, type PanelTab } from '@/lib/store.svelte'
   import Icon from './Icon.svelte'
   import PanelChoices from './PanelChoices.svelte'
+  import { sheet, within } from '@/lib/sheet'
 
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
@@ -39,7 +40,7 @@
 
 <svelte:window
   onpointerdown={(e) => {
-    if (open && root && !root.contains(e.target as Node)) open = false
+    if (open && !within(root, e.target)) open = false
   }}
 />
 
@@ -86,6 +87,7 @@
     <!-- Opaque: it always sits over a page or an artifact, which would show through the glass. -->
     <div
       bind:this={menu}
+      use:sheet
       role="menu"
       tabindex="-1"
       class="menu !absolute top-full left-0 mt-2 max-h-[min(384px,60vh)] w-76 max-w-[80vw] overflow-y-auto"

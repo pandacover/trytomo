@@ -204,8 +204,9 @@
   .jobcard {
     display: flex;
     flex-direction: column;
-    width: 320px;
-    max-height: calc(100vh - var(--bar-h) - 24px);
+    width: min(320px, calc(100vw - 16px - var(--safe-l) - var(--safe-r)));
+    /* What shows of the screen: on a phone, above its keyboard too. */
+    max-height: calc(var(--vvh, 100vh) - var(--bar-h) - 24px);
     overflow-y: auto;
     scrollbar-width: thin;
     padding: 8px;

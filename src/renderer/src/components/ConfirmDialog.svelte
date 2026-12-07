@@ -2,8 +2,7 @@
   // The app's one confirmation dialog (lib/confirm.svelte.ts). It opens over everything, Settings
   // included: Escape and the scrim cancel only it, Enter confirms.
   import { confirmer } from '@/lib/confirm.svelte'
-  import { fade, pop } from '@/lib/motion'
-  import { dimsBar } from '@/lib/theme.svelte'
+  import Modal from './Modal.svelte'
 
   const req = $derived(confirmer.open)
 
@@ -24,15 +23,23 @@
 </script>
 
 {#if req}
-  <div class="fixed inset-0 z-[90] grid place-items-center p-6" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby={req.body ? 'confirm-body' : undefined} data-confirm>
-    <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label={req.cancel ?? 'Cancel'} tabindex="-1" transition:fade={{ duration: 150 }} onclick={() => confirmer.answer(false)}></button>
-    <div class="glass-strong relative flex w-full max-w-[400px] flex-col gap-4 rounded-2xl p-6" transition:pop>
+  <Modal
+    z={90}
+    width={400}
+    card="glass-strong gap-4 rounded-2xl p-6"
+    scrimLabel={req.cancel ?? 'Cancel'}
+    onclose={() => confirmer.answer(false)}
+    role="alertdialog"
+    aria-labelledby="confirm-title"
+    aria-describedby={req.body ? 'confirm-body' : undefined}
+    data-confirm
+  >
       <div class="flex flex-col gap-1">
         <h2 id="confirm-title" class="t-title">{req.title}</h2>
         {#if req.body}<p id="confirm-body" class="text-body whitespace-pre-line text-fg-3">{req.body}</p>{/if}
       </div>
       <!-- Primary last: Cancel, then the action (red when it deletes). -->
-      <div class="flex items-center justify-end gap-2">
+      <div class="flex flex-wrap items-center justify-end gap-2">
         <button class="btn" data-confirm-cancel onclick={() => confirmer.answer(false)}>{req.cancel ?? 'Cancel'}</button>
         <button
           use:focusConfirm
@@ -41,6 +48,5 @@
           onclick={() => confirmer.answer(true)}>{req.confirm}</button
         >
       </div>
-    </div>
-  </div>
+  </Modal>
 {/if}
