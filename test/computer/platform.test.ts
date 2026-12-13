@@ -277,16 +277,16 @@ describe.skipIf(process.platform !== 'win32')('windows host process', () => {
         for (const e of tree.elements) {
           if (e.value !== undefined) expect(typeof e.value).toBe('string')
           if (e.checked !== undefined) expect([true, false, 'mixed']).toContain(e.checked)
-          if (e.selected !== undefined) expect(e.selected).toBe(true)
+          if (e.selected !== undefined) expect(typeof e.selected).toBe('boolean')
           if (e.expanded !== undefined) expect(typeof e.expanded).toBe('boolean')
         }
         const states = tree.elements.filter((e) => e.value !== undefined || e.checked !== undefined || e.selected || e.expanded !== undefined).length
         // Another window, by part of its title, without focusing it.
         const wins = await host.call<Array<{ title: string; process: string; minimized: boolean }>>('windows')
-        const other = wins.find((w) => !w.minimized && w.title.length > 3)
+        const other = wins.find((w) => !w.minimized && w.title.length > 3 && wins.filter((x) => x.title === w.title).length === 1)
         let otherCount = -1
         if (other) {
-          const t = await host.call<{ window: { title: string }; elements: UiElement[] }>('uiTree', { max: 40, title: other.title.slice(0, 20) })
+          const t = await host.call<{ window: { title: string }; elements: UiElement[] }>('uiTree', { max: 40, title: other.title })
           expect(t.window.title.toLowerCase()).toContain(other.title.slice(0, 20).toLowerCase())
           otherCount = t.elements.length
         }
@@ -294,6 +294,15 @@ describe.skipIf(process.platform !== 'win32')('windows host process', () => {
         expect(none.message).toContain('No open window matches')
         const focus = await host.call<{ type: string; name: string } | null>('focused')
         expect(focus === null || typeof focus.type === 'string').toBe(true)
+        // Name filtering happens in the host, and a retained control can be refreshed directly.
+        const missing = await host.call<{ elements: UiElement[] }>('uiTree', { max: 1, name: 'missing 4e3d75e1-a3aa-4095-a231-20d95c8663f3' })
+        expect(missing.elements).toHaveLength(0)
+        if (tree.elements.length) {
+          const id = tree.elements[0]!.id
+          const live = await host.call<UiElement | null>('elementState', { id }).catch(() => null)
+          if (live) expect(live.id).toBe(id)
+        }
+        await expect(host.call('elementState', { id: -1 })).rejects.toThrow('stale')
         // Key names: parsed only, nothing is pressed.
         expect(await host.call('parseKeys', { combo: 'ctrl+/' })).toEqual([0x11, 0xbf])
         expect(await host.call('parseKeys', { combo: 'ctrl++' })).toEqual([0x11, 0xbb])

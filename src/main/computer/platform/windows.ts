@@ -7,6 +7,10 @@ import { HOST_CS, HOST_PS1 } from './hostSource'
 import { type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
 
 interface HostWindow {
+  hwnd?: number
+  pid?: number
+  monitor?: ScreenRect
+  bounds?: ScreenRect
   title: string
   process: string
   elevated?: boolean
@@ -15,6 +19,9 @@ interface HostWindow {
 }
 
 const toWindow = (w: HostWindow): WindowInfo => ({
+  ...(w.hwnd ? { id: `${w.pid}:${w.hwnd}` } : {}),
+  ...(w.monitor ? { screen: w.monitor } : {}),
+  ...(w.bounds ? { bounds: w.bounds } : {}),
   title: w.title,
   process: w.process,
   ...(w.elevated && !w.hostElevated ? { blocked: true } : {})
@@ -70,7 +77,7 @@ export const hostTimeout = (method: string, params: Record<string, unknown> = {}
   if (method === 'type' || method === 'setValue') return 15_000 + 20 * String(params['text'] ?? '').length
   if (method === 'uiTree' || method === 'elementAt' || method === 'sql') return 30_000
   // Only a note after an action: a slow app shouldn't hold the reply up for long.
-  if (method === 'focused') return 5_000
+  if (method === 'focused' || method === 'elementState') return 5_000
   return 15_000
 }
 
@@ -283,16 +290,17 @@ export const makeWindowsPlatform = (opts: {
     remember: async () => toWindow(await call<HostWindow>('remember')),
     restoreFocus: async () => toWindow(await call<HostWindow>('restoreFocus')),
     foreground: async () => toWindow(await call<HostWindow>('foreground')),
+    actualForeground: async () => toWindow(await call<HostWindow>('actualForeground')),
     windows: async () => (await call<HostWindow[]>('windows')).map((w) => ({ ...toWindow(w), minimized: !!w.minimized })),
     focusWindow: async (title) => toWindow(await call<HostWindow>('focusWindow', { title })),
     screenshot: async (maxWidth, o = {}) => {
       const r = o.region
       const region = r ? { rx: Math.round(r.x), ry: Math.round(r.y), rw: Math.max(1, Math.round(r.width)), rh: Math.max(1, Math.round(r.height)) } : {}
-      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow }>('screenshot', { maxWidth, ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...region })
+      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow }>('screenshot', { maxWidth, ...(o.cursor === false ? { hideCursor: 1 } : {}), ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...region })
       return { ...s, window: toWindow(s.window) }
     },
     cursor: () => call('cursor'),
-    pressed: () => call<boolean>('pressed'),
+    pressed: () => call<{ x: number; y: number } | null>('pressed'),
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
     click: async (x, y, button, count, modifiers = []) => void (await call('click', { x, y, button, count, ...(modifiers.length ? { mods: modifiers.join(',') } : {}) })),
     drag: async (x1, y1, x2, y2) => void (await call('drag', { x1, y1, x2, y2 })),
@@ -305,6 +313,7 @@ export const makeWindowsPlatform = (opts: {
       const r = await call<{ window: HostWindow; elements: UiElement[]; truncated?: boolean }>('uiTree', {
         max,
         firstId: nextElementId,
+        ...(o.name?.trim() ? { name: o.name.trim() } : {}),
         ...(o.window?.trim() ? { title: o.window.trim() } : {})
       })
       for (const e of r.elements) nextElementId = Math.max(nextElementId, e.id + 1)
@@ -312,6 +321,7 @@ export const makeWindowsPlatform = (opts: {
     },
     invoke: (id) => call('invoke', { id }),
     setValue: (id, text) => call('setValue', { id, text }),
+    elementState: (id) => call<UiElement>('elementState', { id }),
     elementRect: (id) => call<ScreenRect>('elementRect', { id }),
     elementAt: (x, y) => call<ScreenRect | null>('elementAt', { x: Math.round(x), y: Math.round(y) }),
     pointAt: async (x, y, budgetMs = 1500) => {

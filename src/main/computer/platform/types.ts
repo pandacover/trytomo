@@ -11,6 +11,10 @@ export interface ScreenRect {
 }
 
 export interface WindowInfo {
+  /** Native window identity, when available. Titles can change during typing. */
+  id?: string
+  screen?: ScreenRect
+  bounds?: ScreenRect
   title: string
   process: string
   /** Windows: the target runs elevated and the host does not, so input will be dropped. */
@@ -35,6 +39,8 @@ export interface ShotOptions {
   region?: ScreenRect
   /** Shrink the image to fit this height too (the width always fits `maxWidth`). Never enlarged. */
   maxHeight?: number
+  /** Exclude the synthetic pointer for change detection. */
+  cursor?: boolean
 }
 
 /** Modifier keys held during a click. `cmd` is Command on macOS, Ctrl on Windows, Super on Linux (as in key combos). */
@@ -51,18 +57,21 @@ export interface UiElement {
   disabled?: boolean
   /** The control's text or value (fields, combo boxes, sliders), cut short by the platform. Never for password fields. */
   value?: string
+  valueTruncated?: boolean
   /** Check boxes and toggles. */
   checked?: boolean | 'mixed'
-  /** List items, tabs, radio buttons: only reported when selected. */
+  /** List items, tabs and radio buttons, where selection is reported. */
   selected?: boolean
   /** Menus, combo boxes, tree items: absent when the control can't expand. */
   expanded?: boolean
 }
 
 export interface FocusedControl {
+  id?: string
   type: string
   name: string
   value?: string
+  valueTruncated?: boolean
 }
 
 export interface SearchQuery {
@@ -73,6 +82,9 @@ export interface SearchQuery {
   modifiedWithinDays?: number | undefined
   limit?: number | undefined
 }
+
+/** Partial hits remain useful, but an incomplete scan cannot prove a file is absent. */
+export type FileHits = ReadonlyArray<FileHit> & { partial?: string }
 
 export interface FileHit {
   path: string
@@ -112,28 +124,29 @@ export interface Platform {
   /** If Tomo has focus, give it back to the remembered app. */
   restoreFocus(): Promise<WindowInfo>
   foreground(): Promise<WindowInfo>
+  /** Actual owner of keyboard input. Unlike foreground, do not look behind Tomo. */
+  actualForeground?(): Promise<WindowInfo>
   windows(): Promise<ReadonlyArray<WindowInfo & { minimized?: boolean }>>
   focusWindow(title: string): Promise<WindowInfo>
   screenshot(maxWidth: number, opts?: ShotOptions): Promise<Screenshot>
   cursor(): Promise<{ x: number; y: number }>
-  /**
-   * Whether the user pressed the primary mouse button: it is down now, or went down since the
-   * last call. A cheap read-only query of the button state (no hook), polled while a Show-me step
-   * waits. Absent where it isn't cheap (macOS and Linux would spawn a process per read).
-   */
-  pressed?(): Promise<boolean>
+  /** Sample the primary button and pointer together. Never infer a past click from a later position. */
+  pressed?(): Promise<{ x: number; y: number } | null>
   move(x: number, y: number): Promise<void>
   /** `count` 1-3 (double, triple click); `modifiers` are held down for the clicks and always released. */
   click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>): Promise<void>
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>
   scroll(x: number, y: number, dy: number, dx: number): Promise<void>
-  type(text: string): Promise<void>
+  readonly typeChunkSize?: number
+  /** If true, the native helper checks this target inside every typing chunk. */
+  readonly checksTypingTarget?: boolean
+  type(text: string, expected?: { window: WindowInfo; field: FocusedControl | null }): Promise<void>
   keys(combo: string): Promise<void>
   /**
    * `truncated`: the time budget or `max` cut the search short. Element ids are never reused
    * while the app runs: an id from an older list is the same control, or it fails as stale.
    */
-  uiTree(max: number, opts?: { window?: string }): Promise<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }>
+  uiTree(max: number, opts?: { window?: string; name?: string }): Promise<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }>
   /**
    * `uiTree`'s `window` (part of a window title, or an app name) picks a window other than the
    * active one. True where that works; absent means only the active window can be read.
@@ -147,6 +160,8 @@ export interface Platform {
    * move) or "replaced" (selected all and typed over). Other elements: "typed" at the caret.
    */
   setValue(id: number, text: string): Promise<string>
+  /** Refresh one control, keeping the existing id. */
+  elementState?(id: number): Promise<UiElement | null>
   elementRect(id: number): Promise<ScreenRect>
   /** The interactive control under a point (input space), if there is a sensible one. */
   elementAt(x: number, y: number): Promise<ScreenRect | null>
@@ -156,14 +171,13 @@ export interface Platform {
    * stops after about `budgetMs`. Absent where controls can't be read (macOS, Linux).
    */
   pointAt?(x: number, y: number, budgetMs?: number): Promise<PointHit | null>
-  search(q: SearchQuery): Promise<ReadonlyArray<FileHit>>
+  search(q: SearchQuery): Promise<FileHits>
   open(target: string): Promise<void>
   reveal(path: string): Promise<void>
   /**
    * Stop the input action in progress (typing, a drag, a multi-click) at its next safe point and
    * fail the platform calls queued before this one; those calls reject with an Error named
-   * "Cancelled". Calls made afterwards run normally. Absent means the platform can't interrupt
-   * (macOS).
+   * "Cancelled". Calls made afterwards run normally. Absent means the platform can't interrupt.
    */
   cancel?(): Promise<void>
   dispose(): void

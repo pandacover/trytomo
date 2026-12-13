@@ -177,6 +177,32 @@ describe('linux parsers', () => {
     expect(linuxSupported({})).toBe(false)
   })
 
+  test('file searches distinguish timeouts, capped content scans and genuine misses', async () => {
+    let count = 1
+    let timeout = ''
+    const p = makeLinuxPlatform({
+      ownerPid: 1,
+      run: async (cmd) => {
+        const out = cmd === 'find'
+          ? Array.from({ length: count }, (_, i) => 'f\t' + (count-i) + '\t1\t/tmp/path' + i + '\n').join('')
+          : ''
+        return { out: Buffer.from(out), err: '', code: cmd === 'grep' ? 1 : 0, timedOut: cmd === timeout }
+      }
+    })
+    const query = { contains: 'phrase' }
+    expect(await p.search(query)).toEqual([])
+    timeout = 'find'
+    expect((await p.search({})).partial).toBe('find timed out')
+    timeout = 'grep'
+    expect((await p.search(query)).partial).toBe('grep timed out')
+    timeout = ''
+    count = 2001
+    const result = await p.search(query)
+    expect(result.partial).toContain('2,000')
+    expect(result).toHaveLength(0)
+    p.dispose()
+  })
+
   test('unavailable controls direct users to screenshots', async () => {
     const p = makeLinuxPlatform({ ownerPid: 1 })
     expect(p.controls).toBe(false)

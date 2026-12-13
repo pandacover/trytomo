@@ -1,0 +1,115 @@
+// Small JXA routines shared by reads, focus restoration and input. All UI coordinates
+// are in top-left, desktop-relative points, including displays left of or above the main one.
+export const MAC_WINDOWS = `
+  const se = Application('System Events');
+  const titleOf = w => { try { return w.name() || '' } catch (e) { return '' } };
+  const attr = (e, key) => { try { return e.attributes.byName(key).value() } catch (_) { return null } };
+  const visibleWindows = () => {
+    ObjC.import('CoreGraphics');
+    return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
+  };
+  const windowRef = (p, w) => {
+    const pid = p.unixId();
+    const title = titleOf(w);
+    const number = attr(w, 'AXWindowNumber');
+    return { pid, process:p.name(), title, id:pid + ':' + (number || title) };
+  };
+  const frontProcess = () => se.processes.whose({ frontmost:true })[0];
+  const describe = (p,w) => {
+    const info = windowRef(p,w);
+    ObjC.import('AppKit');
+    const screens = $.NSScreen.screens;
+    const top = screens.objectAtIndex(0).frame.size.height;
+    let x=0, y=0, width=1, height=1;
+    try {
+      [x,y] = w.position(); [width,height] = w.size();
+      info.bounds = { x, y, width, height };
+    } catch (_) {}
+    let best = -1;
+    for (let i=0; i<screens.count; i++) {
+      const f = screens.objectAtIndex(i).frame;
+      const left=f.origin.x, upper=top - f.origin.y - f.size.height;
+      const area = Math.max(0, Math.min(x+width,left+f.size.width) - Math.max(x,left)) *
+                   Math.max(0, Math.min(y+height,upper+f.size.height) - Math.max(y,upper));
+      if (area > best) {
+        best = area;
+        info.screen = { x:left, y:upper, width:f.size.width, height:f.size.height };
+      }
+    }
+    return info;
+  };
+  const findWindow = ref => {
+    const p = se.processes.whose({ unixId:ref.pid })[0];
+    const matches = p.windows().filter(w => windowRef(p,w).id === ref.id);
+    if (matches.length !== 1) throw new Error('Window is closed or ambiguous. Check list_windows.');
+    return {p, w:matches[0]};
+  };
+`
+
+export const MAC_CONTROLS = `
+  const valued = new Set(['AXCheckBox','AXRadioButton','AXTab','AXTextField','AXTextArea','AXComboBox','AXSlider','AXPopUpButton']);
+  const label = el => String(el.name() || el.description() || el.title() || '').slice(0,120);
+  const readControl = (el, role, name) => {
+    const [x,y] = el.position(), [width,height] = el.size();
+    if (width < 2 || height < 2) return null;
+    const e = { type:role.replace('AX',''), name, x, y, width, height };
+    if (role !== 'AXStaticText') {
+      try { e.disabled = el.enabled() === false } catch (_) {}
+      try {
+        if (valued.has(role) && el.subrole() !== 'AXSecureTextField') {
+          const v = el.value();
+          if (role === 'AXCheckBox' && v != null) e.checked = v === 2 ? 'mixed' : !!v;
+          else if (role === 'AXRadioButton' || role === 'AXTab') { if (v != null) e.selected = !!v }
+          else if (v != null) {
+            e.value = String(v).slice(0,80);
+            if (e.value !== String(v)) e.valueTruncated = true;
+          }
+        }
+      } catch (_) {}
+      if (role === 'AXRow') { try { e.selected = !!el.selected() } catch (_) {} }
+      if (role === 'AXRow' || role === 'AXPopUpButton') {
+        const expanded = attr(el,'AXExpanded');
+        if (typeof expanded === 'boolean') e.expanded = expanded;
+      }
+    }
+    return e;
+  };
+  const readFocus = (p, includeValue = true) => {
+    const el = attr(p,'AXFocusedUIElement');
+    if (!el) return null;
+    const e = includeValue ? readControl(el,el.role(),label(el)) : (() => {
+      const [x,y] = el.position();
+      return { x, y, name:label(el), type:el.role().replace('AX','') };
+    })();
+    if (!e) return null;
+    const identifier = attr(el,'AXIdentifier');
+    e.id = JSON.stringify([p.unixId(),e.type,identifier || [e.name,e.x,e.y]]);
+    return e;
+  };
+`
+
+/** Find the retained control by its original location in the accessibility tree, then
+ * validate its identity. Never use its old display coordinates as a fallback. */
+export const MAC_RESOLVE = `
+  const {p,w} = findWindow(ref.window);
+  const all = w.entireContents();
+  const el = all[ref.index];
+  if (!el || el.role() !== ref.role || label(el) !== ref.name ||
+      (ref.identifier && attr(el,'AXIdentifier') !== ref.identifier)) return null;
+  const current = readControl(el,ref.role,ref.name);
+  if (!current || attr(el,'AXHidden') === true || attr(w,'AXMinimized') === true) return null;
+  const cx = current.x + current.width/2, cy = current.y + current.height/2;
+  const [wx,wy] = w.position(), [ww,wh] = w.size();
+  if (cx<wx || cx>=wx+ww || cy<wy || cy>=wy+wh) return null;
+  if (acting) {
+    const front = frontProcess();
+    if (windowRef(front,front.windows[0]).id !== ref.window.id || current.disabled) return null;
+    const top = visibleWindows().find(v => {
+      const b = v.kCGWindowBounds;
+      return v.kCGWindowLayer === 0 && v.kCGWindowAlpha !== 0 &&
+        cx >= b.X && cy >= b.Y && cx < b.X+b.Width && cy < b.Y+b.Height;
+    });
+    if (!top || top.kCGWindowOwnerPID !== ref.window.pid) return null;
+  }
+  return current;
+`

@@ -87,7 +87,9 @@ describe('Point coordinates', () => {
       imageWidth: 1024,
       imageHeight: 640
     })
-    expect(frameFor('macos', right, both)).toBeNull()
+    expect(frameFor('macos', right, both)).toMatchObject({ screen: right.input, imageWidth: 1024 })
+    const above = { ...mac, input: { ...mac.input, x: -1440, y: -900 }, primary: false }
+    expect(toImage(frameFor('macos', above, [mac, above]), { x: -720, y: -450, width: 0, height: 0 })).toMatchObject({ x: 512, y: 320 })
     // A small screen is not scaled up.
     const small: PointDisplay = {
       ...mac,
@@ -202,7 +204,7 @@ describe('Point note', () => {
     expect(note).toContain('display 2 of 2, 2560x1440 physical pixels at 150%')
     expect(note).toContain('focus_window "Untitled - Notepad" first')
   })
-  test('a box with no control reading (macOS), off the captured display', () => {
+  test('a box with no control reading (macOS), on a secondary display', () => {
     const note = describePoint({
       image: 'p.png',
       platform: 'macos',
@@ -214,7 +216,8 @@ describe('Point note', () => {
       hit: null
     })
     expect(note).toContain('marked a box')
-    expect(note).toContain("doesn't capture")
+    expect(note).toContain('centre 512, 288')
+    expect(note).toContain('shows this display')
     expect(note).not.toContain('Control there')
   })
   test('a box on Windows gives its corners and centre', () => {

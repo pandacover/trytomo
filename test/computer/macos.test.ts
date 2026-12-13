@@ -1,6 +1,10 @@
 // The macOS tools are simulated. Process runner tests launch real child processes.
 import { describe, expect, test } from 'bun:test'
-import { writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Effect } from 'effect'
+import { makeControl } from '../../src/main/computer/control'
 import { type MacTool, makeMacPlatform, pngSize } from '../../src/main/computer/platform/macos'
 import { runProcess } from '../../src/main/computer/platform/proc'
 
@@ -21,31 +25,16 @@ const jpeg = (width: number, height: number) => {
   return b
 }
 
-// Run the actual ui_elements script with a simulated per-control delay.
-const runUiScript = (script: string, ui: { count: number; costMs: number }) => {
-  let clock = 0
-  const button = (i: number) => ({
-    role: () => {
-      clock += ui.costMs
-      return 'AXButton'
-    },
-    name: () => `Button ${i}`,
-    description: () => '',
-    title: () => '',
-    position: () => [10, 30 * i],
-    size: () => [80, 24],
-    enabled: () => true
-  })
-  const win = { name: () => 'A big window', entireContents: () => Array.from({ length: ui.count }, (_, i) => button(i)) }
-  const front = { name: () => 'Notes', unixId: () => 77, windows: [win] }
-  const Application = () => ({ processes: { whose: () => [front] } })
-  return new Function('Application', 'Date', `${script}; return run()`)(Application, { now: () => clock }) as string
-}
-
-// Simulate a Retina display at two pixels per point.
+// Execute the real JXA against a small System Events and Core Graphics model.
+// The second monitor is one screen left and one screen above the primary.
 const mac = (front: { name: string; pid: number; title: string }) => {
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
-  const state = { front, ui: { count: 3, costMs: 1 } }
+  const state = {
+    front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
+    events: [] as number[], offset: 0, cursorX: 10,
+    covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0
+  }
+
   const run: MacTool = async (cmd, args, input) => {
     const script = input ?? ''
     runs.push({ cmd, args, script })
@@ -60,17 +49,72 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       return ''
     }
     if (cmd !== 'osascript') throw new Error(`unexpected tool ${cmd}`)
-    if (script.includes('NSScreen')) return JSON.stringify({ width: 1440, height: 900 })
-    if (script.includes('entireContents')) return runUiScript(script, state.ui)
-    if (script.includes('.activate()')) {
-      state.front = { name: 'Notes', pid: 77, title: 'Shopping' }
-      return 'null'
+    let clock = 0
+    const button = (i: number) => ({
+      role: () => { clock += state.ui.costMs; return state.role },
+      name: () => state.changed ? 'different' : `Button ${i}`,
+      position: () => [state.x, 30 * i],
+      size: () => [80, 24],
+      subrole: () => state.secure ? 'AXSecureTextField' : '',
+      value: () => state.fieldValue,
+      enabled: () => true
+    })
+    const win = (title: string) => ({
+      name: () => title,
+      position: () => (state.secondary ? [-1400, -800] : [state.offset, 0]),
+      size: () => [1200, 700],
+      entireContents: () => Array.from({ length: state.ui.count }, (_, i) => button(i)),
+      actions: { byName: () => ({ perform: () => {
+        if (state.refuse) return
+        state.front = { ...notes, title }
+        state.raised = title
+      } }) }
+    })
+    const app = (pid: number, name: string, titles: string[]) => {
+      const windows = titles.map(win)
+      return {
+        name: () => name, unixId: () => pid,
+        windows: Object.assign(() => windows, windows),
+        attributes: { byName: (key: string) => ({ value: () => key === 'AXFocusedUIElement' ? button(state.focused) : null }) }
+      }
     }
-    if (script.includes('frontmost: true')) return JSON.stringify(state.front)
-    if (script.includes('CGWindowListCopyWindowInfo')) return JSON.stringify('Notes')
-    return 'null'
+    const open = state.closed ? [] : ['Shopping', 'Travel']
+    const ext = app(77, 'Notes', state.front.title === 'Travel' ? open.reverse() : open)
+    const own = app(OWN_PID, 'Tomo', ['Tomo'])
+    const Application = () => ({
+      processes: { whose: (query: { frontmost?: boolean; unixId?: number }) =>
+        query.frontmost ? [state.front.pid === OWN_PID ? own : ext] :
+          query.unixId ? [query.unixId === 77 ? ext : own] : () => [own, ext] },
+      keystroke: (value: string, options?: object) => {
+        state.strokes.push(options ? 'Cmd+A' : value)
+        if (state.cancelAt === 'typing' && !options) void p.cancel!()
+        if (state.cancelAt === 'selection' && options) void p.cancel!()
+        if (state.cancelAt === 'focus') state.focused = 1
+      }
+    })
+    const frame = (x: number, y: number) => ({ frame: { origin: { x, y }, size: { width: 1440, height: 900 } } })
+    const $ = {
+      CGEventGetLocation: () => ({ x: state.cursorX, y: 10 }),
+      CGEventCreate: () => ({}),
+      CGPointMake: (x: number, y: number) => ({ x, y }),
+      CGEventCreateMouseEvent: (_: unknown, t: number) => t,
+      CGEventSetIntegerValueField: () => {},
+      CGEventPost: (_: number, t: number) => {
+        state.events.push(t)
+        if (t === 5 && state.cancelAt === 'move') state.offset++
+        if (t === 2 && state.cancelAt === 'click') void p.cancel!()
+      },
+      NSScreen: { screens: { count: 2, objectAtIndex: (i: number) => i ? frame(-1440, 900) : frame(0, 0) } },
+      CGWindowListCopyWindowInfo: () => [{
+        kCGWindowOwnerPID: state.covered ? 99 : 77, kCGWindowName: 'Shopping', kCGWindowLayer: 0,
+        kCGWindowBounds: { X: 0, Y: 0, Width: 1200, Height: 700 }
+      }]
+    }
+    const ObjC = { import: () => {}, castRefToObject: (x: unknown) => x, deepUnwrap: (x: unknown) => x }
+    return new Function('Application', 'Date', 'ObjC', '$', 'delay', `${script}; return run()`)(Application, { now: () => clock }, ObjC, $, () => {})
   }
-  return { p: makeMacPlatform({ ownerPid: OWN_PID, run }), runs, state }
+  const p = makeMacPlatform({ ownerPid: OWN_PID, run })
+  return { p, runs, state }
 }
 const notes = { name: 'Notes', pid: 77, title: 'Shopping' }
 const ownApp = { name: 'Tomo', pid: OWN_PID, title: 'Tomo' }
@@ -82,21 +126,21 @@ describe('macOS screenshots', () => {
     expect(() => pngSize(Buffer.alloc(8))).toThrow('not a PNG')
   })
 
-  test('the whole display: captured as PNG, made a JPEG once at its final size, in four runs', async () => {
+  test('the whole display: captured as PNG, made a JPEG once at its final size, in three runs', async () => {
     const { p, runs } = mac(notes)
     const shot = await p.screenshot(1024)
     expect(shot).toMatchObject({ mime: 'image/jpeg', imageWidth: 1024, imageHeight: 640, screen: { x: 0, y: 0, width: 1440, height: 900 }, window: { title: 'Shopping', process: 'Notes' } })
     expect(Buffer.from(shot.data, 'base64').equals(jpeg(1024, 640))).toBe(true)
-    expect(runs.map((r) => r.cmd).sort()).toEqual(['osascript', 'osascript', 'screencapture', 'sips'])
+    expect(runs.map((r) => r.cmd).sort()).toEqual(['osascript', 'screencapture', 'sips'])
     const capture = runs.find((r) => r.cmd === 'screencapture')!.args
     expect(capture.slice(0, 5)).toEqual(['-x', '-C', '-m', '-t', 'png'])
     const sips = runs.find((r) => r.cmd === 'sips')!.args
     expect(sips.slice(0, 5)).toEqual(['-s', 'format', 'jpeg', '--resampleWidth', '1024'])
     expect(sips.at(-2)).toBe('--out')
     expect(sips.at(-1)!.endsWith('shot.jpg')).toBe(true)
-    // The frame is the primary display's (the one -m captures), not the one with keyboard focus.
+    // The first display is used to translate Cocoa coordinates to screen points.
     const display = runs.find((r) => r.script.includes('NSScreen'))!.script
-    expect(display).toContain('NSScreen.screens.objectAtIndex(0)')
+    expect(display).toContain('screens.objectAtIndex(0)')
     expect(display).not.toContain('mainScreen')
   })
 
@@ -120,19 +164,19 @@ describe('macOS screenshots', () => {
 describe('macOS focus', () => {
   test('with another app in front already, giving focus back asks once', async () => {
     const { p, runs } = mac(notes)
-    expect(await p.restoreFocus()).toEqual({ title: 'Shopping', process: 'Notes' })
+    expect(await p.restoreFocus()).toMatchObject({ title: 'Shopping', process: 'Notes' })
     expect(runs).toHaveLength(1)
   })
 
   test('with the app itself in front, the remembered app is activated and read again', async () => {
     const { p, runs, state } = mac(ownApp)
-    // Nothing remembered yet: nothing to go back to, and it says so in one run.
-    expect(await p.restoreFocus()).toEqual({ title: 'Tomo', process: 'Tomo' })
+    // No external destination is available yet. Never type into Tomo.
+    await expect(p.restoreFocus()).rejects.toThrow('No app remembered')
     expect(runs).toHaveLength(1)
     expect((await p.remember()).process).toBe('Notes')
     runs.length = 0
-    expect(await p.restoreFocus()).toEqual({ title: 'Shopping', process: 'Notes' })
-    expect(runs.map((r) => (r.script.includes('.activate()') ? 'activate' : 'front'))).toEqual(['front', 'activate', 'front'])
+    expect(await p.restoreFocus()).toMatchObject({ title: 'Shopping', process: 'Notes' })
+    expect(runs.map((r) => (r.script.includes('AXRaise') ? 'activate' : 'front'))).toEqual(['front', 'activate', 'front'])
     expect(state.front.name).toBe('Notes')
   })
 })
@@ -158,6 +202,157 @@ describe('macOS control lists', () => {
     const r = await p.uiTree(200)
     expect(r.elements.map((e) => e.name)).toEqual(['Button 0', 'Button 1', 'Button 2'])
     expect(r.truncated).toBe(true)
+  })
+})
+
+describe('macOS live state and targeting', () => {
+  test('reads the external app while Tomo is frontmost, refuses a failed activation', async () => {
+    const { p, state } = mac(ownApp)
+    expect((await p.remember()).process).toBe('Notes')
+    expect((await p.uiTree(10)).window.process).toBe('Notes')
+    expect((await p.actualForeground!()).process).toBe('Tomo')
+    expect(await p.focused!()).toBeNull()
+    state.refuse = true
+    await expect(p.restoreFocus()).rejects.toThrow("Couldn't bring")
+    state.closed = true
+    await expect(p.restoreFocus()).rejects.toThrow('closed')
+  })
+
+  test('lists, selects and verifies individual document windows', async () => {
+    const { p, state } = mac(notes)
+    expect((await p.windows()).map((w) => w.title)).toEqual(['Shopping', 'Travel'])
+    await expect(p.focusWindow('  ')).rejects.toThrow('Give the window')
+    await expect(p.focusWindow('Notes')).rejects.toThrow('unique title')
+    expect((await p.focusWindow('ravel')).title).toBe('Travel')
+    expect(state.raised).toBe('Travel')
+    state.refuse = true
+    await expect(p.focusWindow('Shopping')).rejects.toThrow("Couldn't bring")
+  })
+
+  test('a secondary screen left and above the main screen maps to negative Quartz coordinates', async () => {
+    const { p, state, runs } = mac(notes)
+    state.secondary = true
+    const shot = await p.screenshot(1024, { cursor: false })
+    expect(shot.screen).toEqual({ x: -1440, y: -900, width: 1440, height: 900 })
+    expect(shot.window.screen).toEqual(shot.screen)
+    expect((await p.restoreFocus()).screen).toEqual(shot.screen)
+    const capture = runs.find((r) => r.cmd === 'screencapture')!
+    expect(capture.args).toContain('-R-1440,-900,1440,900')
+    expect(capture.args).not.toContain('-C')
+  })
+
+  test('a name filter finds a control after 400 other controls even with a small result limit', async () => {
+    const { p, state } = mac(notes)
+    state.ui = { count: 401, costMs: 1 }
+    const r = await p.uiTree(10, { name: '400 button' })
+    expect(r.elements.map((el) => el.name)).toEqual(['Button 400'])
+    expect(r.truncated).toBeUndefined()
+  })
+
+  test('re-reads a moved control, blocks covered and replaced targets', async () => {
+    const { p, state, runs } = mac(notes)
+    const { id } = (await p.uiTree(10)).elements[0]!
+    state.x = 550
+    expect((await p.elementRect(id)).x).toBe(550)
+    await p.invoke(id)
+    expect(runs.find((r) => r.script.includes('CGEventCreateMouseEvent'))!.script).toContain('[5,590,12]')
+    state.covered = true
+    await expect(p.invoke(id)).rejects.toThrow('covered')
+    state.covered = false
+    state.changed = true
+    await expect(p.setValue(id, 'other')).rejects.toThrow('stale')
+    expect(runs.filter((r) => r.script.includes('CGEventCreateMouseEvent'))).toHaveLength(1)
+    expect(state.strokes).toEqual([])
+  })
+
+  test('live values flag clipping and exclude secure fields', async () => {
+    const { p, state } = mac(notes)
+    state.role = 'AXTextField'
+    const { id } = (await p.uiTree(10)).elements[0]!
+    state.fieldValue = 'a'.repeat(100)
+    expect(await p.elementState!(id)).toMatchObject({ value: 'a'.repeat(80), valueTruncated: true })
+    state.secure = true
+    expect((await p.focused!())?.value).toBeUndefined()
+    expect((await p.elementState!(id))?.value).toBeUndefined()
+  })
+
+  test('rechecks the active window after preflight and after hover before sending a click', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.front = ownApp
+    await expect(p.click(80, 80, 'left', 1)).rejects.toThrow('moved or changed')
+    expect(state.events).toEqual([])
+    state.front = notes
+    state.cancelAt = 'move'
+    await expect(p.click(80, 80, 'left', 1)).rejects.toThrow('moved or changed')
+    expect(state.events).toEqual([5])
+  })
+
+  test('rejects a different field before typing the first character of a new chunk', async () => {
+    const { p, state } = mac(notes)
+    const expected = { window: await p.restoreFocus(), field: await p.focused!() }
+    state.focused = 1
+    await expect(p.type('next', expected)).rejects.toThrow('Focus changed')
+    expect(state.strokes).toEqual([])
+  })
+
+  test('long typing keeps the cost of focus and takeover checks bounded', async () => {
+    const { p, state, runs } = mac(notes)
+    const input = 'x'.repeat(1024)
+    await Effect.runPromise(makeControl(p).type(input))
+    expect(runs.filter((r) => r.script.includes('/* text entry */'))).toHaveLength(8)
+    expect(runs.length).toBeLessThanOrEqual(18)
+    expect(state.strokes.join('')).toBe(input)
+  })
+
+  test('long Unicode input uses bounded scripts and preserves whitespace', async () => {
+    const { p, state, runs } = mac(notes)
+    const input = 'ab  😀cde'.repeat(128)
+    await p.type(input)
+    expect(runs.filter((r) => r.script.includes('/* text entry */'))).toHaveLength(8)
+    expect(state.strokes.join('')).toBe(input)
+    expect(state.strokes.every((s) => Buffer.from(s).toString() === s)).toBe(true)
+    state.cancelAt = 'focus'
+    await expect(p.type('x'.repeat(100))).rejects.toThrow('Focus changed')
+    expect(state.strokes.at(-1)).toBe('x'.repeat(16))
+  })
+
+  for (const stage of ['click', 'selection', 'typing']) {
+    test(`Stop at ${stage} interrupts a field replacement`, async () => {
+      const { p, state } = mac(notes)
+      state.role = 'AXTextField'
+      const { id } = (await p.uiTree(10)).elements[0]!
+      state.cancelAt = stage
+      await expect(p.setValue(id, 'x'.repeat(512))).rejects.toThrow('Cancelled')
+      expect(state.strokes.join('')).toBe(stage === 'click' ? '' : stage === 'selection' ? 'Cmd+A' : 'Cmd+A' + 'x'.repeat(128))
+      state.cancelAt = ''
+      state.strokes = []
+      await p.setValue(id, 'next')
+      expect(state.strokes).toEqual(['Cmd+A', 'next'])
+    })
+  }
+
+  test('Spotlight errors propagate and recency sorting precedes the result limit', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tomo-spotlight-'))
+    try {
+      const old = join(dir, 'old')
+      const recent = join(dir, 'recent')
+      writeFileSync(old, '')
+      writeFileSync(recent, '')
+      utimesSync(old, 1, 1)
+      let results = [old, recent]
+      const p = makeMacPlatform({ ownerPid: OWN_PID, run: async () => {
+        if (!results.length) throw new Error('Spotlight timed out')
+        return results.join('\n')
+      } })
+      expect((await p.search({ limit: 1 }))[0]!.path).toBe(recent)
+      results.push(join(dir, 'missing'))
+      expect((await p.search({})).partial).toContain('inaccessible')
+      results = []
+      await expect(p.search({})).rejects.toThrow('Spotlight timed out')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 
