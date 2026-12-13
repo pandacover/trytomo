@@ -1,4 +1,28 @@
-// Font and text-size preferences, applied as CSS variables and kept in localStorage.
+// Device-local appearance preferences, applied before first paint.
+import forestDay from '@/assets/forest-day.webp'
+import forestNight from '@/assets/forest-night.webp'
+import coastDay from '@/assets/coast-day.webp'
+import coastNight from '@/assets/coast-night.webp'
+import meadowDay from '@/assets/meadow-day.webp'
+import meadowNight from '@/assets/meadow-night.webp'
+import lakeDay from '@/assets/alpine-twilight.webp'
+import lakeNight from '@/assets/alpine-night.webp'
+
+import forestDayPreview from '@/assets/previews/forest-day.webp'
+import forestNightPreview from '@/assets/previews/forest-night.webp'
+import coastDayPreview from '@/assets/previews/coast-day.webp'
+import coastNightPreview from '@/assets/previews/coast-night.webp'
+import meadowDayPreview from '@/assets/previews/meadow-day.webp'
+import meadowNightPreview from '@/assets/previews/meadow-night.webp'
+import lakeDayPreview from '@/assets/previews/alpine-twilight.webp'
+import lakeNightPreview from '@/assets/previews/alpine-night.webp'
+
+export const BACKGROUNDS = [
+  { id: 'forest', label: 'Dreamy forest', light: forestDay, dark: forestNight, preview: { light: forestDayPreview, dark: forestNightPreview } },
+  { id: 'coast', label: 'Sunset coast', light: coastDay, dark: coastNight, preview: { light: coastDayPreview, dark: coastNightPreview } },
+  { id: 'meadow', label: 'Cloud meadow', light: meadowDay, dark: meadowNight, preview: { light: meadowDayPreview, dark: meadowNightPreview } },
+  { id: 'alpine', label: 'Alpine lake', light: lakeDay, dark: lakeNight, preview: { light: lakeDayPreview, dark: lakeNightPreview } }
+] as const
 
 export interface FontOption {
   id: string
@@ -39,6 +63,7 @@ export const READING_SIZES = [
 export type ReadingSize = (typeof READING_SIZES)[number]['id']
 
 interface Prefs {
+  background: (typeof BACKGROUNDS)[number]['id']
   reading: string
   ui: string
   code: string
@@ -47,7 +72,7 @@ interface Prefs {
 
 const KEY = 'chat-v2:appearance'
 // Studio's faces: Inter for reading and the interface, Geist Mono for code, at 15 px.
-const DEFAULTS: Prefs = { reading: 'inter', ui: 'inter', code: 'geist-mono', size: 'compact' }
+const DEFAULTS: Prefs = { background: 'forest', reading: 'inter', ui: 'inter', code: 'geist-mono', size: 'compact' }
 
 const load = (): Prefs => {
   try {
@@ -61,6 +86,7 @@ const pick = (list: FontOption[], id: string) => list.find((f) => f.id === id) ?
 
 class Appearance {
   prefs = $state<Prefs>(load())
+  background = $derived(BACKGROUNDS.find((scene) => scene.id === this.prefs.background) ?? BACKGROUNDS[0])
 
   constructor() {
     this.apply()
@@ -78,14 +104,16 @@ class Appearance {
     this.apply()
   }
 
-  reset() {
-    this.prefs = { ...DEFAULTS }
-    localStorage.removeItem(KEY)
+  resetFonts() {
+    this.prefs = { ...DEFAULTS, background: this.background.id }
+    localStorage.setItem(KEY, JSON.stringify(this.prefs))
     this.apply()
   }
 
   private apply() {
     const root = document.documentElement.style
+    root.setProperty('--landscape-light', `url("${this.background.light}")`)
+    root.setProperty('--landscape-dark', `url("${this.background.dark}")`)
     root.setProperty('--font-reading', pick(READING_FONTS, this.prefs.reading).stack)
     root.setProperty('--font-ui', pick(UI_FONTS, this.prefs.ui).stack)
     root.setProperty('--font-code', pick(CODE_FONTS, this.prefs.code).stack)

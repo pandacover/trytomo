@@ -1,11 +1,11 @@
 <script lang="ts">
   // What a bot said in the open: a task, message or report in a job's shared thread, or a message
   // another bot sent to a bot's own thread. In Tomo's conversation a report comes as this card,
-  // labelled with its job, which it opens. The card names who wrote it and who it is for, and says
+  // which names who wrote it and who it is for, and says
   // when it is waiting for the user's OK, was declined, or was stopped for bouncing. A watch's wake
   // (services/Scheduler.ts) shows what changed, field by field, then the bot's own message.
   import { copyText } from '@/lib/clipboard'
-  import type { Job, Message } from '@shared/types'
+  import type { Message } from '@shared/types'
   import { parseWatchWake } from '@shared/schedules'
   import AttachmentChip from './AttachmentChip.svelte'
   import { tip } from '@/lib/tooltip'
@@ -16,7 +16,7 @@
   import Markdown from './Markdown.svelte'
   import NeedsLabel from './NeedsLabel.svelte'
 
-  let { message, job = null, fresh = false }: { message: Message; job?: Job | null; fresh?: boolean } = $props()
+  let { message, fresh = false }: { message: Message; fresh?: boolean } = $props()
 
   const botBy = (id: string | null) => (id ? (app.bots.find((b) => b.id === id) ?? null) : null)
   const author = $derived(botBy(message.authorBotId))
@@ -54,10 +54,6 @@
       <span class="shrink-0 text-body text-fg-2">{to?.name ?? (message.post?.to ? 'A deleted bot' : 'Everyone')}</span>
     {/if}
     <span class="shrink-0">{label}</span>
-    {#if job}
-      <span class="text-fg-4">·</span>
-      <button class="min-w-0 truncate text-fg-3 transition-colors hover:text-fg" use:tip={job.summary ?? 'Open this job'} data-post-job onclick={() => app.openJob(job)}>{job.title}</button>
-    {/if}
     <span class="end">
       {#if postState === 'held'}<NeedsLabel glyph="approval" label="Waiting for your OK to pass this on" />{/if}
       <!-- On hover; keyboard focus shows it too, and selecting the text copies it as well. -->
@@ -92,6 +88,11 @@
       </div>
     {:else}
       <Markdown source={message.content} streaming={false} live={false} />
+      {#if app.isPrimary && kind === 'report' && /\((?:Artifact|Made) “/.test(message.content)}
+        <button class="btn" data-report-artifact onclick={() => app.openReportArtifacts(message.id)}>
+          <Icon name="window" size={16} />Open artifact
+        </button>
+      {/if}
     {/if}
     {#if message.attachments.length > 0}
       <!-- What the reporting bot made for you (a screenshot it saved), carried from its thread. -->

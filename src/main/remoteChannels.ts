@@ -33,6 +33,8 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'sessions:fork': { echo: (a, v) => [...viewed(a, v), { type: 'jobs' }] },
 
   'bots:list': ok,
+  'bots:reportArtifacts': ok,
+  'bots:chat': { echo: (args, view) => args[1] === true ? viewed(args, view) : [] },
   'bots:update': bots,
   'bots:create': bots,
   'bots:remove': bots,

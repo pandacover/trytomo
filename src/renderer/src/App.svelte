@@ -55,7 +55,7 @@
 
   const reduce = matchMedia('(prefers-reduced-motion: reduce)')
   /** Interpolate from the current width so reversing mid-slide does not jump. */
-  const SLIDE_MS = 350
+  const SLIDE_MS = 200
   const slideFrames = (width: number, from: number, to: number): Keyframe[] =>
     Array.from({ length: 25 }, (_, i) => {
       const t = from + (to - from) * quartOut(i / 24)
@@ -172,7 +172,7 @@
 <div class="app-drag fixed inset-x-0 top-0 h-[var(--bar-h)]" aria-hidden="true"></div>
 
 {#if ready}
-  <div class="flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen} in:fade={{ duration: 200 }}>
+  <div class:reading={!app.emptyChat} class="workspace relative flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen} in:fade={{ duration: 200 }}>
     <Sidebar />
     {#if app.narrow && app.sidebarOpen}
       <button class="fixed inset-0 z-30 bg-scrim" aria-label="Close the sidebar" transition:fade={{ duration: 200 }} onclick={() => (app.sidebarOpen = false)}></button>
@@ -202,7 +202,7 @@
                 <span class="absolute inset-y-0 left-0 w-px transition-colors group-hover:bg-line-2 {resizing ? '!bg-line-2' : ''}"></span>
               </div>
               <section
-                class="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-card pt-[var(--bar-h)] shadow-[inset_1px_0_0_var(--line)] {resizing ? 'pointer-events-none' : ''}"
+                class="relative flex min-w-0 flex-1 flex-col overflow-hidden frosted-pane pt-[var(--bar-h)] {resizing ? 'pointer-events-none' : ''}"
               >
                 <!-- Keep tabs mounted so switching preserves page and artifact state. -->
                 {#each app.shownTabs as t (tabKey(t))}

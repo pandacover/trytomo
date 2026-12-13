@@ -130,7 +130,7 @@ type SentNode = { node: PathNode; index: number }
 class AppState {
   /** Every thread but the primary's conversation, each with where it stands (running, unread…). */
   sessions = $state<ListedSession[]>([])
-  /** The open conversation: the primary bot's (kind 'primary'), or a job's thread. */
+  /** The open conversation with the primary bot or another bot. */
   view = $state<SessionView | null>(null)
   /** The view's messages as the main process last sent them (not reactive), by id. */
   private sent = new Map<string, SentNode>()
@@ -140,7 +140,17 @@ class AppState {
   primaryBot = $derived(this.bots.find((b) => b.isPrimary) ?? null)
   currentBot = $derived((this.view?.session.botId ? this.bots.find((b) => b.id === this.view!.session.botId) : undefined) ?? this.primaryBot)
   primaryId = $state<string | null>(null)
-  presence = $state<Record<string, Presence>>({})
+  private activity = $state<Record<string, Presence>>({})
+  // Questions arrive independently of computer approvals and running replies.
+  presence = $derived.by(() => {
+    if (!this.asks.length) return this.activity
+    const visible = { ...this.activity }
+    for (const ask of this.asks) {
+      const id = ask.botId ?? this.sessions.find((s) => s.id === ask.sessionId)?.botId
+      if (id) visible[id] = 'waiting'
+    }
+    return visible
+  })
   team = $derived(this.bots.length > 1)
   jobDetail = $state<JobDetail | null>(null)
   /** Every active schedule (bots' own future work), soonest first. */
@@ -166,8 +176,12 @@ class AppState {
   /** Optimistic sends stay here until confirmed. On failure the composer restores text and files. */
   outbox = $state<Outgoing[]>([])
   pending = $derived(this.outbox.filter((o) => o.sessionId === (this.view?.session.id ?? '')))
+  emptyChat = $derived(this.pending.length === 0 && (!this.view?.path.length || this.view.path.at(-1)?.message.post?.kind === 'topic'))
   /** The chat being opened: the sidebar marks it at once, before its messages load. */
   opening = $state<string | null>(null)
+  private openingBot = $state<string | null>(null)
+  selectedBotId = $derived(this.openingBot ?? this.currentBot?.id)
+  changingBot = $derived(this.openingBot !== null && this.openingBot !== this.currentBot?.id)
   shownId = $derived(this.opening ?? this.view?.session.id ?? '')
   showingPrimary = $derived(this.opening !== null ? this.opening === this.primaryId : this.view?.session.kind === 'primary')
   /** Replies the user stopped, until they end: Stop shows that it was pressed. */
@@ -350,6 +364,14 @@ class AppState {
   streaming = $derived(this.view?.path.some((n) => n.message.status === 'streaming') ?? false)
 
   private lastArtifacts: ChatArtifact[] = []
+  private reports = new SvelteMap<string, ArtifactBlock[]>()
+  async openReportArtifacts(messageId: string) {
+    const blocks = this.reports.get(messageId) ?? await this.attempt(() => api.bots.reportArtifacts(messageId))
+    if (!blocks || !this.isPrimary || !this.find(messageId)) return
+    if (!blocks.length) return this.toast('This artifact is no longer available.')
+    this.reports.set(messageId, blocks)
+    for (const block of blocks) this.showArtifact({ identifier: block.identifier, messageId })
+  }
   /** Positions of artifact-bearing messages, updated when a view arrives or an opening tag streams in. */
   private artifactSources = $state.raw<number[]>([])
   /** Complete versions in branch order, grouped by the first appearance of each artifact. */
@@ -357,8 +379,10 @@ class AppState {
     const byId = new Map<string, ChatArtifact>()
     for (const index of this.artifactSources) {
       const message = this.view?.path[index]?.message
-      if (message?.role !== 'assistant') continue
-      for (const b of parseContentCached(message.content, message.id)) {
+      if (!message) continue
+      const blocks = message.role === 'assistant' ? parseContentCached(message.content, message.id) : this.reports.get(message.id)
+      if (!blocks) continue
+      for (const b of blocks) {
         if (b.type !== 'artifact' || !b.complete) continue
         const a = byId.get(b.identifier) ?? { identifier: b.identifier, title: b.title, versions: [] }
         a.title = b.title
@@ -600,7 +624,7 @@ class AppState {
     void this.loadComputer()
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
     void api.updates.get().then((s) => (this.update = s))
-    void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
+    void api.bots.presence().then((p) => (this.activity = p)).catch(() => {})
     addEventListener('beforeunload', () => this.saveDrafts())
     setInterval(() => (this.minute = Date.now()), 60_000)
     void this.loadSchedules()
@@ -622,7 +646,7 @@ class AppState {
   /** Reload after a remote restart or a gap too large for event replay. */
   private async resync() {
     void this.loadComputer()
-    void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
+    void api.bots.presence().then((p) => (this.activity = p)).catch(() => {})
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
     await Promise.all([
       this.refreshSessions(),
@@ -804,7 +828,15 @@ class AppState {
 
   async loadBots() {
     const bots = await this.attempt(() => api.bots.list())
-    if (bots) this.bots = bots
+    if (!bots) return
+    this.bots = bots
+    // A second window can promote or remove the bot whose conversation is open here.
+    const session = this.view?.session
+    if (session && !session.jobId && session.kind === 'shared' && !bots.some((b) => b.id === session.botId && !b.isPrimary)) {
+      await this.openPrimary()
+    } else if (session?.kind === 'primary' && session.botId !== this.primaryBot?.id) {
+      await this.reloadView()
+    }
   }
 
   async updateBot(id: string, patch: BotPatch) {
@@ -838,6 +870,7 @@ class AppState {
   async removeBot(id: string) {
     const bots = await this.attempt(() => api.bots.remove(id))
     if (bots) this.bots = bots
+    if (bots && this.view?.session.botId === id) await this.openPrimary()
     await this.refreshSessions()
   }
 
@@ -845,12 +878,26 @@ class AppState {
     const bots = await this.attempt(() => api.bots.setPrimary(id))
     if (bots) this.bots = bots
     await this.refreshSessions()
-    if (this.isPrimary) await this.reloadView()
+    if (this.isPrimary || this.view?.session.botId === id) await this.openPrimary()
   }
 
-  /** A bot's latest thread of its own (on its newest job), or null when it has none yet. */
-  latestThreadOf(botId: string): ListedSession | null {
-    return this.sessions.filter((s) => s.kind === 'worker' && s.botId === botId).sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null
+  // A single pass per changed session list, even with many bots and old jobs.
+  private directChats = $derived.by(() => {
+    const chats = new Map<string, ListedSession>()
+    for (const s of this.sessions) if (s.botId && !s.jobId && s.kind === 'shared') chats.set(s.botId, s)
+    return chats
+  })
+
+  directChat(botId: string) {
+    return this.directChats.get(botId)
+  }
+
+  async openBot(bot: Bot) {
+    if (this.narrow) this.sidebarOpen = false
+    if (bot.isPrimary) return this.openPrimary()
+    const chat = this.directChat(bot.id)
+    await this.navigate(chat?.id ?? null, () => api.bots.chat(bot.id), bot.id)
+    if (!chat) void this.refreshSessions()
   }
 
   private jobsTimer: ReturnType<typeof setTimeout> | undefined
@@ -864,16 +911,18 @@ class AppState {
   }
 
   async openPrimary() {
-    await this.navigate(this.primaryId, () => api.jobs.primary())
+    await this.navigate(this.primaryId, () => api.jobs.primary(), this.primaryBot?.id)
   }
 
   /** Highlight immediately. Only the latest navigation can replace the view. */
-  private async navigate(id: string | null, load: () => Promise<SessionView>) {
+  private async navigate(id: string | null, load: () => Promise<SessionView>, botId?: string) {
     const ticket = this.nav.take()
     this.opening = id
+    this.openingBot = botId ?? null
     const view = await this.attempt(load)
     if (!ticket.current()) return
     this.opening = null
+    this.openingBot = null
     if (view) this.setView(view)
   }
 
@@ -1119,10 +1168,13 @@ class AppState {
       const shown = old && previous[old.index]
       // An optimistic edit may have replaced this position with a stand-in.
       const keep = shown?.message.id === id && same(old?.node, node) ? shown : node
-      if (keep.message.role === 'assistant' && /<artifact/i.test(keep.message.content)) sources.push(index)
+      if (keep.message.post?.kind === 'report' || (keep.message.role === 'assistant' && /<artifact/i.test(keep.message.content))) sources.push(index)
       return keep
     })
     this.sent = sent
+    if (view.session.kind === 'primary') {
+      for (const id of this.reports.keys()) if (!sent.has(id)) this.reports.delete(id)
+    }
     this.artifactSources = sources
     this.view = { ...view, path }
     const jobId = view.session.kind === 'primary' ? null : view.session.jobId
@@ -1143,6 +1195,10 @@ class AppState {
 
   /** Start fresh after the divider. Empty or already divided conversations stay unchanged. */
   async newSession() {
+    if (this.changingBot) return
+    if (this.narrow) this.sidebarOpen = false
+    const bot = this.currentBot
+    if (bot && !bot.isPrimary) return this.navigate(this.view?.session.id ?? null, () => api.bots.chat(bot.id, true))
     await this.navigate(this.primaryId, () => api.jobs.newTopic())
   }
 
@@ -1558,7 +1614,7 @@ class AppState {
 
   private onEvent(e: StreamEvent) {
     if (e.type === 'presence') {
-      this.presence = e.presence
+      this.activity = e.presence
       this.refreshSessionsSoon()
       return
     }

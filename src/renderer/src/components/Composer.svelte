@@ -13,22 +13,18 @@
   import Icon from './Icon.svelte'
   import Mascot from './Mascot.svelte'
   import { computerEffort, lowerEffort } from '@shared/models'
-  import EffortPicker from './EffortPicker.svelte'
-  import ModelPicker from './ModelPicker.svelte'
+  import ComposerModelMenu from './ComposerModelMenu.svelte'
   import ComposerAddMenu from './ComposerAddMenu.svelte'
   import RecordingStrip from './RecordingStrip.svelte'
-  import ToolsChip from './ToolsChip.svelte'
 
   let {
     placeholder = 'Message',
     tall = false,
-    inChat = true,
     model,
     onmodel
   }: {
     placeholder?: string
     tall?: boolean
-    inChat?: boolean
     model: string
     onmodel: (id: string) => void
   } = $props()
@@ -56,13 +52,12 @@
   let pressedAt = 0
   let micButton: HTMLButtonElement | undefined = $state()
   const listening = $derived(voice.phase === 'recording' || voice.phase === 'starting' || voice.phase === 'transcribing')
-  const listenLine = $derived(inChat && listening)
 
   const busy = $derived(app.streaming)
   // A test, not text.trim(): that copied the whole draft on every key, and a paste can be megabytes.
   const hasText = $derived(/\S/.test(text))
   // Messages sent during a reply queue until it ends.
-  const sendsWhileBusy = $derived((app.isPrimary || !!app.view?.session.jobId) && (hasText || app.draftAttachments.length > 0))
+  const sendsWhileBusy = $derived(!!app.view && (hasText || app.draftAttachments.length > 0))
   const canSend = $derived((hasText || app.draftAttachments.length > 0) && uploading === 0 && app.analyzing.size === 0 && (!busy || sendsWhileBusy))
   // undefined follows the current step until drafting starts. null means a separate message.
   let target = $state<LessonTarget | null | undefined>(undefined)
@@ -267,7 +262,7 @@
   $effect(() => {
     void voice.spikes
     const host = untrack(() => micButton)
-    if (!host || !untrack(() => listenLine) || untrack(() => voice.spikes) === 0) return
+    if (!host || !untrack(() => listening) || untrack(() => voice.spikes) === 0) return
     const ring = document.createElement('span')
     ring.className = 'ripple'
     ring.style.setProperty('--rs', '32px')
@@ -328,10 +323,9 @@
 
   {#each computerRuns as [messageId, sessionId] (messageId)}
     {@const mode = app.computerModes.get(messageId)}
+    {@const owner = app.sessions.find((s) => s.id === sessionId)?.botId}
     <div class="flex items-center gap-2 px-4 pt-2 text-caption text-fg-3">
-      <button class="min-w-0 flex-1 truncate text-left" onclick={() => app.open(sessionId)}>
-        {app.sessions.find((s) => s.id === sessionId)?.title}
-      </button>
+      <span class="min-w-0 flex-1 truncate">{app.bots.find((bot) => bot.id === owner)?.name ?? app.primaryBot?.name}</span>
       <button class="btn sm" onclick={() => app.setComputerMode(messageId, mode === 'do' ? 'teach' : 'do')}
         use:tip={mode === 'do' ? 'Show me how instead' : 'Do it for me instead'}>{mode === 'do' ? 'Doing it' : 'Showing you'}</button>
       <button class="btn sm" onclick={() => app.stopReply(messageId)}>Stop</button>
@@ -366,11 +360,11 @@
       rows="1"
       enterkeyhint={returnSends ? 'send' : 'enter'}
       placeholder={toStep && !outdated ? 'Tell it what happened, or press Done' : placeholder}
-      class="fit block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listenLine
+      class="fit block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listening
         ? 'invisible'
         : ''}"
     ></textarea>
-    {#if listenLine}
+    {#if listening}
       <div class="listen absolute inset-x-0 top-0 flex items-center gap-2 px-4 pt-4 text-reading" in:fade={{ duration: 120 }}>
         <span class="thinking">{voice.phase === 'transcribing' ? 'Transcribing' : 'Listening'}</span>
         {#if voice.phase !== 'transcribing'}
@@ -382,7 +376,7 @@
   </div>
 
   <!-- A container, so the row can drop labels when the composer itself is narrow. -->
-  <div class="@container flex items-center gap-1 p-2">
+  <div class="@container relative flex items-center gap-1 p-2">
     <input
       bind:this={fileInput}
       type="file"
@@ -393,21 +387,17 @@
         void addFiles([...(input.files ?? [])]).then(() => (input.value = ''))
       }}
     />
-    <ComposerAddMenu onattach={() => fileInput?.click()} point={computerOn && app.pointAvailable} onpointadded={() => textarea?.focus()} />
-    <ToolsChip bind:requestedMode />
+    <ComposerAddMenu bind:requestedMode onattach={() => fileInput?.click()} point={computerOn && app.pointAvailable} onpointadded={() => textarea?.focus()} />
     <span class="ml-auto"></span>
-    <ModelPicker placement="up" value={model} onchange={onmodel} />
-    <EffortPicker
+    <ComposerModelMenu
       {model}
-      value={app.isPrimary ? botEffort : app.chat.effort}
+      {onmodel}
+      effort={app.isPrimary ? botEffort : app.chat.effort}
       inherited={app.isPrimary ? undefined : defaultEffort}
-      onchange={(effort) => app.updateSession({ effort })}
     />
     <button
       bind:this={micButton}
-      class="relative grid size-10 shrink-0 place-items-center rounded-full text-fg-2 transition-colors select-none hover:bg-wash {!inChat && listening
-        ? '!bg-solid !text-on-solid'
-        : ''}"
+      class="relative grid size-10 shrink-0 place-items-center rounded-full text-fg-2 transition-colors select-none hover:bg-wash"
       aria-label={voice.recording ? 'Finish talking' : 'Talk'}
       data-tip-no-label
       use:tip={{ text: 'Voice: hold to talk, or click to start and stop', kbd: shortcut('M') }}
@@ -419,7 +409,7 @@
       oncontextmenu={(e) => e.preventDefault()}
       style="touch-action: none"
     >
-      {#if listenLine}
+      {#if listening}
         <Mascot size={32} state={voice.phase === 'transcribing' ? 'thinking' : 'listening'} level={voice.recording ? voice.level : undefined} />
       {:else}
         <Icon name="mic" size={16} />
@@ -451,10 +441,7 @@
 <style>
   /* Apply frosting behind the composer so the model menu can still blur the page outside it. */
   .composer {
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--glass-ring),
-      var(--shadow-float);
+    box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--pane-edge), var(--pane-shadow);
   }
   .composer::before {
     content: '';
@@ -462,16 +449,11 @@
     inset: 0;
     z-index: -1;
     border-radius: inherit;
-    background: var(--glass-bg);
-    -webkit-backdrop-filter: blur(24px) saturate(180%);
-    backdrop-filter: blur(24px) saturate(180%);
+    background: linear-gradient(145deg, rgb(255 255 255 / .09), transparent 65%), var(--composer-tint);
+    backdrop-filter: blur(18px) saturate(125%);
   }
   .composer.focused {
-    box-shadow:
-      inset 0 1px 0 var(--glass-edge),
-      0 0 0 1px var(--ring-2),
-      0 0 0 4px var(--wash),
-      var(--shadow-float);
+    box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--glass-edge), 0 0 0 3px var(--pane-tint), var(--pane-shadow);
   }
   /* CSS sizing avoids a forced layout on every keystroke. */
   .fit {

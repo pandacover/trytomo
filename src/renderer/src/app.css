@@ -47,7 +47,6 @@
   --pop-bg: var(--canvas);
   --pop-edge: #e2ded9;
   --pop-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 6px 18px -8px rgb(0 0 0 / 0.16);
-  --canvas-glow: radial-gradient(55% 45% at 50% 0%, rgb(202 220 252 / 0.32), transparent 72%), radial-gradient(45% 45% at 100% 100%, rgb(255 216 176 / 0.22), transparent 70%), radial-gradient(40% 40% at 0% 100%, rgb(246 184 200 / 0.14), transparent 70%);
   color-scheme: light;
 }
 
@@ -91,7 +90,6 @@
   --pop-bg: var(--canvas);
   --pop-edge: #2c2c30;
   --pop-shadow: 0 1px 2px rgb(0 0 0 / 0.5), 0 10px 24px -10px rgb(0 0 0 / 0.8);
-  --canvas-glow: radial-gradient(55% 45% at 50% 0%, rgb(160 185 209 / 0.12), transparent 72%), radial-gradient(45% 45% at 100% 100%, rgb(255 216 176 / 0.06), transparent 70%), radial-gradient(40% 40% at 0% 100%, rgb(246 184 200 / 0.05), transparent 70%);
   color-scheme: dark;
 }
 
@@ -243,6 +241,76 @@ body {
   transition:
     background-color 200ms var(--ease-out),
     color 200ms var(--ease-out);
+}
+
+/* One landscape behind the whole window, with a softer treatment while reading. */
+.workspace {
+  --landscape: var(--landscape-light);
+  --corner-haze: rgb(249 247 255 / .75);
+  --scene-opacity: .84;
+  --reading-opacity: .26;
+  --pane-tint: rgb(255 255 255 / .32);
+  --composer-tint: rgb(255 255 255 / .43);
+  --pane-edge: rgb(255 255 255 / .52);
+  --pane-shadow: 0 12px 38px -12px rgb(66 55 101 / .2), 0 2px 8px rgb(66 55 101 / .04);
+  --fg-3: #48455f;
+  --fg-4: #5d5973;
+  --side-hover: var(--wash);
+  background: #f9f7ff;
+  isolation: isolate;
+}
+[data-theme='dark'] .workspace {
+  --landscape: var(--landscape-dark);
+  --corner-haze: rgb(10 12 30 / .66);
+  --scene-opacity: 1;
+  --reading-opacity: .48;
+  --pane-tint: rgb(13 16 35 / .26);
+  --composer-tint: rgb(45 49 82 / .4);
+  --pane-edge: rgb(255 255 255 / .19);
+  --pane-shadow: 0 14px 40px -10px rgb(4 6 28 / .38);
+  --fg-3: #cecee2;
+  --fg-4: #bfbfd6;
+  background: #101322;
+}
+.workspace::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  /* Soften busy scenery beneath the window controls and account label. */
+  background:
+    radial-gradient(320px 100px at bottom left, var(--corner-haze) 30%, transparent),
+    radial-gradient(300px 92px at top right, var(--corner-haze) 40%, transparent),
+    var(--landscape) 66% 55% / cover no-repeat;
+  opacity: var(--scene-opacity);
+  transition: opacity 220ms var(--ease-studio);
+}
+.workspace.reading::before {
+  opacity: var(--reading-opacity);
+}
+/* Keep viewport-positioned controls outside the filter's containing block. */
+.frosted-pane {
+  isolation: isolate;
+}
+.frosted-pane::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--pane-tint);
+  -webkit-backdrop-filter: blur(18px) saturate(125%);
+  backdrop-filter: blur(18px) saturate(125%);
+  box-shadow: inset 1px 0 var(--pane-edge);
+}
+aside.frosted-pane::before {
+  box-shadow: inset -1px 0 var(--pane-edge);
+}
+@media (max-width: 640px) {
+  .frosted-pane::before {
+    background: color-mix(in srgb, var(--canvas) 52%, var(--pane-tint));
+  }
 }
 
 /* The app bar replaces the native title bar. Interactive controls need .app-no-drag. */

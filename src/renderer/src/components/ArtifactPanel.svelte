@@ -127,7 +127,7 @@
 {#if current}
   <section class="flex h-full min-w-0 flex-col" aria-label="Artifact">
     <!-- Its tab's close button closes it (Esc does too); the app bar's panel toggle hides the panel. -->
-    <header class="flex h-12 shrink-0 items-center gap-2 bg-canvas px-2">
+    <header class="flex h-12 shrink-0 items-center gap-2 px-2">
       {@render tabs()}
       {#if versions.length > 1}
         <div class="flex shrink-0 items-center font-mono text-caption text-fg-3 tabular-nums">

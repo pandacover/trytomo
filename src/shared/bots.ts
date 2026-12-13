@@ -1,21 +1,18 @@
-// Bots' avatars, as stored (Bot.avatar) and as Settings › Bots picks them: Tomo's fox, a name's
-// initial on one of a few tints of the app's own colours, or a small picture.
-
-/** Tints an initial can sit on; each is a colour the theme already has (app.css), mixed light. */
-export const AVATAR_TINTS = ['plain', 'blue', 'green', 'red', 'warm'] as const
+// The original tint keys now choose doodles. Keep the stored values compatible with existing bots.
+export const AVATAR_TINTS = ['plain', 'blue', 'green', 'red', 'warm', 'bear', 'mushroom', 'cloud', 'frog', 'penguin', 'peach', 'moon'] as const
 export type AvatarTint = (typeof AVATAR_TINTS)[number]
 
 /** How big a picture may be, as a data URL (Settings shrinks one to 96 px first). */
 export const AVATAR_IMAGE_CHARS = 200_000
 
-export type Avatar = { kind: 'mascot' } | { kind: 'initial'; tint: AvatarTint } | { kind: 'image'; url: string }
+export type Avatar = { kind: 'mascot' } | { kind: 'doodle'; tint: AvatarTint } | { kind: 'image'; url: string }
 
-/** Reads a stored avatar; anything unknown is the plain initial. */
+/** Reads a stored avatar; unknown values fall back to the plain doodle. */
 export const avatarOf = (raw: string | null | undefined): Avatar => {
   if (raw === 'mascot') return { kind: 'mascot' }
   if (raw?.startsWith('image:')) return { kind: 'image', url: raw.slice(6) }
   const tint = raw?.startsWith('tint:') ? AVATAR_TINTS.find((t) => t === raw.slice(5)) : undefined
-  return { kind: 'initial', tint: tint ?? 'plain' }
+  return { kind: 'doodle', tint: tint ?? 'plain' }
 }
 
 const IMAGE = /^image:data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { DatabaseSync } from 'node:sqlite'
+import { AVATAR_TINTS, avatarOf, cleanAvatar } from '../src/shared/bots'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import type { Job, Message, Post } from '../src/shared/types'
@@ -183,6 +184,62 @@ describe('the migration to bots and jobs', () => {
     expect(db.primaryPath(primary.id).find((n) => n.message.id === orphan)?.jobId).toBe(b.id)
     db.deleteJob(b.id)
     expect(db.jobOfTurn(orphan)).toBeNull()
+    db.close()
+  })
+
+  test('each bot has a persistent direct chat separate from delegated work', () => {
+    const path = join(tempDir(), 'chat.db')
+    const db = makeDb(path)
+    const bot = db.createBot({ name: 'Scout' })
+    const direct = db.botChat(bot.id)!
+    expect(direct.jobId).toBeNull()
+    expect(db.botOf(direct.id).id).toBe(bot.id)
+    expect(db.listJobs()).toHaveLength(0)
+    expect(db.botChat(db.primaryBot().id)).toBeUndefined()
+    expect(db.botChat('missing')).toBeUndefined()
+    db.pruneEmptySessions()
+    const { job } = db.createJob({ title: 'Research', botId: bot.id })
+    const worker = db.workerThread(job.id, bot.id, true)!
+    expect(db.botChat(bot.id)?.id).toBe(direct.id)
+    expect(worker.id).not.toBe(direct.id)
+    const primaryId = db.primaryBot().id
+    db.setPrimary(bot.id)
+    expect(db.botChat(bot.id)).toBeUndefined()
+    expect(db.botChat(primaryId)?.id).not.toBe(direct.id)
+    db.setPrimary(primaryId)
+    db.close()
+    const reopened = makeDb(path)
+    expect(reopened.botChat(bot.id)?.id).toBe(direct.id)
+    reopened.close()
+  })
+
+  test('old tint keys and new doodles round-trip through avatar validation', () => {
+    for (const tint of AVATAR_TINTS) {
+      expect(avatarOf(cleanAvatar('tint:' + tint))).toEqual({ kind: 'doodle', tint })
+    }
+    expect(avatarOf(null)).toEqual({ kind: 'doodle', tint: 'plain' })
+    expect(cleanAvatar('tint:unknown')).toBeUndefined()
+  })
+
+  test('a report opens the artifact from its own reply, even after a later version', () => {
+    const db = makeDb(join(tempDir(), 'chat.db'))
+    const primary = db.primarySession()
+    const bot = db.createBot({ name: 'Builder' })
+    const { job } = db.createJob({ title: 'Page', botId: bot.id })
+    const worker = db.workerThread(job.id, bot.id, true)!
+    const reply = (body: string) => db.insertMessage({
+      sessionId: worker.id, parentId: db.activeLeaf(worker), role: 'assistant', authorBotId: bot.id,
+      content: `<artifact identifier="page" title="Draft">${body}</artifact>`, status: 'complete'
+    })
+    reply('first')
+    const turn = db.insertMessage({ sessionId: primary.id, parentId: primary.rootId, role: 'user', authorBotId: bot.id,
+      content: '(Artifact “Draft”)', post: { kind: 'report', to: db.primaryBot().id, state: null }, status: 'complete' })
+    db.setTurnJob(turn.id, job.id)
+    reply('second')
+    expect(db.reportArtifacts(turn.id).map((b) => b.content)).toEqual(['first'])
+    expect(db.reportArtifacts('missing')).toEqual([])
+    db.deleteJob(job.id)
+    expect(db.reportArtifacts(turn.id)).toEqual([])
     db.close()
   })
 

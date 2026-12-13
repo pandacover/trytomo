@@ -332,7 +332,7 @@
   <header class="pane-head">
     <h3 class="t-title">Connections</h3>
     <p>
-      MCP servers give your bots tools from other apps and services: your files, GitHub, a database. Bots use them in a job's thread, and each tool asks you first unless you allow it. Changes apply from the next reply.
+      Connect bots to other apps through MCP servers. Tools ask for approval unless you allow them. Changes apply from the next reply.
     </p>
   </header>
 
@@ -445,7 +445,7 @@
 
               <!-- Who may use it. -->
               <div class="srow !block">
-                <div class="l"><b>Bots</b><span>{s.bots === 'all' ? 'Every bot, and bots you add later.' : 'Only the bots picked here.'} Not in your chat with {app.primaryBot?.name ?? 'Tomo'} itself, which hands such work to a job.</span></div>
+                <div class="l"><b>Bots</b><span>{s.bots === 'all' ? 'Every bot, including bots you add later.' : 'Only the bots you select here.'} {app.primaryBot?.name ?? 'Tomo'} delegates this work instead of using these tools directly in chat.</span></div>
                 <div class="mt-4 flex flex-wrap gap-2">
                   {#each app.bots as b (b.id)}
                     {@const on = usedBy(s, b.id)}
@@ -463,7 +463,7 @@
 
               <!-- What its tools may do. -->
               <div class="srow">
-                <div class="l"><b>Its tools</b><span>{accessText[s.access]}{Object.keys(s.toolAccess).length ? `, except ${Object.keys(s.toolAccess).length} set below` : ''}. Ask shows an approval card in the job's thread.</span></div>
+                <div class="l"><b>Its tools</b><span>{accessText[s.access]}{Object.keys(s.toolAccess).length ? `, except ${Object.keys(s.toolAccess).length} set below` : ''}. Ask shows an approval card in chat.</span></div>
                 <Segmented verdicts options={verdicts} value={s.access} label="Its tools" onpick={(v) => set(s.id, { access: v as Verdict })} />
               </div>
               {#if s.tools && s.tools.length > 0}

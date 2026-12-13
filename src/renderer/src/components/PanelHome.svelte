@@ -7,16 +7,16 @@
 </script>
 
 <section class="flex h-full min-w-0 flex-col" aria-label="Panel" data-panel-home>
-  <header class="flex h-12 shrink-0 items-center gap-2 bg-canvas px-2">
+  <header class="flex h-12 shrink-0 items-center gap-2 px-2">
     {@render tabs()}
   </header>
-  <div class="grid min-h-0 flex-1 place-items-center overflow-y-auto bg-canvas p-6">
+  <div class="grid min-h-0 flex-1 place-items-center overflow-y-auto p-6">
     <div class="w-full max-w-[320px]">
       <div class="mb-6 text-center">
         <div class="t-title">Nothing open</div>
         <p class="mt-1 text-body text-fg-3">{window.api.remote.here ? 'Open an artifact from this chat.' : 'Open the browser, or an artifact from this chat.'}</p>
       </div>
-      <div class="tcard p-2">
+      <div class="glass rounded-lg p-2">
         <PanelChoices role={undefined} />
       </div>
     </div>

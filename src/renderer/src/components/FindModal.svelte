@@ -1,53 +1,26 @@
 <script lang="ts">
-  // Search: a modal over everything, opened from the sidebar or Ctrl K (Cmd K). Empty, it lists the
-  // jobs that need you, then the latest others; typed, the jobs whose title matches, best first,
-  // with the match in bold.
-  import { NEED_LABELS, glyphOf, openEntry, sections, type Entry } from '@/lib/chats.svelte'
+  import BotAvatar from './BotAvatar.svelte'
   import { shortcut } from '@/lib/keys'
   import { app } from '@/lib/store.svelte'
   import Icon from './Icon.svelte'
   import Modal from './Modal.svelte'
-  import StatusGlyph from './StatusGlyph.svelte'
 
   let query = $state('')
   let sel = $state(0)
   let list: HTMLDivElement | undefined = $state()
 
   const q = $derived(query.trim().toLowerCase())
-  /** Jobs that need you first, then the rest by recency; each with what it shows on the right. */
-  const ranked = $derived.by(() => {
-    const parts = sections()
-    const first = new Set(parts.main)
-    const working = new Set(parts.working)
-    const settled = new Set(parts.settled)
-    const rest = [...parts.pinned.filter((e) => !first.has(e)), ...parts.working, ...parts.settled].sort((a, b) => b.job.updatedAt - a.job.updatedAt)
-    // A job with a status glyph shows the glyph, its words in the tooltip (and "New" beside the
-    // blue dot); the rest say what they are.
-    const label = (e: Entry) => {
-      const need = parts.needs.get(e.key)
-      const glyph = glyphOf(need, e.job.id)
-      if (glyph && glyph.glyph !== 'unread') return { glyph, text: '' }
-      return { glyph, text: need ? NEED_LABELS[need] : working.has(e) ? 'Working' : e.session.pinnedAt != null ? 'Pinned' : e.job.status === 'done' ? 'Finished' : settled.has(e) ? 'Settled' : 'Recent' }
-    }
-    return { list: [...parts.main, ...rest], label }
-  })
-  const hits = $derived.by(() => {
-    const all = ranked.list
-    if (!q) return all.slice(0, 6)
-    return all
-      .filter((e) => e.title.toLowerCase().includes(q))
-      .sort((a, b) => a.title.toLowerCase().indexOf(q) - b.title.toLowerCase().indexOf(q))
-  })
+  const hits = $derived(app.bots.filter((bot) => bot.name.toLowerCase().includes(q)))
   $effect(() => {
     void q
     sel = 0
   })
 
   const close = () => (app.findOpen = false)
-  const pick = (e: Entry | undefined) => {
+  const pick = (e: typeof hits[number] | undefined) => {
     if (!e) return
     close()
-    void openEntry(e)
+    void app.openBot(e)
   }
 
   const parts = (title: string) => {
@@ -82,29 +55,26 @@
   const focus = (el: HTMLInputElement) => el.focus()
 </script>
 
-<Modal z={55} width={640} top popMs={220} card="glass-strong !overflow-hidden rounded-2xl" scrimLabel="Close search" onclose={close} role="dialog" aria-label="Search jobs">
+<Modal z={55} width={640} top popMs={220} card="glass-strong !overflow-hidden rounded-2xl" scrimLabel="Close search" onclose={close} role="dialog" aria-label="Search bots">
     <div class="flex h-16 items-center gap-2 px-6 text-fg-3 shadow-[inset_0_-1px_0_var(--line)]">
       <Icon name="search" size={16} />
       <input
         use:focus
         bind:value={query}
         {onkeydown}
-        placeholder="Search jobs"
+        placeholder="Search bots"
         autocomplete="off"
-        aria-label="Search jobs"
+        aria-label="Search bots"
         class="min-w-0 flex-1 bg-transparent text-heading text-fg outline-none placeholder:text-fg-4"
       />
       <kbd class="studio-kbd">Esc</kbd>
     </div>
-    <div bind:this={list} class="max-h-[400px] min-h-0 flex-1 overflow-y-auto p-2" role="listbox" aria-label="Jobs">
-      {#if hits.length > 0}
-        <span class="t-label block p-2">{q ? 'Jobs' : 'Recent'}</span>
-      {:else}
-        <div class="px-4 py-6 text-center text-body text-fg-3">{q ? 'No job matches.' : 'Your jobs will show up here.'}</div>
+    <div bind:this={list} class="max-h-[400px] min-h-0 flex-1 overflow-y-auto p-2" role="listbox" aria-label="Bots">
+      {#if !hits.length}
+        <div class="px-4 py-6 text-center text-body text-fg-3">No matching bots</div>
       {/if}
-      {#each hits as e, i (e.key)}
-        {@const [a, m, b] = parts(e.title)}
-        {@const status = ranked.label(e)}
+      {#each hits as e, i (e.id)}
+        {@const [a, m, b] = parts(e.name)}
         <button
           role="option"
           aria-selected={i === sel}
@@ -112,12 +82,8 @@
           onpointermove={(ev) => hover(ev, i)}
           onclick={() => pick(e)}
         >
-          <Icon name={e.draft ? 'pen' : e.session.forkedFromSessionId ? 'branch' : 'chat'} size={16} class="shrink-0 {e.draft ? 'text-blue' : 'text-fg-3'}" />
+          <BotAvatar bot={e} size={24} presence={app.presence[e.id]} />
           <span class="min-w-0 flex-1 truncate">{a}{#if m}<mark class="bg-transparent font-semibold text-fg">{m}</mark>{/if}{b}</span>
-          <span class="flex shrink-0 items-center gap-2">
-            {#if status.glyph}<StatusGlyph glyph={status.glyph.glyph} label={status.glyph.label} />{/if}
-            {#if status.text}<span class="text-caption text-fg-3">{status.text}</span>{/if}
-          </span>
         </button>
       {/each}
     </div>
