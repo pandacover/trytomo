@@ -1,5 +1,6 @@
 // Loop thresholds follow Gemini CLI and OpenHands. Tune against recorded pauses in stuck_pauses.
 // watch.ts handles progress checks that require model judgment.
+import { decodeFrame } from '../computer/visual'
 
 export interface Thresholds {
   /** The same call with the same result, this many times in a row: pause. */
@@ -97,6 +98,63 @@ interface Call {
   name: string
   result: string
   error: string | null
+  /** Navigation with changing screens can repeat while it keeps making progress. */
+  moved: boolean
+}
+
+interface Page {
+  focus?: string
+  pixels?: Uint8Array
+  hash?: string
+}
+
+/** Keep a coarse sample from just the last navigation, never a full screenshot. */
+const navigation = (o: ToolOutcome, decode: typeof decodeFrame): Page | null => {
+  if (o.isError) return null
+  const combo = (o.input as { combo?: string } | null)?.combo
+  if (o.name !== 'mcp__computer__scroll' &&
+      !(o.name === 'mcp__computer__press_keys' && /^(?:pageup|pagedown|space|up|down|left|right|tab|shift\+tab)$/i.test(String(combo)))) return null
+  const blocks = Array.isArray(o.output) ? o.output : (o.output as { content?: unknown } | null)?.content
+  if (!Array.isArray(blocks)) return null
+  const page: Page = {}
+  for (const block of blocks) {
+    if (block?.type === 'text' && typeof block.text === 'string') {
+      const focus = /\bFocus: ([^\n]+)/.exec(block.text)?.[1]
+      if (focus) page.focus = hash(focus)
+    }
+    if (block?.type !== 'image') continue
+    const data = block.data ?? block.source?.data
+    if (!data || typeof data !== 'string') continue
+    const frame = decode(data)
+    if (!frame) {
+      // Headless runtimes can compare encoded frames but have no native image decoder.
+      if (!process.versions.electron) page.hash = hash(data)
+      continue
+    }
+    const samples = new Uint8Array(64 * 48)
+    for (let y = 0; y < 48; y++) {
+      const row = Math.floor((y + 0.5) * frame.height / 48) * frame.width
+      for (let x = 0; x < 64; x++) {
+        const i = (row + Math.floor((x + 0.5) * frame.width / 64)) * 4
+        samples[y * 64 + x] = (frame.pixels[i]! + frame.pixels[i + 1]! * 2 + frame.pixels[i + 2]!) >> 2
+      }
+    }
+    page.pixels = samples
+  }
+  return page
+}
+
+const advanced = (a: Page | null, b: Page | null): boolean => {
+  if (!a || !b) return false
+  if (a.focus && b.focus && a.focus !== b.focus) return true
+  if (a.hash && b.hash) return a.hash !== b.hash
+  if (!a.pixels || !b.pixels) return false
+  // Ignore JPEG noise, blinking carets and small patches of animation.
+  let changed = 0
+  for (let i = 0; i < a.pixels.length; i++) {
+    if (Math.abs(a.pixels[i]! - b.pixels[i]!) > 24 && ++changed >= a.pixels.length * 0.015) return true
+  }
+  return false
 }
 
 const run = (calls: readonly Call[], same: (a: Call, b: Call) => boolean) => {
@@ -112,8 +170,9 @@ const run = (calls: readonly Call[], same: (a: Call, b: Call) => boolean) => {
 const STRUCTURE = /(^|\n)\s*(?:\|.*\||[|+-]{3,}|[-*+] |\d+[.)] |#{1,6} |> |[-*_=]{3,}\s*(?:\n|$))/
 const FENCE = /```|<\/?artifact\b/gi
 
-export const makeDetector = (t: Thresholds = THRESHOLDS) => {
+export const makeDetector = (t: Thresholds = THRESHOLDS, decode = decodeFrame) => {
   const calls: Call[] = []
+  let previousPage: Page | null = null
 
   // Text: every chunk of `textChunk` characters, at every offset, with where it was seen.
   // Only the last WINDOW characters are kept.
@@ -137,12 +196,15 @@ export const makeDetector = (t: Thresholds = THRESHOLDS) => {
     // A tool call breaks up the text: repeated text is a loop within one stretch of writing.
     resetText()
     const error = o.isError ? errorKey(o.output) : null
+    const page = navigation(o, decode)
     const call: Call = {
       key: `${o.name}\u0000${stableJson(o.input ?? {})}`,
       name: o.name,
       result: error !== null ? `error:${hash(error)}` : hash(stableJson(o.output ?? null)),
-      error
+      error,
+      moved: advanced(previousPage, page)
     }
+    previousPage = page
     calls.push(call)
     // Only the tail matters; keep enough for the longest pattern.
     if (calls.length > 64) calls.splice(0, calls.length - 64)
@@ -162,7 +224,8 @@ export const makeDetector = (t: Thresholds = THRESHOLDS) => {
     const same = run(calls, (a, b) => a.key === b.key && a.result === b.result)
     if (same >= t.sameResult) return { kind: 'pause', signal: 'same_result', reason: `It made the same ${what} call ${same} times in a row and got the same result each time.` }
     const repeated = run(calls, (a, b) => a.key === b.key)
-    if (repeated >= t.sameCall) return { kind: 'pause', signal: 'same_call', reason: `It made the same ${what} call ${repeated} times in a row.` }
+    const moving = repeated >= t.sameCall && calls.slice(1 - t.sameCall).some((c) => c.moved)
+    if (repeated >= t.sameCall && !moving) return { kind: 'pause', signal: 'same_call', reason: `It made the same ${what} call ${repeated} times in a row.` }
 
     // A, B, A, B…: two different calls taking turns, and neither result changing. (Paging through
     // something, a press then a look, alternates too, but its looks differ.)
@@ -170,7 +233,11 @@ export const makeDetector = (t: Thresholds = THRESHOLDS) => {
     if (calls.length >= n) {
       const tail = calls.slice(-n)
       const [a, b] = [tail[0]!, tail[1]!]
-      const alternates = a.key !== b.key && tail.every((c, i) => { const like = i % 2 === 0 ? a : b; return c.key === like.key && c.result === like.result })
+      // One repeated navigation key can cycle between the same two controls.
+      const alternates = (a.key !== b.key || (moving && a.result !== b.result)) && tail.every((c, i) => {
+        const like = i % 2 === 0 ? a : b
+        return c.key === like.key && c.result === like.result
+      })
       if (alternates) {
         const [x, y] = [toolWords(a.name), toolWords(b.name)]
         return { kind: 'pause', signal: 'alternating', reason: x === y ? `It kept going back and forth between the same two ${x} calls, with the same results each time.` : `It kept going back and forth between ${x} and ${y}, with the same results each time.` }

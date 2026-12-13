@@ -1,9 +1,9 @@
 <script lang="ts">
   import { tip } from '@/lib/tooltip'
   import { untrack } from 'svelte'
-  import { stopShortcutLabel } from '@shared/computer'
+  import type { ComputerMode, LessonTarget } from '@shared/computer'
   import type { Attachment } from '@shared/types'
-  import { isMac, modKey, shortcut } from '@/lib/keys'
+  import { modKey, shortcut } from '@/lib/keys'
   import { fade, pop, slide } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { clock, voice } from '@/lib/voice.svelte'
@@ -62,8 +62,19 @@
   // Messages sent during a reply queue until it ends.
   const sendsWhileBusy = $derived((app.isPrimary || !!app.view?.session.jobId) && (hasText || app.draftAttachments.length > 0))
   const canSend = $derived((hasText || app.draftAttachments.length > 0) && uploading === 0 && app.analyzing.size === 0 && (!busy || sendsWhileBusy))
-  // While a Show-me step waits, a message answers it (the reply goes on); attachments stay in the draft.
-  const answering = $derived(app.teaching && hasText)
+  // undefined follows the current step until drafting starts. null means a separate message.
+  let target = $state<LessonTarget | null | undefined>(undefined)
+  let requestedMode = $state<ComputerMode>()
+  const lessonTarget = (): LessonTarget | null => {
+    const w = app.lesson
+    return w ? { id: w.id, sessionId: w.sessionId, messageId: w.messageId } : null
+  }
+  const toStep = $derived(target === undefined ? app.lesson : target)
+  const answering = $derived(!!toStep && hasText)
+  const outdated = $derived(!!toStep && toStep.id !== app.lesson?.id)
+  const computerRuns = $derived(
+    app.isPrimary ? [...app.computerOwners].filter(([, id]) => app.sessions.some((s) => s.id === id && s.jobId)) : []
+  )
   const computerOn = $derived(app.chat.computerEnabled && app.computerSupported)
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
@@ -87,13 +98,25 @@
       if (next === loaded) return
       if (loaded !== null) app.parkAttachments(loaded)
       loaded = next
-      text = app.draftText(next)
+      const draft = app.drafts.get(next)
+      text = draft?.text ?? ''
+      target = draft ? draft.lesson ?? null : undefined
+      requestedMode = draft?.requestedMode
       app.unparkAttachments(next)
+    })
+  })
+  $effect.pre(() => {
+    const drafting = hasText || listening
+    untrack(() => {
+      if (drafting && target === undefined) target = lessonTarget()
+      if (!drafting) target = undefined
     })
   })
   $effect(() => {
     const value = text
-    untrack(() => loaded !== null && app.setDraft(loaded, value))
+    const lesson = target ?? undefined
+    const mode = requestedMode
+    untrack(() => loaded !== null && app.setDraft(loaded, value, lesson, mode))
   })
   // The draft was thrown away from the sidebar (or its chat deleted).
   $effect(() => {
@@ -139,19 +162,25 @@
   }
 
   /** Restore failed sends above any newer draft in the original chat. */
-  const giveBack = (chat: string, body: string, files: Attachment[]) => {
+  const giveBack = (chat: string, body: string, files: Attachment[], lesson?: LessonTarget, mode?: ComputerMode) => {
     const here = chat === key
     const back = [body, here ? text : app.draftText(chat)].filter((s) => /\S/.test(s)).join('\n\n')
-    if (here) text = back
-    else app.setDraft(chat, back)
+    if (here) {
+      text = back
+      target = lesson ?? null
+      requestedMode = mode
+    } else app.setDraft(chat, back, lesson, mode)
     app.attachTo(chat, files)
   }
 
   const answer = async () => {
     const chat = key
+    if (!toStep || outdated) return
+    const { id, sessionId, messageId } = toStep
+    const lesson = { id, sessionId, messageId }
     const body = text
     text = ''
-    if (!(await app.send(body, []))) giveBack(chat, body, [])
+    if (!(await app.answerLesson({ ...lesson, kind: 'said', text: body }))) giveBack(chat, body, [], lesson)
   }
 
   const submit = async () => {
@@ -162,7 +191,9 @@
     const files = app.draftAttachments
     text = ''
     app.draftAttachments = []
-    if (!(await app.send(body, files))) giveBack(chat, body, files)
+    const mode = requestedMode
+    requestedMode = undefined
+    if (!(await app.send(body, files, mode))) giveBack(chat, body, files, undefined, mode)
   }
 
   // On a touch screen the keyboard has no Shift+Enter: Return starts a new line there, and the send button sends.
@@ -291,6 +322,34 @@
     </div>
   {/if}
 
+  {#each computerRuns as [messageId, sessionId] (messageId)}
+    {@const mode = app.computerModes.get(messageId)}
+    <div class="flex items-center gap-2 px-4 pt-2 text-caption text-fg-3">
+      <button class="min-w-0 flex-1 truncate text-left" onclick={() => app.open(sessionId)}>
+        {app.sessions.find((s) => s.id === sessionId)?.title}
+      </button>
+      <button class="btn sm" onclick={() => app.setComputerMode(messageId, mode === 'do' ? 'teach' : 'do')}
+        use:tip={mode === 'do' ? 'Show me how instead' : 'Do it for me instead'}>{mode === 'do' ? 'Doing it' : 'Showing you'}</button>
+      <button class="btn sm" onclick={() => app.stopReply(messageId)}>Stop</button>
+    </div>
+  {/each}
+  {#if toStep || app.lesson || requestedMode}
+    <div class="flex flex-wrap items-center gap-2 px-4 pt-2 text-caption text-fg-2">
+      {#if toStep}
+        <span>{outdated ? 'That step has ended' : `Answering step ${app.lesson?.step}`}</span>
+        <button class="btn sm" onclick={() => (target = null)}>New message</button>
+      {:else if requestedMode}
+        <button class="btn sm" onclick={() => (requestedMode = undefined)} use:tip={'Use automatic detection again'}>
+          {requestedMode === 'teach' ? 'Show me' : 'Do it'} <Icon name="x" size={12} />
+        </button>
+      {:else}
+        <span>New message</span>
+      {/if}
+      {#if app.lesson && (!toStep || outdated)}
+        <button class="btn sm" onclick={() => (target = lessonTarget())}>Answer step {app.lesson.step}</button>
+      {/if}
+    </div>
+  {/if}
   <div class="relative">
     <textarea
       bind:this={textarea}
@@ -302,7 +361,7 @@
       onblur={() => (focused = false)}
       rows="1"
       enterkeyhint={returnSends ? 'send' : 'enter'}
-      placeholder={app.teaching ? 'Tell it what happened, or press Done' : placeholder}
+      placeholder={toStep && !outdated ? 'Tell it what happened, or press Done' : placeholder}
       class="fit block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listenLine
         ? 'invisible'
         : ''}"
@@ -330,8 +389,8 @@
         void addFiles([...(input.files ?? [])]).then(() => (input.value = ''))
       }}
     />
-    <ComposerAddMenu onattach={() => fileInput?.click()} point={computerOn && !window.api.remote.here} onpointadded={() => textarea?.focus()} />
-    <ToolsChip />
+    <ComposerAddMenu onattach={() => fileInput?.click()} point={computerOn && app.pointAvailable} onpointadded={() => textarea?.focus()} />
+    <ToolsChip bind:requestedMode />
     <span class="ml-auto"></span>
     <ModelPicker placement="up" value={model} onchange={onmodel} />
     <button
@@ -364,11 +423,11 @@
       use:tip={stopping
         ? app.stoppingHere
           ? 'Stopping…'
-          : computerOn
-          ? { text: 'Stop. Works from any app too', kbd: stopShortcutLabel(isMac) }
+          : computerOn && app.stopShortcut
+          ? { text: window.api.remote.here ? 'Stop. Shortcut works on the host computer' : 'Stop. Works from any app too', kbd: app.stopShortcut }
           : 'Stop generating'
         : { text: answering ? 'Answer the step' : 'Send', kbd: 'Enter' }}
-      disabled={stopping ? app.stoppingHere : !canSend && !answering}
+      disabled={stopping ? app.stoppingHere : outdated || (!canSend && !answering)}
       onclick={() => (stopping ? app.stop() : submit())}
     >
       {#key stopping}

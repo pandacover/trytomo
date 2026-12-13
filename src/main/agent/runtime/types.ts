@@ -21,7 +21,7 @@ export type ContentBlock =
   | { type: 'document'; source: { type: 'base64'; media_type: 'application/pdf'; data: string }; title?: string }
 
 export type ToolUseBlock = { type: 'tool_use'; id: string; name: string; input: unknown }
-export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; content: string | ContentBlock[]; is_error?: boolean }
+export type ToolResultBlock = { type: 'tool_result'; tool_use_id: string; content: string | ContentBlock[]; is_error?: boolean; skipped?: boolean }
 
 export interface SDKUserMessage {
   type: 'user'
@@ -128,6 +128,8 @@ export type HookInput =
 export interface HookJSONOutput {
   /** false ends the reply after this tool result. */
   continue?: boolean
+  /** Return the new instructions to the model before dispatching more desktop actions. */
+  replan?: boolean
   stopReason?: string
   hookSpecificOutput?: { hookEventName: 'PostToolUse' | 'PostToolUseFailure'; additionalContext?: string }
 }
@@ -139,6 +141,8 @@ export interface McpSdkServerConfigWithInstance {
   type: 'sdk'
   name: string
   instance: McpServer
+  /** Local tool names to offer immediately, even with ToolSearch enabled. */
+  preload?: readonly string[]
 }
 export interface McpStdioServerConfig {
   type?: 'stdio'
@@ -185,6 +189,8 @@ export interface Options {
   tools?: string[]
   mcpServers?: Record<string, McpServerConfig>
   canUseTool?: CanUseTool
+  /** A worker may have received new directions while the model was replying or a card was open. */
+  beforeDesktopAction?: () => string | null
   hooks?: Hooks
   /** Stream text as it is written (stream_event). */
   includePartialMessages?: boolean

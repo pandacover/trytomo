@@ -32,7 +32,7 @@ export const platform: Platform = {
   pressed: async () => {
     const down = !!g.e2ePressed
     g.e2ePressed = false
-    return down
+    return down ? (g.e2eUserCursor ?? cursor) : null
   },
   move: async (x, y) => {
     log(`move ${x},${y}`)

@@ -3,7 +3,8 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Effect } from 'effect'
 import { RULE_GROUPS, RULE_IDS, cleanModules, cleanRules, ruleValue } from '../src/shared/rules'
-import { DEFAULT_ACCESS, RULED_TOOLS, commandRule, decide, exceeds, ruleOf, rulesFor, type AccessBot } from '../src/main/agent/rules'
+import { DEFAULT_ACCESS, RULED_TOOLS, callDetail, commandRule, decide, exceeds, ruleOf, rulesFor, type AccessBot } from '../src/main/agent/rules'
+import { setSecretVault } from '../src/main/agent/secrets'
 import { BUILTIN_TOOLS } from '../src/main/computer'
 import { ACT_TOOLS, SAFE_TOOLS } from '../src/main/computer/tools'
 import { browserModule } from '../src/main/agent/browser'
@@ -19,6 +20,27 @@ const bot = (over: Partial<AccessBot> = {}): AccessBot => ({ name: 'Scout', modu
 const v = (b: AccessBot, tool: string, input: Record<string, unknown> = {}) => decide(b, tool, input).verdict
 
 describe('decide', () => {
+  test('desktop approval previews distinguish the input, target and submission intent without revealing secrets', () => {
+    const b = bot({ rules: { 'computer.act': 'ask' } })
+    const preview = (tool: string, args: Record<string, unknown>) => decide(b, 'mcp__computer__' + tool, args).detail
+    expect(preview('press_keys', { combo: 'ctrl+s' })).toBe('Press ctrl+s')
+    expect(preview('scroll', { amount: -4, x: 23, y: 10, horizontal: true })).toBe('Scroll left 4 · (23, 10)')
+    expect(preview('drag', { from_x: 0, from_y: 10, to_x: 20, to_y: 25 })).toBe('Drag (0, 10) → (20, 25)')
+    expect(preview('click', { modifiers: ['shift'], button: 'right', x: 10, y: 0 })).toBe('shift + right click · (10, 0)')
+    expect(callDetail({ element: 42, double: true }, 'mcp__computer__click', { window: 'Editor', elementName: 'Title' }))
+      .toBe('Editor · double left click · “Title” · element 42')
+    setSecretVault({ get: () => 'private-token', values: () => ['private-token'], used: () => {} })
+    try {
+      const detail = preview('type_text', { text: '{{secret:pin}} private-token', submit: true, element: 11 })
+      expect(detail).toContain('press Enter')
+      expect(detail).toContain('element 11')
+      expect(detail).toContain('«pin»')
+      expect(detail).not.toContain('private-token')
+    } finally {
+      setSecretVault(null)
+    }
+  })
+
   test("the defaults are computer/policy.ts's: reads run, writes and other commands ask, irreversible ones ask", () => {
     const b = bot()
     expect(v(b, 'Bash', { command: 'git status' })).toBe('allow')

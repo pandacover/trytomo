@@ -321,7 +321,9 @@ describe('one chat at a time', () => {
     await h.run(h.cu.approve(h.cu.waiting()!.id, true))
     expect(textOf(await approval)).toBe('Approved. Go ahead.')
     await a.mod.end!()
-    expect(textOf(await b.tool('press_keys', { combo: 'ctrl+s' }))).toStartWith('Pressed.')
+    expect(await b.tool('press_keys', { combo: 'ctrl+s' })).toEqual({ denied: STOPPED_TEXT })
+    const next = await h.reply()
+    expect(textOf(await next.tool('press_keys', { combo: 'ctrl+s' }))).toStartWith('Pressed.')
   })
 
   test("a Stop of the holder's reply doesn't keep the next holder stopped", async () => {
@@ -811,11 +813,11 @@ describe('user controls', () => {
   })
 
   test('a click inside the spotlight ends a click step after a short settle; elsewhere, on the callout, or on a typing step it does not', async () => {
-    let down = false
+    let down: { x: number; y: number } | null = null
     const h = await harness({
       pressed: async () => {
         const v = down
-        down = false
+        down = null
         return v
       }
     })
@@ -826,24 +828,25 @@ describe('user controls', () => {
     const step = r.tool('teach_step', { instruction: 'Click Display', step: 1, total: 1, element: 4 })
     await until(() => h.cu.waiting()?.kind === 'teach')
     await sleep(150)
-    h.moveMouse(400, 400)
-    down = true
+    down = { x: 400, y: 400 }
+    // Moving into the spotlight after a click elsewhere cannot complete the step.
+    h.moveMouse(110, 105)
     await sleep(250)
     expect(h.cu.waiting()?.kind).toBe('teach')
     h.moveMouse(110, 105)
     h.overlay.setOnControl(true)
-    down = true
+    down = { x: 110, y: 105 }
     await sleep(250)
     expect(h.cu.waiting()?.kind).toBe('teach')
     h.overlay.setOnControl(false)
-    down = true
+    down = { x: 110, y: 105 }
     const t0 = Date.now()
     expect(textOf(await step)).toContain('The user clicked the highlighted control')
     expect(Date.now() - t0).toBeGreaterThanOrEqual(CLICK_SETTLE_MS - 50)
     // A typing step isn't ended by a click into its field.
     const typing = r.tool('teach_step', { instruction: 'Type your name', step: 1, total: 1, element: 4 })
     await until(() => h.cu.waiting()?.kind === 'teach')
-    down = true
+    down = { x: 110, y: 105 }
     await sleep(CLICK_SETTLE_MS + 300)
     expect(h.cu.waiting()?.kind).toBe('teach')
     h.overlay.pressDone()
@@ -853,12 +856,12 @@ describe('user controls', () => {
   })
 
   test("while the user points (Point), input stops as a takeover and presses aren't spotlight clicks", async () => {
-    let down = false
+    let down: { x: number; y: number } | null = null
     let typed = 0
     const h = await harness({
       pressed: async () => {
         const v = down
-        down = false
+        down = null
         return v
       },
       type: async () => {
@@ -873,6 +876,7 @@ describe('user controls', () => {
     expect(textOf(await r.tool('click', { x: 60, y: 60 }))).toContain('they have taken over')
     // A typing run under way stops at its next chunk.
     h.cu.pointing(false)
+    await h.run(h.cu.userTurn)
     const typing = r.tool('type_text', { text: 'x'.repeat(2000) })
     await until(() => typed > 0)
     h.cu.pointing(true)
@@ -889,15 +893,15 @@ describe('user controls', () => {
     await sleep(150)
     h.moveMouse(110, 105)
     h.cu.pointing(true)
-    down = true
+    down = { x: 110, y: 105 }
     await sleep(250)
     expect(h.cu.waiting()?.kind).toBe('teach')
     h.cu.pointing(false)
-    down = true
+    down = { x: 110, y: 105 }
     await sleep(250)
     expect(h.cu.waiting()?.kind).toBe('teach')
     await sleep(POINT_GRACE_MS)
-    down = true
+    down = { x: 110, y: 105 }
     expect(textOf(await step)).toContain('The user clicked the highlighted control')
   })
 
@@ -949,6 +953,7 @@ describe('acting with feedback', () => {
     let clickedAt = 0
     const h = await harness(
       {
+        restoreFocus: async () => n === 1 ? { title: 'Inbox', process: 'mail' } : { title: 'New message', process: 'mail' },
         // The first shot covers a 2048-wide monitor, the next ones a 1024-wide one at x 3000.
         screenshot: async () => {
           shotAt = Date.now()

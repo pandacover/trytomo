@@ -35,11 +35,10 @@ const fit = (screen: ScreenRect, pixelWidth = screen.width): ShotFrame => {
   return { screen, imageWidth, imageHeight: Math.round((screen.height * imageWidth) / screen.width) }
 }
 
-/** Match look_at_screen's capture area. Windows uses one monitor, macOS the primary, Linux the entire X screen. */
-export const frameFor = (platform: 'windows' | 'macos' | 'linux', d: PointDisplay, all: ReadonlyArray<PointDisplay>): ShotFrame | null => {
+/** Match look_at_screen's capture area. Windows and macOS use the target monitor, Linux the entire X screen. */
+export const frameFor = (platform: 'windows' | 'macos' | 'linux', d: PointDisplay, all: ReadonlyArray<PointDisplay>): ShotFrame => {
   if (platform === 'windows') return fit(d.input)
-  if (platform === 'macos')
-    return d.primary ? fit({ x: 0, y: 0, width: d.input.width, height: d.input.height }, Math.round(d.input.width * d.scaleFactor)) : null
+  if (platform === 'macos') return fit(d.input, Math.round(d.input.width * d.scaleFactor))
   const right = Math.max(...all.map((o) => o.input.x + o.input.width))
   const bottom = Math.max(...all.map((o) => o.input.y + o.input.height))
   return fit({ x: 0, y: 0, width: right, height: bottom })
@@ -170,27 +169,20 @@ export const describePoint = (o: {
   const what = o.rect ? 'marked a box on their screen' : o.hit?.control ? 'pointed at a control on their screen' : 'pointed at a spot on their screen'
   const lines = [`The user ${what} for you. ${o.image} shows it, with their mark drawn in orange.`, '']
   const c = o.hit?.control ?? null
-  if (frame) {
-    const at = (r: ScreenRect) => toImage(frame, r)
-    const p = at({ ...o.point, width: 0, height: 0 })
-    lines.push(
-      `Coordinates below are pixels in a look_at_screen screenshot of this display (${frame.imageWidth}x${frame.imageHeight}), the same pixels click, scroll, drag and teach_step take.`
-    )
-    if (o.rect) {
-      const r = at(o.rect)
-      lines.push(`- Box: ${box(r)} (centre ${xy(centre(r))}, ${r.width}x${r.height})`)
-    } else lines.push(`- Point: ${xy(p)}`)
-    if (c) {
-      const r = at(c)
-      lines.push(`- Control there: ${c.type || 'Control'}${c.name ? ` ${quote(c.name)}` : ''}, ${box(r)} (centre ${xy(centre(r))})`)
-    }
-    lines.push(`- The image shows ${box(at(o.crop))} of that screenshot.`)
-  } else {
-    lines.push(
-      `- The mark is on a display look_at_screen doesn't capture (it shows the main display only). Ask the user to move the window to the main display, or work from the image.`
-    )
-    if (c) lines.push(`- Control there: ${c.type || 'Control'}${c.name ? ` ${quote(c.name)}` : ''}`)
+  const at = (r: ScreenRect) => toImage(frame, r)
+  const p = at({ ...o.point, width: 0, height: 0 })
+  lines.push(
+    `Coordinates below are pixels in a look_at_screen screenshot of this display (${frame.imageWidth}x${frame.imageHeight}), the same pixels click, scroll, drag and teach_step take.`
+  )
+  if (o.rect) {
+    const r = at(o.rect)
+    lines.push(`- Box: ${box(r)} (centre ${xy(centre(r))}, ${r.width}x${r.height})`)
+  } else lines.push(`- Point: ${xy(p)}`)
+  if (c) {
+    const r = at(c)
+    lines.push(`- Control there: ${c.type || 'Control'}${c.name ? ` ${quote(c.name)}` : ''}, ${box(r)} (centre ${xy(centre(r))})`)
   }
+  lines.push(`- The image shows ${box(at(o.crop))} of that screenshot.`)
   if (o.hit?.window.title || o.hit?.window.process)
     lines.push(`- Window: ${quote(o.hit.window.title || o.hit.window.process)}${o.hit.window.process ? ` (${o.hit.window.process})` : ''}`)
   const scale = Math.round(o.display.scaleFactor * 100)
@@ -200,11 +192,11 @@ export const describePoint = (o: {
     `- Screen: display ${o.display.index} of ${o.display.count}${o.display.primary ? ' (main)' : ''}, ${d.width}x${d.height} ${units} at ${scale}%, ${box(d)} in screen coordinates; the ${o.rect ? `box is ${box(o.rect)}` : `point is ${xy(o.point)}`} there.`
   )
   lines.push('')
-  if (frame && o.platform === 'windows') {
+  if (o.platform !== 'linux') {
     lines.push(
       `look_at_screen shows the display of the window being worked in. Take one before acting: if it is ${frame.imageWidth}x${frame.imageHeight} and shows this display, use these pixels. If it shows another display${o.hit?.window.title ? `, focus_window ${quote(o.hit.window.title)} first` : ', bring the window there to the front first'}, or find the spot again from the image.`
     )
-  } else if (frame) {
+  } else {
     lines.push('Take a look_at_screen before acting and check the spot is still there; if the screen has changed, find it again from the image.')
   }
   return `${lines.join('\n')}\n`

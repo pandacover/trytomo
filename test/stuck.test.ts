@@ -37,6 +37,44 @@ describe('same call, same result', () => {
 })
 
 describe('same call, any result', () => {
+  test('paging and scrolling continue while the document moves, then pause at its end', () => {
+    for (const name of ['mcp__computer__press_keys', 'mcp__computer__scroll']) {
+      const detector = makeDetector()
+      const page = (n: number) => detector.toolCall({
+        name, input: name.endsWith('scroll') ? { amount: 2 } : { combo: 'pagedown' },
+        output: { content: [{ type: 'image', data: Buffer.from('page ' + n).toString('base64') }] }, isError: false
+      })
+      for (let i = 0; i < 12; i++) expect(page(i)).toBeNull()
+      expect(page(11)).toBeNull()
+      expect(page(11)).toBeNull()
+      expect(page(11)).toMatchObject({ signal: 'same_result' })
+    }
+  })
+
+  test('a small animated patch cannot keep a stuck scroll alive, but real page movement can', () => {
+    const detector = makeDetector(undefined, (data) => {
+      const [background, patch] = data.split(',').map(Number)
+      const pixels = Buffer.alloc(64 * 48 * 4, background!)
+      pixels.fill(patch!, 0, 12 * 4)
+      return { width: 64, height: 48, pixels }
+    })
+    const page = (background: number, patch: number) => detector.toolCall({
+      name: 'mcp__computer__scroll', input: { amount: 4 },
+      output: [{ type: 'image', source: { data: [background, patch].join(',') } }], isError: false
+    })
+    for (let i = 0; i < 7; i++) expect(page(i * 35, 0)).toBeNull()
+    for (let i = 1; i < 4; i++) expect(page(210, i * 40)).toBeNull()
+    expect(page(210, 160)).toMatchObject({ signal: 'same_call' })
+  })
+
+  test('focus movement counts for keyboard navigation only, and oscillating pages still pause', () => {
+    const keys = (combo: string) => feed(Array.from({ length: 6 }, (_, i) => ['mcp__computer__press_keys', { combo }, ok('Pressed. Focus: Edit field ' + i)]))
+    expect(kinds(keys('tab')).every((k) => k === null)).toBe(true)
+    expect(kinds(keys('enter'))[4]).toBe('pause:same_call')
+    const bouncing = feed(Array.from({ length: 6 }, (_, i) => ['mcp__computer__press_keys', { combo: 'tab' }, ok('Pressed. Focus: Edit field ' + (i % 2))]))
+    expect(kinds(bouncing)[5]).toBe('pause:alternating')
+  })
+
   test('pauses at the 5th in a row, whatever came back', () => {
     const found = feed(Array.from({ length: 5 }, (_, i) => ['mcp__browser__browser_snapshot', {}, ok(`page at ${i}`)]))
     expect(kinds(found)).toEqual([null, null, null, null, 'pause:same_call'])

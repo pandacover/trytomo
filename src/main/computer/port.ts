@@ -1,3 +1,4 @@
+import { STOP_SHORTCUT } from '@shared/computer'
 import type { TeachTarget } from './interaction'
 
 /** What the notch says; `waiting` when the reply waits on the user (an approval, a Show-me step). */
@@ -22,6 +23,7 @@ export interface OverlayPort {
   readonly pointerOnControl?: () => boolean
   /** Holds the global Stop shortcut (on) or lets it go (off). Held only while a computer reply runs. */
   readonly stopKey: (on: boolean) => void
+  readonly hasStopKey?: () => boolean
   /** Called when the user presses the Stop shortcut, or Stop in the notch. */
   readonly onStopKey: (listener: () => void) => void
   readonly dispose: () => void
@@ -45,6 +47,29 @@ export const cameraHousing = (d: { internal: boolean; bounds: Rect; workArea: Re
   const bar = d.workArea.y - d.bounds.y
   if (bar < 30 && d.bounds.width / d.bounds.height >= 1.58) return null
   return { width: 200, height: Math.max(bar, 32) }
+}
+
+export const overlayEnabled = (platform: string = process.platform, linuxOverlay = process.env.CHAT_V2_LINUX_OVERLAY) =>
+  platform !== 'linux' || linuxOverlay === '1'
+
+/** A refused registration leaves us free to retry on a later run. Never unregister another app's key. */
+export const stopBinding = (
+  shortcuts: { register(key: string, press: () => void): boolean; unregister(key: string): void },
+  press: () => void,
+  changed?: (active: boolean) => void
+) => {
+  let active = false
+  const stopKey = (on: boolean) => {
+    if (active === on) return
+    if (!on) shortcuts.unregister(STOP_SHORTCUT)
+    try {
+      active = on && shortcuts.register(STOP_SHORTCUT, press)
+    } catch {
+      active = false
+    }
+    changed?.(active)
+  }
+  return { stopKey, hasStopKey: () => active }
 }
 
 export const noOverlay: OverlayPort = {

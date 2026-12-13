@@ -5,6 +5,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
 import { BUILTINS } from './builtins'
+import { desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, reasonsAlways } from './pricing'
@@ -198,7 +199,7 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
       parameters: { type: 'object', ...t.inputSchema },
       ...(typeof t._meta?.[SEARCH_HINT] === 'string' ? { searchHint: t._meta[SEARCH_HINT] as string } : {}),
       readOnly: t.annotations?.readOnlyHint === true,
-      deferred
+      deferred: deferred && !(config.type === 'sdk' && config.preload?.includes(t.name))
     }))
     s.status = 'connected'
   }
@@ -328,6 +329,8 @@ interface CallOutcome {
   item: Item
   stop: boolean
   stopReason?: string
+  replan?: boolean
+  verified?: boolean
   loaded: ToolDef[]
 }
 
@@ -482,14 +485,15 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return next
   }
 
-  const callTool = async (call: { call_id: string; name: string; input: Record<string, unknown>; def: ToolDef | undefined }): Promise<CallOutcome> => {
+  const callTool = async (call: PlannedCall, skip?: string): Promise<CallOutcome> => {
     const finish = (blocks: ContentBlock[], isError: boolean, extra: Partial<CallOutcome> = {}): CallOutcome => ({
-      block: { type: 'tool_result', tool_use_id: call.call_id, content: blocks, ...(isError ? { is_error: true } : {}) },
+      block: { type: 'tool_result', tool_use_id: call.call_id, content: blocks, ...(isError ? { is_error: true } : {}), ...(skip ? { skipped: true } : {}) },
       item: { type: 'function_call_output', call_id: call.call_id, output: outputOf(blocks.length > 0 ? blocks : [{ type: 'text', text: '(no output)' }]) },
       stop: false,
       loaded: [],
       ...extra
     })
+    if (skip) return finish([{ type: 'text', text: `Skipped without running. ${skip}` }], true)
     const def = call.def
     if (!def) return finish([{ type: 'text', text: `<tool_use_error>No such tool: ${call.name}. Load deferred tools with ToolSearch first.</tool_use_error>` }], true)
     let input = call.input
@@ -498,6 +502,15 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       const answer = await askInTurn(() => ask(def.name, input, { signal: step.signal, toolUseID: call.call_id }))
       if (answer.behavior === 'deny') return finish([{ type: 'text', text: answer.message }], true, answer.interrupt ? { stop: true } : {})
       if (answer.updatedInput) input = answer.updatedInput
+    }
+    // A correction delivered while waiting for permission must reach the model
+    // before this command is journaled or dispatched, even for the first step.
+    if (def.server === 'computer' && !def.readOnly && !step.signal.aborted) {
+      const steering = o.beforeDesktopAction?.()
+      if (steering) {
+        skip = 'The worker received new instructions.'
+        return finish([{ type: 'text', text: `Skipped without running. ${skip}\n\n<system-reminder>\n${steering}\n</system-reminder>` }], true)
+      }
     }
     // Only journal approved actions. If the write fails, the action must never start.
     if (!def.readOnly && writer && !step.signal.aborted) {
@@ -508,6 +521,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let blocks: ContentBlock[]
     let isError = false
     let response: unknown
+    let replan = false
+    let verified = false
     let loadedNow: ToolDef[] = []
     try {
       if (def.kind === 'toolsearch') {
@@ -540,6 +555,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const server = servers.find((s) => s.name === def.server)
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
         const r = await callMcp(server, def, input)
+        if (!server.external && server.name === 'computer') {
+          replan = r._meta?.['tomo/replan'] === true
+          verified = r._meta?.['tomo/verified'] === true
+        }
         blocks = blocksOfMcp(r)
         isError = r.isError === true
         response = r
@@ -568,7 +587,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       tool_use_id: call.call_id,
       tool_response: response
     })
-    return applyHooks(finish(blocks, isError, { loaded: loadedNow }), answers)
+    return applyHooks(finish(blocks, isError, { loaded: loadedNow, replan, verified }), answers)
   }
 
   // Reconnect before a call if needed. Once sent, only read-only calls are safe to retry.
@@ -597,6 +616,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       r.item = { ...r.item, output: typeof output === 'string' ? `${output}\n\n${note}` : [...(output as Item[]), { type: 'input_text', text: note }] }
     }
     if (stop) return { ...r, stop: true, ...(stop.stopReason ? { stopReason: stop.stopReason } : {}) }
+    if (answers.some((a) => a.replan)) return { ...r, replan: true }
     return r
   }
 
@@ -613,7 +633,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   interface CallResult {
     items: Item[]
     text: string
-    calls: Array<{ call_id: string; name: string; input: Record<string, unknown>; def: ToolDef | undefined }>
+    calls: PlannedCall[]
     usage: CallUsage
     incomplete: string | null
     id: string
@@ -832,10 +852,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (call.calls.every((c) => c.def?.readOnly)) {
         outcomes.push(...(await Promise.all(call.calls.map((c) => callTool(c).then(save)))))
       } else {
+        const batch = desktopBatch(call.calls)
         for (const c of call.calls) {
-          const outcome = save(await callTool(c))
+          const skip = batch?.before(c)
+          const outcome = save(await callTool(c, skip))
           outcomes.push(outcome)
           if (outcome.stop || step.signal.aborted) break
+          if (!skip) batch?.after(c, { failed: outcome.block.is_error, replan: outcome.replan, verified: outcome.verified })
         }
       }
       if (userAbort.signal.aborted) throw abortError()

@@ -27,6 +27,7 @@ import { ChatGpt, makeChatGpt } from './services/ChatGpt'
 import { Agent, type AgentDeps, type QueryFn } from './agent/driver'
 import type { RunContext } from './agent/module'
 import { ComputerUse, type Platform, makePlatform, supported } from './computer'
+import { overlayEnabled } from './computer/port'
 import { isOverlayWindow, makeElectronOverlay } from './computer/overlay'
 import { type Bitmap, type Pointer, makePointer } from './computer/point'
 import { isSensitive } from './memory'
@@ -236,8 +237,12 @@ const computerLayer = Layer.unwrap(
     // On Linux the overlay is never shown unless CHAT_V2_LINUX_OVERLAY=1: without a compositing
     // manager X11 draws its transparent window solid black over the whole screen (and into every
     // screenshot), and it can't be hidden from capture there anyway. The Stop shortcut still works.
-    const linuxNoOverlay = process.platform === 'linux' && process.env.CHAT_V2_LINUX_OVERLAY !== '1'
-    overlay = makeElectronOverlay({ refocus, ...(linuxNoOverlay ? { headless: true } : {}) })
+    const linuxNoOverlay = !overlayEnabled()
+    overlay = makeElectronOverlay({
+      refocus,
+      onShortcut: (registered) => broadcaster.send({ type: 'computerShortcut', registered }),
+      ...(linuxNoOverlay ? { headless: true } : {})
+    })
     pointDeps = {
       platform,
       refocus,

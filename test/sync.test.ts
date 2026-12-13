@@ -339,7 +339,10 @@ describe('devices over remote access', () => {
     held.delete('slow:call')
     // Tomo quits and starts again: a new log, a new run, on the same port, with the same pairing code.
     await remote.close()
+    await until(() => a.c.connection !== 'online')
+    const stale = a.c.call('computer:approve', ['ap_old', true]).catch((e: Error) => e.name)
     await start('run-2')
+    expect(await stale).toBe('Restarted')
     await expect(lost).rejects.toThrow('restarted')
     await until(() => a.resyncs.length === 1, 5000)
     expect(a.c.position.epoch).toBe('run-2')

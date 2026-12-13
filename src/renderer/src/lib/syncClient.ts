@@ -48,6 +48,8 @@ interface Pending {
   readonly reject: (error: Error) => void
   /** The computer's run it was sent to; null until sent. */
   sentIn: string | null
+  /** Never deliver a decision made in an older desktop run. */
+  readonly decision: boolean
   readonly at: number
 }
 
@@ -119,7 +121,8 @@ export class SyncClient {
     const id = this.nextId++
     return new Promise<A>((resolve, reject) => {
       const message = JSON.stringify({ t: 'call', id, channel, args } satisfies ClientMessage)
-      const p: Pending = { id, message, resolve: resolve as (v: unknown) => void, reject, sentIn: null, at: Date.now() }
+      const decision = ['computer:approve', 'computer:answer', 'computer:teachDone', 'computer:setMode'].includes(channel)
+      const p: Pending = { id, message, resolve: resolve as (v: unknown) => void, reject, sentIn: null, at: Date.now(), decision }
       this.pending.set(id, p)
       if (this.state === 'online') this.sendCall(p)
     })
@@ -228,7 +231,7 @@ export class SyncClient {
       // Calls the last run had and never answered: they may have happened or not, and the new run
       // can't say. They fail, and the page reloads what it shows.
       for (const p of this.pending.values()) {
-        if (p.sentIn !== null && p.sentIn !== m.epoch) {
+        if ((p.sentIn !== null && p.sentIn !== m.epoch) || (restarted && p.decision)) {
           this.pending.delete(p.id)
           p.reject(Object.assign(new Error('Tomo restarted before answering. Check whether it went through.'), { name: 'Restarted' }))
         }

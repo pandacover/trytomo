@@ -1,0 +1,52 @@
+import type { ToolDef } from './tools'
+
+export interface PlannedCall {
+  call_id: string
+  name: string
+  input: Record<string, unknown>
+  def: ToolDef | undefined
+}
+
+const desktop = 'mcp__computer__'
+const observation = new Set(['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'wait'])
+
+/**
+ * A response can contain several desktop actions. The model has only seen the
+ * screen from before that response. A local check can authorize the next
+ * semantic step, but cannot reinterpret preplanned pixels on a new screen.
+ */
+export const desktopBatch = (calls: PlannedCall[]) => {
+  if (!calls.some((c) => c.name.startsWith(desktop))) return null
+  let changed = false
+  let needsCheck = false
+  let skipped: string | undefined
+  return {
+    before({ name, input, def }: PlannedCall): string | undefined {
+      if (skipped) return skipped
+      const tool = name.startsWith(desktop) ? name.slice(desktop.length) : ''
+      if (changed && tool && (input.x != null || input.from_x != null || input.region != null || input.inspect != null))
+        return (skipped = 'The screen may have changed since you chose these pixels. Inspect the latest frame and choose the target again.')
+      if (needsCheck && !observation.has(tool) && !def?.readOnly)
+        return (skipped = 'The preceding action has no verified outcome. Check its result before deciding what to do next.')
+      return undefined
+    },
+    after({ name, def }: PlannedCall, result: { failed?: boolean; replan?: boolean; verified?: boolean }) {
+      if (result.failed || result.replan) {
+        skipped = 'Review the preceding result and any new instructions before deciding what to do next.'
+        return
+      }
+      const tool = name.startsWith(desktop) ? name.slice(desktop.length) : ''
+      // An approval or wait may have taken minutes. A refresh can also replace
+      // the coordinate frame even if no input was sent.
+      if (tool === 'ask_approval' || tool === 'look_at_screen' || tool === 'wait') {
+        changed = true
+        if (tool !== 'ask_approval') needsCheck = true
+        return
+      }
+      if (tool === 'clear_highlight' || tool === 'remember') return
+      if (observation.has(tool) || def?.readOnly) return
+      changed = true
+      needsCheck = !tool || !result.verified
+    }
+  }
+}

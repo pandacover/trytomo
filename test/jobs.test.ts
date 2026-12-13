@@ -285,7 +285,7 @@ const script: Script = async function* (t) {
     const named = /^do \((do|teach)\): (.+)$/s.exec(said)
     const task = /^do: (.+)$/s.exec(said)?.[1] ?? showMe ?? named?.[2]
     if (task) {
-      const r = yield* t.tool('mcp__team__start_job', { bot: 'yourself', task, title: task, ...(named ? { mode: named[1] } : {}) })
+      const r = yield* t.tool('mcp__team__start_job', { bot: 'yourself', task, title: task, ...(named ? { mode: named[1] } : showMe ? { mode: 'do' } : {}) })
       yield* t.text(`I'm on it. (${toolText(r).slice(0, 40)})`)
       yield t.result()
       return
@@ -431,6 +431,12 @@ describe('talking to the primary bot', () => {
     await idle()
     expect((await threadOf('Turn on night light')).computerMode).toBe('teach')
     expect(t.replies()[before]!.prompt.at(-1)!.text).toBe('do: Guide the user through turning on dark mode')
+
+    // A user-selected mode applies to ambiguous text and wins over a conflicting handoff.
+    await t.run(Jobs.use((j) => j.send({ text: 'Licht', attachmentIds: [], requestedMode: 'teach' })))
+    await until(() => t.replies().length >= before + 9)
+    await idle()
+    expect((await threadOf('Licht')).computerMode).toBe('teach')
   })
 
   test('Tomo\'s chat says nothing of show-me walkthroughs when no bot uses the computer', async () => {

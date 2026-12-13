@@ -396,7 +396,7 @@ interface RunOpts {
   input?: string
   timeoutMs?: number
   /** On timeout, resolve with what was printed so far instead of failing (find). */
-  partialOnTimeout?: boolean
+  partial?: (reason: string) => void
   /** Exit codes that still count as success (grep exits 1 for "no match"). */
   okCodes?: number[]
   /** Fail when stderr matches, even on exit code 0 (xdotool ignores unknown key names). */
@@ -408,6 +408,7 @@ interface RunOpts {
 /** `ownerPid` is Tomo's main process: its windows are never targets. */
 export const makeLinuxPlatform = (opts: {
   ownerPid: number
+  run?: typeof runProcess
   track?: (p: ChildProcess) => void
   timeoutMs?: number
   /** After a timeout's SIGTERM, how long before SIGKILL, and again before the call gives up on the pipes. */
@@ -426,7 +427,7 @@ export const makeLinuxPlatform = (opts: {
     const gen = cancelGen
     // SIGTERM first; a tool that ignores it (stuck in I/O on a hung network folder) gets SIGKILL,
     // and if its pipes still don't close (a child it started holds them) the call ends anyway.
-    const r = await runProcess(cmd, args, {
+    const r = await (opts.run ?? runProcess)(cmd, args, {
       input: o.input,
       env,
       timeoutMs: o.timeoutMs ?? defaultTimeout,
@@ -446,9 +447,13 @@ export const makeLinuxPlatform = (opts: {
     })
     if (gen !== cancelGen) throw cancelledError()
     if (r.timedOut) {
-      if (o.partialOnTimeout) return r.out
+      if (o.partial) {
+        o.partial(`${cmd} timed out`)
+        return r.out
+      }
       throw new Error(`${cmd} timed out`)
     }
+    if (o.partial && ((cmd === 'find' && r.code === 1) || (cmd === 'grep' && r.code === 2))) o.partial(`${cmd} could not read some files`)
     if (o.failOnStderr?.test(r.err)) throw new Error(r.err.trim())
     if (r.code === 0 || (r.code !== null && o.okCodes?.includes(r.code))) return r.out
     throw new Error(r.err.trim() || `${cmd} exited with ${r.code}`)
@@ -481,7 +486,7 @@ export const makeLinuxPlatform = (opts: {
     return w.wmClass || 'unknown'
   }
 
-  const info = async (w: XWindow | null): Promise<WindowInfo> => (w ? { title: w.title, process: await processName(w) } : { title: '', process: '' })
+  const info = async (w: XWindow | null): Promise<WindowInfo> => (w ? { id: w.id, title: w.title, process: await processName(w) } : { title: '', process: '' })
 
   const own = (w: XWindow) => w.pid === opts.ownerPid
 
@@ -566,13 +571,13 @@ export const makeLinuxPlatform = (opts: {
 
   // ---------------------------------------------------------------- files and apps
 
-  const grepFiles = async (paths: string[], text: string) => {
+  const grepFiles = async (paths: string[], text: string, partial: (reason: string) => void) => {
     const hits = new Set<string>()
     for (let i = 0; i < paths.length; i += 200) {
       const out = await run('grep', ['-l', '-i', '-F', '-I', '-s', '--', text, ...paths.slice(i, i + 200)], {
         okCodes: [1, 2],
         timeoutMs: 10_000,
-        partialOnTimeout: true,
+        partial,
         killable: true
       })
       for (const p of out.split('\n')) if (p) hits.add(p)
@@ -621,6 +626,7 @@ export const makeLinuxPlatform = (opts: {
     },
     restoreFocus: async () => info(await bringBack()),
     foreground: target,
+    actualForeground: async () => info(await active()),
     windows: async () => {
       const ws = (await appWindows()).slice(0, 40)
       return Promise.all(ws.map(async (w) => ({ ...(await info(w)), ...(w.hidden ? { minimized: true } : {}) })))
@@ -706,17 +712,21 @@ export const makeLinuxPlatform = (opts: {
     elementAt: async () => null,
     search: async (q) => {
       const limit = Math.min(Math.max(q.limit ?? 25, 1), 100)
-      const out = (await runBuf('find', buildFindArgs(q), { timeoutMs: 8_000, partialOnTimeout: true, okCodes: [1], killable: true })).toString('utf8')
+      const issues = new Set<string>()
+      const partial = (reason: string) => void issues.add(reason)
+      const out = (await runBuf('find', buildFindArgs(q), { timeoutMs: 8_000, partial, okCodes: [1], killable: true })).toString('utf8')
       let hits = completeLines(out)
         .map(parseFindLine)
         .filter((h): h is FileHit => h !== null)
         .sort((a, b) => (b.modified ?? '').localeCompare(a.modified ?? ''))
       const contains = q.contains?.trim()
       if (contains) {
-        const matched = await grepFiles(hits.slice(0, 2000).map((h) => h.path), contains)
+        if (hits.length > 2000) partial('content checked in the newest 2,000 files only')
+        const matched = await grepFiles(hits.slice(0, 2000).map((h) => h.path), contains, partial)
         hits = hits.filter((h) => matched.has(h.path))
       }
-      return hits.slice(0, limit)
+      const page = hits.slice(0, limit)
+      return issues.size ? Object.assign(page, { partial: [...issues].join(', ') }) : page
     },
     open: async (target) => {
       const t = target.trim()

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { Deferred, Effect } from 'effect'
 import { notifyAll } from '../bounded'
 import type { RuleId } from '@shared/rules'
@@ -68,7 +69,6 @@ export const makeInteraction = (hooks: {
 }) => {
   let approval: { wait: Extract<Waiting, { kind: 'approval' }>; done: Deferred.Deferred<boolean> } | null = null
   let teach: { wait: Extract<Waiting, { kind: 'teach' }>; target: TeachTarget; done: Deferred.Deferred<TeachOutcome> } | null = null
-  let seq = 0
   const listeners = new Set<(w: Waiting) => void>()
   const current = (): Waiting => approval?.wait ?? teach?.wait ?? null
   const changed = () => {
@@ -117,7 +117,7 @@ export const makeInteraction = (hooks: {
         while (approval && !mine(owner, approval.wait)) yield* nextChange
         if (approval) yield* resolveApproval(approval.wait.id, false)
         const done = yield* Deferred.make<boolean>()
-        const entry = { wait: { kind: 'approval' as const, id: `ap_${++seq}`, title, detail, ...owner }, done }
+        const entry = { wait: { kind: 'approval' as const, id: `ap_${randomUUID()}`, title, detail, ...owner }, done }
         approval = entry
         hooks.notActing()
         changed()
@@ -137,7 +137,7 @@ export const makeInteraction = (hooks: {
         if (teach) yield* resolveTeach({ kind: 'stopped' })
         const done = yield* Deferred.make<TeachOutcome>()
         const { instruction, step, total } = target
-        const id = `t_${++seq}`
+        const id = `t_${randomUUID()}`
         const entry = { wait: { kind: 'teach' as const, id, instruction, step, total, ...owner }, target: { ...target, id }, done }
         teach = entry
         hooks.spotlight(entry.target)

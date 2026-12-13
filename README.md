@@ -36,25 +36,23 @@ If your shell sets `ELECTRON_RUN_AS_NODE=1`, unset it first. Otherwise Electron 
 | `bun run typecheck` | Runs `tsc` and `svelte-check`. |
 | `bun test` | Runs the unit and integration tests. |
 | `bun scripts/bench.ts` | Measures local database, device status, stream parsing and renderer store latency on synthetic data. |
+| `bun scripts/bench-computer.ts --runs 5` | Runs synthetic desktop tasks and reports latency, calls, captures and accuracy. |
 
 ## Computer use
 
-Turn on **Computer** in the composer, and Tomo can see your screen and use your apps in that chat. It lives in `src/main/computer`.
+Open **Settings › Bots**, choose Tomo or a worker, and enable **Computer**. The tools menu beside the composer shows what the current bot can use and links to these settings. Review the bot’s rules for seeing the screen, acting, running commands and changing files. You can allow, require approval or block individual capabilities. A worker uses its own permissions. Open its job thread to follow progress, answer a request or stop that job.
 
-There is nothing to switch: each message is read for what you want.
+Before sending, choose **Auto**, **Show me** or **Do it** in the tools menu. Your choice applies to the next request, including work handed to another bot. In Auto, “show me how” starts a lesson and a follow-up like “next” keeps the current mode. Use the mode switch in a running reply to change course.
 
-- **Doing it** ("draw me a cat", "turn on dark mode"): Tomo clicks and types for you. Before each input it gives focus back to the app you were in. If you move the mouse, it pauses.
-- **Showing you** ("show me how…", "how do I…", "walk me through…"): Tomo never clicks or types. It highlights each control on screen with what to do, and waits. Press **Done** beside the highlight or in the chat, or type what happened. Type "just do it" to have it finish for you.
-- A follow-up like "next" or a plain question carries on the way the chat was going.
-- Drag the step box beside a highlight if it covers something you need; it stays there for the rest of the lesson.
-- While the chat window isn't in front (minimised, or behind the app being used), a notch at the top of the screen says what Tomo is doing, with **Stop**. Clicking it brings the chat back. On a MacBook with a camera notch it wraps around the camera.
-- Before anything you can't take back (deleting, sending, buying, installing, changing settings), a card in the chat asks for your OK, and the chat window comes to the front. `Ctrl+Enter` (`⌘ Enter` on a Mac) approves once the button has filled; `Esc` denies.
-- `Ctrl+Alt+Esc` (`⌃⌥Esc` on a Mac) stops a computer reply from any app, as Stop does. The app holds the shortcut only while a computer reply runs.
-- Shell commands that only read run freely. Any other command, and any file write, asks first.
-- While a computer reply runs, Tomo's windows are left out of screenshots, which also hides them from screen sharing.
-- Computer replies think at low effort on Sonnet and Haiku and medium on the others, whatever Settings say: they make many short look-and-click calls.
-- On Windows, a window running as administrator drops Tomo's input, and Tomo says so.
-- On macOS, Tomo needs Accessibility and Screen Recording permission. This side hasn't run on a Mac yet.
+- **Show me** guides you through one action at a time. Drag the instruction box if it covers something. Choose **Done**, **Can’t find it** or **Do it for me** in the chat or on the overlay. You can also type what happened.
+- **Do it** lets the bot operate your apps. It can run short sequences with local checks between steps. If you take over the mouse, tell the bot when to continue.
+- **Approvals** show the proposed action and target. Review them before approving. Check the tools menu for auto-approval settings.
+- **Stop** in a reply stops that reply. When available, the global shortcut `Ctrl+Alt+Esc` (`⌃⌥Esc` on Mac) stops all running computer replies. Use the on-screen Stop button if the shortcut is unavailable.
+- **Screen sharing** can still show Tomo. On Windows and macOS Tomo requests window protection briefly for its captures. Avoid sharing sensitive content during a task. On Linux, Tomo itself may appear in captures.
+
+Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Linux uses screenshots and keyboard or pixel input. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
+
+Computer replies use Low effort on Sol and Luna and Medium on other models.
 
 ## Other devices
 
