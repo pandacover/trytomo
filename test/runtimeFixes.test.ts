@@ -1,78 +1,13 @@
-// Regressions in the agent runtime (query.ts, sessions.ts, client.ts), run against a fake Responses
-// API as runtime.test.ts does: checkpoints only name entries already on disk, a session file a crash
-// cut short, a failed message sent again, sign-in failures, a server that hangs, and a conversation
-// past the context window.
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { z } from 'zod'
-import { createSdkMcpServer, query, sessionFile, tool, type FetchFn, type Options, type SDKAssistantMessage, type SDKMessage, type SDKUserMessage } from '../src/main/agent/runtime'
+import { createSdkMcpServer, query, sessionFile, tool, type FetchFn, type Options, type SDKMessage } from '../src/main/agent/runtime'
 import { ChatGptAuthError } from '../src/main/agent/runtime/chatgpt'
 import { chainOf, newestTurns, readEntries, SessionWriter, TURNS_LEFT_OUT, type Entry } from '../src/main/agent/runtime/sessions'
 import { useTempDirs } from './kit'
+import { ask, assistants, call, fakeApi, httpError, opts, run, text, type Req } from './fakeResponses'
 
-type Ev = Record<string, unknown> & { type: string }
-interface Req {
-  body: Record<string, any>
-}
-type Responder = Response | ((req: Req) => Response | Promise<Response>)
-
-const frame = (e: Ev) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`
-const sse = (events: Ev[]) => new Response(events.map(frame).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } })
-const httpError = (status: number, error: { code: string | null; message: string; type: string }) =>
-  new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json' } })
-const USAGE = { input_tokens: 10, output_tokens: 5 }
-let ids = 0
-const text = (said: string) => {
-  const rid = `resp_${++ids}`
-  const done = { type: 'message', id: `msg_${ids}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: said, annotations: [] }] }
-  return sse([
-    { type: 'response.created', response: { id: rid } },
-    { type: 'response.output_item.done', output_index: 0, item: done },
-    { type: 'response.completed', response: { id: rid, output: [done], usage: USAGE } }
-  ])
-}
-const call = (name: string, args: Record<string, unknown>) => {
-  const rid = `resp_${++ids}`
-  const fc = { type: 'function_call', id: `fc_${ids}`, call_id: `call_${ids}`, name, arguments: JSON.stringify(args), status: 'completed' }
-  return sse([
-    { type: 'response.created', response: { id: rid } },
-    { type: 'response.output_item.done', output_index: 0, item: fc },
-    { type: 'response.completed', response: { id: rid, output: [fc], usage: USAGE } }
-  ])
-}
-const fakeApi = (...responders: Responder[]) => {
-  const requests: Req[] = []
-  const fetch: FetchFn = async (_url, init) => {
-    const req: Req = { body: JSON.parse(String(init?.body)) }
-    requests.push(req)
-    const r = responders[requests.length - 1]
-    if (!r) throw new Error(`Unexpected request #${requests.length}`)
-    return typeof r === 'function' ? r(req) : r
-  }
-  return { fetch, requests }
-}
-const ask = (content: string): AsyncIterable<SDKUserMessage> =>
-  (async function* () {
-    yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
-  })()
-const opts = (fetch: FetchFn, more: Partial<Options> = {}): Options => ({
-  credentials: { kind: 'apiKey', key: 'sk-test' },
-  baseURL: 'http://fake.test/v1',
-  fetch,
-  model: 'gpt-6.2-sol',
-  persistSession: false,
-  ...more
-})
-const run = async (prompt: string, options: Options, each?: (m: SDKMessage) => void) => {
-  const msgs: SDKMessage[] = []
-  for await (const m of query({ prompt: ask(prompt), options })) {
-    each?.(m)
-    msgs.push(m)
-  }
-  return msgs
-}
-const assistants = (msgs: SDKMessage[]) => msgs.filter((m): m is SDKAssistantMessage => m.type === 'assistant')
 const userTexts = (req: Req) =>
   (req.body.input as Array<{ type: string; role?: string; content?: Array<{ text?: string }> }>).filter((i) => i.type === 'message' && i.role === 'user').map((i) => i.content?.[0]?.text)
 
@@ -107,7 +42,6 @@ describe('checkpoints name entries on disk', () => {
     const dir = tempDir()
     const api = fakeApi(text('hi'))
     // The session "file" is a folder: every append fails.
-    const { mkdirSync } = await import('node:fs')
     mkdirSync(sessionFile(dir, 's1'))
     let error: unknown = null
     const msgs: SDKMessage[] = []
@@ -118,6 +52,27 @@ describe('checkpoints name entries on disk', () => {
     }
     expect(error).not.toBeNull()
     expect(assistants(msgs)).toHaveLength(0)
+  })
+
+  test('an action cannot start if its journal write fails after approval', async () => {
+    const dir = tempDir()
+    const file = sessionFile(dir, 's')
+    let ran = false
+    const srv = createSdkMcpServer({ name: 'srv', tools: [tool('send', 'Sends', {}, async () => {
+      ran = true
+      return { content: [] }
+    })] })
+    const api = fakeApi(call('mcp__srv__send', {}), text('done'))
+    await expect(run('send', opts(api.fetch, {
+      persistSession: true, sessionsDir: dir, sessionId: 's', mcpServers: { srv },
+      canUseTool: async () => {
+        renameSync(file, file + '.saved')
+        mkdirSync(file)
+        return { behavior: 'allow' }
+      }
+    }))).rejects.toThrow()
+    expect(readEntries(file + '.saved').at(-1)?.kind).toBe('assistant')
+    expect(ran).toBe(false)
   })
 
   test('an entry appended after a line a crash cut short is still read', () => {
@@ -142,6 +97,7 @@ describe('checkpoints name entries on disk', () => {
       code = (err as { code?: string }).code
     }
     expect(code).toBe('no_checkpoint')
+    expect(() => chainOf([e('a', 'b'), e('b', 'a')])).toThrow(/cycle/i)
   })
 
   test('a session resumed at an entry ignores later entries of other branches in the file', async () => {

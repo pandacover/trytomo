@@ -87,7 +87,6 @@ describe('linux parsers', () => {
     expect(toXdotoolKeys('ctrl+-')).toEqual(['ctrl+minus'])
     expect(toXdotoolKeys('ctrl++')).toEqual(['ctrl+plus'])
     expect(toXdotoolKeys('ctrl+é')).toEqual(['ctrl+U00E9'])
-    // A sequence of chords.
     expect(toXdotoolKeys('ctrl+k ctrl+s')).toEqual(['ctrl+k', 'ctrl+s'])
     // Unknown names pass through for xdotool to reject (the platform treats that as an error).
     expect(toXdotoolKeys('XF86AudioPlay')).toEqual(['XF86AudioPlay'])
@@ -173,21 +172,21 @@ describe('linux parsers', () => {
   test('supported needs an X11 display', () => {
     expect(linuxSupported({ DISPLAY: ':0' })).toBe(true)
     expect(linuxSupported({ DISPLAY: ':0', XDG_SESSION_TYPE: 'wayland' })).toBe(false)
-    // XWayland: a DISPLAY inside a Wayland session.
     expect(linuxSupported({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'tty' })).toBe(false)
     expect(linuxSupported({ DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'x11' })).toBe(true)
     expect(linuxSupported({})).toBe(false)
   })
 
-  test("says it can't read controls, so ui_elements isn't offered", () => {
+  test('unavailable controls direct users to screenshots', async () => {
     const p = makeLinuxPlatform({ ownerPid: 1 })
     expect(p.controls).toBe(false)
+    await expect(p.uiTree(10)).rejects.toThrow('look_at_screen')
+    expect(await p.elementAt(1, 1)).toBeNull()
     p.dispose()
   })
 })
 
-// The real tools against a live X display. Needs DISPLAY, a window manager, xdotool, xprop,
-// wmctrl, ImageMagick and xterm, e.g. the agent VM: DISPLAY=:99 bun test test/computer/linux.test.ts
+// Use an isolated X display with a window manager. These tests drive real xterm windows.
 const has = (cmd: string) => spawnSync('sh', ['-c', `command -v ${cmd}`]).status === 0
 const live =
   process.platform === 'linux' &&
@@ -280,7 +279,6 @@ describe.skipIf(!live)('linux platform on a live display', () => {
     await plat.focusWindow('cu-test-b')
     await raise('cu-owner') // Tomo comes to the front
     expect((await plat.remember()).title).toBe('cu-test-b')
-    // While Tomo is in front, the target is still the remembered app.
     expect((await plat.foreground()).title).toBe('cu-test-b')
     expect((await plat.restoreFocus()).title).toBe('cu-test-b')
     expect(activeTitle()).toBe('cu-test-b')
@@ -395,14 +393,8 @@ describe.skipIf(!live)('linux platform on a live display', () => {
     await sleep(100)
     await plat.cancel!()
     expect((await drag)?.name).toBe('Cancelled')
-    // Input works normally afterwards.
     await plat.click(320, 220, 'left', 1)
     expect(await plat.cursor()).toEqual({ x: 320, y: 220 })
-  })
-
-  test('controls are not available yet and say so', async () => {
-    await expect(p().uiTree(10)).rejects.toThrow('look_at_screen')
-    expect(await p().elementAt(1, 1)).toBeNull()
   })
 
   test('a missing tool is reported, not read as "no windows" or ignored', async () => {
@@ -471,7 +463,6 @@ describe.skipIf(!live)('linux platform on a live display', () => {
     const before = ids()
     await p().open('XTerm')
     await waitFor(() => [...ids()].some((id) => !before.has(id)))
-    // Close the terminal it opened.
     for (const id of ids()) if (!before.has(id)) spawnSync('wmctrl', ['-i', '-c', id])
     await waitFor(() => [...ids()].every((id) => before.has(id)))
   })

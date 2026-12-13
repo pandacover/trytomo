@@ -1,6 +1,3 @@
-// Reading only the end of a chat's lineage (Db.lineageUntil) gives the same turn plan as reading it
-// all, and which session a turn resumes: no fork for a reply that left no checkpoint, and a
-// session nothing uses any more is handed back to be deleted.
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { Message } from '@shared/types'
@@ -10,10 +7,7 @@ import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-lineage-')
 
-const open = () => {
-  const dir = tempDir()
-  return makeDb(join(dir, 'chat.db'))
-}
+const open = () => makeDb(join(tempDir(), 'chat.db'))
 
 type Db = ReturnType<typeof makeDb>
 
@@ -104,15 +98,12 @@ describe('which session a turn resumes', () => {
 
   test('moving a reply off a session nothing else uses hands that session back', () => {
     const db = open()
-    const s = db.createSession({ title: 't', model: null, systemPrompt: null, forkedFromSessionId: null })
-    const u = db.insertMessage({ sessionId: s.id, parentId: s.rootId, role: 'user', content: 'one', status: 'complete' })
-    const r = db.insertMessage({ sessionId: s.id, parentId: u.id, role: 'assistant', content: '', status: 'streaming' })
-    const other = db.insertMessage({ sessionId: s.id, parentId: u.id, role: 'assistant', content: '', status: 'complete' })
+    const { user, reply: r } = chat(db, 0)
+    const other = db.insertMessage({ sessionId: user.sessionId, parentId: user.id, role: 'assistant', content: '', status: 'complete' })
     expect(db.claimAgentSession(r.id, 'S1')).toBeNull()
     expect(db.claimAgentSession(r.id, 'S1')).toBeNull()
     expect(db.claimAgentSession(r.id, 'S2')).toBe('S1')
     db.claimAgentSession(other.id, 'S2')
-    // S2 is still another reply's.
     expect(db.claimAgentSession(r.id, 'S3')).toBeNull()
   })
 })

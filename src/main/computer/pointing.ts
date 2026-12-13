@@ -1,6 +1,3 @@
-// Point: the user marks a spot or a box on screen for their next message. This is the part with
-// no Electron in it: where the computer tools' screenshot would put the mark (so the model can act
-// on it), the note the model reads, the crop around the mark and the mark drawn into it.
 import { SHOT_WIDTH } from './control'
 import type { PointHit, ScreenRect } from './platform/types'
 
@@ -20,10 +17,7 @@ export interface PointDisplay {
   count: number
 }
 
-/**
- * What the user marked, in DIPs relative to the display: a click (`rect` null; `control` is the
- * control under it, if one was picked) or a dragged box.
- */
+/** Display-relative DIPs. A click has no rect and may identify a control. */
 export interface PointMark {
   point: Pt
   rect: ScreenRect | null
@@ -41,12 +35,7 @@ const fit = (screen: ScreenRect, pixelWidth = screen.width): ShotFrame => {
   return { screen, imageWidth, imageHeight: Math.round((screen.height * imageWidth) / screen.width) }
 }
 
-/**
- * The frame look_at_screen would capture with this display in it, or null when it never shows it.
- * Windows: the monitor of the window being worked in, scaled down to 1024 px wide. macOS: the main
- * display only (screencapture -m), resampled to 1024 px from its pixels. Linux: the whole X
- * screen, every monitor.
- */
+/** Match look_at_screen's capture area. Windows uses one monitor, macOS the primary, Linux the entire X screen. */
 export const frameFor = (platform: 'windows' | 'macos' | 'linux', d: PointDisplay, all: ReadonlyArray<PointDisplay>): ShotFrame | null => {
   if (platform === 'windows') return fit(d.input)
   if (platform === 'macos')
@@ -77,11 +66,7 @@ export const inputToDip = (d: PointDisplay, r: ScreenRect): ScreenRect => {
   return { x: (r.x - d.input.x) * kx, y: (r.y - d.input.y) * ky, width: r.width * kx, height: r.height * ky }
 }
 
-/**
- * The part of the display the attached image shows (DIPs): the box or the picked control with
- * room around it, or an area around a plain click; never less than 360x220 where the display
- * allows, and kept on the display.
- */
+/** Crop around the mark in display-relative DIPs, keeping at least 360×220 when possible. */
 export const cropFor = (mark: PointMark, control: ScreenRect | null, size: { width: number; height: number }): ScreenRect => {
   const target = mark.rect ?? control
   const pad = target ? Math.max(32, Math.round(Math.max(target.width, target.height) * 0.25)) : 0
@@ -95,7 +80,6 @@ export const cropFor = (mark: PointMark, control: ScreenRect | null, size: { wid
   // Slide back onto the display before trimming, so a mark near an edge keeps its room.
   const sx = Math.max(0, Math.min(r.x, size.width - r.width))
   const sy = Math.max(0, Math.min(r.y, size.height - r.height))
-  // Then trimmed to the display.
   const x = Math.max(0, Math.min(sx, size.width))
   const y = Math.max(0, Math.min(sy, size.height))
   const width = Math.max(1, Math.min(sx + r.width, size.width) - x)
@@ -109,12 +93,7 @@ export const MARK_BGRA = [0x2a, 0x50, 0xb9, 0xff] as const
 /** The light edge under the mark, so it reads on dark and on orange-ish screens too. */
 const HALO_BGRA = [0xf9, 0xfc, 0xfd, 0xff] as const
 
-/**
- * Draws the mark into a BGRA bitmap, antialiased, over a thin light edge: a rounded box outline
- * for a box or a picked control, and a dot where the user clicked, with a ring around it when no
- * control was picked. Coordinates are bitmap pixels; `unit` is pixels per DIP, so lines keep
- * their weight on any display.
- */
+/** Draw into a BGRA bitmap in pixel coordinates. The line weight scales with pixels per DIP. */
 export const drawMark = (bgra: Uint8Array, width: number, height: number, shape: { box: ScreenRect | null; point: Pt | null }, unit: number) => {
   let color: readonly number[] = MARK_BGRA
   const blend = (x: number, y: number, a: number) => {
@@ -160,7 +139,6 @@ export const drawMark = (bgra: Uint8Array, width: number, height: number, shape:
       })
     }
   }
-  // Twice: the light edge a pixel wider, then the mark.
   for (const [c, grow] of [
     [HALO_BGRA, unit],
     [MARK_BGRA, 0]
@@ -175,10 +153,7 @@ const box = (r: ScreenRect) => `${xy(r)} to ${xy({ x: r.x + r.width, y: r.y + r.
 const centre = (r: ScreenRect): Pt => ({ x: r.x + r.width / 2, y: r.y + r.height / 2 })
 const quote = (s: string) => `"${s.replace(/\s+/g, ' ').trim().slice(0, 80)}"`
 
-/**
- * The note the model reads beside the image: where the mark is in the computer tools' own pixels,
- * and in screen coordinates, the control and window under it, and how to use them.
- */
+/** Describe the mark in both screenshot and screen coordinates for the model. */
 export const describePoint = (o: {
   image: string
   platform: 'windows' | 'macos' | 'linux'

@@ -1,22 +1,13 @@
-/**
- * The same Wi-Fi: Tomo listens on this computer's private network address too (192.168.x.x,
- * 10.x.x.x, 172.16-31.x.x), and a phone on that network opens http://<address>:<port>/.
- *
- * Plain HTTP: anyone on the network sees the traffic and can reach the pairing page, so it's for a
- * network the user trusts. Browsers keep the microphone from plain-HTTP pages, so voice input is
- * off over it. The first time, Windows asks whether Tomo may take connections on the network.
- */
+// LAN access uses plain HTTP on trusted networks. Browsers disable microphone access here.
 import { networkInterfaces } from 'node:os'
 import type { RemoteConfig } from '@shared/devices'
 import type { MakeProvider, ProviderEnv, ProviderReport } from './types'
 
-/** Private IPv4 ranges; Tailscale's 100.64/10 and link-local 169.254/16 are not "the Wi-Fi". */
 export const isPrivate = (ip: string): boolean => {
   const [a = -1, b = -1] = ip.split('.').map(Number)
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)
 }
 
-/** This computer's private addresses, from what the OS reports. */
 export const privateAddresses = (ifaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string[] =>
   [
     ...new Set(

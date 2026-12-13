@@ -1,13 +1,7 @@
-// Schedules (scheduler.ts, services/schedulesDb.ts, services/Scheduler.ts, agent/schedule.ts): the
-// due-time arithmetic (cron and intervals, ends, catch-up), what is kept in chat.db, and the tools
-// and the timer end to end against a fake Claude Code: a bot waking itself, limits, cancelling, a
-// finished job ending its schedules, runs missed while the app was closed caught up once, and a
-// schedule that opens a new job on each run.
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { Effect, Layer, ManagedRuntime } from 'effect'
-import type { BotPatch } from '../src/shared/types'
 import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MS, nextRunText, ruleText } from '../src/shared/schedules'
 import { afterRun, cronMinGap, cronNext, parseCron, planSchedule, readTime } from '../src/main/scheduler'
 import { Chat } from '../src/main/services/Chat'
@@ -15,14 +9,14 @@ import { Db, makeDb } from '../src/main/services/Db'
 import { Jobs } from '../src/main/services/Jobs'
 import { Scheduler } from '../src/main/services/Scheduler'
 import { Team } from '../src/main/services/Team'
-import type { Call, Script } from './fakeQuery'
+import type { Script } from './fakeQuery'
 import { makeTestApp, useTempDirs } from './kit'
+import { asked, botOf, isAsk, systemOf, teamActions, toolText as say } from './teamKit'
 
 setDefaultTimeout(30_000)
 
 const MIN = 60_000
 const HOUR = 60 * MIN
-/** A local time, as cron reads it. */
 const at = (y: number, mo: number, d: number, h = 0, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime()
 const cron = (expr: string) => {
   const c = parseCron(expr)
@@ -45,17 +39,13 @@ describe('cron rules', () => {
   test('next run: the first matching minute after a time, in local time', () => {
     // Friday 2026-12-04 10:00: weekdays at 9:00 next run Monday.
     expect(cronNext(cron('0 9 * * 1-5'), at(2026, 12, 4, 10))).toBe(at(2026, 12, 7, 9))
-    // Strictly after: at 9:00 exactly, the next is the following day's.
     expect(cronNext(cron('0 9 * * *'), at(2026, 12, 4, 9))).toBe(at(2026, 12, 5, 9))
     expect(cronNext(cron('*/15 * * * *'), at(2026, 12, 4, 10, 7))).toBe(at(2026, 12, 4, 10, 15))
-    // Across a year.
     expect(cronNext(cron('30 8 1 1 *'), at(2026, 12, 4))).toBe(at(2027, 1, 1, 8, 30))
     // Day of month and day of week both given: either one (the 13th, or a Friday).
     expect(cronNext(cron('0 0 13 * 5'), at(2026, 12, 1))).toBe(at(2026, 12, 4))
     expect(cronNext(cron('0 0 13 * 5'), at(2026, 12, 11, 1))).toBe(at(2026, 12, 13))
-    // Only the day of week: the day of month doesn't hold it back.
     expect(cronNext(cron('0 12 * * 0'), at(2026, 12, 1))).toBe(at(2026, 12, 6, 12))
-    // Never: 31 February.
     expect(cronNext(cron('0 0 31 2 *'), at(2026, 12, 1))).toBeNull()
     expect(cronMinGap(cron('0,2 * * * *'), at(2026, 12, 1))).toBe(2 * MIN)
     expect(cronMinGap(cron('0 */2 * * *'), at(2026, 12, 1))).toBe(2 * HOUR)
@@ -85,7 +75,6 @@ describe('planning a schedule', () => {
   test('cron: its next match five minutes on or later, and no rule that runs more often than every five minutes', () => {
     expect(planSchedule({ cron: '0 9 * * *' }, now)).toMatchObject({ rule: { kind: 'cron', cron: '0 9 * * *' }, firstRun: at(2026, 12, 2, 9) })
     expect(planSchedule({ cron: '*/5 * * * *' }, now)).toMatchObject({ firstRun: now + 5 * MIN })
-    // Not before `at`.
     expect(planSchedule({ cron: '0 9 * * *', at: at(2026, 12, 5) }, now)).toMatchObject({ firstRun: at(2026, 12, 5, 9) })
     expect(planSchedule({ cron: '* * * * *' }, now)).toHaveProperty('error')
     expect(planSchedule({ cron: '0,1 9 * * *' }, now)).toHaveProperty('error')
@@ -140,19 +129,16 @@ describe('schedules in chat.db', () => {
     const run = again.recordScheduleRun(s.id, t0 + 90 * MIN, { next: t0 + 180 * MIN })
     again.deliveredScheduleRun(run, s.id, { messageId: 'm1', jobId: job.id })
     expect(again.getSchedule(s.id)).toMatchObject({ runs: 1, lastRunAt: t0 + 90 * MIN, nextRunAt: t0 + 180 * MIN })
-    // Its own wake-up: the reply to it reports to no one.
     expect(again.isSelfWake('m1')).toBe(true)
     expect(again.isSelfWake('m2')).toBe(false)
     expect(again.activeScheduleCount(worker.id)).toBe(1)
 
-    // Ended by its run count.
     again.recordScheduleRun(s.id, t0 + 180 * MIN, { ended: 'Ran 2 times, as many as asked.' })
     expect(again.getSchedule(s.id)).toMatchObject({ status: 'done', nextRunAt: null, runs: 2 })
     expect(again.nextScheduleAt()).toBeNull()
     expect(again.listSchedules({ jobId: job.id })).toEqual([])
     expect(again.listSchedules({ jobId: job.id, all: true }).map((x) => x.id)).toEqual([s.id])
 
-    // A finished job cancels its schedules; deleting it, or the bot, removes them.
     const make = () =>
       again.createSchedule({ botId: worker.id, createdBy: 'tomo', jobId: job.id, sessionId: null, newJob: false, title: null, message: 'Check', rule: { kind: 'once', at: t0 + HOUR }, endsAt: null, maxRuns: null, firstRun: t0 + HOUR })
     const b = make()
@@ -168,24 +154,6 @@ describe('schedules in chat.db', () => {
   })
 })
 
-// ── End to end ──────────────────────────────────────────────────────────────────────────────
-
-const isAsk = (c: Call) => c.options.persistSession === false
-const systemOf = (c: Call) => (c.options.systemPrompt as { prompt: string }).prompt
-const botOf = (c: Call) => /You are (\w+), one of the user's bots/.exec(systemOf(c))?.[1] ?? 'Tomo'
-const asked = (c: Call) => {
-  const last = c.prompt.at(-1)?.text ?? ''
-  return /<from_bot [^>]*>\n([\s\S]*)\n<\/from_bot>/.exec(last)?.[1] ?? last
-}
-
-/**
- * Every bot, scripted. A message is read line by line (or ' ; ' apart):
- *   start <Bot> | <task>     start_job
- *   sched {json}             schedule_task with that input
- *   list                     list_schedules
- *   cancel <id>              cancel_schedule
- * A scheduled wake-up is answered "Woke: <its message>". Each reply ends saying what its tools said.
- */
 const script: Script = async function* (t) {
   if (isAsk(t.call)) {
     yield* t.text('Named')
@@ -201,8 +169,6 @@ const script: Script = async function* (t) {
     return
   }
   const out: string[] = []
-  const say = (r: { permission: { behavior: string; message?: string }; result: { content: Array<{ text?: string }> } | null }) =>
-    r.permission.behavior === 'deny' ? `denied: ${r.permission.message}` : (r.result?.content ?? []).map((c) => c.text ?? '').join('')
   // Tomo's "start" hands the rest of the message on whole, as the task.
   const lines = /^start /.test(said.trim()) ? [said.trim()] : said.split(/\n| ; /)
   for (const line of lines.map((l) => l.trim()).filter(Boolean)) {
@@ -218,12 +184,9 @@ const script: Script = async function* (t) {
   yield t.result()
 }
 
-/** A fresh data folder (or `dir` as an earlier run left it: the app started again), on a clock the test moves. */
-/** The web, as watches see it in these tests: an answer per address (none: 404), and every address asked. */
 const web: { routes: Record<string, () => Response>; asked: string[]; gate: Promise<void> | null } = { routes: {}, asked: [], gate: null }
 const webFetch = async (url: string) => {
   web.asked.push(url)
-  // A slow server: answers once the gate opens.
   if (web.gate) await web.gate
   return web.routes[url]?.() ?? new Response('Not here', { status: 404 })
 }
@@ -237,37 +200,23 @@ const setup = (dir?: string, start = at(2026, 12, 1, 12)) => {
   const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, scheduler, app.providers))
   runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team | Scheduler>) => runtime.runPromise(eff)
-  const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))
-  const until = async (ok: () => boolean | Promise<boolean>, what: string, ms = 5000) => {
-    const t0 = Date.now()
-    while (!(await ok())) {
-      if (Date.now() - t0 > ms) throw new Error(`timed out: ${what}`)
-      await new Promise((r) => setTimeout(r, 5))
-    }
-  }
-  const addBot = async (patch: BotPatch) => (await run(Team.use((t) => t.createBot(patch)))).find((b) => b.name === patch.name)!
-  const send = (text: string) => run(Jobs.use((j) => j.send({ text, attachmentIds: [] })))
-  const idle = () => d((x) => [x.primarySession(), ...x.listSessions()].every((s) => x.streamingIds(s.id).length === 0))
-  const replies = () => fake.calls.filter((c) => !isAsk(c))
-  /** The text of the last reply a bot wrote. */
-  const lastBy = (who: string) => replies().filter((c) => botOf(c) === who).length
+  const actions = teamActions(run, fake.calls)
+  const replyCount = (who: string) => actions.replies().filter((c) => botOf(c) === who).length
   const tick = () => run(Scheduler.use((s) => s.tick))
   const dispose = () => runtime.dispose()
   const schedules = (all = false) => run(Scheduler.use((s) => s.list({ all })))
-  return { dir, clock, run, d, until, addBot, send, idle, replies, lastBy, tick, schedules, events, dispose }
+  return { ...actions, dir, clock, run, replyCount, tick, schedules, events, dispose }
 }
 
-/** What a thread's messages said, oldest first: role, post kind, and the whole text (`last`: its last line). */
 const said = (t: ReturnType<typeof setup>, sessionId: string, last = false) =>
   t.d((x) =>
     x.activePath(x.getSession(sessionId)!).map((n) => `${n.message.role}${n.message.post ? `:${n.message.post.kind}` : ''}: ${last ? n.message.content.split('\n').at(-1) : n.message.content}`)
   )
 
-/** Tomo hands Grower a job whose task is `task`; returns the job and Grower's own thread on it, once all is quiet. */
 const handOff = async (t: ReturnType<typeof setup>, task: string) => {
-  const tomo = t.lastBy('Tomo')
+  const tomo = t.replyCount('Tomo')
   await t.send(`start Grower | ${task}`)
-  await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= tomo + 2, 'the job and its report')
+  await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= tomo + 2, 'the job and its report')
   const job = (await t.d((x) => x.listJobs())).find((j) => j.title === 'Grow X')!
   const grower = (await t.d((x) => x.listBots())).find((b) => b.name === 'Grower')!
   const thread = (await t.d((x) => x.workerThread(job.id, grower.id)))!
@@ -281,7 +230,6 @@ describe('the schedule tools and the timer', () => {
     const { job, grower, thread } = await handOff(t, 'sched {"message":"Run the next growth session","every_minutes":90}')
     const [s] = await t.schedules()
     expect(s).toMatchObject({ botId: grower.id, createdBy: grower.id, jobId: job.id, sessionId: thread.id, rule: { kind: 'interval', everyMs: 90 * MIN }, nextRunAt: t.clock.now + 90 * MIN })
-    // The worker's tools said what it set; the schedule tools were offered there, and in Tomo's chat.
     expect((await said(t, thread.id)).at(-1)).toContain(`Scheduled ${s!.id}: every 90 minutes`)
     const growerCall = t.replies().find((c) => botOf(c) === 'Grower')!
     expect(Object.keys(growerCall.options.mcpServers ?? {})).toContain('schedule')
@@ -289,27 +237,23 @@ describe('the schedule tools and the timer', () => {
     expect(Object.keys(t.replies()[0]!.options.mcpServers ?? {})).toContain('schedule')
     expect(t.events).toContain('schedules')
 
-    // Nothing is due yet: no reply, nothing spent.
     const before = t.replies().length
     t.clock.now += 89 * MIN
     expect(await t.tick()).toBe(0)
     expect(t.replies().length).toBe(before)
 
-    // Due: one turn in Grower's thread, from Grower itself, as a message posted on the job.
-    const tomoBefore = t.lastBy('Tomo')
+    const tomoBefore = t.replyCount('Tomo')
     t.clock.now += MIN
     expect(await t.tick()).toBe(1)
-    await t.until(async () => (await t.idle()) && t.lastBy('Grower') >= 2, 'the wake-up reply')
+    await t.until(async () => (await t.idle()) && t.replyCount('Grower') >= 2, 'the wake-up reply')
     const lines = await said(t, thread.id, true)
     expect(lines.slice(-2)).toEqual(['user:message: Run the next growth session', 'assistant: Grower woke: Run the next growth session'])
     // Kept in the job's shared thread: the wake-up, and its reply as a report to itself. Tomo isn't asked.
     const shared = await said(t, job.threadId!, true)
     expect(shared.slice(-2)).toEqual(['assistant:message: Run the next growth session', 'assistant:report: Grower woke: Run the next growth session'])
     await new Promise((r) => setTimeout(r, 50))
-    expect(t.lastBy('Tomo')).toBe(tomoBefore)
-    // Counted, and the next run 90 minutes from this one.
+    expect(t.replyCount('Tomo')).toBe(tomoBefore)
     expect((await t.schedules())[0]).toMatchObject({ runs: 1, lastRunAt: t.clock.now, nextRunAt: t.clock.now + 90 * MIN })
-    // It doesn't run again at once.
     expect(await t.tick()).toBe(0)
   })
 
@@ -325,7 +269,6 @@ describe('the schedule tools and the timer', () => {
     const list = await t.schedules()
     expect(list.map((s) => s.message)).toEqual(Array.from({ length: MAX_ACTIVE_PER_BOT }, (_, i) => `Task ${i}`))
 
-    // Listing and cancelling, by the bot, in its thread.
     const grower = (await t.d((x) => x.listBots())).find((b) => b.name === 'Grower')!
     const first = list[0]!.id
     await t.run(Chat.use((c) => c.queue({ sessionId: thread.id, text: `list ; cancel ${first} ; cancel nope`, from: 'tomo', post: { kind: 'message', to: grower.id, state: null } })))
@@ -343,7 +286,6 @@ describe('the schedule tools and the timer', () => {
     await t.addBot({ name: 'Grower' })
     const { job } = await handOff(t, 'sched {"message":"Once","in_minutes":10} ; sched {"message":"Twice","every_minutes":30,"max_runs":2} ; sched {"message":"Daily","cron":"0 9 * * *"}')
     const byMessage = async (m: string) => (await t.schedules(true)).find((s) => s.message === m)!
-    // The user cancels the daily one (Settings › Scheduled, or the job's bar).
     const daily = (await byMessage('Daily')).id
     await t.run(Scheduler.use((s) => s.cancel(daily)))
     expect(await byMessage('Daily')).toMatchObject({ status: 'cancelled', endedReason: 'Cancelled by you.' })
@@ -357,7 +299,6 @@ describe('the schedule tools and the timer', () => {
     await t.until(t.idle, 'the first of two')
     expect(await byMessage('Twice')).toMatchObject({ status: 'active', runs: 1 })
 
-    // Finished: its schedules end with it, and nothing more runs.
     await t.run(Jobs.use((j) => j.setStatus(job.id, 'done')))
     expect(await byMessage('Twice')).toMatchObject({ status: 'cancelled', endedReason: 'The job was finished.' })
     const before = t.replies().length
@@ -370,20 +311,17 @@ describe('the schedule tools and the timer', () => {
     const t = setup()
     await t.addBot({ name: 'Grower' })
     const { thread } = await handOff(t, 'sched {"message":"Catch up","every_minutes":90} ; sched {"message":"Morning","cron":"0 9 * * *"}')
-    const grows = t.lastBy('Grower')
-    // The app is closed for a day and a half: sixteen 90-minute runs and a 9:00 run missed.
+    const grows = t.replyCount('Grower')
     const later = t.clock.now + 36 * HOUR
     await t.dispose()
     const again = setup(t.dir, later)
     await again.run(Scheduler.use((s) => s.start))
-    await again.until(async () => (await again.idle()) && again.lastBy('Grower') >= 2, 'the caught-up runs')
-    // Each missed schedule ran once, not once per missed time.
+    await again.until(async () => (await again.idle()) && again.replyCount('Grower') >= 2, 'the caught-up runs')
     expect(again.replies().filter((c) => botOf(c) === 'Grower').map((c) => asked(c).split('\n').at(-1))).toEqual(['Catch up', 'Morning'])
     const list = await again.schedules()
     expect(list.find((s) => s.message === 'Catch up')).toMatchObject({ runs: 1, nextRunAt: later + 90 * MIN })
     expect(list.find((s) => s.message === 'Morning')).toMatchObject({ runs: 1, nextRunAt: at(2026, 12, 3, 9) })
     expect(grows).toBe(1)
-    // The thread shows each once.
     expect((await said(again, thread.id)).filter((l) => l.startsWith('user:message:')).length).toBe(2)
     expect(await again.tick()).toBe(0)
   })
@@ -403,7 +341,7 @@ describe('the schedule tools and the timer', () => {
       x.createSchedule({ botId: grower.id, createdBy: grower.id, jobId: job.id, sessionId: thread.id, newJob: false, title: null, message: 'Spare', rule: { kind: 'once', at: Date.now() + HOUR }, endsAt: null, maxRuns: null, firstRun: Date.now() + HOUR })
     )
     await t.run(Scheduler.use((x) => x.cancel(other.id)))
-    await t.until(async () => (await t.idle()) && t.lastBy('Grower') >= 2, 'the timer', 3000)
+    await t.until(async () => (await t.idle()) && t.replyCount('Grower') >= 2, 'the timer', 3000)
     expect((await said(t, thread.id, true)).at(-1)).toBe('assistant: Grower woke: By the timer')
     expect((await t.schedules()).find((x) => x.id === s.id)).toMatchObject({ runs: 1 })
   })
@@ -421,14 +359,12 @@ describe('the schedule tools and the timer', () => {
 
     t.clock.now += HOUR
     expect(await t.tick()).toBe(1)
-    await t.until(async () => (await t.idle()) && t.lastBy('Grower') >= 1 && t.lastBy('Tomo') >= 2, 'the new job, its work and its report')
+    await t.until(async () => (await t.idle()) && t.replyCount('Grower') >= 1 && t.replyCount('Tomo') >= 2, 'the new job, its work and its report')
     const job = (await t.d((x) => x.listJobs())).find((j) => j.title === 'Weekly digest')!
     expect(job).toBeTruthy()
     expect((await t.schedules())[0]).toMatchObject({ lastJobId: job.id, runs: 1 })
-    // Tomo hears the report, as for a job it opened with start_job.
     expect(asked(t.replies().at(-1)!)).toContain('Grower woke: Write the weekly digest')
 
-    // A worker can't open jobs, or schedule another bot.
     const { thread } = await handOff(t, 'sched {"message":"x","in_minutes":10,"new_job":true} ; sched {"message":"y","in_minutes":10,"bot":"Tomo"}')
     // Workers don't get those inputs: they schedule only for themselves, on their job.
     expect((await said(t, thread.id)).at(-1)).toContain('Grower done:')
@@ -442,7 +378,6 @@ describe('the timer never stops for good', () => {
     await t.addBot({ name: 'Grower', instructions: 'Grows an X account.' })
     await handOff(t, 'sched {"message":"Run the next growth session","every_minutes":90}')
     t.clock.now += 90 * MIN
-    // The next read of the clock fails, as a database read can (SQLITE_BUSY, a full disk).
     const clock = t.clock as { now: number }
     let value = clock.now
     let fail = true
@@ -460,7 +395,6 @@ describe('the timer never stops for good', () => {
     // Before the fix, `firing` stayed set (Effect.gen skips a JS finally on failure) and this was 0 forever.
     expect(await t.tick()).toBe(1)
     await t.until(() => t.idle(), 'the wake-up reply')
-    await t.dispose()
   })
 
   test('a run that fails before it is saved moves its next run on, rather than staying due and spinning the timer', async () => {
@@ -468,7 +402,6 @@ describe('the timer never stops for good', () => {
     await t.addBot({ name: 'Grower', instructions: 'Grows an X account.' })
     await handOff(t, 'sched {"message":"Run the next growth session","every_minutes":90}')
     t.clock.now += 90 * MIN
-    // Saving the run fails, as a write can (a full disk, a lock held too long).
     const raw = new DatabaseSync(join(t.dir, 'chat.db'))
     raw.exec(`create trigger no_runs before insert on schedule_runs begin select raise(abort, 'disk I/O error'); end;`)
     expect(await t.tick()).toBe(0)
@@ -476,18 +409,14 @@ describe('the timer never stops for good', () => {
     expect(s).toMatchObject({ runs: 0, nextRunAt: t.clock.now + MIN_INTERVAL_MS })
     expect(s!.lastError).toContain('disk I/O error')
     expect(await t.d((x) => x.dueSchedules(t.clock.now))).toEqual([])
-    // Once writes work again, it runs at its next try.
     raw.exec('drop trigger no_runs')
     raw.close()
     t.clock.now += MIN_INTERVAL_MS
     expect(await t.tick()).toBe(1)
     expect((await t.schedules())[0]).toMatchObject({ runs: 1, lastError: null, nextRunAt: t.clock.now + 90 * MIN })
     await t.until(() => t.idle(), 'the wake-up reply')
-    await t.dispose()
   })
 })
-
-// ── Watches ─────────────────────────────────────────────────────────────────────────────────
 
 const json = (v: unknown, init: ResponseInit = {}) => new Response(JSON.stringify(v), { headers: { 'content-type': 'application/json' }, ...init })
 
@@ -498,21 +427,19 @@ describe('watches', () => {
     web.asked = []
     const t = setup()
     await t.send(`watch {"what":"${api}","fields":["status"],"message":"Tell the user the site is back"}`)
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply setting it')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 1, 'the reply setting it')
     const primary = await t.d((x) => x.primarySession())
     const [s] = await t.schedules()
     expect(s).toMatchObject({ botId: 'tomo', jobId: null, sessionId: primary.id, watch: { kind: 'url', url: api }, watchState: { seen: { status: 'down' }, failures: 0 }, nextRunAt: t.clock.now + 10 * MIN })
     expect((await said(t, primary.id)).at(-1)).toContain(`Watching ${api} (${s!.id})`)
     expect(web.asked).toEqual([api])
 
-    // A check that finds nothing new: no reply, its next check on.
     const replies = t.replies().length
     t.clock.now += 10 * MIN
     expect(await t.tick()).toBe(0)
     expect(t.replies().length).toBe(replies)
     expect((await t.schedules())[0]).toMatchObject({ runs: 0, nextRunAt: t.clock.now + 10 * MIN, watchState: { checkedAt: t.clock.now, latest: { status: 'down' } } })
 
-    // The server is down: tried again later, further apart, never ended for it.
     web.routes[api] = () => new Response('busy', { status: 503 })
     t.clock.now += 10 * MIN
     expect(await t.tick()).toBe(0)
@@ -521,20 +448,17 @@ describe('watches', () => {
     expect(await t.tick()).toBe(0)
     expect((await t.schedules())[0]).toMatchObject({ status: 'active', nextRunAt: t.clock.now + 20 * MIN, watchState: { failures: 2, latest: { status: 'down' } } })
 
-    // Up: Tomo is woken in its chat with what changed, fenced off, then its own message.
     web.routes[api] = () => json({ status: 'up' })
     t.clock.now += 20 * MIN
     expect(await t.tick()).toBe(1)
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 2, 'the wake-up reply')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 2, 'the wake-up reply')
     const lines = await said(t, primary.id)
     expect(lines.at(-2)).toContain(`[Watch ${s!.id} · ${api} changed`)
     expect(lines.at(-2)).toContain('<watched>\nstatus: down → up\n</watched>\nTell the user the site is back')
     expect(lines.at(-1)).toContain('Tomo woke:')
     expect((await t.schedules())[0]).toMatchObject({ runs: 1, watchState: { seen: { status: 'up' }, error: null, failures: 0 } })
-    // Nothing new since: nothing more.
     t.clock.now += 10 * MIN
     expect(await t.tick()).toBe(0)
-    await t.dispose()
   })
 
   test('a worker watches a pull request: woken once its checks all finish, then when it merges, and the watch ends', async () => {
@@ -549,33 +473,28 @@ describe('watches', () => {
     const [s] = await t.schedules()
     expect(s).toMatchObject({ jobId: job.id, sessionId: thread.id, rule: { kind: 'interval', everyMs: 5 * MIN }, watchState: { seen: { state: 'open', head: 'abc1234', checks: '1 running' } } })
 
-    // One check done, one still running: not settled, no wake.
     checks = [{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }]
     t.clock.now += 5 * MIN
     expect(await t.tick()).toBe(0)
-    // All done: Grower wakes in its thread with how they went.
     checks = [{ status: 'completed', conclusion: 'success' }, { status: 'completed', conclusion: 'failure' }]
     t.clock.now += 5 * MIN
     expect(await t.tick()).toBe(1)
-    await t.until(async () => (await t.idle()) && t.lastBy('Grower') >= 2, 'the checks wake-up')
+    await t.until(async () => (await t.idle()) && t.replyCount('Grower') >= 2, 'the checks wake-up')
     expect((await said(t, thread.id)).join('\n')).toContain('checks: 1 running → 1 failed · 1 passed\n</watched>\nLook at how the PR went')
-    // Merged: woken once more, and nothing is left to watch.
     state = { state: 'closed', merged: true }
     t.clock.now += 5 * MIN
     expect(await t.tick()).toBe(1)
-    await t.until(async () => (await t.idle()) && t.lastBy('Grower') >= 3, 'the merge wake-up')
+    await t.until(async () => (await t.idle()) && t.replyCount('Grower') >= 3, 'the merge wake-up')
     expect((await said(t, thread.id)).join('\n')).toContain('state: open → merged')
     expect((await t.schedules(true)).find((x) => x.id === s!.id)).toMatchObject({ status: 'done', endedReason: 'The pull request was merged.', runs: 2 })
-    await t.dispose()
   })
 
   test("what can't be watched is said at once; one that goes away stops, and says so once", async () => {
     const run = 'https://api.github.com/repos/acme/app/actions/runs/77'
     web.routes = { [run]: () => json({ status: 'completed', conclusion: 'success' }) }
     const t = setup()
-    // Already finished: nothing to wait for, and no watch.
     await t.send('watch {"what":"https://github.com/acme/app/actions/runs/77","message":"x"} ; watch {"what":"https://github.com/acme/app/actions/runs/78","message":"y"} ; watch {"what":"file:///etc/hosts","match":"x","message":"z"}')
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 1, 'the reply')
     const primary = await t.d((x) => x.primarySession())
     const reply = (await said(t, primary.id)).at(-1)!
     expect(reply).toContain('The run finished (success). There is nothing to wait for')
@@ -583,21 +502,19 @@ describe('watches', () => {
     expect(reply).toContain('Only http and https addresses can be watched.')
     expect(await t.schedules()).toEqual([])
 
-    // Running, then gone: the watch ends, and Tomo hears it once.
     web.routes[run] = () => json({ status: 'in_progress', conclusion: null })
     await t.send('watch {"what":"https://github.com/acme/app/actions/runs/77","message":"Report the run"}')
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 2, 'the reply')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 2, 'the reply')
     delete web.routes[run]
     t.clock.now += 10 * MIN
     expect(await t.tick()).toBe(1)
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 3, 'the stop')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 3, 'the stop')
     const lines = await said(t, primary.id)
     expect(lines.at(-2)).toContain('stopped watching')
     expect(lines.at(-2)).toContain("It couldn't be checked: HTTP 404: not found. What you asked to do when it changed:\nReport the run")
     expect((await t.schedules(true))[0]).toMatchObject({ status: 'done' })
     t.clock.now += 10 * MIN
     expect(await t.tick()).toBe(0)
-    await t.dispose()
   })
 })
 
@@ -608,7 +525,7 @@ describe('watches, settling', () => {
     web.routes = { [api]: () => json({ status: now }) }
     const t = setup()
     await t.send(`watch {"what":"${api}","fields":["status"],"when_field":"status","when_is":["up"],"message":"Say it is up"}`)
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 1, 'the reply')
     const step = async (status: string, woke: number) => {
       now = status
       t.clock.now += 10 * MIN
@@ -625,14 +542,13 @@ describe('watches, settling', () => {
     const run = 'https://api.github.com/repos/acme/app/actions/runs/91'
     web.routes[run] = () => new Response('busy', { status: 502 })
     await t.send('watch {"what":"https://github.com/acme/app/actions/runs/91","message":"Report it"}')
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 4, 'the reply')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 4, 'the reply')
     const id = (await t.schedules()).find((s) => s.watch?.kind === 'github_run')!.id
     web.routes[run] = () => json({ status: 'completed', conclusion: 'failure' })
     t.clock.now += 10 * MIN
     expect(await t.tick()).toBe(1)
     await t.until(() => t.idle(), 'quiet')
     expect((await t.schedules(true)).find((s) => s.id === id)).toMatchObject({ status: 'done', endedReason: 'The run finished (failure).' })
-    await t.dispose()
   })
 
   test('a watch stopped while its check is out wakes no one; a slow check never spins the timer', async () => {
@@ -642,16 +558,14 @@ describe('watches, settling', () => {
     web.routes = { [api]: () => json({ status: answer }) }
     const t = setup()
     await t.send(`watch {"what":"${api}","fields":["status"],"message":"m"}`)
-    await t.until(async () => (await t.idle()) && t.lastBy('Tomo') >= 1, 'the reply')
+    await t.until(async () => (await t.idle()) && t.replyCount('Tomo') >= 1, 'the reply')
     const [s] = await t.schedules()
-    // The next check hangs until released, and finds a change.
     const asked = web.asked.length
     web.gate = new Promise<void>((r) => (release = r))
     answer = 'up'
     t.clock.now += 10 * MIN
     const ticking = t.tick()
     await t.until(() => web.asked.length > asked, 'the check is out')
-    // Another tick meanwhile does nothing.
     expect(await t.tick()).toBe(0)
     await t.run(Scheduler.use((x) => x.cancel(s!.id)))
     release()
@@ -659,6 +573,5 @@ describe('watches, settling', () => {
     web.gate = null
     expect((await t.schedules(true))[0]).toMatchObject({ status: 'cancelled', runs: 0 })
     expect(t.replies().length).toBe(1)
-    await t.dispose()
   })
 })

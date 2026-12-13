@@ -1,6 +1,3 @@
-// Push-to-talk's recorder (lib/recorder.ts), with the browser's microphone and MediaRecorder stood
-// in for: the microphone is let go of when recording can't start, and a recorder that stopped by
-// itself still hands over what it recorded.
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 
 interface Recording {
@@ -16,9 +13,8 @@ beforeAll(async () => {
 
 const g = globalThis as unknown as Record<string, unknown>
 
-/** What the fake MediaRecorder does next; set by each test. */
 let failOn: 'construct' | 'start' | null = null
-let made: FakeRecorder[] = []
+let recorder: FakeRecorder
 let tracksStopped = 0
 
 class FakeRecorder {
@@ -29,7 +25,7 @@ class FakeRecorder {
   onstop: (() => void) | null = null
   constructor() {
     if (failOn === 'construct') throw new Error('NotSupportedError')
-    made.push(this)
+    recorder = this
   }
   start() {
     if (failOn === 'start') throw new Error('InvalidStateError')
@@ -55,7 +51,6 @@ const saved = { MediaRecorder: g.MediaRecorder, mediaDevices: Object.getOwnPrope
 
 beforeEach(() => {
   failOn = null
-  made = []
   tracksStopped = 0
   g.MediaRecorder = FakeRecorder
   const stream = { getTracks: () => [{ stop: () => void tracksStopped++ }] }
@@ -69,14 +64,13 @@ afterEach(() => {
 })
 
 const text = (data: ArrayBuffer) => new TextDecoder().decode(data)
-/** The recorder the last startRecording made. */
-const newest = () => made.at(-1)!
+
 
 describe('recording for push-to-talk', () => {
   test('stopping hands over what was recorded, and lets go of the microphone', async () => {
     const rec = await startRecording()
-    newest().hears('one ')
-    newest().hears('two')
+    recorder.hears('one ')
+    recorder.hears('two')
     const { data, mime } = await rec.stop()
     expect(text(data)).toBe('one two')
     expect(mime).toStartWith('audio/webm')
@@ -94,8 +88,8 @@ describe('recording for push-to-talk', () => {
 
   test('a recorder that stopped by itself still hands over what it recorded', async () => {
     const rec = await startRecording()
-    newest().hears('half a sentence')
-    newest().endsByItself()
+    recorder.hears('half a sentence')
+    recorder.endsByItself()
     const { data } = await rec.stop()
     expect(text(data)).toBe('half a sentence')
     expect(tracksStopped).toBe(1)
@@ -109,7 +103,7 @@ describe('recording for push-to-talk', () => {
 
     tracksStopped = 0
     const gone = await startRecording()
-    newest().endsByItself()
+    recorder.endsByItself()
     gone.cancel()
     expect(tracksStopped).toBe(1)
   })

@@ -1,10 +1,5 @@
-// Tomo's chat starting afresh by itself (see rollover.ts): the decision before each new turn there,
-// the running summary the small model keeps, and filing each stretch that ends in memory.
-//
-// The summary is written in the background once a reply leaves the chat past its budget (a while
-// after it ends, so a quick back-and-forth doesn't pay for one each turn), and the latest is kept
-// for the turn that starts afresh. Only when none is ready is it written then. Without a small
-// model, or when the call fails, the fresh session gets the last exchanges alone.
+// Debounce summaries after over-budget replies so rapid exchanges share a summary.
+// A fresh session falls back to recent exchanges if no summary can be generated.
 import { Deferred, Effect, FiberMap } from 'effect'
 import type { Message, Session, Settings } from '@shared/types'
 import { quiet } from '../errors'
@@ -33,13 +28,11 @@ export interface RolloverDeps {
   ask: (model: string, system: string, prompt: string, timeout: `${number} seconds`) => Effect.Effect<string, unknown>
 }
 
-/** The stretch of chat `lineage` (root first) ends: what came after its last boundary, and that boundary. */
 const stretchOf = (lineage: readonly Message[]) => {
   const start = topicStart(lineage)
   return { boundary: start >= 0 ? lineage[start]! : null, turns: lineage.slice(start + 1) }
 }
 
-/** Enough of a lineage's end for stretchOf: back to a boundary (or the root). */
 const reachesBoundary = (end: readonly Message[]) => topicStart(end) >= 0
 
 export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
@@ -47,10 +40,8 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
     // One summary in the making per conversation; a newer reply's replaces it.
     const summarizing = yield* FiberMap.make<string>()
     const filing = yield* FiberMap.make<string>()
-    /** The latest summary per conversation, and the reply its stretch ends with. */
     const ready = new Map<string, { upTo: string; done: Deferred.Deferred<string | null> }>()
 
-    /** How the turns of a stretch read in a prompt: bots' turns with who sent them and the job they are about. */
     const renderer = (turns: readonly Message[]) =>
       db.use((d) => {
         const nameOf = namesOf(d.listBots())
@@ -67,7 +58,6 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
         }
       })
 
-    /** A new running summary for the stretch that ends with reply `replyId`: the previous one's, carried on. Null without a small model or when it fails. */
     const writeSummary = (replyId: string): Effect.Effect<string | null> =>
       Effect.gen(function* () {
         const model = (yield* settings)?.titleModel
@@ -79,13 +69,11 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
         return cleanChatSummary(yield* ask(model, CHAT_SUMMARY_INSTRUCTIONS, chatSummaryPrompt(previous, text), '45 seconds'))
       }).pipe(quiet('Summing up Tomo’s chat failed', null))
 
-    /** The summary for the stretch ending with `replyId`: the one written after it, if that was, else one written now. */
     const summaryFor = (sessionId: string, replyId: string): Effect.Effect<string | null> => {
       const kept = ready.get(sessionId)
       return kept?.upTo === replyId ? Deferred.await(kept.done).pipe(Effect.timeout('45 seconds'), Effect.orElseSucceed(() => null)) : writeSummary(replyId)
     }
 
-    /** After a reply in Tomo's chat ends past the budget, its summary is written, in a while, for the turn that starts afresh. */
     const afterReply = (messageId: string) =>
       Effect.gen(function* () {
         const reply = yield* db.use((d) => {
@@ -104,11 +92,7 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
         yield* FiberMap.run(summarizing, reply.sessionId, write)
       }).pipe(quiet('Planning Tomo’s chat summary failed', undefined))
 
-    /**
-     * Files the stretch of Tomo's chat that boundary `markId` ends in memory, where recall finds it:
-     * its summary (`summary`, or the latest kept or written for it) and its turns. Nothing is kept
-     * while memory is off.
-     */
+    /** Archive the segment ending at this boundary only when memory is enabled. */
     const fileNow = (markId: string, summary: string | null | undefined) =>
       Effect.gen(function* () {
         if (!(yield* settings)?.memoryModel) return
@@ -127,12 +111,7 @@ export const makeRollover = ({ db, settings, ask }: RolloverDeps) =>
 
     const file = (markId: string, summary?: string | null) => FiberMap.run(filing, markId, fileNow(markId, summary)).pipe(Effect.asVoid)
 
-    /**
-     * Before a new turn in a conversation: in Tomo's own, past the budget after a pause, an
-     * automatic boundary goes in before the turns being answered (all of them: held ones too),
-     * carrying the summary and the last exchanges. Returns the lineage to plan from, the same when
-     * nothing changed. Never fails: the turn runs as before if anything here does.
-     */
+    /** Place the automatic boundary before all pending turns. On failure keep the original lineage. */
     const check = (session: Session, lineage: readonly Message[]): Effect.Effect<readonly Message[]> =>
       Effect.gen(function* () {
         if (session.kind !== 'primary') return lineage

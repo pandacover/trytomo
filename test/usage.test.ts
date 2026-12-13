@@ -3,7 +3,8 @@ import { Effect, Layer, ManagedRuntime } from 'effect'
 import type { UsageEvent } from '../src/shared/usage'
 import { formatMoney, jobUsageLine, limitName, whenPhrase } from '../src/shared/usage'
 import { Chat } from '../src/main/services/Chat'
-import { Db } from '../src/main/services/Db'
+import { join } from 'node:path'
+import { Db, makeDb } from '../src/main/services/Db'
 import { Browser } from '../src/main/services/Browser'
 import { SettingsStore } from '../src/main/services/SettingsStore'
 import { Usage } from '../src/main/usage/Usage'
@@ -20,6 +21,7 @@ import {
 } from '../src/main/usage/decide'
 import type { Script } from './fakeQuery'
 import { makeTestApp, useTempDirs } from './kit'
+import { until } from './teamKit'
 
 const H = 3_600_000
 const T0 = Date.UTC(2026, 10, 20, 9, 0, 0)
@@ -49,14 +51,13 @@ describe('pause and resume decisions', () => {
     expect(onTimer({ resumeAt: now + 500 }, now)).toBe('resume')
     expect(onTimer({ resumeAt: now - 1 }, now)).toBe('resume')
   })
-
 })
 
 describe('labels and dollars', () => {
   test('labels read as sentences', () => {
     const now = T0
     expect(limitName('five_hour')).toBe('5-hour limit')
-    expect(limitName('model:Fable')).toBe('Weekly Fable limit')
+    expect(limitName('model:Sol')).toBe('Weekly Sol limit')
     expect(limitName(null)).toBe('usage limit')
     expect(whenPhrase(now + 5 * 60_000, now)).toBe('in 5 min')
     expect(whenPhrase(now + 3 * 86_400_000, now)).toMatch(/^[A-Z][a-z]{2} /)
@@ -94,26 +95,18 @@ describe('a rate limit, as Tomo reads it', () => {
   })
 })
 
-// Chat and Usage together, on a scripted model.
-const { tempDir } = useTempDirs('chat-v2-usage-')
+const { tempDir, runtimes } = useTempDirs('chat-v2-usage-')
 
 const setup = (script: Script, opts: { config?: Record<string, unknown>; timing?: Partial<PauseTiming> } = {}) => {
   const usageEvents: UsageEvent[] = []
-  const { events, fake, providers, broadcaster } = makeTestApp({ dir: tempDir(), script, config: { titleModel: '', memoryModel: '', ...opts.config } })
+  const { dir, events, fake, providers, broadcaster } = makeTestApp({ dir: tempDir(), script, config: { titleModel: '', memoryModel: '', ...opts.config } })
   const usage = Usage.layer((e) => usageEvents.push(e), { minPauseMs: 0, marginMs: 0, unknownResetMs: 200, ...opts.timing }).pipe(Layer.provide(providers))
   const runtime = ManagedRuntime.make(
     Layer.mergeAll(Chat.layer.pipe(Layer.provide(Layer.mergeAll(providers, usage, Layer.succeed(Browser, {} as never))), Layer.provide(broadcaster)), providers, usage)
   )
+  runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Chat | Db | Usage>) => runtime.runPromise(eff)
-  return { runtime, run, events, usageEvents, fake }
-}
-
-const until = async (ok: () => boolean, ms = 4000) => {
-  const t0 = Date.now()
-  while (!ok()) {
-    if (Date.now() - t0 > ms) throw new Error('timed out')
-    await new Promise((r) => setTimeout(r, 10))
-  }
+  return { dir, runtime, run, events, usageEvents, fake }
 }
 
 const start = (t: ReturnType<typeof setup>, text: string) =>
@@ -136,7 +129,6 @@ describe('a reply at a usage limit', () => {
       calls++
       if (calls === 1) {
         yield* turn.text('First part.\n')
-        // The limit is hit mid-reply: the API error the runtime reports.
         yield* turn.apiError('rate_limit', "You've hit your limit")
         return
       }
@@ -151,7 +143,6 @@ describe('a reply at a usage limit', () => {
     expect(paused.content).toContain('First part.')
     const pauses = await t.run(Usage.use((u) => u.view)).then((v) => v.pauses)
     expect(pauses.map((p) => [p.messageId, p.sessionId, p.window])).toEqual([[assistant.id, session.id, null]])
-    // At the reset it runs again, as Continue would, and finishes.
     await until(() => done(t, assistant.id, 2))
     const resumed = await message(t, assistant.id)
     expect(resumed.status).toBe('complete')
@@ -163,7 +154,6 @@ describe('a reply at a usage limit', () => {
     expect(resumedPrompt.match(/Continue it from exactly where it stopped/g)).toHaveLength(1)
     expect(resumedPrompt).not.toContain('seemed stuck')
     expect((await t.run(Usage.use((u) => u.view))).pauses).toEqual([])
-    await t.runtime.dispose()
   })
 
   test('cancelling a pause keeps the reply stopped', async () => {
@@ -180,7 +170,6 @@ describe('a reply at a usage limit', () => {
     await new Promise((r) => setTimeout(r, 400))
     expect(calls).toBe(1)
     expect((await message(t, assistant.id)).status).toBe('stopped')
-    await t.runtime.dispose()
   })
 
   test('other failures are errors as before', async () => {
@@ -191,7 +180,6 @@ describe('a reply at a usage limit', () => {
     await until(() => done(t, b.assistant.id))
     expect((await message(t, b.assistant.id)).status).toBe('error')
     expect((await t.run(Usage.use((u) => u.view))).pauses).toEqual([])
-    await t.runtime.dispose()
   })
 
   test('a pause outlives a restart', async () => {
@@ -206,10 +194,13 @@ describe('a reply at a usage limit', () => {
     const before = (await t.run(Usage.use((u) => u.view))).pauses
     expect(before).toHaveLength(1)
     expect(before[0]!.resumeAt).toBeGreaterThan(Date.now() + 50 * 60_000)
-    // The same database, opened again: the pause is still there, waiting for its reset.
-    const again = await t.run(Db.use((db) => db.use((d) => d.usagePauses())))
-    expect(again).toEqual(before)
     await t.runtime.dispose()
+    const reopened = makeDb(join(t.dir, 'chat.db'))
+    try {
+      expect(reopened.usagePauses()).toEqual(before)
+    } finally {
+      reopened.close()
+    }
   })
 })
 
@@ -226,9 +217,7 @@ describe('dollars', () => {
     const view = await t.run(Usage.use((u) => u.view))
     expect(view.auth).toBe('login')
     expect(view.cost).toEqual({ today: 0, week: 0, month: 0 })
-    // Calling a model is all the replies did: no probe of a meter.
     expect(t.fake.calls).toHaveLength(1)
-    await t.runtime.dispose()
   })
 
   test('an API key shows dollars', async () => {
@@ -243,6 +232,5 @@ describe('dollars', () => {
     expect(view.auth).toBe('apiKey')
     expect(view.cost.today).toBeCloseTo(0.25)
     expect(view.cost.month).toBeCloseTo(0.25)
-    await t.runtime.dispose()
   })
 })

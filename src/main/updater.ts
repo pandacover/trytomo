@@ -1,11 +1,4 @@
-// App updates from this repository's GitHub releases (see electron-builder.yml), driven by the
-// state machine in updateMachine.ts and shown as one icon button in the sidebar (UpdateButton).
-// Checks run in the background; downloading and restarting into an update are the user's call.
-// A downloaded update also installs on the next normal quit.
-// Windows installs in place with NSIS. macOS builds are signed with one long-lived self-signed
-// certificate (scripts/make-mac-cert.sh), so each version satisfies the previous one's designated
-// requirement: that lets Squirrel.Mac replace the app in place, and keeps macOS's privacy
-// permissions across updates.
+// Keep the macOS signing identity stable across releases so Squirrel can replace the app and privacy permissions persist.
 import { BrowserWindow, app, dialog } from 'electron'
 import electronUpdater from 'electron-updater'
 import type { UpdateState } from '@shared/types'
@@ -33,7 +26,6 @@ const updates = updateMachine(autoUpdater, {
 })
 
 export const updateState = () => updates.state()
-/** The user asked: shows the checking state. */
 export const checkForUpdates = () => updates.check(true)
 export const downloadUpdate = () => updates.download()
 export const installUpdate = async () => updates.install()

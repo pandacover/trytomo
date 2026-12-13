@@ -1,17 +1,5 @@
-// Notices a reply going round in circles, from what it does: the tool calls it makes, what they
-// return, and the text it streams. Pure: no SDK, no clock, no I/O, so every signal is tested on
-// its own (test/stuck.test.ts). watch.ts feeds it during a reply and acts on what it finds.
-//
-// The counted signals and their starting thresholds come from Gemini CLI's loopDetectionService
-// and OpenHands' StuckDetector. They are starting values: every pause is recorded (Db
-// stuck_pauses) so they can be tuned.
-//   - the same call (tool and input) with the same result, 4 in a row
-//   - the same call with any result, 5 in a row
-//   - the same error from the same call: a nudge to the model at 3, a pause at 4
-//   - two calls alternating (A, B, A, B), each with the same result every time, over 6 calls
-//   - across bots, the same request bouncing between two of them, over 6 posts (`bouncing`)
-//   - the same 50 characters of text 10 times close together
-// Anything subtler (no change, churn) is judged at checkpoints, on the schedule below.
+// Loop thresholds follow Gemini CLI and OpenHands. Tune against recorded pauses in stuck_pauses.
+// watch.ts handles progress checks that require model judgment.
 
 export interface Thresholds {
   /** The same call with the same result, this many times in a row: pause. */
@@ -42,7 +30,6 @@ export const THRESHOLDS: Thresholds = {
 
 export type Signal = 'same_result' | 'same_call' | 'same_error' | 'alternating' | 'repeated_text' | 'no_progress'
 
-/** What the detector found: a word to the model, or a reason to pause (told to the user). */
 export type Finding = { kind: 'nudge'; signal: Signal; message: string } | { kind: 'pause'; signal: Signal; reason: string }
 
 export interface ToolOutcome {
@@ -70,7 +57,6 @@ export const stableJson = (value: unknown): string => {
   return JSON.stringify(walk(value)) ?? 'undefined'
 }
 
-/** The JSON object in a model's reply (from its first `{` to its last `}`), or null. */
 export const jsonObjectIn = (reply: string): Record<string, unknown> | null => {
   const start = reply.indexOf('{')
   const end = reply.lastIndexOf('}')
@@ -99,10 +85,8 @@ export const hash = (s: string): string => {
 /** An error's text, as compared: whitespace folded, cut short. */
 const errorKey = (output: unknown) => (typeof output === 'string' ? output : stableJson(output)).replace(/\s+/g, ' ').trim().slice(0, 500)
 
-/** A tool's name as the user reads it: `mcp__computer__look_at_screen` → "look at screen". */
 export const toolWords = (name: string) => (/^mcp__[^_]+(?:_[^_]+)*?__(.+)$/.exec(name)?.[1] ?? name).replace(/_/g, ' ')
 
-/** An error quoted in a pause message: its first line, cut short. */
 const quote = (error: string) => {
   const line = error.split('\n').find((l) => l.trim())?.trim() ?? error
   return line.length > 140 ? `${line.slice(0, 137).trimEnd()}…` : line
@@ -115,7 +99,6 @@ interface Call {
   error: string | null
 }
 
-/** How many calls at the end of `calls` satisfy `same` with the last one. */
 const run = (calls: readonly Call[], same: (a: Call, b: Call) => boolean) => {
   const last = calls.at(-1)
   if (!last) return 0
@@ -136,7 +119,6 @@ export const makeDetector = (t: Thresholds = THRESHOLDS) => {
   // Only the last WINDOW characters are kept.
   const WINDOW = 5000
   let text = ''
-  /** The absolute offset of text[0]. */
   let base = 0
   /** The absolute offset of the next chunk to look at. */
   let next = 0
@@ -246,14 +228,12 @@ export const makeDetector = (t: Thresholds = THRESHOLDS) => {
   return { toolCall, text: streamed }
 }
 
-/** A post between bots in a job's shared thread, as `bouncing` reads it. */
 export interface BotPost {
   from: string
   to: string | null
   text: string
 }
 
-/** A post's text as compared: case and spacing aside. */
 const postKey = (text: string) => text.replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 2000)
 
 /**
@@ -290,7 +270,6 @@ export type Verdict = 'progressing' | 'unclear' | 'stuck'
 
 export interface Judgement {
   verdict: Verdict
-  /** How sure the judge is, 0 to 1. */
   confidence: number
   /** For the user, when stuck: why, in a sentence. */
   why?: string | undefined
@@ -312,6 +291,5 @@ export const decide = (j: Judgement | null, s: CheckpointSchedule = CHECKPOINTS)
   return { action: 'nudge', gap: s.afterUnclear }
 }
 
-/** The step a reply's checkpoints come at, given the judgements so far (for tests and docs). */
 export const checkpointAfter = (step: number | null, j: Judgement | null, s: CheckpointSchedule = CHECKPOINTS) =>
   step === null ? s.first : step + decide(j, s).gap

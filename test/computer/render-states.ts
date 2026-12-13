@@ -1,17 +1,7 @@
-// Renders every state of the computer-use overlay as close-up PNGs, for judging looks, plus frame
-// sequences across state changes (to catch flicker and layout shift), without showing a window.
+// Render overlay states and transitions offscreen. Use REDUCED=1 for reduced motion.
 //   bun run build && bun test/computer/render-states.ts [outDir] [scale]
-// For each theme (light, dark) it shoots the acting frame, the Show-me spotlight and callout, the
-// notch (working, waiting, approval arming and armed, a long approval, a MacBook camera housing),
-// and Point (idle hint, hovered control, box), on a light, a dark and a busy wallpaper. Sequences:
-// the notch working → approval → working, a step's callout gliding to the next, a step leaving,
-// Point's highlight moving, two approvals back to back, a step entering above and beside its
-// target, and a wide target's ping. It also checks that a state pushed mid-arm or after arming
-// leaves Approve's arming alone (arm-checks in sequences.json; it fails if not). Each sequence
-// frame records the [data-hit] rects in the page and the last ones the page reported to main, so a
-// hit area that lags a transition shows up in sequences.json. REDUCED=1 emulates
-// prefers-reduced-motion.
-// Under Bun it bundles itself for Electron and runs it; under Electron it renders.
+// sequences.json compares rendered hit areas with those reported to main and checks that repeated
+// updates for one approval preserve its arming timer.
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,10 +37,7 @@ const renderInElectron = async (outDir: string) => {
   overlay.show(true, null, null)
   const wc = () => overlay.window!.webContents
   if (wc().isLoading()) await new Promise<void>((r) => wc().once('did-finish-load', () => r()))
-  // Reduced motion is emulated through the debugger, attached after a page has loaded (before, it
-  // hangs). Scale 2 is a page zoom of 2: the page lays out in half the pixels and rasterises at
-  // twice the density, as on a 200% display of the same size (a forced scale factor shrinks the
-  // hidden window, and a DevTools screenshot waits forever for a hidden window's frame).
+  // Attach after load to avoid hanging. Page zoom simulates HiDPI without resizing the hidden window.
   const scale = Number(process.env.OVERLAY_SCALE ?? 1)
   if (process.env.REDUCED === '1') {
     wc().debugger.attach('1.3')
@@ -138,7 +125,6 @@ const renderInElectron = async (outDir: string) => {
     sequences[name] = log
   }
 
-  // A control in input space (physical pixels on Windows), a third of the way across.
   const toInput = (r: Rect): Rect => ({ x: Math.round((d.bounds.x + r.x) * s), y: Math.round((d.bounds.y + r.y) * s), width: Math.round(r.width * s), height: Math.round(r.height * s) })
   const target = { x: Math.round(W / 3), y: 180, width: 160, height: 36 }
   const teach = (r: Rect, step: number, total: number, instruction = 'Click Display to open the screen settings.', id = `t_${step}`) =>
@@ -184,7 +170,6 @@ const renderInElectron = async (outDir: string) => {
       await shot(`teach-long-text-${tag}`, '.callout')
       overlay.show(false, null, null)
     }
-    // Point, on the busy wallpaper.
     await wallpaper('busy')
     const point = async (hover: boolean, drag: boolean) => {
       overlay.point(d)
@@ -216,13 +201,11 @@ const renderInElectron = async (outDir: string) => {
     await fire('pointerup', 700, 420)
     wc().send('computer-overlay:point', null)
     overlay.point(null)
-    // The notch with Point's hint below it.
     overlay.show(true, null, { text: 'Working · Click · “Display”', waiting: false })
     await point(false, false)
     await shot(`point-hint-below-notch-${theme}`, { x: Math.round(W / 2 - 320), y: 0, width: 640, height: 140 }, 0)
     wc().send('computer-overlay:point', null)
     overlay.point(null)
-    // Under a MacBook's camera notch, which is wider and taller.
     const onEdge = await point(false, false)
     // (After Point starts: it has main send its own state.)
     send({ acting: true, teach: null, notch: { text: 'Working · Click · “Display”', waiting: false, camera: { width: 200, height: 37 } } })
@@ -238,7 +221,6 @@ const renderInElectron = async (outDir: string) => {
     overlay.show(false, null, null)
   }
 
-  // Sequences, light theme, busy wallpaper.
   nativeTheme.themeSource = 'light'
   await wallpaper('busy')
   const working = { text: 'Working · Click · “Display”', waiting: false }
@@ -276,7 +258,6 @@ const renderInElectron = async (outDir: string) => {
   }, 10)
   overlay.show(false, null, null)
 
-  // Two approvals back to back: the panel stays open and the second replaces the first in place.
   const second = { id: 'ap_3', title: 'Empty the Recycle Bin', detail: '12 items, 48 MB' }
   overlay.show(false, null, { text: 'Needs your OK', waiting: true, approval })
   await sequence('notch-back-to-back', top, async () => {
@@ -300,11 +281,7 @@ const renderInElectron = async (outDir: string) => {
     overlay.show(false, teach({ x: 120, y: 180, width: Math.min(W - 240, 840), height: 40 }, 1, 2, 'Click the address bar.', 'wide_1'), null), 14, 80)
   overlay.show(false, null, null)
 
-  /**
-   * Approve arms once per approval. Main sends a new state object on every change (focus, text, a
-   * held part let go), with the same approval in it: that must neither restart the arming nor
-   * disarm an armed Approve. Checked mid-arm and after arming.
-   */
+  // Resending the same approval must preserve the timer and the armed state.
   const armChecks: unknown[] = []
   for (const pushAfter of [300, APPROVE_ARM_MS + 100]) {
     overlay.show(false, null, null)

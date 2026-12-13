@@ -7,17 +7,10 @@ import type { ApprovalKind, Interaction, Owner } from './interaction'
 import { ACT_TOOLS, SERVER, STOPPED_TEXT } from './tools'
 import type { Mode } from './tools'
 
-/**
- * Built-in tools computer use brings. Finding uses find_files first and these as a fallback;
- * WebSearch answers quick questions. Bash covers file chores in Do mode: read-only commands run
- * freely, anything else goes through approval. Write, Edit and WebFetch aren't needed and their
- * schemas cost tokens on every request.
- */
+/** Keep the default schemas small. File writes still need approval if another module offers them. */
 export const BUILTIN_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'Bash'] as const
 
-/** Built-ins that only read files or search, which don't need the computer (the screen or the approval card). */
 const NO_CLAIM = new Set<string>(['Read', 'Glob', 'Grep', 'WebSearch'])
-/** Built-ins this policy answers for: the ones it brings, and file writes. */
 const OWNED_BUILTINS = new Set<string>([...BUILTIN_TOOLS, 'Write', 'Edit'])
 /** The model's own ask before an irreversible step: the tool shows the card itself. */
 const ASK_APPROVAL = `mcp__${SERVER}__ask_approval`
@@ -57,7 +50,6 @@ const UNSAFE_ARG: Record<string, (t: string) => boolean> = {
   'git show': gitOutput
 }
 
-/** Shell commands that only read. Anything else goes through Approve / Deny. */
 export const isReadOnlyCommand = (cmd: string): boolean => {
   const c = cmd.trim()
   // One command, one line: no chaining, redirection, substitution, subshells or line breaks, and no
@@ -86,10 +78,7 @@ const BUILTIN_LABELS: Record<string, (i: Record<string, unknown>) => [string, st
   WebFetch: (i) => ['Read web page', String(i.url ?? '')]
 }
 
-/**
- * The step line for a built-in tool call, for the driver to add when it sees the tool_use block
- * (the SDK runs built-ins itself, so this module never sees them finish).
- */
+/** Built-ins run outside this module, so the driver records the step when the call starts. */
 export const builtinStep = (name: string, input: Record<string, unknown>): Step | null => {
   const label = BUILTIN_LABELS[name]?.(input)
   if (!label) return null
@@ -101,13 +90,11 @@ export interface PolicyDeps {
   readonly interaction: Interaction
   readonly owner: Owner
   readonly mode: () => Mode
-  /** True once the reply has ended. */
   readonly ended: () => boolean
   /** Counts a tool call; false once the reply has made too many. */
   readonly count: () => boolean
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
   readonly claim: () => string | null
-  /** The bot's rules for a call: allow, ask, or block. */
   readonly decide: (name: string, input: Record<string, unknown>) => PolicyDecision
   /** Asks for the OK on the approval card (or Tomo, where the user let it approve for them). */
   readonly ask: (owner: Owner, title: string, detail: string, kind?: ApprovalKind) => Effect.Effect<boolean>
@@ -115,12 +102,7 @@ export interface PolicyDeps {
 
 const allow = (input: Record<string, unknown>): PermissionResult => ({ behavior: 'allow', updatedInput: input })
 
-/**
- * One permission policy for every computer-use call. The bot's rules decide each call (by default:
- * look and search tools run freely, shell commands only if they are read-only, file writes ask, and
- * irreversible steps always ask); mouse and keyboard tools are refused in Show-me mode whatever the
- * rules say. Null for calls that belong to another tool set.
- */
+/** Show-me blocks input regardless of bot rules. Return null for another tool set's calls. */
 export const makePolicy =
   (d: PolicyDeps) =>
   async (name: string, input: Record<string, unknown>, signal: AbortSignal): Promise<PermissionResult | null> => {
@@ -142,6 +124,5 @@ export const makePolicy =
         (ok): PermissionResult => (ok ? allow(input) : { behavior: 'deny', message: 'The user denied this.' }),
         (): PermissionResult => ({ behavior: 'deny', message: 'The user denied this.' })
       )
-      // The user moved the mouse to answer; that isn't taking over.
       .finally(() => d.control.answered())
   }

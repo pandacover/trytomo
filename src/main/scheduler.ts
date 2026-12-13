@@ -1,17 +1,9 @@
-// The scheduler's arithmetic, pure: cron rules, when a schedule first runs, when it runs next after
-// a run, and what a bot may ask for. services/Scheduler.ts keeps the timers and the database.
-//
-// Times are local, as the user reads them (cron "0 9 * * 1-5" is 9:00 on weekdays where they are).
-// A run that came due while the app was closed runs once when it opens, never as a burst, and the
-// next run is worked out from then: an interval counts from when it actually ran, a cron rule takes
-// its next match after that moment.
+// Use local time. Missed runs fire once on startup and the next interval starts from that actual run.
 import { MIN_INTERVAL_MS, MIN_INTERVAL_MINUTES, type Schedule, type ScheduleRule } from '@shared/schedules'
 
 /** How far ahead a cron rule is searched for its next run before it counts as never running. */
 const CRON_HORIZON_MS = 5 * 366 * 24 * 60 * 60_000
-/** The longest interval a schedule may have. */
 export const MAX_INTERVAL_MS = 366 * 24 * 60 * 60_000
-/** The most runs a schedule may be given. */
 export const MAX_RUNS = 10_000
 
 export interface Cron {
@@ -85,7 +77,6 @@ const parseField = (text: string, f: (typeof FIELDS)[number]): Set<number> | str
   return out
 }
 
-/** A cron rule (five fields: minute hour day-of-month month day-of-week, or a macro like @daily), or what is wrong with it. */
 export const parseCron = (expr: string): Cron | { error: string } => {
   const text = MACROS[expr.trim().toLowerCase()] ?? expr.trim()
   const parts = text.split(/\s+/).filter(Boolean)
@@ -149,7 +140,6 @@ export const cronMinGap = (c: Cron, from: number, count = 400): number => {
   return gap
 }
 
-/** What a bot asks schedule_task for, its times already read (ms since the epoch). */
 export interface ScheduleAsk {
   /** A one-off: at this time; with `everyMs` or `cron`, the first run (not before it, for cron). */
   at?: number | undefined
@@ -159,7 +149,6 @@ export interface ScheduleAsk {
   maxRuns?: number | undefined
 }
 
-/** A schedule's rule, ends and first run, or what is wrong with what was asked. */
 export const planSchedule = (
   ask: ScheduleAsk,
   now: number
@@ -226,7 +215,6 @@ export const readTime = (text: string): number => {
   return Date.parse(iso)
 }
 
-/** A time as the bots read it: local, with the weekday and the offset from UTC. */
 export const localTime = (ms: number) => {
   const d = new Date(ms)
   const pad = (n: number) => String(n).padStart(2, '0')

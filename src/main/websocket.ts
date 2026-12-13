@@ -11,7 +11,6 @@ import type { Duplex } from 'node:stream'
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
 export interface WebSocketConn {
-  /** Sends one text message; false once the connection is closing or closed. */
   readonly send: (text: string) => boolean
   readonly close: (code?: number, reason?: string) => void
   /** Bytes written and not yet sent: a device that stopped reading lets this grow. */
@@ -20,23 +19,24 @@ export interface WebSocketConn {
   readonly onClose: (listener: () => void) => void
 }
 
-/** The handshake's answer key, for the key the client sent. */
 export const acceptKey = (key: string) => createHash('sha1').update(key + GUID).digest('base64')
 
-/** One frame, as the server sends it: whole, unmasked. */
-export const frame = (opcode: number, payload: Buffer): Buffer => {
-  const n = payload.length
-  const head = n < 126 ? Buffer.alloc(2) : n < 65536 ? Buffer.alloc(4) : Buffer.alloc(10)
-  head[0] = 0x80 | opcode
-  if (n < 126) head[1] = n
+export const frame = (opcode: number, payload: Buffer | string): Buffer => {
+  const n = Buffer.byteLength(payload)
+  const header = n < 126 ? 2 : n < 65536 ? 4 : 10
+  const data = Buffer.allocUnsafe(header + n)
+  data[0] = 0x80 | opcode
+  if (n < 126) data[1] = n
   else if (n < 65536) {
-    head[1] = 126
-    head.writeUInt16BE(n, 2)
+    data[1] = 126
+    data.writeUInt16BE(n, 2)
   } else {
-    head[1] = 127
-    head.writeBigUInt64BE(BigInt(n), 2)
+    data[1] = 127
+    data.writeBigUInt64BE(BigInt(n), 2)
   }
-  return Buffer.concat([head, payload])
+  if (typeof payload === 'string') data.write(payload, header)
+  else data.set(payload, header)
+  return data
 }
 
 /**
@@ -56,13 +56,15 @@ export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buff
   const messages: Array<(text: string) => void> = []
   const closes: Array<() => void> = []
   let open = true
-  let buffer: Buffer = head.length ? Buffer.from(head) : Buffer.alloc(0)
+  const empty = Buffer.alloc(0)
+  let buffer: Buffer = head.length ? Buffer.from(head) : empty
   // Chunks that came since `buffer` was last read, joined only once there is enough for what
   // `parse` waits on (`need` bytes): a big message in small chunks is joined once, not per chunk.
   let chunks: Buffer[] = []
   let chunkBytes = 0
   let need = 2
-  let parts: Buffer[] = []
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+  let partial: string | undefined
   let partBytes = 0
 
   const write = (data: Buffer) => {
@@ -107,29 +109,36 @@ export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buff
         len = Number(big)
         at = 10
       }
-      if (len > maxMessage) return close(1009, 'message too big')
+      if (opcode >= 0x8) {
+        if (!fin || len > 125 || opcode > 0xa) return close(1002, 'protocol error')
+      } else {
+        if (opcode === 0x2) return close(1003, 'text only')
+        if (opcode !== (partial === undefined ? 0x1 : 0x0)) return close(1002, 'protocol error')
+        if (partBytes + len > maxMessage) return close(1009, 'message too big')
+      }
       if (buffer.length < at + 4 + len) return void (need = at + 4 + len)
       const mask = buffer.subarray(at, at + 4)
-      const payload = Buffer.from(buffer.subarray(at + 4, at + 4 + len))
+      const payload = buffer.subarray(at + 4, at + 4 + len)
       for (let i = 0; i < payload.length; i++) payload[i]! ^= mask[i & 3]!
-      buffer = buffer.subarray(at + 4 + len)
+      buffer = buffer.length === at + 4 + len ? empty : buffer.subarray(at + 4 + len)
 
       if (opcode >= 0x8) {
-        if (!fin || len > 125) return close(1002, 'protocol error')
         // The peer closes: answer in kind, and that's the end.
         if (opcode === 0x8) return close(1000)
         if (opcode === 0x9) write(frame(0xa, payload))
         // 0xA, a pong: nothing to do.
         continue
       }
-      if (opcode === 0x2) return close(1003, 'text only')
-      if (opcode === 0x1 ? parts.length > 0 : opcode === 0x0 ? parts.length === 0 : true) return close(1002, 'protocol error')
-      parts.push(payload)
-      partBytes += payload.length
-      if (partBytes > maxMessage) return close(1009, 'message too big')
+      // A code point may span fragments. Consume each fragment now, including empty ones.
+      try {
+        partial = (partial ?? '') + decoder.decode(payload, { stream: !fin })
+      } catch {
+        return close(1007, 'invalid UTF-8')
+      }
+      partBytes += len
       if (!fin) continue
-      const text = Buffer.concat(parts).toString('utf8')
-      parts = []
+      const text = partial
+      partial = undefined
       partBytes = 0
       for (const l of messages) l(text)
     }
@@ -158,7 +167,7 @@ export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buff
   if (buffer.length) queueMicrotask(parse)
 
   return {
-    send: (text) => write(frame(0x1, Buffer.from(text, 'utf8'))),
+    send: (text) => write(frame(0x1, text)),
     close,
     buffered: () => socket.writableLength,
     onMessage: (l) => void messages.push(l),

@@ -1,5 +1,4 @@
-// A stand-in for the SDK's `query`: each call runs a script that yields the messages Claude Code
-// would, and calls the tool sets' tools for real, through MCP and canUseTool as Claude Code does.
+// Script model responses but exercise real permission checks and in-process MCP tools.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { McpSdkServerConfigWithInstance, McpServerStatus, Options, PermissionResult, SDKMessage, SDKUserMessage } from '../src/main/agent/runtime'
@@ -8,7 +7,6 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { QueryFn } from '../src/main/agent/driver'
 
 export interface Call {
-  /** The user message's content blocks. */
   prompt: Array<{ type: string; text?: string; source?: { media_type: string } }>
   options: Options
   /** The session this query writes to: the one resumed in place, or the new id. */
@@ -19,15 +17,12 @@ type ToolResult = { content: Array<{ type: string; text?: string; data?: string 
 
 export interface Turn {
   call: Call
-  /** Text streamed as one block, then the assistant message that holds it. */
   text(...deltas: string[]): SDKMessage[]
   /** A tool call: asks canUseTool, runs the tool, and yields the call and its result. */
   tool(name: string, input?: Record<string, unknown>): AsyncGenerator<SDKMessage, { permission: PermissionResult; result: ToolResult | null }>
-  /** The end of the query, with what it cost (Claude Code's running total for the session). */
+  // Cost is cumulative for the session.
   result(over?: { cost?: number; turns?: number; subtype?: string; isError?: boolean; text?: string }): SDKMessage
-  /** An API error as Claude Code reports it: a synthetic assistant message, then an error result. */
   apiError(kind: string, text: string): SDKMessage[]
-  /** Waits for `gate`, or throws as the SDK does when the query is aborted first. */
   wait(gate: Promise<unknown>): Promise<void>
 }
 
@@ -39,10 +34,7 @@ const uuid = () => `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`
 const abortError = () => Object.assign(new Error('Claude Code process aborted by user'), { name: 'AbortError' })
 
 export interface FakeOptions {
-  /**
-   * Servers Claude Code would start or connect to (no in-process instance: the user's own): how
-   * each one went (Query.mcpServerStatus), and what a call of one of their tools returns.
-   */
+  // External MCP servers use scripted status and results.
   mcp?: {
     status?: (servers: Options['mcpServers']) => McpServerStatus[]
     call?: (server: string, tool: string, args: Record<string, unknown>) => ToolResult
@@ -112,8 +104,7 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
             else if (server && tool) result = (await (await clientFor(server)).callTool({ name: tool, arguments: args })) as ToolResult
           }
           const content = result?.content ?? [{ type: 'text', text: permission.behavior === 'deny' ? permission.message : '' }]
-          // PostToolUse hooks, as Claude Code runs them for a call that ran: their context rides along
-          // with the result, and `continue: false` ends the query after it.
+          // Hooks can add context to a result or stop the turn.
           if (permission.behavior === 'allow') {
             const failed = result?.isError === true
             const event = failed ? 'PostToolUseFailure' : 'PostToolUse'
@@ -183,9 +174,7 @@ export const fakeQuery = (script: Script, fakeOptions: FakeOptions = {}) => {
     })()
   /** How many times interrupt() was called, over all queries. */
   let interrupts = 0
-  // Like the SDK's Query: an async generator with interrupt(), which ends the turn at the next
-  // message. A hook's `continue: false` ends it too. A query with no system prompt sends no
-  // message: it only asks Claude Code something (the MCP status probe).
+  // Queries without a system prompt only probe MCP status.
   const query: QueryFn = (params) => {
     if (!params.options.systemPrompt) return probe(params.options)
     const state: State = { ended: false, interrupted: false }

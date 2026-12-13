@@ -1,19 +1,7 @@
-// The update flow as a state machine over electron-updater's events, apart from Electron so tests
-// can drive it with a stand-in (test/updater.test.ts). updater.ts connects it to electron-updater.
-//
-//   idle ──check──▶ checking ──update-available──▶ available ──download──▶ downloading (n%)
-//     ▲                 │                                                      │
-//     └─not-available───┘                                         update-downloaded
-//                                                                              ▼
-//                                          installing ◀──install── downloaded
-//
-// A failed check goes back to where it was (idle, or available) with the error; a failed download
-// goes back to available with the error; downloading again retries. Background checks run quietly:
-// they don't show the checking state or their own failure, and they never interrupt a download or
-// a finished one.
+// Failed checks restore the previous state. Failed downloads stay available for retry.
+// Background checks must never interrupt a download or replace a ready update.
 import type { UpdateState } from '@shared/types'
 
-/** What the machine needs from electron-updater's autoUpdater. */
 export interface UpdaterPort {
   on(event: 'update-available' | 'update-downloaded', listener: (info: UpdateInfoLike) => void): unknown
   on(event: 'update-not-available', listener: () => void): unknown
@@ -24,7 +12,6 @@ export interface UpdaterPort {
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
 }
 
-/** The part of electron-updater's UpdateInfo used here. */
 export interface UpdateInfoLike {
   version: string
   releaseNotes?: string | Array<{ version: string; note: string | null }> | null
@@ -34,7 +21,6 @@ export interface UpdateMachineOptions {
   current: string
   /** Packaged builds only: a development run has nothing to update. */
   supported: boolean
-  /** Called with every new state. */
   emit: (state: UpdateState) => void
   platform?: NodeJS.Platform
   now?: () => number
@@ -58,11 +44,7 @@ export const describeUpdateError = (e: unknown, platform: NodeJS.Platform = proc
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" }
 
-/**
- * What changed, as plain text, from the release notes. A GitHub release's notes come from its
- * feed as HTML; the release step writes "Built from <sha>: <commit message>", and the sha is left
- * out. A full changelog (an array) keeps the newest note.
- */
+// GitHub sends HTML with a build prefix. For a full changelog use the latest entry.
 export const releaseNotesText = (notes: UpdateInfoLike['releaseNotes']): string | null => {
   const raw = Array.isArray(notes) ? (notes[0]?.note ?? '') : (notes ?? '')
   const text = raw
@@ -93,21 +75,18 @@ export const updateMachine = (port: UpdaterPort, opts: UpdateMachineOptions) => 
     checkedAt: null
   }
   let checking = false
-  /** The download running now: a second click joins it. */
   let downloading: Promise<UpdateState> | null = null
 
   const set = (patch: Partial<UpdateState>) => {
     state = { ...state, ...patch }
     opts.emit(state)
   }
-  /** The state now: events change it while a call awaits. */
   const current = () => state
   /** Where a failed check or download goes back to. */
   const rest = (): UpdateState['status'] => (state.next ? 'available' : 'idle')
   /** A download started or finished: checks no longer change what's shown. */
   const busy = () => state.status === 'downloading' || state.status === 'downloaded' || state.status === 'installing'
 
-  /** A download or an install failed. A check answers for its own failure (see `check`). */
   const failed = (e: unknown) => {
     const error = describeUpdateError(e, platform)
     if (state.status === 'downloading') set({ status: 'available', percent: null, error })

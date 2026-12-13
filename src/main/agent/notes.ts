@@ -1,7 +1,4 @@
-// `note`: how bots on a job keep its notes (decisions, where things stand, what's left, files
-// touched, progress). Job notes are working state, so bots write them directly, unlike long-term
-// memory; they are stored as records in the job's scope (memoryStore.writeNote) and loaded into
-// the prompt of the bots on the job, and the primary's, while the job is active (jobNotesBlock).
+// Bots write job notes directly. They stay in the job’s scope, separate from long-term memory.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { JobNoteKind, MemoryRecord } from '@shared/types'
@@ -10,7 +7,6 @@ import type { ToolModuleFactory } from './module'
 
 export const NOTE_INSTRUCTIONS = `You are working on a job, and you keep its notes with note (mcp__notes__note; load it with ToolSearch "select:mcp__notes__note"). The other bots on the job and the primary bot read them, so write down what someone picking the job up would need: each decision and why ("decision"), where things stand ("state"), what's left to do ("left"), the files you touched ("files"), and progress worth knowing ("progress"). A new state, left or files note replaces the last one, so write it whole. Keep notes short and specific, and never put passwords or keys in them.`
 
-/** How long one note may be. */
 export const NOTE_CHARS = 4000
 
 const LABELS: Record<JobNoteKind, string> = {
@@ -23,7 +19,6 @@ const LABELS: Record<JobNoteKind, string> = {
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10)
 
-/** A job's notes for the prompt of the bots on it: the current state first, then the dated entries. */
 export const jobNotesBlock = (notes: readonly MemoryRecord[]) => {
   if (notes.length === 0) return ''
   const sections = (['state', 'left', 'files', 'decision', 'progress'] as const).flatMap((kind) => {
@@ -41,7 +36,6 @@ export type WriteNote = (
   origin: { sessionId: string }
 ) => Promise<{ id: number; rev: number | null; replaced: boolean }>
 
-/** The tool set. It works only in a reply on a job (RunContext.jobId); elsewhere the tool says so. */
 export const noteModule =
   (write: WriteNote): ToolModuleFactory =>
   (ctx) => {

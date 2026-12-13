@@ -4,7 +4,6 @@ import { escapeHtml, highlighter } from './highlight.svelte'
 
 const languageOf = (lang: string | undefined) => (lang ?? '').trim().split(/\s+/)[0] ?? ''
 
-/** Code as HTML: highlighted when highlight.js knows the language, escaped otherwise. */
 const highlightCode = (text: string, language: string) => {
   const hljs = language ? highlighter.hljs : null
   return hljs && hljs.getLanguage(language) ? hljs.highlight(text, { language, ignoreIllegals: true }).value : escapeHtml(text)
@@ -33,17 +32,11 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   }
 })
 
-// Set once: passing the config to every sanitize() call made DOMPurify parse it again each time,
-// about a fifth of the time it took to open a long chat.
+// DOMPurify reparses options on every call unless configured once.
 DOMPurify.setConfig({ ADD_ATTR: ['target', 'data-copy'], FORBID_TAGS: ['style', 'iframe', 'form'] })
 const sanitize = (html: string) => DOMPurify.sanitize(html)
 
-/**
- * Finished HTML by its Markdown source, for every message in this window: a block's HTML by the
- * block's source, and a whole message's blocks by the message's. Opening a chat again (or going
- * back to one) reuses them instead of parsing, highlighting and sanitizing every message anew.
- * The least recently used go once the cache holds about CACHE_CHARS characters.
- */
+/** One window-wide LRU for sanitized blocks and whole messages, bounded by input plus output length. */
 const CACHE_CHARS = 8_000_000
 const rendered = new Map<string, string | string[]>()
 let renderedChars = 0
@@ -86,21 +79,12 @@ export const renderMarkdown = (md: string): string => sanitize(marked.parse(md, 
 /** Top-level blocks whose HTML is complete on its own (raw HTML can open a tag in one block and close it in another). */
 const SELF_CONTAINED = new Set(['space', 'paragraph', 'heading', 'code', 'list', 'blockquote', 'table', 'hr'])
 
-/** A whole message as its top-level blocks. */
 export const lexAll = (md: string): TokensList => marked.lexer(md)
 
-/**
- * A lexer for a message that grows. Lexing the whole message again for every streamed line made a
- * long reply cost more with each line (30 ms a line at 2,000 lines of prose). While text is only
- * added at the end, the blocks before the second-to-last can't change, so they are kept and only
- * the text after them is lexed. Everything is lexed whole when the message is finished, when the
- * text isn't the last call's with more added, when it holds a carriage return (the lexer drops
- * those, so the blocks' sources no longer add up to the text), and when the new part defines a
- * reference link or holds a block that isn't self-contained: those reach across blocks.
- */
+/** Reuse the stable prefix of append-only Markdown. Carriage returns change raw offsets,
+ * and references or HTML can reach across blocks, so those require a full parse. */
 export const tailLexer = (lex: (md: string) => TokensList = lexAll) => {
   let stable: Token[] = []
-  /** The text the kept blocks came from: the start of the message. */
   let head = ''
   const reset = () => {
     stable = []
@@ -135,13 +119,8 @@ export const tailLexer = (lex: (md: string) => TokensList = lexAll) => {
   }
 }
 
-/**
- * A code block still being written, as its language and its code in pieces of CODE_CHUNK lines
- * (Markdown.svelte draws the box). A piece is highlighted once it is whole and then kept, with its
- * DOM: highlighting, sanitizing and re-creating the whole block on every streamed line made a long
- * one cost more with every line, until the window crawled. Highlighting resumes fresh at each
- * piece, which can colour a construct that spans two pieces wrongly until the block is finished.
- */
+/** Complete chunks keep their highlighted DOM while streaming. A token spanning two
+ * chunks can be miscolored until the fence closes. */
 export interface WritingCode {
   lang: string
   chunks: string[]
@@ -149,24 +128,16 @@ export interface WritingCode {
 export type Block = string | WritingCode
 const CODE_CHUNK = 40
 
-/**
- * Like renderMarkdown, but as one HTML string per top-level block, each rendered once and
- * remembered by its source. Re-rendering the whole message on every streamed line cost
- * O(length²) (with every code block re-highlighted); this way only the block still being
- * written is redone, and the finished ones keep their DOM.
- */
+/** Reuse rendered blocks so streaming a long message does not repeatedly highlight earlier code. */
 export const blockRenderer = () => {
   let cache = new Map<string, string>()
   const lex = tailLexer()
-  /** The whole pieces of the code block being written: their language, their text and each one's HTML. */
   let pieces = { lang: '', text: '', html: [] as string[] }
-  // The last call's input and output: a message re-renders with the same text whenever its chat
-  // reloads (a send, a branch switch, a model change), and finished messages keep no cache.
+  // A chat reload can render the same message again after its per-block cache is gone.
   let lastMd: string | null = null
   let lastStreaming = false
   let lastBlocks: Block[] = []
   let lastHighlighted = false
-  /** `highlighted`: whether highlight.js has loaded; blocks rendered before it are redone once. */
   return (md: string, streaming = false, highlighted = true): Block[] => {
     if (highlighted !== lastHighlighted) {
       lastHighlighted = highlighted
@@ -183,8 +154,6 @@ export const blockRenderer = () => {
 
   function writingCode(code: Tokens.Code): WritingCode {
     const language = languageOf(code.lang)
-    // Only the lines after the whole pieces are looked at: splitting the whole block again for
-    // every line made a long one cost more with each line.
     if (language !== pieces.lang || !code.text.startsWith(pieces.text)) pieces = { lang: language, text: '', html: [] }
     const lines = code.text.slice(pieces.text.length).split('\n')
     let at = 0

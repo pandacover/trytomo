@@ -22,8 +22,8 @@ export type ClientMessage =
   | { t: 'hello'; client: string; epoch: string | null; seq: number; done?: number }
   | { t: 'call'; id: number; channel: string; args: unknown[] }
   | { t: 'ping' }
-  /** The answer to the computer's ping. */
-  | { t: 'pong' }
+  /** The answer to the computer's ping, acknowledging calls as in hello. */
+  | { t: 'pong'; done?: number }
 
 export type ServerMessage =
   /**

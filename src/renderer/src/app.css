@@ -4,14 +4,6 @@
 
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
 
-/*
- * Studio: warm stone neutrals, a white workspace inset on a cream sidebar, hairline rings, and
- * solid black pill actions (white on dark). Dark is the near-black Agents palette. Blue is for
- * focus, selection, drafts and "the assistant is driving"; the mascot (the fox) carries the voice.
- *
- * The older role names (--bg, --surface, --hover, --muted, --accent…) stay as aliases, so every
- * Tailwind class (bg-bg, text-muted, bg-accent…) follows the palette.
- */
 :root,
 [data-theme='light'] {
   --side: #f5f3f1;
@@ -45,7 +37,6 @@
   --scrim: rgb(0 0 0 / 0.3);
   --ripple: rgb(110 135 190 / 0.55);
   --thumb: radial-gradient(120% 90% at 20% 100%, #ffd29a 0%, transparent 60%), radial-gradient(80% 90% at 90% 10%, #f7b9c6 0%, transparent 70%), #fbeee4;
-  /* Glass: raised and active surfaces are frosted, so what is behind them shows through, blurred. */
   --glass-bg: rgb(255 255 255 / 0.6);
   --glass-bg-strong: rgb(253 252 252 / 0.72);
   --glass-side: rgb(245 243 241 / 0.62);
@@ -53,12 +44,9 @@
   --glass-ring: rgb(0 0 0 / 0.07);
   /* The glass of an active sidebar row as it looks over the sidebar, opaque (what fades under its actions). */
   --glass-on-side: #fbfaf9;
-  /* Tooltips and hover popovers: the canvas itself, edged by a hairline (in light nothing reads
-     lighter than the canvas, so the edge is a shade darker; in dark it is a shade lighter). */
   --pop-bg: var(--canvas);
   --pop-edge: #e2ded9;
   --pop-shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 6px 18px -8px rgb(0 0 0 / 0.16);
-  /* Soft colour in the canvas, so the glass above it has something to frost. */
   --canvas-glow: radial-gradient(55% 45% at 50% 0%, rgb(202 220 252 / 0.32), transparent 72%), radial-gradient(45% 45% at 100% 100%, rgb(255 216 176 / 0.22), transparent 70%), radial-gradient(40% 40% at 0% 100%, rgb(246 184 200 / 0.14), transparent 70%);
   color-scheme: light;
 }
@@ -157,35 +145,12 @@
   --font-reading: 'Inter Variable', system-ui, sans-serif;
   --font-ui: 'Inter Variable', system-ui, sans-serif;
   --font-code: 'Geist Mono Variable', ui-monospace, Consolas, monospace;
-  /* Headings: light, tightly tracked. */
   --face-display: 'Geist Variable', 'Inter Variable', system-ui, sans-serif;
-  /* Small uppercase labels (group names, steps, costs). */
   --face-label: 'Geist Mono Variable', ui-monospace, Consolas, monospace;
   --reading-size: 15px;
 }
 
-/*
- * The system (design-system pass, Dec 2026). Every font size, padding, margin and gap comes from
- * these scales; raw px left are 1px hairlines and a few fixed widths, all multiples of 8.
- *
- * Type: six steps, three weights (400, 500, 600), line-heights on the 4pt half-step. As Tailwind
- * utilities: text-caption, text-body, text-heading, text-title, text-display, text-reading.
- *   caption 12/16  meta, section labels, stats, keys
- *   body    14/20  the interface
- *   heading 16/24  a card's or a section's subject
- *   title   20/28  a page or modal title (display face)
- *   display 32/40  one per screen at most (display face)
- *   reading        the user's setting (Settings › Appearance): 15/24, 16.5/28, 18/32
- *
- * Space: an 8pt grid. 4 is the one half-step, only inside a control (icon to label, a chip's inset).
- * In Tailwind steps: 1 (4), 2 (8), 4 (16), 6 (24), 8 (32), 10 (40), 12 (48), 16 (64); nothing else.
- * Groups are told apart by space alone: 4–8 inside a group, 16 between related groups, 24–32 between
- * unrelated ones. Rows of a list touch: their pitch is their height.
- *
- * Heights: 24 inline (key chips, tags, row actions), 32 default (rows, buttons, icon buttons),
- * 40 inputs (and the composer's send and mic), 48 rich rows. Radii: 8 controls, 16 cards and
- * popovers, 24 the composer and modals, full for pills. Icons 16 in a 24 or 32 box.
- */
+/* Use the 8px spacing scale with a 4px step inside controls. The reading size follows Appearance settings. */
 :root {
   --t-caption: 12px;
   --lh-caption: 16px;
@@ -229,7 +194,6 @@
   --text-reading--line-height: var(--reading-lh);
 }
 
-/* The type roles as classes, for markup that isn't Tailwind. */
 .t-display {
   font: 400 var(--t-display) / var(--lh-display) var(--face-display);
   letter-spacing: -0.02em;
@@ -281,15 +245,7 @@ body {
     color 200ms var(--ease-out);
 }
 
-/*
- * The app bar: the window has no title bar of its own (src/main/index.ts), so the window's top
- * strip is it: the sidebar's colour at the left, and the chat's (and the panel's) canvas, which run
- * up under it, at the right; the thread fades out under its controls. Its empty parts move the
- * window, as a title bar's do; Windows draws its window buttons over the right end, a Mac its
- * traffic lights at the left (--bar-left keeps room for them). Anything clickable in it is
- * .app-no-drag. Its controls are 32 tall, centred in it. The sidebar's content starts 8px below it
- * (--card-top).
- */
+/* The app bar replaces the native title bar. Interactive controls need .app-no-drag. */
 :root {
   /* BAR_HEIGHT in src/main/index.ts (the window buttons' overlay) matches it. */
   --bar-h: 36px;
@@ -302,20 +258,13 @@ body {
   --safe-b: 0px;
   --safe-l: 0px;
   --safe-r: 0px;
-  /* The bar's controls: how tall, and how far down, so they sit centred below the notch. */
   --bar-ctl: var(--h-sm);
   --bar-ctl-top: calc(var(--safe-t) + (var(--bar-h) - var(--safe-t) - var(--bar-ctl)) / 2);
 }
 :root[data-platform='mac'] {
   --bar-left: 72px;
 }
-/*
- * In a browser over remote access (lib/web.ts): no window buttons at either end, and the page runs
- * edge to edge (viewport-fit=cover in index.html), so what it shows keeps clear of the screen's
- * insets. The app is sized to the part of the page that can be seen (lib/device.ts): with an iPhone's
- * keyboard up, the composer sits on the keyboard and the bar stays at the top. Being transformed,
- * #app is also what its fixed layers (the bar, sheets, dialogs) are fixed to.
- */
+/* Fit the remote page to the visible viewport above the keyboard. Transformed #app anchors fixed layers. */
 :root[data-remote] {
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -335,14 +284,7 @@ body {
   height: var(--vvh, 100%);
   transform: translateY(var(--vv-top, 0px));
 }
-/*
- * On a touch screen (data-touch, lib/device.ts) nothing hovers, and a finger is wider than a
- * pointer. What shows on hover (a message's Edit and Copy, a chip's remove button, a row's ⋯) is
- * always there; keyboard hints, with no keyboard to press them, are not; over remote access controls
- * are 40 square and menu rows 44 tall (the window keeps its sizes on a touch-screen laptop). A hover style that reveals something must sit under @media (hover: hover): on
- * an iPhone, a tap that reveals something on hover is spent on the hover, and a second tap is needed
- * to press (test/remote/mobile.mjs checks the stylesheets for it).
- */
+/* Touch controls always expose actions. Restrict hover reveals to @media (hover: hover) or Safari consumes the first tap. */
 @media (hover: none) {
   [class*='group-hover'][class*=':opacity-100'] {
     opacity: 1;
@@ -379,7 +321,6 @@ body {
 :root[data-remote][data-touch] .menu-item {
   height: 44px;
 }
-/* Over remote access on a phone or tablet, the bar is 48 tall below the notch, for 40 square controls. */
 :root[data-remote][data-touch] {
   --bar-h: calc(48px + var(--safe-t));
   --bar-ctl: 40px;
@@ -389,10 +330,7 @@ body {
   font-size: max(16px, 1em);
 }
 
-/*
- * Sheets (lib/sheet.ts): on a phone, a menu rises from the bottom of the screen, full width, over a
- * scrim. Its own placement (inline, or in its component's styles) gives way.
- */
+/* Phone sheets override the placement of their original menus. */
 .sheet-scrim {
   position: fixed;
   inset: 0;
@@ -439,11 +377,7 @@ body {
   }
 }
 
-/*
- * Dialogs (components/Modal.svelte): centred over a scrim, never taller than the part of the screen
- * that shows (what the keyboard covers left out), their content scrolling inside. `top` ones (Search,
- * and those with fields to type in) hang from near the top, where the keyboard never reaches.
- */
+/* Keep dialogs with text fields above the mobile keyboard. */
 .modal {
   position: fixed;
   inset: 0;
@@ -531,7 +465,6 @@ button:disabled {
   border-radius: 8px;
 }
 
-/* Quiet round icon button used across the app. */
 .icon-btn {
   display: inline-grid;
   place-items: center;
@@ -556,7 +489,6 @@ button:disabled {
   color: var(--fg);
   background: var(--wash);
 }
-/* Inside a row: 24 square. */
 .icon-btn.xs {
   width: var(--h-xs);
   height: var(--h-xs);
@@ -585,7 +517,6 @@ button:disabled {
 .prose-chat table {
   margin: 16px 0;
 }
-/* Lists indent 24: a 16 marker column and an 8 gap, items 8 apart. */
 .prose-chat ul {
   list-style: none;
   padding-left: 24px;
@@ -650,7 +581,6 @@ button:disabled {
   border-top: 1px solid var(--line);
   margin: 24px 0;
 }
-/* Inline code: mono at the reading size, on a wash. */
 .prose-chat :not(pre) > code {
   font-family: var(--font-code);
   font-size: inherit;
@@ -938,7 +868,6 @@ button.tcard:hover:not(:disabled),
   }
 }
 
-/* Indeterminate progress sliver for artifacts that are still being written. */
 @keyframes slide {
   from {
     transform: translateX(-100%);
@@ -1051,9 +980,7 @@ button.tcard:hover:not(:disabled),
 
 /* ------------------------------------------------------------------ Studio components */
 
-/* Small uppercase labels: group names, step counts, costs. */
-/* Section labels: sentence case, caption size, semibold, fg-3 (were mono uppercase). The class
-   keeps its old name so every label follows. */
+/* Section labels retain the original class name for compatibility. */
 .mono-label {
   font-family: var(--font-ui);
   font-size: var(--t-caption);
@@ -1061,7 +988,6 @@ button.tcard:hover:not(:disabled),
   font-weight: 600;
   color: var(--fg-3);
 }
-/* Stats and costs: mono, caption size, tabular. */
 .mono-stat {
   font-family: var(--font-code);
   font-size: var(--t-caption);
@@ -1069,7 +995,6 @@ button.tcard:hover:not(:disabled),
   color: var(--fg-4);
   font-variant-numeric: tabular-nums;
 }
-/* A key chip: 24 tall, washed, mono caption. */
 kbd.studio-kbd,
 .kbd {
   display: inline-flex;
@@ -1085,7 +1010,6 @@ kbd.studio-kbd,
   color: var(--fg-3);
   white-space: nowrap;
 }
-/* A tag: a state beside a title (Finished, Own). */
 .tag {
   display: inline-flex;
   align-items: center;
@@ -1101,7 +1025,6 @@ kbd.studio-kbd,
   white-space: nowrap;
 }
 
-/* One button vocabulary: hairline pills, solid pills, quiet pills. */
 /* Buttons: one height, three emphases. Primary (.solid) is solid and right-most; the default is a
    hairline pill; quiet is text on a hover wash; destructive is quiet in red and only after a confirm. */
 .btn {
@@ -1156,14 +1079,12 @@ kbd.studio-kbd,
   background: var(--danger-wash);
   color: var(--danger);
 }
-/* Inline (in a row): 24 tall, caption. */
 .btn.sm {
   height: var(--h-xs);
   padding: 0 8px;
   font-size: var(--t-caption);
   line-height: var(--lh-caption);
 }
-/* The key a button answers to: a chip at its right end. */
 .btn kbd {
   display: inline-flex;
   align-items: center;
@@ -1188,7 +1109,6 @@ kbd.studio-kbd,
   margin-right: -4px;
 }
 
-/* Cards: white (or raised dark) on the canvas, with a hairline ring. */
 .card {
   background: var(--card);
   border-radius: var(--r-md);
@@ -1197,7 +1117,6 @@ kbd.studio-kbd,
     var(--shadow-sm);
 }
 
-/* The switch. */
 .switch {
   position: relative;
   flex: none;
@@ -1229,7 +1148,6 @@ kbd.studio-kbd,
   background: var(--on-solid);
 }
 
-/* Segmented control: pills in a washed track. */
 .seg {
   display: inline-flex;
   flex: none;
@@ -1269,7 +1187,6 @@ kbd.studio-kbd,
     var(--shadow-sm);
 }
 
-/* Hover popovers (the update and usage rows' details): as the tooltip, the canvas with a hairline edge. */
 .popover-surface {
   background: var(--pop-bg);
   border: 1px solid var(--pop-edge);
@@ -1287,7 +1204,6 @@ kbd.studio-kbd,
     var(--shadow-float);
 }
 
-/* Glass for modals (settings, search, chat instructions): thicker, over the blurred app. */
 .glass-strong {
   background: var(--glass-bg-strong);
   -webkit-backdrop-filter: blur(32px) saturate(180%);
@@ -1298,7 +1214,6 @@ kbd.studio-kbd,
     var(--shadow-lg);
 }
 
-/* A ring leaves the mascot (components/Mascot.svelte) on each spike in the voice level; its halo is this colour too. */
 .ripple {
   position: absolute;
   left: 50%;
@@ -1335,7 +1250,6 @@ kbd.studio-kbd,
     0 0 0 1px var(--glass-ring),
     var(--shadow-sm);
 }
-/* A row too narrow for both wraps its control under the label. */
 .srow {
   display: flex;
   flex-wrap: wrap;
@@ -1365,7 +1279,6 @@ kbd.studio-kbd,
   line-height: var(--lh-caption);
   color: var(--fg-3);
 }
-/* A rule's row (Bots, Connections): its label, then Allow, Ask or Block. 40 tall at least. */
 .rrow {
   display: flex;
   align-items: center;
@@ -1390,7 +1303,6 @@ kbd.studio-kbd,
 }
 
 /* ------------------------------------------------------------------ the one menu */
-/* Every overflow (⋯) and right-click opens this: a popover card of 32px rows. */
 .menu {
   position: fixed;
   z-index: 80;
@@ -1454,7 +1366,6 @@ kbd.studio-kbd,
   font-weight: 600;
   color: var(--fg-3);
 }
-/* A one-item confirm that replaced the menu, where you clicked. */
 .menu-confirm {
   display: flex;
   flex-direction: column;

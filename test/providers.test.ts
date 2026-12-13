@@ -1,6 +1,3 @@
-// The ways of reaching Tomo from other devices (main/providers/): each provider's decisions with
-// stand-ins for tailscale, cloudflared and the network, and the server listening where the Wi-Fi
-// provider asks.
 import { describe, expect, it } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -15,19 +12,11 @@ import { isPrivate, makeLan, privateAddresses } from '../src/main/providers/lan'
 import { type Tailnet, makeTailscale } from '../src/main/providers/tailscale'
 import type { ProviderEnv } from '../src/main/providers/types'
 import { makeRemote, normalizeCode } from '../src/main/remote'
+import { freePort, until } from './socketKit'
 import { makeSyncLog } from '../src/main/syncLog'
 
 const config = (more: Partial<RemoteConfig> = {}): RemoteConfig => ({ remotePort: 8138, remoteTailscale: false, remoteCloudflare: false, remoteLan: false, remoteUrls: [], ...more })
 const env = (more: Partial<ProviderEnv> = {}): ProviderEnv => ({ port: 8138, listening: true, bound: [], hostErrors: {}, ...more })
-const tick = () => new Promise((r) => setTimeout(r, 10))
-const waitFor = async (ok: () => boolean | Promise<boolean>, ms = 3000) => {
-  const end = Date.now() + ms
-  while (!(await ok())) {
-    if (Date.now() > end) throw new Error('timed out waiting')
-    await tick()
-  }
-}
-
 describe('settings', () => {
   it('runs the server while any way is on', () => {
     expect(remoteOn(config())).toBe(false)
@@ -178,7 +167,7 @@ describe('Cloudflare', () => {
     expect((await cf.report(env())).state).toBe('starting')
     answers = true
     started[0]!.c.stderr.emit('data', Buffer.from('INF |  https://a-b-c.trycloudflare.com  |\n'))
-    await tick()
+    await Bun.sleep(10)
     expect(await cf.report(env())).toMatchObject({ state: 'ready', urls: [{ url: 'https://a-b-c.trycloudflare.com/', label: 'Cloudflare' }] })
     expect(cf.owns('a-b-c.trycloudflare.com')).toBe(true)
     await cf.apply(config(), env())
@@ -195,7 +184,7 @@ describe('Cloudflare', () => {
       reaches: async () => false
     })(() => {})
     await cf.apply(config({ remoteCloudflare: true }), env())
-    await tick()
+    await Bun.sleep(10)
     expect(await cf.report(env())).toMatchObject({ state: 'unavailable', retry: 'Try again' })
     await cf.close()
   })
@@ -208,7 +197,7 @@ describe('your own address', () => {
     const custom = makeCustom({ reaches: async (u) => answers[u] ?? false })(() => changes++)
     expect((await custom.report(env())).state).toBe('off')
     await custom.apply(config({ remoteUrls: ['https://good.example/', 'https://bad.example/'] }), env())
-    await tick()
+    await Bun.sleep(10)
     expect(changes).toBe(2)
     expect(await custom.report(env())).toMatchObject({
       state: 'ready',
@@ -225,13 +214,6 @@ describe('your own address', () => {
 })
 
 describe('the server, by the Wi-Fi', () => {
-  const freePort = () =>
-    new Promise<number>((resolve) => {
-      const s = createNetServer().listen(0, '127.0.0.1', () => {
-        const port = (s.address() as { port: number }).port
-        s.close(() => resolve(port))
-      })
-    })
   // 127.0.0.2 stands for the Wi-Fi's address: another address of this computer. macOS has only 127.0.0.1.
   it.skipIf(process.platform === 'darwin')('listens on the address the Wi-Fi provider asks for too, and stops when it goes off', async () => {
     const home = mkdtempSync(join(tmpdir(), 'tomo-lan-'))
@@ -265,12 +247,12 @@ describe('the server, by the Wi-Fi', () => {
     const ws = new WebSocket(`ws://127.0.0.2:${port}/api/sync`, { headers: { cookie, origin: lan } } as unknown as string[])
     await new Promise((r) => (ws.onopen = r))
     ws.send(JSON.stringify({ t: 'hello', client: 'phone-0123456789', epoch: null, seq: 0 }))
-    await waitFor(() => remote.devices().length === 1)
+    await until(() => remote.devices().length === 1)
     const closed = new Promise((r) => (ws.onclose = r))
     await remote.apply({ ...both, remoteLan: false })
     await closed
     expect(ws.readyState).toBe(WebSocket.CLOSED)
-    await waitFor(() => remote.devices().length === 0)
+    await until(() => remote.devices().length === 0)
     expect((await remote.status()).listening).toBe(true)
     await remote.close()
     rmSync(home, { recursive: true, force: true })
@@ -289,7 +271,7 @@ describe('the server, by the Wi-Fi', () => {
     expect(await fetch(`http://127.0.0.2:${port}/api/ping`).then(() => 'answers')).toBe('answers')
     // Another network: no one opened Settings.
     addresses = ['127.0.0.3']
-    await waitFor(async () => (await fetch(`http://127.0.0.2:${port}/api/ping`).catch(() => 'refused')) === 'refused')
+    await until(async () => (await fetch(`http://127.0.0.2:${port}/api/ping`).catch(() => 'refused')) === 'refused')
     expect((await remote.status()).providers[0]).toMatchObject({ state: 'error', retry: 'Try again' })
     await new Promise((r) => blocker.close(r))
     const s = await remote.retry('lan')

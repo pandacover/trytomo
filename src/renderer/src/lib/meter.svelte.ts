@@ -12,14 +12,9 @@ class Meter {
   wantTab = false
   private started = false
 
-  /** The message is in the conversation open now: a job's thread, or a turn of Tomo's conversation. */
-  private inView(messageId: string) {
-    return app.view?.path.some((n) => n.message.id === messageId) ?? false
-  }
-
   /** Continues a paused reply now, wherever it is. */
   async continueNow(pause: UsagePause) {
-    if (this.inView(pause.messageId)) return app.continueReply(pause.messageId)
+    if (app.find(pause.messageId)) return app.continueReply(pause.messageId)
     await app.attempt(() => api.chat.continue({ sessionId: pause.sessionId, assistantId: pause.messageId }))
   }
 
@@ -65,10 +60,9 @@ class Meter {
     this.view = e.view
     // A paused reply runs again by itself: the conversation showing it reloads, to stream it. In
     // Tomo's conversation the reply is a turn of a job's thread, so it's found by message.
-    if (e.type === 'resumed' && app.view && this.inView(e.messageId)) {
+    if (e.type === 'resumed' && app.view && app.find(e.messageId)) {
       app.liveIds.add(e.messageId)
-      if (app.isPrimary) void app.openPrimary()
-      else void app.open(app.view.session.id)
+      void app.reloadView()
     }
   }
 }

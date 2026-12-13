@@ -9,11 +9,13 @@ export default defineConfig({
   // Every package is a devDependency, so it is bundled into out/. (A package under
   // "dependencies" is left external and copied in whole: effect alone was 41 MB of app.asar.)
   main: {
+    build: { minify: true },
     resolve: { alias: shared }
   },
   preload: {
     resolve: { alias: shared },
     build: {
+      minify: true,
       rollupOptions: {
         // The computer-use overlay (src/main/computer) gets its own, much smaller bridge.
         input: {
@@ -30,6 +32,22 @@ export default defineConfig({
   renderer: {
     resolve: { alias: { ...shared, '@': resolve(__dirname, 'src/renderer/src') } },
     plugins: [svelte(), tailwindcss()],
+    // The renderer already requires WOFF2. Skip Fontsource's duplicate WOFF fallback
+    // only where the same file is available in both formats.
+    css: {
+      postcss: {
+        plugins: [{
+          postcssPlugin: 'deduplicate-fonts',
+          Once(root) {
+            root.walkDecls('src', (decl) => {
+              const sources = decl.value.split(/,\s*/)
+              const first = sources[0]!
+              if (sources.length === 2 && first.includes('.woff2') && sources[1] === first.replaceAll('woff2', 'woff')) decl.value = first
+            })
+          }
+        }]
+      }
+    },
     build: {
       // electron-vite leaves the renderer unminified by default: 740 KB of script to parse at startup.
       minify: true,

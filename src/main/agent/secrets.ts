@@ -6,11 +6,8 @@
 import { SECRET_REF } from '@shared/asks'
 
 export interface SecretVault {
-  /** The value saved under `name`, or null. */
   get(name: string): string | null
-  /** Every saved value, for scrubbing. */
   values(): string[]
-  /** A secret was put into a tool call. */
   used(name: string): void
 }
 
@@ -21,7 +18,6 @@ export const setSecretVault = (v: SecretVault | null) => {
   vault = v
 }
 
-/** Whether `text` names any secret. */
 export const hasSecretRef = (text: string) => new RegExp(SECRET_REF.source).test(text)
 
 /** `text` as a step line shows it: each placeholder as the secret's name in guillemets, never a value. */
@@ -51,7 +47,6 @@ const MASK = '••••••'
 /** Values shorter than this aren't scrubbed: a 3-letter PIN would blank every "123" on a page. */
 const MIN_SCRUB = 4
 
-/** `text` with every saved secret's value masked. */
 export const scrubSecrets = (text: string) => {
   if (!vault || !text) return text
   let out = text

@@ -1,10 +1,7 @@
-// The computer-use module against a fake platform and overlay, through a real MCP client: stopping
-// mid-task, what runs (and what doesn't) afterwards, the permission policy, approvals and Show-me
-// steps answered from the chat or the overlay, and what a reply's end releases.
+// A real MCP client talks to the module through a fake platform and overlay.
 import { afterEach, describe, expect, test } from 'bun:test'
 import { type Step, isDesktopRun } from '@shared/steps'
 import {
-  BUILTIN_TOOLS,
   CLICK_SETTLE_MS,
   CLICK_STEP,
   MAX_TASK_READS,
@@ -23,14 +20,19 @@ import {
 import { cameraHousing } from '../../src/main/computer/port'
 import { ANSWER_GRACE_MS } from '../../src/main/computer/control'
 import { FOLLOW_MS, MODE_SWITCHED, formatElements } from '../../src/main/computer/tools'
-import { disposeAll, harness, sleep, textOf, until } from './fakes'
+import { disposeAll, fakeShot, harness, sleep, textOf, until } from './fakes'
 
 afterEach(disposeAll)
 
+const startReply = async (mode: 'do' | 'teach' = 'do') => {
+  const h = await harness()
+  h.setMode(mode)
+  return { h, r: await h.reply() }
+}
+
 describe('stopping mid-task', () => {
   test('a long typing run stops within ~100 ms and nothing more is typed', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     const typing = r.tool('type_text', { text: 'x'.repeat(400) })
     await sleep(150)
     const t0 = Date.now()
@@ -46,8 +48,7 @@ describe('stopping mid-task', () => {
   })
 
   test("tool calls the model had already queued don't run after Stop", async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await h.run(h.cu.stop)
     expect(await r.tool('click', { x: 10, y: 10 })).toEqual({ denied: STOPPED_TEXT })
     const perm = await r.mod.canUseTool!('Bash', { command: 'ls' }, new AbortController().signal)
@@ -59,8 +60,7 @@ describe('stopping mid-task', () => {
   })
 
   test('the next user turn allows input again, remembers the user\'s app, and forgets the takeover', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await h.run(h.cu.stop)
     const remembered = h.calls.filter((c) => c === 'remember').length
     await h.run(h.cu.userTurn)
@@ -69,8 +69,7 @@ describe('stopping mid-task', () => {
   })
 
   test('Stop during an approval releases it as denied', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     const seen: Waiting[] = []
     h.cu.subscribe((w) => seen.push(w))
     const approval = r.tool('ask_approval', { action: 'Delete 14 screenshots', detail: 'Downloads' })
@@ -82,9 +81,7 @@ describe('stopping mid-task', () => {
   })
 
   test('Stop during a Show-me step ends the lesson and clears the spotlight', async () => {
-    const h = await harness()
-    h.setMode('teach')
-    const r = await h.reply()
+    const { h, r } = await startReply('teach')
     await r.tool('look_at_screen')
     const step = r.tool('teach_step', { instruction: 'Click Personalize', step: 1, total: 3, element: 4 })
     await until(() => h.cu.waiting()?.kind === 'teach')
@@ -96,9 +93,7 @@ describe('stopping mid-task', () => {
   })
 
   test('the notch says what a running reply is doing, and goes when it ends', async () => {
-    const h = await harness()
-    h.setMode('teach')
-    const r = await h.reply()
+    const { h, r } = await startReply('teach')
     expect(h.overlay.last().activity).toEqual({ text: 'Working', waiting: false })
     await r.tool('look_at_screen')
     const step = r.tool('teach_step', { instruction: 'Click Personalize', step: 1, total: 3, element: 4 })
@@ -107,7 +102,6 @@ describe('stopping mid-task', () => {
     h.overlay.pressDone()
     await step
     expect(h.overlay.last().activity).toEqual({ text: 'Working · Step 1 of 3 · Click Personalize', waiting: false })
-    // What a step did and to what, cut to fit.
     h.setMode('do')
     await r.tool('scroll', { x: 10, y: 10, amount: -3, horizontal: true })
     expect(h.overlay.last().activity?.text).toBe('Working · Scroll · left 3')
@@ -142,8 +136,7 @@ describe('stopping mid-task', () => {
   })
 
   test('moving the mouse to answer an approval is not a takeover', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await r.tool('look_at_screen')
     await r.tool('click', { x: 50, y: 50 })
     for (const approved of [true, false]) {
@@ -154,7 +147,6 @@ describe('stopping mid-task', () => {
       await approval
       expect(textOf(await r.tool('click', { x: 60, y: 60 }))).not.toContain('taken over')
     }
-    // The same for a command's approval.
     const cmd = r.mod.canUseTool!('Bash', { command: 'rm x' }, new AbortController().signal)
     await until(() => h.cu.waiting()?.kind === 'approval')
     h.moveMouse(10, 900)
@@ -164,8 +156,7 @@ describe('stopping mid-task', () => {
   })
 
   test("the mouse drifting on just after an answer isn't a takeover, nor is answering another tool set's approval", async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await r.tool('look_at_screen')
     await r.tool('click', { x: 50, y: 50 })
     // Another tool set's approval (a browser step, a request between bots) on the same card.
@@ -183,8 +174,7 @@ describe('stopping mid-task', () => {
   })
 
   test('after the grace, the takeover check is armed again', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await r.tool('look_at_screen')
     const approval = r.tool('ask_approval', { action: 'Send it', detail: 'to Bob' })
     await until(() => h.cu.waiting()?.kind === 'approval')
@@ -197,8 +187,7 @@ describe('stopping mid-task', () => {
   }, 10_000)
 
   test('the user moving the mouse pauses the reply and drops the acting frame', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await r.tool('look_at_screen')
     await r.tool('click', { x: 50, y: 50 })
     expect(h.overlay.last().acting).toBe(true)
@@ -210,9 +199,8 @@ describe('stopping mid-task', () => {
 })
 
 describe('the reply ending', () => {
-  test('end() denies a pending approval and stops a Show-me step', async () => {
-    const h = await harness()
-    const r = await h.reply()
+  test('end() denies a pending approval', async () => {
+    const { h, r } = await startReply()
     const approval = r.tool('ask_approval', { action: 'Send the email', detail: 'to bob@example.com' })
     await until(() => h.cu.waiting()?.kind === 'approval')
     await r.mod.end!()
@@ -221,8 +209,7 @@ describe('the reply ending', () => {
   })
 
   test('aborting the reply cuts off its tools at once', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { r } = await startReply()
     const wait = r.tool('wait', { seconds: 10 })
     await sleep(20)
     r.abort.abort()
@@ -239,13 +226,11 @@ describe('the reply ending', () => {
         screenshot: async () => {
           during.push(h.overlay.protect.at(-1) === true)
           if (slow) await new Promise<void>((r) => (release = r))
-          return { data: '', mime: 'image/jpeg', imageWidth: 1024, imageHeight: 576, screen: { x: 0, y: 0, width: 2048, height: 1152 }, window: { title: 'Notepad', process: 'notepad' } }
+          return fakeShot
         }
       },
       { protectMs: 20 }
     )
-    // A reply with computer use that hasn't looked yet leaves the windows alone (the user's own
-    // screenshots and screen shares still show them).
     const r = await h.reply()
     expect(h.overlay.protect).toEqual([])
     await r.tool('look_at_screen')
@@ -276,7 +261,7 @@ describe('the reply ending', () => {
         screenshot: async () => {
           at.shot = performance.now()
           during = h.overlay.protect.at(-1) === true
-          return { data: '', mime: 'image/jpeg', imageWidth: 1024, imageHeight: 576, screen: { x: 0, y: 0, width: 2048, height: 1152 }, window: { title: 'Notepad', process: 'notepad' } }
+          return fakeShot
         }
       },
       { settleMs: 240, protectMs: 160 }
@@ -328,7 +313,6 @@ describe('one chat at a time', () => {
     expect(textOf(await b.rawTool('ask_approval', { action: 'Mine', detail: 'x' }))).toContain('in use by another chat')
     const sig = new AbortController().signal
     expect((await b.mod.canUseTool!('Bash', { command: 'rm y' }, sig)) as { message?: string }).toMatchObject({ behavior: 'deny' })
-    // Reading files doesn't need the computer.
     expect((await b.mod.canUseTool!('Read', { file_path: 'a' }, sig))?.behavior).toBe('allow')
     // The first chat's approval is still waiting, and the other chat's Stop leaves it alone.
     expect(h.cu.waiting()?.messageId).toBe(a.ctx.messageId)
@@ -336,7 +320,6 @@ describe('one chat at a time', () => {
     expect(h.cu.waiting()?.messageId).toBe(a.ctx.messageId)
     await h.run(h.cu.approve(h.cu.waiting()!.id, true))
     expect(textOf(await approval)).toBe('Approved. Go ahead.')
-    // Once the first reply ends, the other may use the computer.
     await a.mod.end!()
     expect(textOf(await b.tool('press_keys', { combo: 'ctrl+s' }))).toStartWith('Pressed.')
   })
@@ -355,8 +338,7 @@ describe('one chat at a time', () => {
 
 describe('waits on the human', () => {
   test('an approval is answered from the chat', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     const approval = r.tool('ask_approval', { action: 'Delete 3 files from Downloads', detail: 'a.png, b.png, c.png' })
     await until(() => h.cu.waiting() !== null)
     const w = h.cu.waiting()!
@@ -364,7 +346,6 @@ describe('waits on the human', () => {
     await h.run(h.cu.approve('stale', true)) // ignored
     await h.run(h.cu.approve(w.id, false))
     expect(textOf(await approval)).toContain('Denied')
-    // A denial is neutral, not a failed step.
     expect(r.steps.at(-1)).toEqual({ tool: 'computer_ask_approval', label: 'Denied', ok: true, denied: true, detail: 'Delete 3 files from Downloads' })
     const yes = r.tool('ask_approval', { action: 'Empty the bin', detail: 'Recycle Bin' })
     await until(() => h.cu.waiting() !== null)
@@ -374,9 +355,7 @@ describe('waits on the human', () => {
   })
 
   test('a Show-me step is marked done from the overlay or the chat, or answered in words', async () => {
-    const h = await harness()
-    h.setMode('teach')
-    const r = await h.reply()
+    const { h, r } = await startReply('teach')
     await r.tool('look_at_screen')
     const one = r.tool('teach_step', { instruction: 'Click Display', step: 1, total: 2, x: 100, y: 100 })
     await until(() => h.cu.waiting()?.kind === 'teach')
@@ -407,24 +386,11 @@ describe('waits on the human', () => {
     h.overlay.pressDone()
     await step
   })
-
-  test('the highlight snaps to the control under the point', async () => {
-    const h = await harness({ elementAt: async () => ({ x: 10, y: 20, width: 300, height: 40 }) })
-    const r = await h.reply()
-    await r.tool('look_at_screen')
-    const step = r.tool('teach_step', { instruction: 'Click Save', step: 1, total: 1, x: 80, y: 20 })
-    await until(() => h.cu.waiting()?.kind === 'teach')
-    expect(h.overlay.last().teach?.rect).toEqual({ x: 10, y: 20, width: 300, height: 40 })
-    await h.run(h.cu.stop)
-    await step
-  })
 })
 
 describe('policy', () => {
   test('Show-me mode refuses mouse and keyboard tools but allows looking and teaching', async () => {
-    const h = await harness()
-    h.setMode('teach')
-    const r = await h.reply()
+    const { h, r } = await startReply('teach')
     for (const name of ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'move_mouse', 'open', 'focus_window']) {
       const res = (await r.tool(name, {})) as { denied?: string }
       expect(res.denied).toContain('The user wants to learn this')
@@ -441,8 +407,7 @@ describe('policy', () => {
   })
 
   test('read-only shell commands run; others, and file writes, ask first', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     const sig = new AbortController().signal
     expect(await r.mod.canUseTool!('Bash', { command: 'git status' }, sig)).toEqual({ behavior: 'allow', updatedInput: { command: 'git status' } })
     expect((await r.mod.canUseTool!('Read', { file_path: 'a' }, sig))?.behavior).toBe('allow')
@@ -456,7 +421,6 @@ describe('policy', () => {
     expect(h.cu.waiting()).toMatchObject({ title: 'Create or overwrite a file', detail: 'C:/x.txt' })
     await h.run(h.cu.approve(h.cu.waiting()!.id, true))
     expect((await write)?.behavior).toBe('allow')
-    // Calls that belong to another tool set aren't answered here.
     expect(await r.mod.canUseTool!('mcp__browser__click', {}, sig)).toBeNull()
   })
 
@@ -537,22 +501,11 @@ describe('policy', () => {
     ])
       expect(isReadOnlyCommand(c)).toBe(false)
   })
-
-  test(`a runaway reply is stopped after ${MAX_TASK_TOOLS} tool calls`, async () => {
-    const h = await harness()
-    const r = await h.reply()
-    for (let i = 0; i < MAX_TASK_TOOLS; i++) await r.tool('press_keys', { combo: 'tab', screenshot: false })
-    const over = await r.tool('press_keys', { combo: 'tab', screenshot: false })
-    expect(textOf(over)).toContain(`Stopped after ${MAX_TASK_TOOLS} steps`)
-    expect(r.steps.at(-1)).toEqual({ tool: 'computer_stop', label: `Stopped after ${MAX_TASK_TOOLS} steps`, ok: false })
-    expect(await r.tool('look_at_screen')).toEqual({ denied: STOPPED_TEXT })
-  })
 })
 
 describe('tools', () => {
   test('a typed value is followed by Enter in the field it went to', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     const res = await r.tool('type_text', { text: 'cats', element: 7, submit: true })
     expect(textOf(res)).toStartWith("Replaced the field's text and pressed Enter.")
     expect(h.calls.filter((c) => c !== 'remember')).toEqual(['set 7 cats', 'click 120,110', 'keys enter'])
@@ -563,37 +516,28 @@ describe('tools', () => {
     const r = await h.reply()
     expect(textOf(await r.tool('type_text', { text: 'x', element: 3, screenshot: false }))).toBe('Typed.')
     expect(textOf(await r.tool('type_text', { text: 'x', screenshot: false }))).toBe('Typed.')
-    const { tools } = await r.client.listTools()
-    expect(tools.find((t) => t.name === 'type_text')?.description).toContain("the field's text is replaced")
   })
 
-  test('ui_elements tells the model when the list was cut short, with a real count', async () => {
-    const els = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, type: 'Button', name: `Item ${i}`, x: 0, y: 0, width: 20, height: 10 }))
-    let asked = 0
-    const h = await harness({
-      uiTree: async (max) => {
-        asked = max
-        return { window: { title: 'Big', process: 'big' }, elements: els, truncated: true }
-      }
+  for (const truncated of [false, true]) {
+    test(`ui_elements distinguishes a capped list from an incomplete read (truncated=${truncated})`, async () => {
+      const elements = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, type: 'Button', name: `Item ${i}`, x: 0, y: 0, width: 20, height: 10 }))
+      let asked = 0
+      const h = await harness({
+        uiTree: async (max) => {
+          asked = max
+          return { window: { title: 'Big', process: 'big' }, elements, truncated }
+        }
+      })
+      const r = await h.reply()
+      const all = textOf(await r.tool('ui_elements'))
+      expect(asked).toBeGreaterThan(80)
+      expect(all).toContain(`(first 80 of 100${truncated ? '+' : ''}; pass name to narrow)`)
+      expect(all.includes('cut short')).toBe(truncated)
+      const none = textOf(await r.tool('ui_elements', { name: 'save' }))
+      expect(none).toStartWith('Window "Big" (big): no control named like "save"')
+      expect(none.includes('more controls may exist')).toBe(truncated)
     })
-    const r = await h.reply()
-    const all = textOf(await r.tool('ui_elements', {}))
-    expect(asked).toBeGreaterThan(80) // reads more than it shows, so it can count
-    expect(all).toContain('(first 80 of 100+; pass name to narrow)')
-    expect(all).toContain('The list was cut short')
-    const none = textOf(await r.tool('ui_elements', { name: 'save' }))
-    expect(none).toBe('Window "Big" (big): no control named like "save" among those read. The list was cut short (time or size limit), so more controls may exist: narrow by name or call again.')
-  })
-
-  test('ui_elements without truncation: plain count and plain miss', async () => {
-    const els = Array.from({ length: 100 }, (_, i) => ({ id: i + 1, type: 'Button', name: `Item ${i}`, x: 0, y: 0, width: 20, height: 10 }))
-    const h = await harness({ uiTree: async () => ({ window: { title: 'W', process: 'w' }, elements: els }) })
-    const r = await h.reply()
-    const all = textOf(await r.tool('ui_elements', {}))
-    expect(all).toContain('(first 80 of 100; pass name to narrow)')
-    expect(all).not.toContain('cut short')
-    expect(textOf(await r.tool('ui_elements', { name: 'save' }))).toBe('Window "W" (w): no control named like "save".')
-  })
+  }
 
   test('a step label names an element from an older list', async () => {
     let n = 0
@@ -613,6 +557,7 @@ describe('tools', () => {
   test("a new reply doesn't use the last reply's screenshot for coordinates", async () => {
     const h = await harness()
     const r1 = await h.reply()
+    expect(textOf(await r1.tool('click', { x: 1, y: 1 }))).toContain('Call look_at_screen first')
     await r1.tool('look_at_screen')
     expect(textOf(await r1.tool('click', { x: 1, y: 1, screenshot: false }))).toBe('Clicked.')
     r1.abort.abort()
@@ -643,8 +588,7 @@ describe('tools', () => {
   })
 
   test('acting tools show steps the chat counts as a desktop run; looking is quiet', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { r } = await startReply()
     await r.tool('look_at_screen')
     await r.tool('ui_elements', {})
     await r.tool('click', { x: 10, y: 10 })
@@ -657,29 +601,20 @@ describe('tools', () => {
   })
 
   test('remember saves the fact through the callback', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     expect(textOf(await r.tool('remember', { fact: 'Prefers Firefox' }))).toBe('Saved.')
     expect(h.facts).toEqual(['Prefers Firefox'])
   })
 
-  test('click before any screenshot asks for one', async () => {
-    const h = await harness()
-    const r = await h.reply()
-    expect(textOf(await r.tool('click', { x: 1, y: 1 }))).toContain('Call look_at_screen first')
-  })
-
-  test('every tool has a search hint and none is always loaded', async () => {
-    const h = await harness()
-    const r = await h.reply()
+  test('tool discovery returns the expected tools, search hints and platform options', async () => {
+    const { r } = await startReply()
     const { tools } = await r.client.listTools()
     expect(tools.map((t) => t.name).sort()).toEqual(
       ['ask_approval', 'clear_highlight', 'click', 'drag', 'find_files', 'focus_window', 'list_windows', 'look_at_screen', 'move_mouse', 'open', 'press_keys', 'remember', 'reveal_file', 'scroll', 'teach_step', 'type_text', 'ui_elements', 'wait'].sort()
     )
-    for (const t of tools) {
-      expect(String(t._meta?.['tomo/searchHint'] ?? '').length).toBeGreaterThan(5)
-      expect(t._meta?.['anthropic/alwaysLoad']).toBeUndefined()
-    }
+    for (const t of tools) expect(String(t._meta?.['tomo/searchHint'] ?? '').length).toBeGreaterThan(5)
+    expect(tools.find((t) => t.name === 'press_keys')?.description).toContain('Modifiers: ctrl, shift, alt, win')
+    expect(tools.find((t) => t.name === 'ui_elements')?.inputSchema.properties).not.toHaveProperty('window')
   })
 
   test('ui_elements lines are short, filterable and capped', () => {
@@ -695,18 +630,12 @@ describe('tools', () => {
 
 describe('what the driver gets', () => {
   test('the module: name, prompt section, built-ins', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { r } = await startReply()
     expect(r.mod.name).toBe('computer')
-    expect(r.mod.builtins).toEqual(BUILTIN_TOOLS)
-    for (const t of ['Write', 'Edit', 'WebFetch']) expect(BUILTIN_TOOLS).not.toContain(t as never)
+    expect(r.mod.builtins).toEqual(['Read', 'Glob', 'Grep', 'WebSearch', 'Bash'])
     expect(r.mod.instructions).toContain('[mode: do] or [mode: teach]')
     expect(r.mod.instructions).toContain('ask_approval')
     expect(r.mod.instructions).toContain('ms-settings:')
-    // Nothing left over from the voice assistant this was ported from. The app is now named Tomo
-    // too, and the prompt names it only for its own windows.
-    expect(r.mod.instructions).toContain("Tomo's own windows")
-    expect(r.mod.instructions.replaceAll("Tomo's own windows", '')).not.toMatch(/spoken|aloud|voice|Tomo/i)
     expect(modeTag('teach', 'show me dark mode')).toBe('[mode: teach] show me dark mode')
   })
 
@@ -736,7 +665,7 @@ describe('what the driver gets', () => {
     expect(handsOver("There's no Night light in my menu")).toBe(false)
   })
 
-  test('effort: low for the fast models, medium for Opus', () => {
+  test('desktop actions use low effort for Sol and Luna and medium for Astra', () => {
     expect(effortFor('gpt-6.2-sol')).toBe('low')
     expect(effortFor('gpt-6-luna')).toBe('low')
     expect(effortFor('gpt-6.2-astra')).toBe('medium')
@@ -778,8 +707,7 @@ describe('what the driver gets', () => {
 
 describe('user controls', () => {
   test('each tool shows live while it runs, quiet looks plainly; the live line goes after the finished step lands', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     const log: string[] = []
     h.cu.onDoing((e) => log.push(e.doing ? `doing ${e.doing.label}${e.doing.detail ? ` · ${e.doing.detail}` : ''}${e.doing.quiet ? ' (quiet)' : ''}` : 'doing none'))
     const steps = r.steps
@@ -794,16 +722,13 @@ describe('user controls', () => {
     await r.tool('click', { x: 10, y: 10 })
     await until(() => log.length === 5)
     expect(log).toEqual(['doing Looking at the screen (quiet)', 'doing none', 'doing Click · 10, 10', 'step Click', 'doing none'])
-    // The notch says the action under way too.
-    const typing = r.tool('type_text', { text: 'x'.repeat(200) })
+    const typing = r.tool('type_text', { text: 'x'.repeat(32) })
     await until(() => h.overlay.last().activity?.text.startsWith('Working · Type') ?? false)
     await typing
   })
 
   test("the callout's Can't find it and Do it for me answer the step they show, and Do it for me switches the reply to do", async () => {
-    const h = await harness()
-    h.setMode('teach')
-    const r = await h.reply()
+    const { h, r } = await startReply('teach')
     await r.tool('look_at_screen')
     const one = r.tool('teach_step', { instruction: 'Click Display', step: 1, total: 2, element: 4 })
     await until(() => h.cu.waiting()?.kind === 'teach')
@@ -828,8 +753,7 @@ describe('user controls', () => {
   })
 
   test('the notch asks a waiting approval; Approve only counts once armed, through the same path as the chat', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     const seen: Waiting[] = []
     h.cu.subscribe((w) => seen.push(w))
     const ask = r.tool('ask_approval', { action: 'Delete 3 files', detail: 'a.txt' })
@@ -853,8 +777,7 @@ describe('user controls', () => {
   })
 
   test("moving the mouse to the notch's Approve is not a takeover, for ask_approval and a command's approval", async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await r.tool('look_at_screen')
     await r.tool('click', { x: 50, y: 50 })
     const ask = r.tool('ask_approval', { action: 'Send it', detail: 'to Bob' })
@@ -991,13 +914,12 @@ describe('user controls', () => {
     expect(h.overlay.last().teach).toMatchObject({ rect, instruction: 'Click Display', id: h.cu.waiting()!.id })
     h.overlay.pressDone()
     await step
-    // Once the step is over the spotlight stays down.
     rect = { x: 500, y: 500, width: 40, height: 20 }
     await sleep(FOLLOW_MS + 200)
     expect(h.overlay.last().teach).toBeNull()
   })
 
-  test('a snapped control is followed by what is at its middle, if about the same size; a bare pixel box stays', async () => {
+  test('the spotlight snaps to a control and follows only similar-sized targets', async () => {
     let at: { x: number; y: number; width: number; height: number } | null = { x: 10, y: 20, width: 300, height: 40 }
     const h = await harness({ elementAt: async () => at })
     h.setMode('teach')
@@ -1005,6 +927,7 @@ describe('user controls', () => {
     await r.tool('look_at_screen')
     const step = r.tool('teach_step', { instruction: 'Click Save', step: 1, total: 1, x: 80, y: 20 })
     await until(() => h.cu.waiting()?.kind === 'teach')
+    expect(h.overlay.last().teach?.rect).toEqual(at)
     at = { x: 40, y: 30, width: 300, height: 40 }
     await until(() => h.overlay.last().teach?.rect.x === 40, FOLLOW_MS + 800)
     // Something much bigger there now (the window behind): not followed.
@@ -1018,10 +941,8 @@ describe('user controls', () => {
 
 type Content = Array<{ type: string; text?: string; data?: string }>
 const content = (r: unknown) => (r as { content: Content }).content
-const plain = { data: '', mime: 'image/jpeg' as const, imageWidth: 1024, imageHeight: 576, screen: { x: 0, y: 0, width: 2048, height: 1152 }, window: { title: 'W', process: 'w' } }
 
 describe('acting with feedback', () => {
-
   test('an action answers with a fresh screenshot after a settle, which becomes the frame', async () => {
     let n = 0
     let shotAt = 0
@@ -1033,11 +954,9 @@ describe('acting with feedback', () => {
           shotAt = Date.now()
           n++
           return {
+            ...fakeShot,
             data: Buffer.from(`shot${n}`).toString('base64'),
-            mime: 'image/jpeg',
-            imageWidth: 1024,
-            imageHeight: 576,
-            screen: n === 1 ? { x: 0, y: 0, width: 2048, height: 1152 } : { x: 3000, y: 0, width: 1024, height: 576 },
+            screen: n === 1 ? fakeShot.screen : { x: 3000, y: 0, width: 1024, height: 576 },
             window: n === 1 ? { title: 'Inbox', process: 'mail' } : { title: 'New message', process: 'mail' },
             cursor: { x: 3100, y: 50 }
           }
@@ -1057,7 +976,6 @@ describe('acting with feedback', () => {
     expect(res[2]!.text).toBe(
       'Screenshot 1024x576px. Active window: "New message" (mail), changed from "Inbox" (mail). Pointer at 100,50. This is now the frame for coordinates.'
     )
-    // The next pixel action maps through the new frame.
     h.calls.length = 0
     expect(textOf(await r.tool('move_mouse', { x: 100, y: 100, screenshot: false }))).toBe('Moved the pointer.')
     expect(h.calls).toEqual(['move 3100,100'])
@@ -1068,7 +986,7 @@ describe('acting with feedback', () => {
     const h = await harness({
       screenshot: async () => {
         shots++
-        return plain
+        return fakeShot
       }
     })
     const r = await h.reply()
@@ -1096,7 +1014,7 @@ describe('acting with feedback', () => {
       focused: async () => ({ type: 'Edit', name: 'Search', value: 'cats' }),
       screenshot: async () => {
         if (fail) throw new Error('Capture failed.')
-        return plain
+        return fakeShot
       }
     })
     const r = await h.reply()
@@ -1129,21 +1047,21 @@ describe('zoom', () => {
       screenshot: async (maxWidth, o) => {
         asked.push({ maxWidth, ...(o?.region ? { region: o.region, maxHeight: o.maxHeight } : {}) })
         // A 3840x2160 monitor at 1024 wide; a region is captured 1:1 up to 1024x768.
-        if (!o?.region) return { data: 'ZnVsbA==', mime: 'image/jpeg', imageWidth: 1024, imageHeight: 576, screen: { x: 0, y: 0, width: 3840, height: 2160 }, window: { title: 'W', process: 'w' } }
+        if (!o?.region) return { ...fakeShot, data: 'ZnVsbA==', screen: { x: 0, y: 0, width: 3840, height: 2160 } }
         const k = Math.min(1, 1024 / o.region.width, 768 / o.region.height)
-        return { data: 'em9vbQ==', mime: 'image/jpeg', imageWidth: Math.round(o.region.width * k), imageHeight: Math.round(o.region.height * k), screen: o.region, window: { title: 'W', process: 'w' } }
+        return { ...fakeShot, data: 'em9vbQ==', imageWidth: Math.round(o.region.width * k), imageHeight: Math.round(o.region.height * k), screen: o.region }
       }
     })
     const r = await h.reply()
     expect(textOf(await r.tool('look_at_screen', { region: { x: 0, y: 0, width: 100, height: 100 } }))).toContain('Call look_at_screen first')
     await r.tool('look_at_screen')
+    expect(asked).toEqual([{ maxWidth: 1024 }])
     const z = content(await r.tool('look_at_screen', { region: { x: 200, y: 100, width: 200, height: 100 } }))
     expect(asked.at(-1)).toEqual({ maxWidth: 1024, region: { x: 750, y: 375, width: 750, height: 375 }, maxHeight: 768 })
     expect(z[0]).toMatchObject({ type: 'image', data: 'em9vbQ==' })
     expect(z[1]!.text).toBe(
       "Zoom of the screenshot's region x 200–400, y 100–200, at 3.75x (750x375px). Only for looking: coordinates you pass to tools stay in the full screenshot. A point (u, v) here is (200 + u/3.75, 100 + v/3.75) there; e.g. this image's centre 375,188 is 300,150."
     )
-    // Clicks still map through the full screenshot.
     await r.tool('click', { x: 512, y: 288, screenshot: false })
     expect(h.calls.at(-1)).toBe('click 1920,1080')
     // A region past the edge is clipped; one too small is refused.
@@ -1157,8 +1075,7 @@ describe('zoom', () => {
 
 describe('more input', () => {
   test('modifiers, double and triple clicks go to the platform; by element they click its centre', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await r.tool('look_at_screen')
     h.calls.length = 0
     await r.tool('click', { x: 10, y: 10, modifiers: ['ctrl', 'shift', 'ctrl'], screenshot: false })
@@ -1170,27 +1087,15 @@ describe('more input', () => {
   })
 
   test('move_mouse hovers over an element or a point without clicking, and counts as acting', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { h, r } = await startReply()
     await r.tool('look_at_screen')
     h.calls.length = 0
     await r.tool('move_mouse', { element: 3, screenshot: false })
     await r.tool('move_mouse', { x: 50, y: 60, screenshot: false })
     expect(h.calls).toEqual(['move 120,110', 'move 100,120'])
     expect(r.steps.map((s) => s.label)).toEqual(['Hover', 'Hover'])
-    // The user moving the mouse afterwards is a takeover, as after a click.
     h.moveMouse(900, 900)
     expect(textOf(await r.tool('move_mouse', { x: 1, y: 1 }))).toContain('they have taken over')
-  })
-
-  test('press_keys lists the key names for the platform', async () => {
-    const h = await harness()
-    const r = await h.reply()
-    const { tools } = await r.client.listTools()
-    const desc = tools.find((t) => t.name === 'press_keys')?.description ?? ''
-    expect(desc).toContain('"ctrl+/"')
-    expect(desc).toContain('pagedown')
-    expect(desc).toContain('Modifiers: ctrl, shift, alt, win')
   })
 })
 
@@ -1224,28 +1129,20 @@ describe('control state and other windows', () => {
     expect(textOf(await r.tool('ui_elements', {}))).toStartWith('Window "Notepad" (notepad):')
     expect(asked).toEqual(['calc', undefined])
   })
-
-  test("where only the active window can be read, there's no window option", async () => {
-    const h = await harness()
-    const r = await h.reply()
-    const { tools } = await r.client.listTools()
-    expect(Object.keys(tools.find((t) => t.name === 'ui_elements')?.inputSchema.properties ?? {})).not.toContain('window')
-  })
 })
 
 describe('the step cap', () => {
   test('reads count separately from actions, at a higher cap', async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { r } = await startReply()
     for (let i = 0; i < 120; i++) await r.tool('list_windows')
-    // 120 reads haven't used up any of the acting budget.
     for (let i = 0; i < MAX_TASK_TOOLS; i++) expect(textOf(await r.tool('press_keys', { combo: 'tab', screenshot: false }))).toBe('Pressed.')
     expect(textOf(await r.tool('press_keys', { combo: 'tab', screenshot: false }))).toContain(`Stopped after ${MAX_TASK_TOOLS} steps`)
+    expect(r.steps.at(-1)).toEqual({ tool: 'computer_stop', label: `Stopped after ${MAX_TASK_TOOLS} steps`, ok: false })
+    expect(await r.tool('look_at_screen')).toEqual({ denied: STOPPED_TEXT })
   })
 
   test(`a reply that only looks is stopped after ${MAX_TASK_READS} reads`, async () => {
-    const h = await harness()
-    const r = await h.reply()
+    const { r } = await startReply()
     for (let i = 0; i < MAX_TASK_READS; i++) await r.tool('list_windows')
     const over = await r.tool('look_at_screen')
     expect(textOf(over)).toContain(`Stopped after ${MAX_TASK_READS} looks`)

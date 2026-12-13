@@ -1,22 +1,9 @@
-/**
- * Every call the window can make (ipc.ts `handlers`), and what remote access does with it: whether
- * a paired device may make it, and what the other places Tomo is open are told once it has run.
- *
- * Each place only follows what it started: a message sent from the phone wouldn't show in the
- * computer's open chat without an echo. Echoes go into the sync log (syncLog.ts) like any other
- * event, so every device hears them in the same order; the one that made the call is skipped, as it
- * already shows the change (optimistically, then from the call's answer).
- *
- * A channel missing here is refused over remote access (test/remote.test.ts checks every handler
- * is listed), so a call added later can't reach a phone until someone decides it should.
- */
+// Unlisted IPC channels are denied remotely. Echo changes to other clients through the ordered sync log.
 import type { StreamEvent } from '@shared/types'
 import { type McpServerView, parseMcpImport } from '@shared/mcp'
 
 type Echo = (args: unknown[], value: unknown) => StreamEvent[]
-/** A paired device may make the call; what the others hear after it ran. */
 type Allowed = { readonly echo?: Echo }
-/** Refused over remote access, in words the person reads on the device. */
 type Refused = { readonly refuse: string }
 
 const str = (v: unknown) => (typeof v === 'string' ? v : undefined)
@@ -155,7 +142,6 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'remote:retry': atComputer('Remote access is set up on the computer.')
 }
 
-/** Why a paired device may not make this call, or undefined when it may. */
 export const refusal = (channel: string): string | undefined => {
   // Own keys only: 'constructor' or '__proto__' are no channels.
   const c = Object.hasOwn(CHANNELS, channel) ? CHANNELS[channel] : undefined
@@ -171,7 +157,6 @@ export const refusal = (channel: string): string | undefined => {
 export const COMMAND_CHANNELS = new Set(['mcp:create', 'mcp:update', 'mcp:import', 'mcp:test'])
 const RUNS_HERE = 'A server that runs a command on the computer is added, changed and tested there.'
 
-/** Why a device may not make this MCP call with these arguments; `list` reads the saved servers (undefined when it can't). */
 export const commandRefusal = async (channel: string, args: unknown[], list: () => Promise<readonly McpServerView[] | undefined>): Promise<string | undefined> => {
   const input = (args[channel === 'mcp:update' ? 1 : 0] ?? {}) as Record<string, unknown>
   // Read as ipc.ts mcpInput reads it: a kind it doesn't know is dropped, so the server keeps its own,
@@ -204,11 +189,9 @@ export const commandRefusal = async (channel: string, args: unknown[], list: () 
   return undefined
 }
 
-/** What the other places Tomo is open hear after a call ran: see the top of this file. */
 export const echoes = (channel: string, args: unknown[], value: unknown): StreamEvent[] => {
   const c = Object.hasOwn(CHANNELS, channel) ? CHANNELS[channel] : undefined
   return c && 'echo' in c && c.echo ? c.echo(args, value) : []
 }
 
-/** What main sends the windows that a paired device hears too: the built-in browser's stay with the computer. */
 export const SYNCED = new Set(['chat:event', 'usage:event', 'updates:event'])

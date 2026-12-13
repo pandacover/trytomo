@@ -1,12 +1,3 @@
-// Runs replies, chat titles and memory reads on OpenAI's models, through the agent runtime
-// (runtime/query.ts), signed in with ChatGPT or with an OpenAI API key.
-//
-// A reply is one `query()`: the chat's own system prompt, the tool sets it has on (see
-// module.ts), and the new user message. Each tool set is an in-process MCP server whose tools are
-// all deferred behind ToolSearch, so the prompt carries one tool schema however many tools there
-// are; the model loads the ones it needs. The runtime keeps each chat's history in session files
-// (in this app's data folder), and the next turn resumes the session of the reply it answers (see
-// history.ts).
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
@@ -20,10 +11,8 @@ import { ownsTool, type RunContext, type ToolModule, type ToolModuleFactory } fr
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
 import { REJECTED } from '../usage/sdk'
 
-/** `query` from the runtime, or a stand-in in tests. */
 export type { QueryFn }
 
-/** A content block of a user message, as the Messages API takes it. */
 export type PromptBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'; data: string } }
@@ -31,12 +20,10 @@ export type PromptBlock =
 
 export type Auth = { kind: 'login' } | { kind: 'apiKey'; key: string }
 
-/** How long a reply waits for its tool sets' cleanup (`end`) before it ends anyway. */
 export const MODULE_END_MS = 10_000
 
 export interface AgentDeps {
   query: QueryFn
-  /** Where the runtime keeps sessions, one `<id>.jsonl` each. */
   sessionsDir: string
   /**
    * The working directory of every query. It names the sessions folder, so it never changes; a
@@ -45,25 +32,20 @@ export interface AgentDeps {
   cwd: string
   /** "tomo/<version>", sent with every request. */
   clientApp: string
-  /** The ChatGPT sign-in's access token, refreshed as needed (runtime/chatgpt.ts). */
   chatgptToken: () => Promise<string>
   /** Drops the ChatGPT sign-in when OpenAI says the account is disconnected. */
   chatgptInvalidate?: () => void
   /** A new ChatGPT access token now, when the API refused `stale` before its expiry. */
   chatgptRefresh?: (stale: string) => Promise<string>
-  /** The HTTP client for model calls (Electron's net.fetch in the app, which honours system proxies). */
   fetch?: FetchFn
   /** Told of every process a reply's commands start (the app stops them on quit). */
   trackProcess?: Options['trackProcess']
-  /** The Responses API's base URL (default: OPENAI_BASE_URL, or OpenAI's). */
   baseURL?: string
   /** How long a reply waits for its tool sets to clean up once it ends (default MODULE_END_MS). */
   moduleEndMs?: number
 }
 
-/** Which session a reply runs in. */
 export interface SessionPlan {
-  /** The session's id: the one resumed, or a new one. */
   id: string
   /** Continues `session` from its entry `at`, on a copy (`fork`) when other turns came after it. */
   resume: { session: string; at: string; fork: boolean } | null
@@ -72,10 +54,8 @@ export interface SessionPlan {
 }
 
 export interface ReplyRequest {
-  /** The chat and the assistant message being written, for the tool sets. */
   sessionId: string
   messageId: string
-  /** The job the chat is a thread of, for tool sets that keep job notes. */
   jobId?: string | null
   model: string
   effort: Effort
@@ -86,7 +66,6 @@ export interface ReplyRequest {
   session: SessionPlan
   modules: readonly ToolModuleFactory[]
   auth: Auth
-  /** Watches the reply for being stuck (watch.ts): it nudges the model, or pauses the reply. */
   watch?: (control: WatchControl) => Watch
 }
 
@@ -100,7 +79,6 @@ export interface ReplyHooks {
   rateLimit?(info: unknown): void
   /** A tool call started (true) or the last one running ended (false): the bot is working, or thinking again. */
   tool?(running: boolean): void
-  /** The model call failed and is being retried (`attempt` from 1), or went through again (0): the page shows it reconnecting. */
   retry?(attempt: number): void
   /** What came for the reply while it ran (steering), taken once: it reaches the model with the next tool result. */
   steer?(): string | null
@@ -110,7 +88,6 @@ export interface ReplyResult {
   usage: Usage | null
   /** The session's running cost afterwards, in dollars. */
   sessionCost: number | null
-  /** The reply was paused because it seemed stuck; Continue resumes it. */
   paused: Pause | null
 }
 
@@ -170,7 +147,6 @@ export const apiErrorOf = (text: string): { status: number; message: string | nu
   return { status: Number(m[1]), message }
 }
 
-/** What to tell the user when a reply fails, plus what the API said (`detail`). `retries`: how often the request had been retried. */
 export const describeFailure = (kind: SDKAssistantMessageError | null, detail: string, auth: Auth, model: string, retries = 0) => {
   const api = apiErrorOf(detail)
   const tried = retries > 0 ? `, still failing after ${retries} ${retries === 1 ? 'retry' : 'retries'}` : ''
@@ -199,13 +175,11 @@ export const describeFailure = (kind: SDKAssistantMessageError | null, detail: s
         return null
     }
   })()
-  // What it said: an API error's own message, not its JSON envelope.
   const said = (api?.message ? `${api.status}: ${api.message}` : detail).replace(/\s+/g, ' ').trim().slice(0, 300)
   if (!lead) return said || 'The reply stopped with an error.'
   return said && !lead.includes(said) ? `${lead} (${said})` : lead
 }
 
-/** An error reported in words only, without an assistant message saying what kind. */
 const kindOf = (text: string): SDKAssistantMessageError | null =>
   /not signed in|sign in again|incorrect api key|invalid api key|API Error:\s*401\b/i.test(text)
     ? 'authentication_failed'
@@ -263,7 +237,6 @@ const usageOf = (r: SDKResultMessage, cost: number | null, lastCall: number | nu
 
 const NO_ANSWER: HookAnswer = { context: null, stop: null }
 
-/** A failed tool result's words, in one short line for its step (the runtime wraps them in <tool_use_error>). */
 export const failureLine = (content: unknown): string | null => {
   const text = typeof content === 'string' ? content : textOf(content)
   const line = text
@@ -297,7 +270,6 @@ export const replyHooks = (watch: Watch | null, steer: (() => string | null) | u
   return { PostToolUse: [{ hooks: [after] }], PostToolUseFailure: [{ hooks: [failure] }] }
 }
 
-/** Asks each tool set whether a call may run; calls no set owns are refused. */
 const permit =
   (modules: readonly ToolModule[]): CanUseTool =>
   async (name, input, { signal }) => {
@@ -311,10 +283,8 @@ const permit =
     return { behavior: 'deny', message: `${name} isn't available in this chat.` }
   }
 
-/** A query's MCP status request (Query.mcpServerStatus), where the stream has one. */
 type StatusQuery = { mcpServerStatus?: () => Promise<McpServerStatus[]> }
 
-/** The step line for a server of the user's that a reply couldn't reach. */
 export const unreachableStep = (s: Pick<McpServerStatus, 'name' | 'status' | 'error'>): Step => ({
   tool: 'mcp',
   label: `Couldn't connect to ${s.name}`,
@@ -322,11 +292,7 @@ export const unreachableStep = (s: Pick<McpServerStatus, 'name' | 'status' | 'er
   detail: s.status === 'needs-auth' ? 'It asks for a browser sign-in, which Tomo can’t do yet: see Settings › Connections' : (s.error?.trim() || 'It failed to connect').slice(0, 160)
 })
 
-/**
- * Starts the given MCP servers in a query that sends no message, so no model is called, and waits
- * until none is still connecting (or `timeoutMs` passes): how each one went, with its tools. The
- * query is closed afterwards, which stops the servers it started.
- */
+// Probe MCP status without consuming the query or starting a model call.
 export const probeMcp = async (query: QueryFn, options: Options, servers: Record<string, McpServerConfig>, timeoutMs = 45_000, pollMs = 300): Promise<McpServerStatus[]> => {
   let release = () => {}
   const held = new Promise<void>((r) => (release = r))
@@ -361,7 +327,6 @@ export const probeMcp = async (query: QueryFn, options: Options, servers: Record
     try {
       q.close?.()
     } catch {
-      // Already closed.
     }
     void drain
   }
@@ -372,11 +337,8 @@ export interface AgentApi {
   readonly reply: (req: ReplyRequest, hooks: ReplyHooks, signal: AbortSignal) => Promise<ReplyResult>
   /** One short answer, no tools: a chat title, a memory read. */
   readonly ask: (req: AskRequest, signal: AbortSignal) => Promise<string>
-  /** Whether this session's file is still there to resume. */
   readonly hasSession: (id: string) => boolean
-  /** Deletes the files of sessions no chat needs any more. */
   readonly forget: (ids: readonly string[]) => void
-  /** A session's transcript file, with its name in the export log. */
   readonly transcripts: (id: string) => Array<{ path: string; name: string }>
   /** Connects to MCP servers as a reply would, without calling a model: how each went, and its tools. */
   readonly mcpStatus: (servers: Record<string, McpServerConfig>, timeoutMs?: number) => Promise<McpServerStatus[]>
@@ -469,7 +431,6 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     }
     /** The size of the session after the reply's latest model call, as that call reported it. */
     let lastCall: number | null = null
-    /** The reply's pause, if the watch paused it (and the user didn't stop it meanwhile). */
     const pausedResult = (result: SDKResultMessage | null): ReplyResult | null => {
       const p = watch?.paused ?? pausing
       if (!p || signal.aborted) return null
@@ -505,13 +466,11 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       }
       let result: SDKResultMessage | null = null
       let failure: Failure | null = null
-      // Built-in tool calls waiting for their result, with the step line each gets then.
       const builtinCalls = new Map<string, Step>()
       // Tool calls waiting for their result, for the bot's presence.
       const pendingCalls = new Set<string>()
       // A failure on a rate limit pauses the reply (services/Chat.ts).
       let rejected = false
-      // How often the runtime retried a failing API request (a 500, an overload) before giving up.
       let retries = 0
       const limited = (said: string) => {
         if (rejected || (failure?.kind ?? kindOf(said)) !== 'rate_limit') return
@@ -543,7 +502,6 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             // One model call can come as several assistant messages, all with its message id.
             watch?.step((m.message as { id?: string }).id ?? m.uuid)
             if (m.error) failure = { kind: m.error, text: textOf(m.message.content) }
-            // A call went through: retries before it are over.
             else if (retries > 0) {
               retries = 0
               hooks.retry?.(0)
@@ -604,7 +562,6 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       signal.removeEventListener('abort', stop)
       if (grace) clearTimeout(grace)
       watch?.end()
-      // The tool sets' signal: the reply has ended, however it ended.
       abort.abort()
       // A cleanup that stalls (a page that never answers) can't keep the reply from ending: its
       // thread would hold every later message, and Stop couldn't end it either.

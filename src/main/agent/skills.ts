@@ -1,10 +1,4 @@
-// Skills (shared/skills.ts): ways of doing a task that the user recorded in a chat and saved, which
-// bots follow when a similar task comes up. This is the bots' side, read only: find_skill and
-// use_skill, offered only to a bot that has skills; and the drafting of a skill from a recorded
-// chat, which the user reviews before anything is saved (services/Skills.ts).
-//
-// The skill list never goes in the system prompt (it changes, and the prompt is kept the same for a
-// chat's cache); a new task that seems to fit a skill gets a short note in its own turn instead.
+// Keep changing skill suggestions in the current turn so the cached system prompt stays stable.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import { matchSkills, type Skill, type SkillDraft } from '@shared/skills'
@@ -17,20 +11,16 @@ export const SKILL_INSTRUCTIONS = `The user has recorded skills for you: step-by
 
 const listing = (skills: readonly Skill[]) => skills.map((s) => `- ${s.name}${s.when ? `: ${s.when}` : ''}`).join('\n')
 
-/** A new task's note on the skills that may fit it (shared/skills.ts matchSkills), or '' for none. */
 export const skillsHint = (fits: readonly Skill[]) =>
   fits.length === 0
     ? ''
     : `Skills the user recorded that may fit this task (load one with use_skill if it does):\n${listing(fits)}`
 
 export interface SkillsAccess {
-  /** The skills this reply's bot may use. */
   list: (ctx: { sessionId: string }) => Promise<readonly Skill[]>
-  /** A skill was followed: counted. */
   used: (id: string) => Promise<void>
 }
 
-/** The tool set: find_skill (by words) and use_skill (by name), over the reply's bot's skills. */
 export const skillsModule =
   (access: SkillsAccess): ToolModuleFactory =>
   (ctx) => {
@@ -86,7 +76,6 @@ export const skillsModule =
     }
   }
 
-/** How much of a recording the drafting call reads (its end, which holds the work, is kept). */
 const TRANSCRIPT_CHARS = 24_000
 
 /**
@@ -118,7 +107,6 @@ Reply with one JSON object and nothing else:
 export const draftPrompt = (transcript: string, userNote: string | null) =>
   [`<recording>\n${transcript}\n</recording>`, userNote?.trim() ? `The user describes the skill as: ${userNote.trim().slice(0, 500)}` : ''].filter(Boolean).join('\n\n')
 
-/** The drafting call's answer as a draft (to review), or null when it isn't the JSON asked for. */
 export const parseDraft = (reply: string, base: Pick<SkillDraft, 'botId' | 'sourceSessionId'>): SkillDraft | null => {
   const raw = jsonObjectIn(reply)
   if (!raw || typeof raw.name !== 'string' || typeof raw.steps !== 'string') return null

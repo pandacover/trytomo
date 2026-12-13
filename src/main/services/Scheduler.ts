@@ -1,19 +1,6 @@
-// Bots' own future work: the schedules they set with the schedule tools (agent/schedule.ts), kept in
-// chat.db (schedulesDb.ts) and run here, in the main process, on a plain timer.
-//
-// The timer is set for the soonest run (checked at least once a minute while any schedule is
-// active, so a clock change or a sleeping laptop can't hold a run back long), and no timer is set
-// while there are none. Nothing here asks a model: a due run is a turn in the bot's thread, as if
-// someone had written to it (Team.wake), and only the reply to it spends tokens.
-//
-// Each run is saved before it is delivered, with the next run worked out, so a crash in between
-// loses a run rather than doubling one. Runs missed while the app was closed run once at startup
-// (`start`), not one per missed time, and the next run is worked out from then (scheduler.ts).
-//
-// A watch (main/watching.ts) is a schedule whose runs are checks: each one reads what it watches,
-// with no model, and only a change wakes its bot (saved first, as a run). A check that changes
-// nothing just moves its next one on; one that fails tries again later, further apart while it
-// keeps failing; one refused for good (gone, the token refused) ends the watch and says so once.
+// While schedules are active, wake at least once a minute to handle sleep and clock changes.
+// Run each missed schedule once at startup. Save runs before delivery to avoid duplicates
+// after crashes. Watch checks spend no tokens until they wake the bot.
 import { Cause, Context, Effect, Layer, Option } from 'effect'
 import { MAX_ACTIVE_PER_BOT, MIN_INTERVAL_MINUTES, MIN_INTERVAL_MS, type Schedule, type Watch, everyText, readingsOf, ruleText, watchAddress } from '@shared/schedules'
 import { secretRef } from '@shared/asks'
@@ -30,11 +17,8 @@ import { Broadcaster, Chat } from './Chat'
 import { Db, type DbApi } from './Db'
 import { Team, findBot, jobFor } from './Team'
 
-/** The longest the timer waits before it looks again, while any schedule is active. */
 export const CHECK_MS = 60_000
-/** How much of a schedule's message the list shows a bot. */
 const LIST_CHARS = 160
-/** The longest message a schedule keeps. */
 export const MESSAGE_CHARS = 4000
 
 const cut = (s: string, n: number) => {
@@ -42,23 +26,18 @@ const cut = (s: string, n: number) => {
   return line.length > n ? `${line.slice(0, n - 1).trimEnd()}…` : line
 }
 
-/** The turn a due schedule delivers: a line saying what it is, then the message. */
 export const wakeText = (s: Schedule, now: number) =>
   `[Scheduled ${s.newJob ? 'task' : 'wake-up'} ${s.id} · ${ruleText(s, localTime)} · run ${s.runs + 1}${s.maxRuns ? ` of ${s.maxRuns}` : ''} · ${localTime(now)}]\n${s.message}`
 
-/** What a watch's wake says: what it watches and what changed, then the bot's message; or that it stopped, and why. */
 export const watchWakeText = (s: Schedule, how: { changed: Change[]; now: Values } | { stopped: string }, at: number) =>
   'changed' in how
     ? `[Watch ${s.id} · ${watchAddress(s.watch!)} changed · ${localTime(at)}]\n${valuesBlock(how.changed, how.now)}\n${s.message}`
     : `[Watch ${s.id} · ${watchAddress(s.watch!)} · stopped watching · ${localTime(at)}]\n${how.stopped} What you asked to do when it changed:\n${s.message}`
 
-/** The longest a failing watch waits between checks. */
 const MAX_BACKOFF_MS = 60 * 60_000
 
 export interface SchedulerOptions {
-  /** The clock (tests move it). */
   now?: () => number
-  /** How watches fetch (tests answer for the web). */
   fetch?: CheckDeps['fetch']
   /** Every watch checks this often, whatever it asks (tests: CHAT_V2_WATCH_EVERY_MS). */
   watchEveryMs?: number
@@ -71,11 +50,8 @@ export class Scheduler extends Context.Service<
   {
     /** Runs what came due while the app was closed (once each) and sets the timer. Once, at startup. */
     readonly start: Effect.Effect<void>
-    /** Runs every schedule due now; returns how many ran. The timer calls it; so can tests. */
     readonly tick: Effect.Effect<number>
-    /** Active schedules (every one with `all`), only a job's when given. */
     readonly list: (filter?: { jobId?: string | null; all?: boolean }) => Effect.Effect<Schedule[], DbError>
-    /** Cancels a schedule; null when there is none by that id. */
     readonly cancel: (id: string, reason?: string) => Effect.Effect<Schedule | null, DbError>
   }
 >()('chat-v2/Scheduler') {
@@ -87,7 +63,6 @@ export class Scheduler extends Context.Service<
         const chat = yield* Chat
         const team = yield* Team
         const broadcaster = yield* Broadcaster
-        // Approvals for watches that send a secret; optional, so a test without it runs as before.
         const computer = Option.getOrNull(yield* Effect.serviceOption(ComputerUse))
         const now = options.now ?? Date.now
         const checkDeps: CheckDeps = { fetch: options.fetch ?? ((url, init) => fetch(url, init)), withSecrets, scrub: scrubSecrets, ...(options.githubApi ? { githubApi: options.githubApi } : {}) }
@@ -101,7 +76,6 @@ export class Scheduler extends Context.Service<
         let firing = false
         let timer: ReturnType<typeof setTimeout> | undefined
 
-        /** Sets the timer for the soonest run, or none while nothing is scheduled. */
         const arm = () => {
           clearTimeout(timer)
           timer = undefined
@@ -112,7 +86,6 @@ export class Scheduler extends Context.Service<
           timer = setTimeout(() => void Effect.runPromise(tick), wait)
         }
 
-        /** A finished or missing job ends its schedules: true when it did. */
         const jobEnded = (s: Schedule, at: number) =>
           Effect.gen(function* () {
             if (!s.jobId) return false
@@ -122,7 +95,6 @@ export class Scheduler extends Context.Service<
             return true
           })
 
-        /** A run, already saved, delivered: `text` to the schedule's bot. */
         const deliver = (s: Schedule, runId: number, text: string) =>
           Effect.gen(function* () {
             const out = yield* team
@@ -132,7 +104,6 @@ export class Scheduler extends Context.Service<
             if ('error' in out) yield* Effect.logWarning(`Schedule ${s.id} couldn't be delivered: ${out.error}`)
           })
 
-        /** One run: saved with its next run (or its end), then delivered. */
         const fire = (s: Schedule) =>
           Effect.gen(function* () {
             const at = now()
@@ -142,11 +113,7 @@ export class Scheduler extends Context.Service<
             return true
           })
 
-        /**
-         * One watch's check: no change moves its next check on; a settled change is saved as a run
-         * (what it saw kept, so the next change counts from it) and wakes the bot; a lasting refusal
-         * or its end time ends it, waking the bot once to say so. True when it woke the bot.
-         */
+        /** A change or terminal failure wakes the bot once. Transient failures back off. */
         const fireWatch = (s: Schedule) =>
           Effect.gen(function* () {
             const w = s.watch!
@@ -201,15 +168,13 @@ export class Scheduler extends Context.Service<
             )
           )
 
-        // While a tick is out (watches wait on servers), another does nothing, and doesn't set the
-        // timer either: the soonest run is still due, so it would fire again at once, over and over.
+        // Ignore concurrent ticks while a check is running. The active tick rearms the timer.
         const tick: Effect.Effect<number> = Effect.suspend(() => (firing || closed ? Effect.succeed(0) : running))
         const running: Effect.Effect<number> = Effect.gen(function* () {
           firing = true
           let ran = 0
           let touched = false
-          // Not a JS try/finally: Effect.gen never runs one when a yielded effect fails, so a failed
-          // read of due schedules would leave `firing` set and stop every later tick for good.
+          // Effect.gen skips JS finally on a failed yield. Always clear firing via an Effect finalizer.
           yield* Effect.gen(function* () {
             const due = yield* db.use((d) => d.dueSchedules(now()))
             for (const s of due.filter((s) => !s.watch)) {
@@ -226,7 +191,6 @@ export class Scheduler extends Context.Service<
               touched = true
               if (done) ran++
             }
-            // Watches next, a few at once: each check waits on a server.
             const watches = due.filter((s) => s.watch)
             if (watches.length && !closed) {
               const woke = yield* Effect.forEach(watches, (s) => fireWatch(s), { concurrency: 4 })
@@ -248,7 +212,6 @@ export class Scheduler extends Context.Service<
           })
         )
 
-        // ── The tools ──────────────────────────────────────────────────────────────────────
         const fail = (text: string): ScheduleResult => ({ ok: false, text, step: null })
         const placeOf = (kind: Session['kind'] | undefined) => (kind === 'primary' ? 'chat' : kind === 'worker' ? 'own' : 'thread') as 'chat' | 'thread' | 'own'
         const who = (ctx: RunContext) =>
@@ -287,7 +250,6 @@ export class Scheduler extends Context.Service<
             )
             if ('error' in plan) return fail(plan.error)
 
-            // Whom it wakes, and where.
             const named = input.bot?.trim()
             const bot = !named || SELF_NAMES.test(named) ? me : findBot(bots, named)
             if (!bot) return fail(`There is no bot called “${named}”. The bots: ${bots.map((b) => b.name).join(', ')}.`)
@@ -383,7 +345,6 @@ export class Scheduler extends Context.Service<
             if ('error' in watch) return fail(watch.error)
             const w = watch.watch
 
-            // How often, and until when.
             if (input.everyMinutes !== undefined && !(input.everyMinutes >= MIN_INTERVAL_MINUTES))
               return fail(`every_minutes is at least ${MIN_INTERVAL_MINUTES}: a watch checks no more often than that.`)
             const every = options.watchEveryMs ?? Math.round((input.everyMinutes ?? WATCH_EVERY_MINUTES) * 60_000)
@@ -392,7 +353,6 @@ export class Scheduler extends Context.Service<
             if (input.until !== undefined && Number.isNaN(endsAt)) return fail(`“${input.until}” doesn't read as a date and time: use ISO 8601, like 2026-12-31T18:00.`)
             if (endsAt !== null && endsAt < at + every) return fail(`until is before the first check (${localTime(at + every)}): give a later time.`)
 
-            // Where it wakes the bot: this chat, or this thread on its job.
             let jobId: string | null = null
             if (place !== 'chat') {
               const job = session.jobId ? sync((d) => d.getJob(session.jobId!)) : undefined
@@ -424,7 +384,6 @@ export class Scheduler extends Context.Service<
               if (!ok) return fail('The user said no: nothing is being watched.')
             }
 
-            // What it reads now: what changes count from.
             const first = await Effect.runPromise(check(w))
             if (!first.ok && first.lasting) return fail(`Couldn't watch ${watchAddress(w)}: ${first.error}`)
             if (first.ok) {
@@ -467,7 +426,6 @@ export class Scheduler extends Context.Service<
           }
         }
 
-        // Every reply on a job, and the primary's chat with the user, gets the schedule tools.
         const module = scheduleModule(deps)
         chat.provideTools((session) => (session.kind === 'primary' || session.jobId ? [module] : []))
 

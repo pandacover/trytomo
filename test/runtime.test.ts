@@ -1,6 +1,3 @@
-// The agent runtime's query() against a fake Responses API: a fetch that serves SSE streams (or
-// HTTP errors) in order and records each request, so the loop's streaming, tool calls, ToolSearch,
-// permissions, hooks, sessions, retries, errors and interrupts run for real.
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
@@ -10,126 +7,19 @@ import {
   sessionFile,
   tool,
   type CanUseTool,
-  type FetchFn,
   type Hooks,
-  type Options,
-  type SDKAssistantMessage,
   type SDKMessage,
-  type SDKResultMessage,
-  type SDKUserMessage
+  type SDKResultMessage
 } from '../src/main/agent/runtime'
 import { useTempDirs } from './kit'
-
-// ---------- the fake API ----------
-
-type Ev = Record<string, unknown> & { type: string }
-interface Req {
-  url: string
-  headers: Headers
-  body: Record<string, any>
-  signal?: AbortSignal | null
-}
-type Responder = Response | ((req: Req) => Response | Promise<Response>)
-
-const enc = new TextEncoder()
-const frame = (e: Ev) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`
-const sse = (events: Ev[]) => new Response(events.map(frame).join(''), { status: 200, headers: { 'content-type': 'text/event-stream' } })
-/** A stream that sends these events and then never ends (until cancelled). */
-const hanging = (events: Ev[]) =>
-  new Response(
-    new ReadableStream<Uint8Array>({
-      start(c) {
-        for (const e of events) c.enqueue(enc.encode(frame(e)))
-      }
-    }),
-    { status: 200, headers: { 'content-type': 'text/event-stream' } }
-  )
-const httpError = (status: number, error: { code: string | null; message: string; type: string }, headers: Record<string, string> = {}) =>
-  new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json', ...headers } })
-
-const USAGE = { input_tokens: 1000, input_tokens_details: { cached_tokens: 200 }, output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 } }
-
-let ids = 0
-const message = (text: string, id: string) => ({ type: 'message', id, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text, annotations: [] }] })
-
-/** The events of a response that writes `deltas` as one text. */
-const textEvents = (deltas: string[], o: { complete?: boolean } = {}): Ev[] => {
-  const rid = `resp_${++ids}`
-  const mid = `msg_${ids}`
-  const done = message(deltas.join(''), mid)
-  return [
-    { type: 'response.created', response: { id: rid, status: 'in_progress', output: [] } },
-    { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: mid, role: 'assistant', status: 'in_progress', content: [] } },
-    { type: 'response.content_part.added', output_index: 0, content_index: 0, item_id: mid, part: { type: 'output_text', text: '', annotations: [] } },
-    ...deltas.map((delta) => ({ type: 'response.output_text.delta', output_index: 0, content_index: 0, item_id: mid, delta })),
-    ...(o.complete === false
-      ? []
-      : [
-          { type: 'response.output_item.done', output_index: 0, item: done },
-          { type: 'response.completed', response: { id: rid, status: 'completed', output: [done], usage: USAGE } }
-        ])
-  ]
-}
-const text = (...deltas: string[]) => sse(textEvents(deltas))
-
-/** A response that calls one tool. */
-const call = (name: string, args: Record<string, unknown>, callId = `call_${++ids}`) => {
-  const rid = `resp_${++ids}`
-  const fc = { type: 'function_call', id: `fc_${callId}`, call_id: callId, name, arguments: JSON.stringify(args), status: 'completed' }
-  return sse([
-    { type: 'response.created', response: { id: rid, status: 'in_progress', output: [] } },
-    { type: 'response.output_item.added', output_index: 0, item: { ...fc, arguments: '', status: 'in_progress' } },
-    { type: 'response.function_call_arguments.delta', output_index: 0, item_id: fc.id, delta: fc.arguments },
-    { type: 'response.output_item.done', output_index: 0, item: fc },
-    { type: 'response.completed', response: { id: rid, status: 'completed', output: [fc], usage: USAGE } }
-  ])
-}
-
-const fakeApi = (...responders: Responder[]) => {
-  const requests: Req[] = []
-  const fetch: FetchFn = async (url, init) => {
-    const req: Req = { url, headers: new Headers(init?.headers), body: JSON.parse(String(init?.body)), signal: init?.signal ?? null }
-    requests.push(req)
-    const r = responders[requests.length - 1]
-    if (!r) throw new Error(`Unexpected request #${requests.length}`)
-    return typeof r === 'function' ? r(req) : r
-  }
-  return { fetch, requests }
-}
-
-// ---------- helpers ----------
-
-const ask = (content: string): AsyncIterable<SDKUserMessage> =>
-  (async function* () {
-    yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
-  })()
-
-const opts = (fetch: FetchFn, more: Partial<Options> = {}): Options => ({
-  credentials: { kind: 'apiKey', key: 'sk-test' },
-  baseURL: 'http://fake.test/v1',
-  fetch,
-  model: 'gpt-6.2-sol',
-  persistSession: false,
-  ...more
-})
-
-const collect = async (q: AsyncIterable<SDKMessage>) => {
-  const msgs: SDKMessage[] = []
-  for await (const m of q) msgs.push(m)
-  return msgs
-}
-const run = (prompt: string, options: Options) => collect(query({ prompt: ask(prompt), options }))
+import { ask, assistants, call, calls, fakeApi, hanging, httpError, opts, run, sse, text, textEvents, toolResults, type Req, type Responder } from './fakeResponses'
 
 const resultOf = (msgs: SDKMessage[]) => {
   const r = msgs.filter((m): m is SDKResultMessage => m.type === 'result')
   expect(r).toHaveLength(1)
   return r[0]!
 }
-const assistants = (msgs: SDKMessage[]) => msgs.filter((m): m is SDKAssistantMessage => m.type === 'assistant')
-const toolResults = (msgs: SDKMessage[]) =>
-  msgs.flatMap((m) => (m.type === 'user' && Array.isArray(m.message.content) ? m.message.content : [])).filter((b) => b.type === 'tool_result')
 const outputText = (o: unknown) => (typeof o === 'string' ? o : JSON.stringify(o))
-/** The function_call_output items of a request's input. */
 const outputsIn = (req: Req) => (req.body.input as Array<Record<string, unknown>>).filter((i) => i.type === 'function_call_output')
 const toolNames = (req: Req) => ((req.body.tools ?? []) as Array<{ name: string }>).map((t) => t.name)
 
@@ -147,8 +37,6 @@ const echoServer = (ran: string[] = []) =>
 const allow: CanUseTool = async () => ({ behavior: 'allow' })
 
 const { tempDir } = useTempDirs('tomo-runtime-')
-
-// ---------- tests ----------
 
 describe('streaming', () => {
   test('text streams as deltas, then an assistant message and a priced success result; the request is well formed', async () => {
@@ -218,6 +106,18 @@ describe('tools', () => {
     expect(resultOf(msgs)).toMatchObject({ subtype: 'success', is_error: false, result: 'Done.', num_turns: 2 })
   })
 
+  test('ToolSearch discovers deferred tools by camelCase name and MCP search hint', async () => {
+    const api = fakeApi(call('ToolSearch', { query: 'projects invoices' }), text('Loaded.'))
+    const empty = async () => ({ content: [] })
+    const srv = createSdkMcpServer({ name: 'srv', tools: [
+      tool('listProjects', 'Enumerate workspaces', {}, empty),
+      tool('billing', 'View payments', {}, empty, { searchHint: 'invoices' }),
+      tool('calendar', 'View meetings', {}, empty)
+    ] })
+    await run('find tools', opts(api.fetch, { tools: ['ToolSearch'], mcpServers: { srv } }))
+    expect(toolNames(api.requests[1]!).sort()).toEqual(['ToolSearch', 'mcp__srv__billing', 'mcp__srv__listProjects'])
+  })
+
   test('ToolSearch defers MCP tools until select: loads them for the next call', async () => {
     const api = fakeApi(call('ToolSearch', { query: 'select:mcp__srv__echo' }), text('Loaded.'))
     const asked: string[] = []
@@ -246,13 +146,7 @@ describe('tools', () => {
 
 describe('canUseTool', () => {
   test('calls that run side by side ask one at a time, so one approval card never replaces another', async () => {
-    const rid = `resp_${++ids}`
-    const fcs = ['a', 'b', 'c'].map((x) => ({ type: 'function_call', id: `fc_p${x}`, call_id: `call_p${x}`, name: 'mcp__ro__look', arguments: JSON.stringify({ what: x }), status: 'completed' }))
-    const parallel = sse([
-      { type: 'response.created', response: { id: rid, status: 'in_progress', output: [] } },
-      ...fcs.map((fc, i) => ({ type: 'response.output_item.done', output_index: i, item: fc })),
-      { type: 'response.completed', response: { id: rid, status: 'completed', output: fcs, usage: USAGE } }
-    ])
+    const parallel = calls(['a', 'b', 'c'].map((what) => ({ id: `call_p${what}`, name: 'mcp__ro__look', args: { what } })), true)
     const api = fakeApi(parallel, text('Looked.'))
     const ran: string[] = []
     const ro = createSdkMcpServer({

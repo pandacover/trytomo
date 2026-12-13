@@ -1,6 +1,3 @@
-// Checkpoints, phase 4's second half: progress notes as job notes (and the move of the old
-// progress_notes table into them), the primary bot as judge with the small model to fall back on,
-// and the read of stuck_pauses that tuning the thresholds starts from.
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -53,7 +50,6 @@ describe('progress notes as job notes', () => {
     const day = new Date(n!.updatedAt).toISOString().slice(0, 10)
     expect(jobNotesBlock(db.jobNotes(job.id))).toContain(`Progress:\n- (${day}) Checkpoint at step 30: Done: Read the first 30 pages`)
     expect(db.recall('pages report', { jobId: job.id }).map((h) => h.title)).toEqual(['Checkpoint at step 30'])
-    // Read back for the next checkpoint, as written, with its thread and reply.
     expect(db.progressNotes(job.id, thread.id, 3)).toEqual([note({ sessionId: thread.id, createdAt: n!.updatedAt })])
     // Another thread's checkpoints on the job aren't this reply's earlier notes.
     expect(db.progressNotes(job.id, 'another-thread', 3)).toEqual([])
@@ -100,7 +96,6 @@ describe('the move of progress_notes into job notes', () => {
     const file = tempFile()
     const raw = new DatabaseSync(file)
     const at = MIGRATIONS.indexOf(PROGRESS_NOTES_MIGRATION)
-    // Every migration before it has run; later ones (workers) run when the app opens the file.
     expect(at).toBeGreaterThan(0)
     for (const [i, sql] of MIGRATIONS.slice(0, at).entries()) {
       raw.exec(sql)
@@ -124,16 +119,13 @@ describe('the move of progress_notes into job notes', () => {
       ['progress', 'Checkpoint at step 30', 'Done: Sorted 2019 | Left: 2020 to 2024 | getting closer; judged progressing (95% sure)', 'bot', 100],
       ['progress', 'Checkpoint at step 45', 'Done: Sorted 2020 | Left: 2021 to 2024 | further away; judged unclear (56% sure)', 'bot', 200]
     ])
-    // They read back as the notes they were.
     expect(db.progressNotes('j1', 's1', 3)).toEqual([
       { sessionId: 's1', messageId: 'm1', step: 30, done: 'Sorted 2019', left: '2020 to 2024', closer: 'closer', verdict: 'progressing', confidence: 0.95, createdAt: 100 },
       { sessionId: 's1', messageId: 'm1', step: 45, done: 'Sorted 2020', left: '2021 to 2024', closer: 'further', verdict: 'unclear', confidence: 0.56, createdAt: 200 }
     ])
-    // The profile and its revision are as they were; the moved notes are revisions after it.
     expect(db.profile().map((r) => r.body)).toEqual(['Likes tea.'])
     expect(db.memoryRev()).toBe(3)
     expect(db.recall('sorted', { jobId: 'j1' })).toHaveLength(2)
-    // New notes and records carry on after the moved ones.
     db.addProgressNote('j1', note({ sessionId: 's1', step: 60 }))
     expect(db.jobNotes('j1').map((n) => n.title)).toEqual(['Checkpoint at step 30', 'Checkpoint at step 45', 'Checkpoint at step 60'])
     db.close()
@@ -170,7 +162,6 @@ describe('the primary as judge', () => {
     expect(system).toContain('<instructions>\nBe brief. Call me Sam.\n</instructions>')
     expect(system).toContain('"verdict": "progressing" | "unclear" | "stuck"')
     expect(system).toContain('Say stuck only when you are sure')
-    // Another bot at work, and a primary without instructions.
     const other = primaryJudgeInstructions(ctx({ worker: 'Scout', instructions: '  ' }))
     expect(other).toContain('Scout, one of the user\'s bots, is working through a long job')
     expect(other).not.toContain('<instructions>')
@@ -183,16 +174,14 @@ describe('the primary as judge', () => {
     expect(primaryJudgePrompt(ctx({ job: null, notes: [] }), input).startsWith('<job>\nThis reply is not on a job.\n</job>')).toBe(true)
   })
 
-  test('its model: the primary’s own, Sonnet in place of Opus or Fable, none without a Claude model', () => {
+  test('uses the primary model, caps Astra at Sol and skips unsupported models', () => {
     expect(judgeModel('gpt-6.2-sol')).toBe('gpt-6.2-sol')
     expect(judgeModel('gpt-6-luna')).toBe('gpt-6-luna')
-    expect(judgeModel('gpt-6.2-astra')).toBe('gpt-6.2-sol')
     expect(judgeModel('gpt-6.2-astra')).toBe('gpt-6.2-sol')
     expect(judgeModel('deepseek/deepseek-v4.1-flash')).toBeNull()
     expect(judgeModel(null)).toBeNull()
   })
 
-  /** A judge whose primary and small-model calls are logged and answered by `answer`. */
   const judgeWith = (answer: (model: string, system: string) => string | Error, over: { model?: string | null; context?: () => PrimaryContext | null } = {}) => {
     const asked: Array<{ model: string; system: string; prompt: string }> = []
     const ask = async (model: string, system: string, prompt: string) => {
@@ -231,7 +220,7 @@ describe('the primary as judge', () => {
     for (const [what, t] of [
       ['a failed call', judgeWith(small)],
       ['a reply out of shape', judgeWith((_m, s) => (s === JUDGE_INSTRUCTIONS ? REPLY.replace('unclear', 'progressing') : 'I think it is fine'))],
-      ['no Claude model', judgeWith(small, { model: null })],
+      ['no model', judgeWith(small, { model: null })],
       ['no context', judgeWith(small, { context: () => null })],
       [
         'a context that throws',
@@ -276,7 +265,6 @@ describe('tuning data from stuck_pauses', () => {
       { signal: 'no_progress', pauses: 1, resumed: 0, resumedQuickly: 0, falseAlarmRate: 0 }
     ])
     expect(pauseTuning([])).toEqual([])
-    // The window can be set.
     expect(pauseTuning([p('same_result', 0, 5_000)], 1_000)[0]).toMatchObject({ resumed: 1, resumedQuickly: 0 })
   })
 

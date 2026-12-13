@@ -1,35 +1,20 @@
-// Bots and jobs in chat.db: the schema change that brings them in, and the queries over them.
-//
-// A bot is a persistent agent; one of them is the primary (Tomo), the one the user talks to. A job
-// is one piece of work handed off (to a worker, or to Tomo itself), which the user switches between
-// as they did chats. A thread is a `sessions` row: a job's thread (kind 'shared') is a chat as
-// before, with its branches, forks, agent sessions and artifacts; each bot working on a job
-// has a thread of its own on it (kind 'worker'). The primary's conversation is a session too (kind
-// 'primary'): everything the user says to Tomo is a turn there, marked with `via_session_id`, and
-// bots' reports and messages to the primary arrive in it as turns of their own. Before that, each
-// turn the user sent landed in a job's thread (routed), marked the same way: the conversation is
-// read back from all those turns, old and new, in order.
+// Sessions are shared job threads, private worker threads, or primary chat.
+// via_session_id lets primary chat include legacy turns routed to job threads.
 import { randomUUID } from 'node:crypto'
 import type { Bot, BotPatch, Effort, Job, JobStatus, JobUsage, Message, MessageStatus, PathNode, Post, Role, Session } from '@shared/types'
 import { AVATAR_TINTS } from '@shared/bots'
 import { cleanModules, cleanRules } from '@shared/rules'
 import { isTopicStart } from '../agent/history'
-import { type Sql, parseJson } from './sql'
+import { type Sql, groupBy, parseJson } from './sql'
 import { EFFORTS } from './SettingsStore'
 
-/** The primary bot and its conversation, as the migration makes them. */
 export const PRIMARY_BOT_ID = 'tomo'
 const PRIMARY_SESSION_ID = 'tomo-primary'
 
 const NOW = `cast(strftime('%s', 'now') as integer) * 1000`
 
-/**
- * Bots and jobs. One primary bot (Tomo); every chat becomes a finished job with one thread owned by
- * it (the job takes the chat's id); forks become child jobs of what they forked. The primary's
- * instructions, model and effort stay null here: config.json isn't readable from SQL, so they are
- * filled in from Settings when the app starts (seedPrimary). Triggers keep a job's title and time
- * in step with its thread, reopen a job the user writes in again, and sign each reply with its bot.
- */
+// Legacy chats become finished jobs with the same IDs. Forks become child jobs.
+// seedPrimary fills in settings at startup because SQL cannot read config.json.
 export const BOTS_AND_JOBS_MIGRATION = `create table bots (
     id text primary key,
     name text not null,
@@ -96,11 +81,7 @@ export const BOTS_AND_JOBS_MIGRATION = `create table bots (
     when new.role = 'assistant' and new.author_bot_id is null
     begin update messages set author_bot_id = (select bot_id from sessions where id = new.session_id) where id = new.id; end;`
 
-/**
- * Rules replace each chat's Browser and Computer switches: the primary bot has a module if any
- * chat had it on (phase 1 gave it both, unused until now); like the switches, both start off.
- * Its rules start empty, which is every rule's default. The old columns stay.
- */
+/** Enable each module on the primary if any legacy chat had it enabled. */
 export const BOT_MODULES_MIGRATION = `update bots set modules = (
     select json_group_array(m) from (
       select 'computer' as m where exists (select 1 from sessions where computer_enabled = 1)
@@ -109,13 +90,8 @@ export const BOT_MODULES_MIGRATION = `update bots set modules = (
     )
   ), updated_at = ${NOW} where is_primary = 1;`
 
-/**
- * Workers (phase 3). Bots talk in a job's shared thread, in posts: assistant rows signed by their
- * bot (author_bot_id), with what kind of post each is and who it is for (null: everyone on the
- * job), and whether it is held for the user's OK, was declined, or was stopped from bouncing. A
- * worker's own thread is a session of kind 'worker'; the turns bots send it are user rows signed by
- * the bot that sent them. Presence reads each bot's latest reply, hence the index.
- */
+// Posts are signed assistant rows in shared threads. Delivered turns are user rows
+// signed by the sending bot. A null recipient addresses everyone on the job.
 export const WORKERS_MIGRATION = `alter table messages add column post_kind text;
   alter table messages add column post_to text;
   alter table messages add column post_state text;
@@ -184,16 +160,13 @@ const toJob = (r: JobRow): Job => ({
 // A job's thread is its first shared one; its bots' own threads are 'worker' sessions.
 const JOB_SELECT = `select j.*, (select s.id from sessions s where s.job_id = j.id and s.kind = 'shared' order by s.created_at, s.rowid limit 1) as thread_id from jobs j`
 
-/** What makeDb lends the repository. */
 export interface JobsDbDeps extends Sql {
-  unreferenced: (paths: string[], sessions: string[]) => { files: string[]; agentSessions: string[] }
   getSession: (id: string) => Session | undefined
   createSession: (input: { title: string; model: string | null; systemPrompt: string | null; forkedFromSessionId: string | null }) => Session
   forkSession: (sessionId: string, messageId: string) => Session
   deleteSession: (id: string) => { files: string[]; agentSessions: string[] }
-  activePath: (session: Session) => PathNode[]
   activeLeaf: (session: Session) => string
-  activeIds: (session: Session) => string[]
+  activeIds: (session: Session) => readonly string[]
   pathNodes: (session: Session, ids: string[]) => PathNode[]
   insertMessage: (m: NewMessage) => Message
   getMessage: (id: string) => Message | undefined
@@ -201,7 +174,6 @@ export interface JobsDbDeps extends Sql {
   unmatchedTurns: Set<string>
 }
 
-/** What a new message row may carry (Db.ts insertMessage). */
 export interface NewMessage {
   sessionId: string
   parentId: string
@@ -213,14 +185,12 @@ export interface NewMessage {
   post?: Post | null
 }
 
-/** The primary's conversation shows this many of its latest turns. */
 export const PRIMARY_TURNS = 80
 
-export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns }: JobsDbDeps) => {
+export const makeJobsDb = ({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns }: JobsDbDeps) => {
   const primaryBot = (): Bot => {
     const row = one<BotRow>('select * from bots where is_primary = 1')
     if (row) return toBot(row)
-    // Only if someone deleted it by hand: a primary is always there.
     const now = Date.now()
     run(
       `insert into bots (id, name, avatar, modules, rules, is_primary, created_at, updated_at) values (?, 'Tomo', 'mascot', '[]', '{}', 1, ?, ?)
@@ -237,7 +207,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     return row ? toBot(row) : undefined
   }
 
-  /** The primary's conversation (made again if it went missing). */
   const primarySession = (): Session =>
     transaction(() => {
       const bot = primaryBot()
@@ -258,7 +227,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     return row?.job_id ? getJob(row.job_id) : undefined
   }
 
-  /** A new open job's row; returns its id. */
   const insertJob = (title: string, ownerBotId: string, parentJobId: string | null): string => {
     const id = randomUUID()
     const now = Date.now()
@@ -274,10 +242,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     return id
   }
 
-  /**
-   * A new job and its shared thread, owned by `botId`. The thread is answered by `threadBotId`
-   * (the owner, unless said otherwise: a job handed to a worker keeps the primary on its thread).
-   */
+  /** A worker may own the job while the primary answers in its shared thread. */
   const createJob = (input: {
     title: string
     botId: string
@@ -305,10 +270,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
 
   const seqOf = (messageId: string) => one<{ seq: number }>('select seq from messages where id = ?', messageId)?.seq ?? 0
 
-  /**
-   * A bot's post at the end of a job's shared thread. `via` puts it in the primary's conversation
-   * too, as a card (a notice for the user; a report to the primary arrives there as a turn instead).
-   */
+  /** Set `via` for a notice in primary chat. Deliver reports as separate turns. */
   const appendPost = (input: {
     threadId: string
     authorBotId: string
@@ -341,7 +303,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
   }
 
 
-  /** Deletes a job and its threads; returns the files and agent sessions nothing else needs. */
   const deleteJob = (id: string): { files: string[]; agentSessions: string[] } =>
     transaction(() => {
       const files: string[] = []
@@ -356,61 +317,45 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
       return { files, agentSessions }
     })
 
-  /**
-   * New topic in the primary's conversation: a divider (agent/history.ts isTopicStart) after which
-   * its next reply starts a fresh agent session. It goes after the reply on show, running or
-   * not; turns waiting at the end for a reply (held while one ran) go after it, so they open the
-   * new topic. `carry` is what the fresh session is handed (nothing yet). The conversation's memory
-   * is read afresh too. Returns the divider, or null when there is nothing to divide (an empty
-   * conversation, or one that starts a topic already).
-   */
+  /** A new boundary goes between the last reply and any turns waiting under it. */
+  const insertBoundary = (sessionId: string, parentId: string, next: string | undefined, kind: 'topic' | 'rollover', content: string): Message => {
+    const mark = insertMessage({ sessionId, parentId, role: 'assistant', content, status: 'complete', post: { kind, to: null, state: null } })
+    // Undo the trigger's signature. Only an explicit New topic appears in the conversation.
+    run('update messages set via_session_id = ?, author_bot_id = null where id = ?', kind === 'topic' ? sessionId : null, mark.id)
+    if (next) {
+      run('update messages set parent_id = ? where id = ?', mark.id, next)
+      run('update messages set active_child_id = ? where id = ?', next, mark.id)
+    }
+    run('update sessions set memory_rev = null where id = ?', sessionId)
+    return { ...mark, authorBotId: null, activeChildId: next ?? null }
+  }
+
+  /** Insert after the latest reply, even while streaming. Waiting user turns open the new topic. */
   const newTopic = (primaryId: string, carry = ''): Message | null =>
     transaction(() => {
       const session = getSession(primaryId)
       if (!session) return null
-      const path = activePath(session)
-      let at = path.length
-      while (at > 0 && path[at - 1]!.message.role === 'user') at--
-      const before = path[at - 1]?.message
+      const ids = activeIds(session)
+      let at = ids.length
+      let before: Message | undefined
+      do {
+        if (at === 0) return null
+        before = getMessage(ids[--at]!)
+      } while (before?.role === 'user')
       if (!before || isTopicStart(before)) return null
-      const held = path[at]?.message
-      const mark = insertMessage({ sessionId: session.id, parentId: before.id, role: 'assistant', content: carry, status: 'complete', post: { kind: 'topic', to: null, state: null } })
-      // Shown in the conversation, and nobody's: the trigger signs assistant rows with the thread's bot.
-      run('update messages set via_session_id = ?, author_bot_id = null where id = ?', session.id, mark.id)
-      if (held) {
-        run('update messages set parent_id = ? where id = ?', mark.id, held.id)
-        run('update messages set active_child_id = ? where id = ?', held.id, mark.id)
-      }
-      run('update sessions set memory_rev = null where id = ?', session.id)
-      return getMessage(mark.id)!
+      return insertBoundary(session.id, before.id, ids[at + 1], 'topic', carry)
     })
 
-  /**
-   * Tomo's own boundary (rollover.ts): between its reply `afterId` and the turn `firstId` that
-   * answers it, which with everything under it moves below the boundary. Never shown in the
-   * conversation (no via_session_id, so primaryPath skips it). `carry` is what the fresh session
-   * is handed. The conversation's memory is read afresh, as after New topic. Null when `afterId`
-   * isn't one of the conversation's replies with `firstId` under it.
-   */
+  /** Insert a hidden boundary only if the reply and following turn are still adjacent. */
   const rollOver = (primaryId: string, afterId: string, firstId: string, carry: string): Message | null =>
     transaction(() => {
       const after = getMessage(afterId)
       const first = getMessage(firstId)
       if (!after || !first || after.sessionId !== primaryId || first.parentId !== after.id || after.role !== 'assistant' || after.post) return null
-      const mark = insertMessage({ sessionId: primaryId, parentId: after.id, role: 'assistant', content: carry, status: 'complete', post: { kind: 'rollover', to: null, state: null } })
-      run('update messages set author_bot_id = null where id = ?', mark.id)
-      run('update messages set parent_id = ? where id = ?', mark.id, first.id)
-      run('update messages set active_child_id = ? where id = ?', first.id, mark.id)
-      run('update sessions set memory_rev = null where id = ?', primaryId)
-      return getMessage(mark.id)!
+      return insertBoundary(primaryId, after.id, first.id, 'rollover', carry)
     })
 
-  /**
-   * The primary's conversation: the latest turns the user sent it, each with the reply its thread
-   * shows, the bots' reports to it and New topic dividers, oldest first. A turn whose thread
-   * switched to another branch since drops out. The conversation's own turns keep their order in
-   * it: a turn held while a reply ran opens the topic after a divider made later.
-   */
+  /** Skip off-branch turns. Preserve active-path order when held turns follow a newer divider. */
   const primaryPath = (primaryId: string, limit = PRIMARY_TURNS): PathNode[] => {
     const sent = all<{ id: string; session_id: string; seq: number }>(
       `select id, session_id, seq from messages where via_session_id = ? and (role = 'user' or post_kind is not null) order by seq desc limit ?`,
@@ -419,35 +364,35 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     )
     const order = new Map(sent.map((m) => [m.id, m.seq]))
     const out: Array<{ seq: number; nodes: PathNode[] }> = []
-    for (const sessionId of new Set(sent.map((m) => m.session_id))) {
+    for (const [sessionId, turns] of groupBy(sent, (m) => m.session_id, (m) => m.id)) {
       const session = getSession(sessionId)
       if (!session) continue
-      // Only the turns sent here and the replies under them are read, not the whole conversation.
       const ids = activeIds(session)
-      const wanted = ids.flatMap((id, i) => (order.has(id) ? [id, ...(ids[i + 1] ? [ids[i + 1]!] : [])] : []))
+      // Most queries need only the latest turns. An off-branch turn may require checking all ids.
+      const indices: number[] = []
+      for (let i = ids.length - 1; i >= 0 && indices.length < turns.length; i--)
+        if (order.has(ids[i]!)) indices.push(i)
+      indices.reverse()
+      const wanted = indices.flatMap((i) => ids.slice(i, i + 2))
       const nodes = new Map(pathNodes(session, [...new Set(wanted)]).map((n) => [n.message.id, n]))
       let floor = 0
-      ids.forEach((id, i) => {
+      for (const i of indices) {
+        const id = ids[i]!
         const own = order.get(id)
         const node = nodes.get(id)
-        if (own === undefined || !node) return
+        if (own === undefined || !node) continue
         const seq = session.kind === 'primary' ? (floor = Math.max(floor, own)) : own
         const next = ids[i + 1] === undefined ? undefined : nodes.get(ids[i + 1]!)
         const answered = node.message.role === 'user' && next?.message.role === 'assistant' && !next.message.post
-        // A bot's report or message here, and the primary's answer to it, are about the bot's job.
         const jobId = session.kind === 'primary' && node.message.authorBotId && node.message.post?.kind !== 'topic' ? (jobOfTurn(node.message.id)?.id ?? null) : null
         const tagged = (n: PathNode): PathNode => (jobId ? { ...n, jobId } : n)
         out.push({ seq, nodes: answered ? [tagged(node), tagged(next)] : [tagged(node)] })
-      })
+      }
     }
     return out.sort((a, b) => a.seq - b.seq).flatMap((t) => t.nodes)
   }
 
-  /**
-   * The job a bot's turn in the primary's conversation is about: the one recorded as it was delivered
-   * (Team.toPrimary). Turns from before that was kept: the job whose shared thread holds the same post
-   * (a report or message is posted there, then delivered). Null for any other turn.
-   */
+  /** Legacy turns lack job IDs. Match the most recent earlier post from the same bot. */
   const jobOfTurn = (messageId: string): { id: string; title: string } | null => {
     const turn = one<{ seq: number; author_bot_id: string | null; post_kind: string | null; content: string; kind: string; about_job_id: string | null; about_title: string | null }>(
       `select m.seq, m.author_bot_id, m.post_kind, m.content, s.kind, m.about_job_id, j.title as about_title
@@ -456,8 +401,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     )
     if (!turn?.author_bot_id || !turn.post_kind || turn.kind !== 'primary') return null
     if (turn.about_job_id) return turn.about_title === null ? null : { id: turn.about_job_id, title: turn.about_title }
-    // A post that is gone stays gone (any made later comes after the turn): its search, through
-    // everything the bot wrote, isn't made again.
+    // Later posts cannot match an earlier turn, so a miss stays a miss.
     if (unmatchedTurns.has(messageId)) return null
     const row = one<{ id: string; title: string }>(
       `select j.id, j.title from messages m join sessions s on s.id = m.session_id join jobs j on j.id = s.job_id
@@ -500,15 +444,9 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
         )
         return getBot(id)!
       }),
-    /**
-     * Deletes a worker; the primary stays. Its threads and posts stay too, unsigned: what it did is
-     * still the user's to read. Returns whether it went.
-     */
+    /** Removing a worker leaves its threads and posts readable, without signatures. */
     deleteBot: (id: string): boolean => Number(run('delete from bots where id = ? and is_primary = 0', id).changes) > 0,
-    /**
-     * Makes `id` the primary: it hears what is said without picking a job, and answers in the
-     * primary's conversation and every job's shared thread the old primary answered in.
-     */
+    /** Transfer primary chat and the previous primary’s shared threads to the new primary. */
     setPrimary: (id: string) =>
       transaction(() => {
         const old = primaryBot()
@@ -538,32 +476,21 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     },
     seqOf,
     jobOfTurn,
-    /** A turn delivered to the primary's conversation is about `jobId` (jobOfTurn). */
     setTurnJob: (messageId: string, jobId: string) => {
       run('update messages set about_job_id = ? where id = ?', jobId, messageId)
     },
-    /**
-     * Threads that may end on turns nothing answered yet (held while a reply ran): those with a user
-     * turn answered by nothing, or followed only by another turn or a post. Chat.drain checks each.
-     */
+    /** Candidate threads for Chat.drain, which checks the active branch. */
     heldThreads: (): string[] =>
       all<{ id: string }>(
         `select distinct m.session_id as id from messages m left join messages c on c.id = m.active_child_id
           where m.role = 'user' and (c.id is null or c.role = 'user' or c.post_kind is not null)`
       ).map((r) => r.id),
-    /**
-     * Where the newest turn a bot sent a thread is (0 if none): every post addressed to the thread's
-     * bot before it was delivered, as posts are handed over in order as they are made.
-     */
+    /** Posts are delivered in order. The latest bot turn is the recovery cursor. */
     lastBotTurnSeq: (sessionId: string): number =>
       one<{ s: number | null }>(`select max(seq) as s from messages where session_id = ? and role = 'user' and author_bot_id is not null`, sessionId)?.s ?? 0,
-    /** Where a bot last posted in a shared thread (0 if it never did). */
     lastPostSeq: (threadId: string, botId: string): number =>
       one<{ s: number | null }>('select max(seq) as s from messages where session_id = ? and author_bot_id = ? and post_kind is not null', threadId, botId)?.s ?? 0,
-    /**
-     * Posts in a shared thread after `afterSeq` addressed to `botId` (or to everyone) by another bot,
-     * only `from` when given; held, declined and stopped ones never reached anyone.
-     */
+    /** Only delivered posts count. Held, declined and stopped posts never reached the recipient. */
     postsFor: (threadId: string, botId: string, afterSeq: number, from?: string | null): Array<{ seq: number; message: Message }> =>
       all<{ id: string; seq: number }>(
         `select id, seq from messages where session_id = ? and seq > ? and post_kind is not null and post_state is null
@@ -579,10 +506,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
         const message = getMessage(r.id)
         return message ? [{ seq: r.seq, message }] : []
       }),
-    /**
-     * The latest posts between bots in a shared thread, oldest first, for spotting a request
-     * bouncing: messages and reports that went through or were stopped for bouncing already.
-     */
+    /** Include stopped requests in bounce detection so retries cannot reset the count. */
     recentPosts: (threadId: string, limit: number): Array<{ from: string; to: string | null; text: string }> =>
       all<PostRow>(
         `select id, seq, author_bot_id, post_to, post_kind, content from messages
@@ -593,7 +517,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
       )
         .reverse()
         .map((r) => ({ from: r.author_bot_id!, to: r.post_to, text: r.content })),
-    /** A bot's latest reply (never a post), for its presence. */
     latestReply: (botId: string): { status: MessageStatus; createdAt: number; sessionId: string } | null => {
       const row = one<{ status: string; created_at: number; session_id: string }>(
         `select status, created_at, session_id from messages where author_bot_id = ? and role = 'assistant' and post_kind is null order by seq desc limit 1`,
@@ -601,7 +524,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
       )
       return row ? { status: row.status as MessageStatus, createdAt: row.created_at, sessionId: row.session_id } : null
     },
-    updateBot: (id: string, patch: BotPatch) => {
+    updateBot: (id: string, patch: BotPatch) => transaction(() => {
       const now = Date.now()
       const columns = {
         name: patch.name,
@@ -614,7 +537,7 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
       }
       for (const [column, value] of Object.entries(columns))
         if (value !== undefined) run(`update bots set ${column} = ?, updated_at = ? where id = ?`, value, now, id)
-    },
+    }),
     /** Fills in the primary from Settings once: its instructions, model and effort start as today's. */
     seedPrimary: (from: { systemPrompt: string; defaultModel: string; effort: Effort }): boolean => {
       const bot = primaryBot()
@@ -654,7 +577,6 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
     setStandingApprover: (words: string | null) => {
       run('update bots set approves_for_user = case when id = ? then ? else null end', primaryBot().id, words)
     },
-    /** Adds up what a job's replies used. */
     refreshJobUsage: (id: string): JobUsage => {
       const row = one<{ cost: number | null; tokens: number | null; replies: number }>(
         `select sum(json_extract(m.usage, '$.cost')) as cost, sum(json_extract(m.usage, '$.totalTokens')) as tokens, count(*) as replies
@@ -679,14 +601,12 @@ export const makeJobsDb = ({ all, one, run, transaction, unreferenced, getSessio
         run(`update messages set author_bot_id = ? where session_id = ? and role = 'assistant' and author_bot_id is null`, bot, fork.id)
         return getSession(fork.id)!
       }),
-    /** Marks a user turn as one the user sent to `viaSessionId` (the primary's conversation). */
     markVia: (messageId: string, viaSessionId: string) => {
       run('update messages set via_session_id = ? where id = ?', viaSessionId, messageId)
     },
     primaryPath,
     newTopic,
     rollOver,
-    /** Jobs that lost every thread (an empty one cleared at startup). */
     pruneOrphanJobs: (): number => Number(run('delete from jobs where not exists (select 1 from sessions s where s.job_id = jobs.id)').changes)
   }
 }

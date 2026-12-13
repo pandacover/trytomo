@@ -1,14 +1,5 @@
-// Linux adapter (X11). It follows the same Platform contract as Windows and macOS using common
-// command-line tools: xdotool (input), xprop and wmctrl (windows), ImageMagick `import`
-// (screenshots), find and grep (file search) and xdg-open. Coordinates are X screen pixels.
-// Wayland sessions aren't supported: X11 tools can't see or drive other apps there.
-//
-// Reading controls isn't implemented yet (`controls: false`), so ui_elements isn't offered; the
-// element calls fail with a message that tells the model to use pixel clicks instead.
-//
-// Linux can't hide windows from screen capture, so Tomo's windows can appear in screenshots.
-// When Tomo is in front, a screenshot first brings the app the user was in back to the front.
-//
+// X11 only. XWayland cannot see or drive the other apps. Screenshots include Tomo, so
+// restore the previous app before capture. Coordinates are X screen pixels.
 // Debian/Ubuntu packages: xdotool x11-utils wmctrl imagemagick xdg-utils
 import { type ChildProcess, spawn } from 'node:child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
@@ -18,7 +9,6 @@ import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node
 import { runProcess } from './proc'
 import { type FileHit, type Modifier, type Platform, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
 
-/** Computer use needs an X11 display; Wayland sessions (even with XWayland's DISPLAY) are not supported. */
 export const linuxSupported = (env: NodeJS.ProcessEnv = process.env) => {
   if (!env['DISPLAY']) return false
   const session = env['XDG_SESSION_TYPE']
@@ -34,7 +24,6 @@ const noControls = async (): Promise<never> => {
 
 /** Characters per xdotool call when typing: cancel() takes effect between chunks. */
 const TYPE_CHUNK = 24
-/** Any tool call that runs longer than this is stopped and fails (searches have their own limits). */
 const DEFAULT_TIMEOUT_MS = 15_000
 /** After a timeout: SIGTERM, then SIGKILL this much later, then give up on the pipes this much after that. */
 const KILL_GRACE_MS = 2_000
@@ -48,10 +37,7 @@ const soft = (e: unknown): null => {
   return null
 }
 
-/**
- * The environment for the tools. xdotool and xprop need a UTF-8 locale to handle non-ASCII text,
- * and a VM started from a service or a bare shell often has none.
- */
+/** xdotool and xprop need UTF-8 even when launched from a service without a locale. */
 export const toolEnv = (env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv => {
   const locale = env['LC_ALL'] || env['LC_CTYPE'] || env['LANG'] || ''
   return /utf-?8/i.test(locale) ? env : { ...env, LC_ALL: 'C.UTF-8' }
@@ -117,7 +103,6 @@ export const parseXprop = (id: string, out: string): XWindow => {
 export const parseWindowIds = (out: string): string[] =>
   [...out.matchAll(/0x[0-9a-f]+/gi)].map((m) => m[0].toLowerCase()).filter((id) => !/^0x0+$/.test(id))
 
-/** Parse `xdotool getmouselocation --shell`. */
 export const parseMouse = (out: string) => {
   const x = Number(/^X=(-?\d+)/m.exec(out)?.[1])
   const y = Number(/^Y=(-?\d+)/m.exec(out)?.[1])
@@ -125,7 +110,6 @@ export const parseMouse = (out: string) => {
   return { x, y }
 }
 
-/** Width and height of a JPEG, read from its start-of-frame marker. */
 export const jpegSize = (buf: Buffer): { width: number; height: number } => {
   if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) throw new Error('Screenshot is not a JPEG')
   let i = 2
@@ -189,7 +173,6 @@ export const importArgs = (maxWidth: number, o: ShotOptions = {}): string[] => {
   return ['-silent', '-window', 'root', ...crop, '-resize', fit, '-quality', '80', 'jpg:-']
 }
 
-/** xdotool arguments for a click with modifiers held: they go down first and always come back up. */
 export const clickArgs = (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): string[] => {
   const b = button === 'right' ? '3' : button === 'middle' ? '2' : '1'
   const n = String(Math.min(3, Math.max(1, Math.round(count))))
@@ -244,13 +227,8 @@ export const toXdotoolKeys = (combo: string): string[] => {
   return [chord(tokens.join(''), false)]
 }
 
-/**
- * Text to type, split into ASCII runs xdotool types as text and runs of non-ASCII characters sent
- * as key presses (Unicode keysyms). xdotool types capital non-ASCII letters in lower case, so those
- * get Shift; and typing non-ASCII text next to such keys can drop characters while the app catches
- * up with the keyboard remapping, so every non-ASCII character goes the same way. Runs are split
- * into chunks so cancel() can take effect between them.
- */
+/** xdotool lowercases non-ASCII capitals without Shift. Send all Unicode as keysyms so
+ * keyboard remapping doesn't lose adjacent characters. Split runs for cancellation. */
 export const typeSegments = (text: string): Array<{ text: string } | { keys: string[] }> => {
   const out: Array<{ text: string } | { keys: string[] }> = []
   let ascii: string[] = []
@@ -277,7 +255,6 @@ export const typeSegments = (text: string): Array<{ text: string } | { keys: str
   return out
 }
 
-/** The user's home folder: $HOME when set, as on any Linux login. */
 const home = () => process.env['HOME'] || homedir()
 
 /** Escape glob characters so find's -iname matches the words literally. */
@@ -394,7 +371,6 @@ const findDesktopApp = (name: string): DesktopApp | null => {
   )
 }
 
-/** A command on PATH, tried as given and in lower case. */
 const findCommand = (name: string): string | null => {
   for (const candidate of [name, name.toLowerCase()]) {
     for (const dir of (process.env['PATH'] ?? '').split(delimiter)) {
@@ -418,7 +394,6 @@ const expandHome = (p: string) => p.replace(/^~(?=\/|$)/, home())
 
 interface RunOpts {
   input?: string
-  /** Stop after this many ms (default DEFAULT_TIMEOUT_MS). */
   timeoutMs?: number
   /** On timeout, resolve with what was printed so far instead of failing (find). */
   partialOnTimeout?: boolean
@@ -434,7 +409,6 @@ interface RunOpts {
 export const makeLinuxPlatform = (opts: {
   ownerPid: number
   track?: (p: ChildProcess) => void
-  /** How long a tool may run when the call sets no time of its own (tests shorten it). */
   timeoutMs?: number
   /** After a timeout's SIGTERM, how long before SIGKILL, and again before the call gives up on the pipes. */
   killGraceMs?: number
@@ -444,7 +418,6 @@ export const makeLinuxPlatform = (opts: {
   const killGrace = opts.killGraceMs ?? KILL_GRACE_MS
   const env = toolEnv()
   const running = new Set<ChildProcess>()
-  /** Processes cancel() and dispose() may kill. */
   const killable = new Set<ChildProcess>()
   let cancelGen = 0
   let dragging = false
@@ -489,11 +462,7 @@ export const makeLinuxPlatform = (opts: {
    */
   const moveTo = (x: number, y: number) => ['mousemove', String(Math.max(0, Math.round(x))), String(Math.max(0, Math.round(y))), 'sleep', '0.05']
 
-  /**
-   * An input action. It rejects with "Cancelled" if cancel() runs meanwhile. Drags and scrolls are
-   * also stopped at once; key presses aren't, because killing xdotool between a key's press and
-   * release leaves that key held down.
-   */
+  // Never kill xdotool mid-keypress. It could leave the key held down.
   const act = (args: string[], o: RunOpts = {}) => run('xdotool', args, o)
 
   // ---------------------------------------------------------------- windows
@@ -519,7 +488,6 @@ export const makeLinuxPlatform = (opts: {
   /** The active window's id. A missing property means none; a missing xprop is an error. */
   const activeId = async () => parseWindowIds(await run('xprop', ['-root', '_NET_ACTIVE_WINDOW']))[0] ?? null
 
-  /** Top-level windows, bottom to top. */
   const stacking = async () => parseWindowIds(await run('xprop', ['-root', '_NET_CLIENT_LIST_STACKING']))
 
   const active = async () => {
@@ -542,14 +510,12 @@ export const makeLinuxPlatform = (opts: {
 
   let remembered: XWindow | null = null
 
-  /** The remembered app if its window still exists, else the next app down. */
   const rememberedOrBelow = async () => {
     const r = remembered ? await describe(remembered.id).catch(soft) : null
     remembered = r && r.app && !own(r) ? r : await appBelow()
     return remembered
   }
 
-  /** Bring a window to the front; false if the window manager didn't give it focus. */
   const activate = async (id: string) => {
     await run('wmctrl', ['-i', '-a', id])
     for (let i = 0; i < 20; i++) {
@@ -559,12 +525,10 @@ export const makeLinuxPlatform = (opts: {
     return false
   }
 
-  /** If Tomo (or nothing) is in front, bring the app the user was in back. */
   const bringBack = async (): Promise<XWindow | null> => {
     const w = await active()
     if (w && !own(w)) return w
     const r = await rememberedOrBelow()
-    // No app window at all: nothing to bring back.
     if (!r) return null
     if (!(await activate(r.id))) throw new Error(`Couldn't bring "${r.title || r.wmClass}" to the front.`)
     return r
@@ -675,10 +639,8 @@ export const makeLinuxPlatform = (opts: {
       throw new Error(`No open window matches ${title}`)
     },
     screenshot: async (maxWidth, o = {}) => {
-      // Tomo can't be hidden from capture on Linux: show the app the user was in instead of the chat.
       const front = await active()
       if (front && own(front) && (await rememberedOrBelow())) {
-        // If the app won't come forward, still take the screenshot.
         if (await bringBack().catch(soft)) await new Promise((r) => setTimeout(r, 150))
       }
       const [screen, data] = await Promise.all([screenSize(), capture(maxWidth, o)])
@@ -699,7 +661,6 @@ export const makeLinuxPlatform = (opts: {
       try {
         await act([...moveTo(x, y), ...args])
       } catch (e) {
-        // Never leave a modifier held down.
         if (modifiers.length) await run('xdotool', ['keyup', ...modifiers.map((m) => MODS[m]!)]).catch(() => undefined)
         throw e
       }
@@ -714,7 +675,6 @@ export const makeLinuxPlatform = (opts: {
       try {
         await act(args, { killable: true })
       } catch (e) {
-        // Never leave the button held down.
         await run('xdotool', ['mouseup', '1']).catch(() => undefined)
         throw e
       } finally {
@@ -731,7 +691,6 @@ export const makeLinuxPlatform = (opts: {
       await act(args, { killable: true })
     },
     type: async (text) => {
-      // In short chunks, so cancel() takes effect between them without cutting a key press short.
       for (const seg of typeSegments(text)) {
         // Each non-ASCII key is mapped onto a spare keycode just for its press. One xdotool call per
         // run, without --clearmodifiers and with a delay, is what kept every character (tested).

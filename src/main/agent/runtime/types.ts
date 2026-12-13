@@ -1,10 +1,4 @@
-// The contract of Tomo's agent runtime (query.ts), which runs replies on OpenAI's Responses API.
-//
-// A query takes a user message and options, and yields messages as the reply goes: text as it
-// streams (stream_event), each model call's output (assistant), tool results (user), retries
-// (system), and one result at the end. The message shapes follow the
-// Messages API's content blocks (text, tool_use, tool_result), which the rest of the app was
-// written against; the runtime turns them to and from the Responses API's items.
+// The runtime maps Responses API items to the content blocks consumed by the app.
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
@@ -12,7 +6,6 @@ export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 /** An HTTP client: fetch, or Electron's net.fetch (which honours system proxies and certificates). */
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
-/** How requests are signed: an OpenAI API key, or a ChatGPT sign-in's access token (fetched per request). */
 export type Credentials =
   | { kind: 'apiKey'; key: string }
   /**
@@ -22,7 +15,6 @@ export type Credentials =
    */
   | { kind: 'chatgpt'; token: () => Promise<string>; invalidate?: () => void; refresh?: (stale: string) => Promise<string> }
 
-/** A text, image or PDF block of a user message or tool result. */
 export type ContentBlock =
   | { type: 'text'; text: string }
   | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } }
@@ -39,7 +31,6 @@ export interface SDKUserMessage {
   session_id?: string
 }
 
-/** What kind of failure an assistant message reports, when a model call failed. */
 export type SDKAssistantMessageError =
   | 'authentication_failed'
   | 'oauth_org_not_allowed'
@@ -144,7 +135,6 @@ export interface HookJSONOutput {
 export type HookCallback = (input: HookInput, toolUseId: string | undefined, opts: { signal: AbortSignal }) => Promise<HookJSONOutput>
 export type Hooks = Partial<Record<'PostToolUse' | 'PostToolUseFailure', Array<{ hooks: HookCallback[] }>>>
 
-/** An MCP server running in this process (createSdkMcpServer). */
 export interface McpSdkServerConfigWithInstance {
   type: 'sdk'
   name: string
@@ -175,7 +165,6 @@ export interface McpServerStatus {
 }
 
 export interface Options {
-  /** How requests are signed. */
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */
   baseURL?: string
@@ -186,7 +175,6 @@ export interface Options {
   trackProcess?: (child: import('node:child_process').ChildProcess) => void
   /** Where sessions are kept, one `<id>.jsonl` each. */
   sessionsDir?: string
-  /** The working directory of the built-in tools (Bash, Read, Glob, Grep). */
   cwd?: string
   model?: string
   effort?: Effort
@@ -206,7 +194,6 @@ export interface Options {
   resumeSessionAt?: string
   /** Continue on a copy, `sessionId`, rather than in place. */
   forkSession?: boolean
-  /** The new session's id (or the fork's). */
   sessionId?: string
   /** false: nothing is written (one-off asks, probes). */
   persistSession?: boolean
@@ -217,9 +204,7 @@ export interface Options {
 export interface Query extends AsyncGenerator<SDKMessage, void> {
   /** Ends the reply at the next step, with the work so far kept. */
   interrupt(): Promise<void>
-  /** How each MCP server of the query is doing, with its tools once connected. */
   mcpServerStatus(): Promise<McpServerStatus[]>
-  /** Stops the query and every server it started. */
   close(): void
 }
 

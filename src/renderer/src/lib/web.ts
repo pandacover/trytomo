@@ -45,7 +45,7 @@ const makeApi = (): Api => {
       for (const l of connectionListeners) l(s)
     },
     // The server answers an unpaired browser 401, and its pairing page on a reload.
-    stillPaired: async () => (await fetch('/api/ping', { cache: 'no-store' })).status !== 401,
+    stillPaired: async () => (await fetch('/api/ping', { cache: 'no-store', signal: AbortSignal.timeout(8000) })).status !== 401,
     onUnpaired: () => location.reload()
   })
   sync.start()

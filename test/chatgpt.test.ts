@@ -1,6 +1,3 @@
-// Sign in with ChatGPT: the loopback sign-in against a mock auth server (authorize is simulated by
-// fetching the callback directly), ID token checks against a generated RSA key, refresh, revoke and
-// the session's refresh rules.
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
@@ -31,8 +28,6 @@ const idToken = (claims: Record<string, unknown>, key: KeyObject = privateKey, k
   const body = b64(claims)
   return `${head}.${body}.${sign('RSA-SHA256', Buffer.from(`${head}.${body}`), key).toString('base64url')}`
 }
-
-// Mock auth server
 
 type Handler = (params: URLSearchParams) => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>
 let tokenHandler: Handler = () => ({ status: 500, body: {} })
@@ -356,6 +351,23 @@ const memStore = (initial: ChatGptCredentials | null) => {
 }
 
 describe('ChatGptSession', () => {
+  test('a failed refresh of a previous sign-in cannot lock out the new account', async () => {
+    tokenHandler = () => ({ status: 400, body: { error: 'invalid_grant' } })
+    const s = new ChatGptSession(memStore(creds()), noBrowser)
+    const stale = s.refreshNow()
+    s.replace(creds({ accessToken: 'replacement' }))
+    expect(await codeOf(stale)).toBe('reauth_required')
+    expect(await s.token()).toBe('replacement')
+  })
+
+  test('a failed save leaves the existing sign-in intact', async () => {
+    const store = memStore(creds())
+    const s = new ChatGptSession(store, noBrowser)
+    store.save = () => { throw new Error('disk full') }
+    expect(() => s.replace(creds({ accessToken: 'unpersisted' }))).toThrow('disk full')
+    expect(await s.token()).toBe('at-old')
+  })
+
   test('returns the token as is when it is fresh', async () => {
     const s = new ChatGptSession(memStore(creds()), noBrowser)
     expect(await s.token()).toBe('at-old')

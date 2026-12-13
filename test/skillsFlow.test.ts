@@ -1,6 +1,3 @@
-// Skills end to end (services/Skills.ts over Chat, Jobs and Team, on a fake model): the user records
-// in Tomo's chat while Tomo hands a task to a bot, saves the draft, and a later, similar task reaches
-// the working bot with the skill named in its turn and the skills tools in its reply.
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { Chat } from '../src/main/services/Chat'
@@ -8,21 +5,13 @@ import { Db } from '../src/main/services/Db'
 import { Jobs } from '../src/main/services/Jobs'
 import { Skills } from '../src/main/services/Skills'
 import { Team } from '../src/main/services/Team'
-import type { Call, Script } from './fakeQuery'
+import { asked, botOf, isAsk, promptText, systemOf, teamActions } from './teamKit'
+import type { Script } from './fakeQuery'
 import { makeTestApp, useTempDirs } from './kit'
 
 setDefaultTimeout(30_000)
 
 const { tempDir, runtimes } = useTempDirs('tomo-skills-flow-')
-
-const isAsk = (c: Call) => c.options.persistSession === false
-const systemOf = (c: Call) => JSON.stringify(c.options.systemPrompt ?? '')
-const botOf = (c: Call) => /You are (\w+), one of the user's bots/.exec(systemOf(c))?.[1] ?? 'Tomo'
-const promptText = (c: Call) => c.prompt.map((p) => p.text ?? '').join('\n')
-const asked = (c: Call) => {
-  const last = c.prompt.at(-1)?.text ?? ''
-  return /<from_bot [^>]*>\n([\s\S]*)\n<\/from_bot>/.exec(last)?.[1] ?? last
-}
 
 const DRAFT = JSON.stringify({ name: 'Book a meeting room', when: 'When asked to book a meeting room', steps: '1. Open the calendar\n2. Book <room>' })
 
@@ -43,27 +32,17 @@ const script: Script = async function* (t) {
 }
 
 const setup = () => {
-  const { dir, fake, ...app } = makeTestApp({ dir: tempDir(), script })
+  const { fake, ...app } = makeTestApp({ dir: tempDir(), script })
   const skills = Skills.layer.pipe(Layer.provide(Layer.mergeAll(app.chat, app.providers)), Layer.provide(app.broadcaster))
   const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, skills, app.providers))
   runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team | Skills>) => runtime.runPromise(eff)
-  const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))
-  const until = async (ok: () => boolean | Promise<boolean>, what: string, ms = 8000) => {
-    const t0 = Date.now()
-    while (!(await ok())) {
-      if (Date.now() - t0 > ms) throw new Error(`timed out: ${what}`)
-      await new Promise((r) => setTimeout(r, 5))
-    }
-  }
-  const idle = () => d((x) => [x.primarySession(), ...x.listSessions()].every((s) => x.streamingIds(s.id).length === 0))
-  const replies = () => fake.calls.filter((c) => !isAsk(c))
+  const { d, idle, send, replies, until } = teamActions(run, fake.calls)
   const byGrower = () => replies().filter((c) => botOf(c) === 'Grower')
-  /** Tomo hands Grower `task`, and everything goes quiet after Grower's reply. */
   const handOff = async (task: string) => {
     const before = byGrower().length
-    await run(Jobs.use((j) => j.send({ text: `start Grower | ${task}`, attachmentIds: [] })))
-    await until(async () => byGrower().length > before && (await idle()), 'Grower to reply')
+    await send(`start Grower | ${task}`)
+    await until(async () => byGrower().length > before && (await idle()), 'Grower to reply', 8000)
     return byGrower().at(-1)!
   }
   return { run, d, fake, handOff }
@@ -73,16 +52,13 @@ test('recorded in Tomo’s chat, drafted from the job it handed off, followed by
   const t = setup()
   await t.run(Team.use((x) => x.createBot({ name: 'Grower' })))
   const primary = await t.d((x) => x.primarySession())
-  // Record from here: the last message Tomo's chat shows (none yet).
   const from = (await t.d((x) => x.primaryPath(primary.id))).at(-1)?.message.id ?? null
 
   await t.handOff('book the big meeting room for friday')
   const draft = await t.run(Skills.use((s) => s.draft({ sessionId: primary.id, fromMessageId: from })))
-  // The draft call read what Grower did in the job's thread, not only Tomo's hand-off.
   const draftCall = t.fake.calls.find((c) => isAsk(c) && systemOf(c).includes('reusable skill'))!
   expect(promptText(draftCall)).toContain('Grower booked it in the calendar')
   expect(promptText(draftCall)).toContain('What was done on the job')
-  // Recorded with Tomo: for every bot, so Grower may use it.
   expect(draft).toMatchObject({ name: 'Book a meeting room', botId: null, sourceSessionId: primary.id })
 
   const before = await t.handOff('book a meeting room for monday')
@@ -91,7 +67,6 @@ test('recorded in Tomo’s chat, drafted from the job it handed off, followed by
 
   await t.run(Skills.use((s) => s.save(draft)))
   const after = await t.handOff('please book the meeting room for tuesday')
-  // The task came from Tomo (a bot), and still gets the note, and Grower gets the tools.
   expect(promptText(after)).toContain('Skills the user recorded that may fit this task')
   expect(promptText(after)).toContain('- Book a meeting room: When asked to book a meeting room')
   expect(Object.keys(after.options.mcpServers ?? {})).toContain('skills')

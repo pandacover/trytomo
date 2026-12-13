@@ -40,16 +40,10 @@
     last?: boolean
     /** Well before the end of the chat: skips layout and paint while off-screen (app.css .far). */
     far?: boolean
-    /**
-     * In the primary bot's conversation, which never branches or forks: no edits, regenerations,
-     * forks or branch switcher (a job's own thread has them). Replies carry their author and job.
-     */
+    /** The primary view combines jobs and disables branch edits. */
     primary?: boolean
-    /** The job a turn of the primary's conversation went to. */
     job?: Job | null
-    /** Several bots write in this thread (a job's with posts, or a bot's own): replies say whose they are. */
     showAuthor?: boolean
-    /** A message sent while a reply ran, waiting to be answered once that ends. */
     queued?: boolean
   } = $props()
   const author = $derived(primary || showAuthor ? (app.bots.find((b) => b.id === node.message.authorBotId) ?? (primary ? app.primaryBot : null)) : null)
@@ -60,30 +54,22 @@
   const limitPause = $derived(message.status === 'stopped' ? meter.pauseFor(message.id) : null)
   // Lines animate only when they arrive while you watch, never on history or a backfill.
   const live = $derived(streaming && app.liveIds.has(message.id))
-  // Browser steps are their own blocks; artifacts are parsed out of the prose between them.
   type Block = ContentBlock | { type: 'steps'; steps: Step[] }
   const blocks = $derived<Block[]>(
     message.role === 'assistant'
       ? splitSteps(message.content).flatMap((seg, i): readonly Block[] =>
-          // Keyed by where the text is, so the reply being written replaces its cached parse.
           seg.type === 'steps' ? [seg] : parseContentCached(seg.content, seg.content === message.content ? message.id : `${message.id}:${i}`)
         )
       : []
   )
   const busy = $derived(app.streaming)
-  /** What computer use waits on in this reply. */
   const wait = $derived(app.computerWait?.messageId === message.id ? app.computerWait : null)
-  /** A card this reply's bot waits on: a choice, or a secret (AskCard). */
   const asked = $derived(app.askIn(message.id))
   // The Stop shortcut works while another app covers the chat; say so while a computer reply runs.
   // Tomo's own conversation never uses the computer: that work runs in a job's thread.
   const computerRun = $derived(streaming && !primary && app.chat.computerEnabled && app.computerSupported)
-  /** The computer tool this reply runs now; while a card asks something, the card says it. */
   const doing = $derived(streaming && !wait ? (app.computerDoing.get(message.id) ?? null) : null)
-  /**
-   * The wait the card shows. A Show-me step that ends is held WAIT_HOLD ms (inert), so a next step
-   * that follows at once updates the same card instead of folding it away and back in.
-   */
+  /** Keep the finished Show-me card inert briefly so consecutive steps reuse it without flickering. */
   const WAIT_HOLD = 200
   let shownWait = $state(untrack(() => wait))
   let waitHeld = $state(false)
@@ -105,13 +91,8 @@
     })
   })
   $effect(() => () => clearTimeout(waitRelease))
-  /**
-   * The Computer line before the reply's first step lands. Once up it stays (as "Working") until
-   * that step is in, so a moment between tools, with nothing running, doesn't swap it for
-   * "Thinking" and back.
-   */
+  /** Hold Working between tools until the first step arrives to avoid flashing Thinking. */
   const hasSteps = $derived(blocks.some((b) => b.type === 'steps'))
-  /** What the browser is doing for this reply, when this reply drives it (never another thread's). */
   const browsing = $derived(streaming ? app.browsingFor(message.id) : null)
   let computerLatched = $state(false)
   $effect.pre(() => {
@@ -123,7 +104,6 @@
     })
   })
   const placeholder = $derived(streaming && blocks.at(-1)?.type !== 'steps' && (!!browsing || !!doing || (computerLatched && !hasSteps)))
-  /** Doing it, or showing how: read from the message, and switchable while the reply runs. */
   const mode = $derived(computerRun ? (app.computerModes.get(message.id) ?? null) : null)
   // The turn you just sent slides in; opening, switching or forking a chat renders still.
   const fresh = untrack(
@@ -135,7 +115,6 @@
   let draft = $state('')
   let keptAttachments = $state<string[]>([])
 
-  // Open an artifact automatically when it finishes streaming in this window.
   const announced = new Set<string>()
   $effect(() => {
     if (!app.liveIds.has(message.id)) return
@@ -167,7 +146,6 @@
   const submitEdit = async () => {
     if (!draft.trim() && keptAttachments.length === 0) return
     editing = false
-    // Nothing changed: no new branch.
     if (unchanged()) return
     // A state proxy can't cross IPC ("An object could not be cloned").
     await app.edit(message.id, draft, $state.snapshot(keptAttachments))
@@ -187,8 +165,7 @@
     el.focus()
     el.setSelectionRange(el.value.length, el.value.length)
     el.addEventListener('input', fit)
-    // Measured again when its width settles (the bubble widens to the full line as editing starts;
-    // on a phone that turns a long message's one line into several).
+    // Measure again after the bubble widens because line wrapping may change.
     let width = el.clientWidth
     const resized = new ResizeObserver(() => {
       if (el.clientWidth === width) return
@@ -213,7 +190,6 @@
     error: 'Something went wrong.'
   }
 
-  /** Under a reply: "Model · cost". Tokens and model calls are in its tooltip (usageDetail). */
   const stat = $derived(
     [message.model ? modelName(message.model) : '', message.usage && message.usage.cost !== null ? formatCost(message.usage.cost) : ''].filter(Boolean).join(' · ')
   )
@@ -227,7 +203,6 @@
 </script>
 
 {#snippet queuedNote(pad: string)}
-  <!-- Quiet: it goes as soon as the reply it waits for ends and its own starts. -->
   <div class="mono-label flex h-4 items-center gap-1 {pad}" data-queued use:tip={'Sent while a reply was running: answered as soon as it ends'} in:fade={{ duration: 160 }} out:fade={{ duration: 120 }}>
     <Icon name="clock" size={16} />Queued
   </div>
@@ -236,14 +211,12 @@
 {#if message.post?.kind === 'rollover'}
   <!-- Tomo started afresh by itself here: never shown, the chat reads as one. -->
 {:else if message.post?.kind === 'topic'}
-  <!-- New topic: Tomo starts afresh from here; nothing above is carried into its next reply. -->
   <div class="msg flex items-center gap-4 {far ? 'far' : ''}" role="separator" aria-label="New topic" data-topic in:fade={{ duration: fresh ? 200 : 0 }}>
     <span class="flex-1 border-t border-line"></span>
     <span class="mono-label shrink-0" use:tip={`${app.primaryBot?.name ?? 'Tomo'} starts afresh from here`}>New topic</span>
     <span class="flex-1 border-t border-line"></span>
   </div>
 {:else if message.post || (message.role === 'user' && message.authorBotId)}
-  <!-- A bot's post (a task, message or report), or what a bot sent this bot's own thread. -->
   <div class="msg {far ? 'far' : ''}">
     <PostCard {message} job={primary ? job : null} {fresh} />
     {#if queued}{@render queuedNote('mt-2 pl-2')}{/if}
@@ -261,7 +234,6 @@
       </div>
     {/if}
 
-    <!-- The bubble at the right, its actions beside it on the left (on hover), so they add no line under it. -->
     <div class="flex w-full flex-row-reverse items-start gap-2">
     {#if message.content || editing}
       <!-- The same box switches between text and textarea, so editing does not move anything. -->
@@ -295,7 +267,6 @@
             }}
           ></textarea>
         {:else}
-          <!-- Plain text: editing is the Edit button beside it, never a click on the bubble. -->
           <div class="px-4 py-2 text-reading break-words whitespace-pre-wrap text-fg" data-user-text>{message.content}</div>
         {/if}
       </div>
@@ -326,7 +297,6 @@
   <!-- data-reply-scope: text selected in here can be quoted in a reply (SelectionReply). -->
   <div class="msg group flex flex-col gap-4 {far ? 'far' : ''}" data-reply-scope in:fade={{ duration: fresh ? 200 : 0 }}>
     {#if author}
-      <!-- Who answered, and in which job: the primary's conversation runs across jobs. -->
       <div class="flex h-6 min-w-0 items-center gap-2 text-body" data-reply-author>
         <BotAvatar bot={author} size={24} state={streaming ? 'thinking' : ''} presence={showAuthor && streaming ? (app.presence[author.id] ?? null) : null} />
         <span class="shrink-0 font-medium text-fg">{author.name}</span>
@@ -366,7 +336,6 @@
     {/each}
 
     {#if message.attachments.length > 0}
-      <!-- Files the assistant made for the user, like a screenshot of the browser. -->
       <div class="flex flex-wrap gap-2">
         {#each message.attachments as a (a.id)}
           {#if a.kind === 'image'}
@@ -397,17 +366,12 @@
       </div>
     {/if}
     {#if reconnecting}
-      <!-- The model call dropped and is being retried: what streamed so far stays, and the reply goes on by itself. -->
       <div class="flex h-6 items-center gap-2 text-body text-fg-3" aria-live="polite" data-reconnecting in:fade={{ duration: 160 }}>
         <span class="size-2 animate-pulse rounded-full bg-current"></span>
         Connection dropped. Reconnecting{reconnecting > 1 ? ` (try ${reconnecting})` : ''}…
       </div>
     {/if}
     {#if computerRun}
-      <!-- While a computer reply runs: the Stop shortcut (it works from any app), and the mode this
-           reply works in, which a click switches for the rest of the reply. The chip sits at the far
-           end, so it can arrive a moment later without moving the line. It folds away with its gap
-           when the reply ends, so the reply's text glides up rather than jumping. -->
       <div class="-mt-2 flex h-6 items-center gap-2 text-caption text-fg-3" in:fade={{ duration: 200 }} out:collapse>
         <span class="inline-flex items-center gap-1 text-fg-2" aria-label={stopShortcutLabel(isMac)}>{#each stopShortcutLabel(isMac).split(' ') as k (k)}<kbd class="kbd" aria-hidden="true">{k}</kbd>{/each}</span>
         <span>stops it from any app</span>
@@ -431,12 +395,10 @@
       <PauseCard messageId={message.id} reason={message.error} {busy} />
     {:else if message.status === 'interrupted' || message.status === 'stopped' || message.status === 'error'}
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-body {message.status === 'error' ? 'text-danger' : 'text-fg-3'}" in:fade>
-        <!-- The error's words run on after the notice, wrapping as one line of text does. -->
         <span class="flex min-w-0 items-start gap-2">
           {#if message.status === 'error'}<Icon name="alert" size={16} class="mt-[2px] shrink-0" />{/if}
           <span class="min-w-0">{notice[message.status]}{#if message.error}{' '}<span class="text-fg-2">{message.error}</span>{/if}</span>
         </span>
-        <!-- Primary last. -->
         <span class="flex items-center gap-2">
           <button class="btn sm" disabled={busy} onclick={() => app.regenerate(message.id)}>Retry</button>
           {#if message.status !== 'error' || message.content}
@@ -465,7 +427,6 @@
           </button>
         {/if}
         {#if stat || message.usage}
-          <!-- Model · cost; the tokens and model calls are in its tooltip. -->
           <span class="mono-stat ml-2 min-w-0 truncate" use:tip={message.usage ? usageDetail(message.usage) : null} data-reply-stat in:fade={{ duration: 200 }}
             >{stat || 'Usage'}</span
           >

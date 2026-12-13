@@ -1,11 +1,5 @@
-// The primary bot's conversation, and the jobs work is handed off to (see jobs.ts and jobsDb.ts).
-//
-// Tomo has one continuous chat with the user: everything the user says to Tomo is a turn in the
-// primary's own conversation (queued while a reply runs there), which Tomo answers itself or hands
-// off with start_job (services/Team.ts). A job, and its thread, opens only then; the work runs in
-// the thread, and its report comes back into the chat as a turn. New topic puts a divider in the
-// chat, after which Tomo starts a fresh agent session. After each reply in a job's thread
-// the job's one-line summary is brought up to date by the small model.
+// The primary conversation stays in one session. Delegating work opens a job,
+// whose reports come back to the primary as new turns.
 import { Context, Effect, FiberMap, Layer } from 'effect'
 import type { Job, JobStatus, SessionView } from '@shared/types'
 import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
@@ -23,20 +17,12 @@ type JobsError = DbError | NotFound | InvalidInput
 export class Jobs extends Context.Service<
   Jobs,
   {
-    /** The primary bot's conversation. */
     readonly primary: Effect.Effect<SessionView, DbError>
-    /** Sends the primary a message, in its own conversation; answered at once, or after the reply running there. */
     readonly send: (input: { text: string; attachmentIds: string[] }) => Effect.Effect<SessionView, JobsError>
-    /** New topic: a divider in the primary's conversation, after which its next reply starts afresh. */
     readonly newTopic: Effect.Effect<SessionView, DbError>
-    /** Marks a job finished (filing it in memory's archive) or open again. */
     readonly setStatus: (jobId: string, status: JobStatus) => Effect.Effect<void, DbError>
-    /** The open jobs that went quiet and can be finished in one go (shared/settle.ts). */
     readonly quiet: Effect.Effect<Job[], DbError>
-    /**
-     * Finishes these jobs, those still open, in one go: their schedules end, and they are filed in
-     * memory's archive a few at a time in the background. How many it finished.
-     */
+    /** Finish jobs and end their schedules synchronously. Archive them in the background. */
     readonly settle: (jobIds: readonly string[]) => Effect.Effect<number, DbError>
     /** Deletes a job, its threads, its notes and archive record, and the files and agent sessions only they used. */
     readonly remove: (jobId: string) => Effect.Effect<void, DbError>
@@ -55,7 +41,6 @@ export class Jobs extends Context.Service<
       const computer = yield* ComputerUse
       const attachments = yield* Attachments
 
-      // The primary starts out as Settings were: their instructions, model and effort.
       const startSettings = yield* settingsStore.get.pipe(Effect.orElseSucceed(() => null))
       if (startSettings) yield* db.use((d) => d.seedPrimary(startSettings)).pipe(Effect.ignore)
 
@@ -80,7 +65,6 @@ export class Jobs extends Context.Service<
             return yield* primary
           }
         }
-        // Everything else is a turn in Tomo's own conversation, waiting there while a reply runs.
         const session = yield* db.use((d) => d.primarySession())
         const parentId = yield* db.use((d) => d.activeLeaf(session))
         yield* chat.add({ sessionId: session.id, parentId, text: input.text, attachmentIds: input.attachmentIds, via: session.id })
@@ -91,7 +75,6 @@ export class Jobs extends Context.Service<
         const made = yield* db.use((d) => d.newTopic(d.primarySession().id))
         if (made) {
           broadcaster.send({ type: 'thread', sessionId: made.sessionId })
-          // The stretch of chat it ends goes into memory, where recall finds it.
           yield* chat.topicMade(made.id)
         }
         return yield* primary
@@ -107,7 +90,6 @@ export class Jobs extends Context.Service<
         Effect.gen(function* () {
           const threads = yield* db.use((d) => d.jobThreads(jobId))
           for (const t of threads) for (const id of yield* db.use((d) => d.streamingIds(t.id))) yield* chat.stop(id)
-          // The job's notes and its archive record go with it, for good.
           const orphans = yield* db.use((d) => {
             const gone = d.deleteJob(jobId)
             d.forgetJob(jobId)
@@ -115,7 +97,6 @@ export class Jobs extends Context.Service<
           })
           yield* forget(orphans).pipe(Effect.ignore)
           changed()
-          // Its schedules went with it.
           broadcaster.send({ type: 'schedules' })
         })
 
@@ -150,11 +131,7 @@ export class Jobs extends Context.Service<
           yield* db.use((d) => d.setJobSummary(info.job.id, summary))
           changed()
         }).pipe(quiet('Job summary failed', undefined))
-      /**
-       * Files a finished job in memory's archive, where `recall` finds it later: its one-line
-       * summary, or one the small model writes from the last exchange when it has none yet. Nothing
-       * is kept while memory is off.
-       */
+      /** Archive the existing summary or generate one from the last exchange if memory is enabled. */
       const archiving = yield* FiberMap.make<string>()
       const archive = (jobId: string) =>
         Effect.gen(function* () {
@@ -182,7 +159,6 @@ export class Jobs extends Context.Service<
 
       const setStatus = (jobId: string, status: JobStatus) =>
         Effect.gen(function* () {
-          // A finished job's schedules end with it (services/Scheduler.ts reads what is due from the database).
           const cancelled = yield* db.use((d) => {
             d.setJobStatus(jobId, status)
             return status === 'done' ? d.cancelJobSchedules(jobId, 'The job was finished.') : 0

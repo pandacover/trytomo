@@ -3,6 +3,7 @@
 // API keys and never leave the main process: Settings sees their keys only. A value typed into
 // the file by hand (not starting enc: or b64:) is read as plain text and encrypted at the next save.
 // The file is re-read on every access, like config.json, so a hand edit applies from the next reply.
+import { writeAtomic } from '../atomic'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
@@ -25,7 +26,7 @@ import {
 import { VERDICTS, type Verdict } from '@shared/rules'
 import { ConfigError, InvalidInput, errorMessage } from '../errors'
 import { AppPaths } from './AppPaths'
-import { type SecretCipher, writeAtomic } from './SettingsStore'
+import type { SecretCipher } from './SettingsStore'
 
 /** A server as stored: pairs' values encrypted. */
 export interface StoredServer extends Omit<McpServerView, 'env' | 'headers'> {

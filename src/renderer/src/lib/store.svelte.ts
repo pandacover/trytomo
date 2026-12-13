@@ -43,11 +43,9 @@ export interface OpenArtifact {
   messageId: string
 }
 
-/** A tab of the right panel: the built-in browser, or an artifact of the open chat at a version. */
 export type PanelTab = { kind: 'browser' } | ({ kind: 'artifact' } & OpenArtifact)
 export const tabKey = (t: PanelTab) => (t.kind === 'browser' ? 'browser' : `artifact:${t.identifier}`)
 
-/** A chat's panel: its tabs, the one picked, and whether it shows. Each chat has its own. */
 export interface PanelState {
   tabs: PanelTab[]
   active: string | null
@@ -57,7 +55,6 @@ export interface PanelState {
 /** An artifact of the open chat, with every complete version of it along the visible branch. */
 export interface ChatArtifact {
   identifier: string
-  /** Its newest title. */
   title: string
   versions: Array<{ messageId: string; block: ArtifactBlock }>
 }
@@ -70,7 +67,6 @@ export interface Draft {
 
 const DRAFTS_KEY = 'chat-v2.drafts'
 
-/** The sidebar's width until it is dragged, and again on a double-click of its edge. */
 export const SIDEBAR_WIDTH = 256
 
 /** A message the user sent that the main process hasn't taken yet. */
@@ -82,7 +78,6 @@ export interface Outgoing {
   attachments: Attachment[]
 }
 
-/** A message that stands in on the page until the real one comes back. */
 export const standIn = (over: Partial<Message> & Pick<Message, 'id' | 'role'>): Message => ({
   sessionId: '',
   parentId: null,
@@ -100,7 +95,6 @@ export const standIn = (over: Partial<Message> & Pick<Message, 'id' | 'role'>): 
   ...over
 })
 
-/** Puts back what an optimistic change took out of a list, where it was, unless it is back already. */
 const restoreInto = <T extends { id: string }>(list: T[], removed: Array<{ item: T; at: number }>) => {
   for (const { item, at } of removed) if (!list.some((x) => x.id === item.id)) list.splice(Math.min(at, list.length), 0, item)
 }
@@ -114,23 +108,18 @@ const loadDrafts = (): Array<[string, Draft]> => {
   }
 }
 
-/** The new chat has no title yet; its draft's first line stands in. */
 const draftTitle = (text: string) => {
-  // The start is enough for 60 characters: a pasted draft can be megabytes. (Only a start that is
-  // mostly whitespace inside the text could make the title shorter than the whole would.)
+  // Bound work on each keystroke even for megabyte pastes.
   const line = text.trimStart().slice(0, 400).replace(/\s+/g, ' ').trim()
   return line.length > 60 ? `${line.slice(0, 57).trimEnd()}…` : line || 'New chat'
 }
 
-/** Cleans up the "Error invoking remote method" noise Electron sometimes adds. */
 const describe = (e: unknown) => (e instanceof Error ? e.message : String(e)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 
-
-/**
- * The words Tomo approves by when the user turns approving on with the composer's switch (rather
- * than saying it in words to Tomo): what the task needs, nothing risky (main/agent/deputy.ts).
- */
+/** Scope granted by the approval switch. See main/agent/deputy.ts. */
 export const SWITCH_WORDS = 'Approve what my bots need to do the tasks I give them. Ask me about anything risky or outside the task.'
+
+type SentNode = { node: PathNode; index: number }
 
 class AppState {
   /** Every thread but the primary's conversation, each with where it stands (running, unread…). */
@@ -138,73 +127,47 @@ class AppState {
   /** The open conversation: the primary bot's (kind 'primary'), or a job's thread. */
   view = $state<SessionView | null>(null)
   /** The view's messages as the main process last sent them (not reactive), by id. */
-  private sent = new Map<string, PathNode>()
+  private sent = new Map<string, SentNode>()
 
-  // Bots and jobs. The user talks to the primary bot, in its own conversation; a job (and its thread)
-  // opens when work is handed off, to a worker or to the primary itself.
   bots = $state<Bot[]>([])
   jobs = $state<Job[]>([])
   primaryBot = $derived(this.bots.find((b) => b.isPrimary) ?? null)
-  /** The bot of the open conversation (a new chat is the primary's): what it can use comes from it. */
   currentBot = $derived((this.view?.session.botId ? this.bots.find((b) => b.id === this.view!.session.botId) : undefined) ?? this.primaryBot)
-  /** The id of the primary bot's conversation, once loaded. */
   primaryId = $state<string | null>(null)
-  /** What each bot is doing (its avatar shows it), by bot id. */
   presence = $state<Record<string, Presence>>({})
-  /** More than one bot: the roster, owners and the bots on each job show. */
   team = $derived(this.bots.length > 1)
-  /** The open job's bots, threads, notes and schedules, when a job's thread (or a bot's own thread on it) is open. */
   jobDetail = $state<JobDetail | null>(null)
   /** Every active schedule (bots' own future work), soonest first. */
   schedules = $state<Schedule[]>([])
-  /** Skills the user recorded and saved (Settings › Skills). */
   skills = $state<Skill[]>([])
   /** Cards bots wait on: a pick between options, or a secret (shared/asks.ts). Oldest first. */
   asks = $state<Ask[]>([])
   /** The secrets typed into those cards, by name (never values): Settings › Secrets. */
   secrets = $state<SecretInfo[]>([])
-  /**
-   * Recording a skill: in which chat (null: a new chat, bound when it becomes one), after which
-   * message (null: from its start). Only on this device, until it is saved or dropped.
-   */
+  /** Device-local recording. A null session binds on first send, a null message records from the start. */
   recording = $state<{ sessionId: string | null; fromMessageId: string | null; startedAt: number } | null>(null)
-  /** The recording is being drafted into a skill. */
   draftingSkill = $state(false)
-  /** A skill under review before it is saved: a fresh draft, an edit, or one being written by hand. */
   skillDraft = $state<SkillDraft | null>(null)
-  /** The primary bot's conversation is open (rather than a job's thread). */
   isPrimary = $derived(this.view?.session.kind === 'primary')
-  /** Each job by its thread, for labelling turns and finding a thread's job. */
   jobByThread = $derived(new Map(this.jobs.flatMap((j) => (j.threadId ? [[j.threadId, j] as const] : []))))
-  /**
-   * The primary's own thread on each job, by job (ownThreadOf). Every sidebar row asks for its
-   * job's, and searching the threads for each made a refresh of 1,000 jobs take most of a second.
-   */
+  /** Index once to avoid searching all threads for each sidebar row. */
   private ownThreadByJob = $derived.by(() => {
     const primary = this.primaryBot?.id
     const out = new Map<string, ListedSession>()
     for (const s of this.sessions) if (s.kind === 'worker' && s.botId === primary && s.jobId && !out.has(s.jobId)) out.set(s.jobId, s)
     return out
   })
-  /**
-   * Messages on their way, shown in their chat the moment they are sent (with the reply starting
-   * under the last), until the turn lands. Taken back if the send fails; the composer gets the
-   * text and files back.
-   */
+  /** Optimistic sends stay here until confirmed. On failure the composer restores text and files. */
   outbox = $state<Outgoing[]>([])
-  /** The open chat's messages on their way. */
   pending = $derived(this.outbox.filter((o) => o.sessionId === (this.view?.session.id ?? '')))
   /** The chat being opened: the sidebar marks it at once, before its messages load. */
   opening = $state<string | null>(null)
-  /** The chat the sidebar marks as open: the one being opened, else the one open. */
   shownId = $derived(this.opening ?? this.view?.session.id ?? '')
-  /** The sidebar marks Tomo's conversation as open (it is, or it is being opened). */
   showingPrimary = $derived(this.opening !== null ? this.opening === this.primaryId : this.view?.session.kind === 'primary')
   /** Replies the user stopped, until they end: Stop shows that it was pressed. */
   stopping = new SvelteSet<string>()
   /** Replies whose model call dropped and is being retried, with the attempt: they show as reconnecting. */
   retrying = new SvelteMap<string, number>()
-  /** The job the open thread is on (a job's thread, or a bot's own thread on it); none in the primary's conversation. */
   currentJob = $derived.by<Job | null>(() => {
     const view = this.view
     if (!view || this.isPrimary) return null
@@ -224,20 +187,16 @@ class AppState {
     this.page = open ? 'settings' : 'chat'
   }
   toasts = $state<Toast[]>([])
-  /** The search modal (Ctrl K). */
   findOpen = $state(false)
   /** Message ids whose replies started streaming in this window (artifacts auto-open for these). */
   liveIds = new SvelteSet<string>()
-  /** A phone's width (over remote access): the sidebar lies over the chat, and starts closed. */
   narrow = $state(typeof matchMedia === 'function' && matchMedia('(max-width: 640px)').matches)
   sidebarOpen = $state(!this.narrow)
   /** Over remote access: the connection to the computer ('online' always, in Tomo's own window). */
   connection = $state<Connection>('online')
   /** Bumped when remote access changed on the computer (a device paired, connected or went): Settings reads it again. */
   remoteChanged = $state(0)
-  /** How wide the bar's actions at its right end are now (BarActions), which the title stops short of. */
   barActionsWidth = $state(0)
-  /** Dragged by the sidebar's edge; kept across launches. */
   sidebarWidth = $state(Number(localStorage.getItem('chat-v2:sidebar-width')) || SIDEBAR_WIDTH)
 
   update = $state<UpdateState | null>(null)
@@ -253,84 +212,57 @@ class AppState {
   private parked = new SvelteMap<string, Attachment[]>()
   private draftsTimer: ReturnType<typeof setTimeout> | undefined
 
-  /**
-   * Model, instructions and browser access picked for the new chat before its first message.
-   * A new chat has no database row until then, so these wait here.
-   */
+  /** A new chat has no database row until its first message. */
   fresh = $state<SessionPatch>({})
 
-  /** Learned facts, loaded when Settings shows them. */
   memory = $state<MemoryView | null>(null)
 
-  // The right panel: tabs, each the built-in browser (there is one) or an artifact of the open chat,
-  // and whether it shows. Its toggle at the right of the app bar hides it with its tabs kept; the
-  // + in its tab strip opens the browser or any of the chat's artifacts. Each chat has a panel of
-  // its own: these are the open chat's, and the others wait in `panels` until their chat opens.
+  // Panel tabs belong to each chat. Hidden panels retain their tabs.
   panelTabs = $state<PanelTab[]>([])
-  /** The tab picked, by its key (tabKey). */
   panelActive = $state<string | null>(null)
   panelShown = $state(false)
-  /** The panels of the chats that aren't open, by chat id. */
   private panels = new Map<string, PanelState>()
-  /**
-   * The chat whose panel has the browser, or null while it is closed. There is one browser: it
-   * opens in the chat it was opened in, or that the reply driving it runs in, and stays there
-   * (running out of sight while another chat is open) until it is closed or moves to another.
-   */
+  /** The single browser stays mounted in its owning chat, even when a different chat is open. */
   browserSession = $state<string | null>(null)
-  /** The browser is open in some chat's panel, so its page stays loaded (App.svelte keeps it mounted). */
   browserAlive = $derived(this.browserSession !== null)
   browser = $state({ url: '', title: '', loading: false, canBack: false, canForward: false })
   /** Set while the model is driving the browser; `by` is the reply driving it. */
   control = $state<{ active: boolean; label: string; by: BrowserOwner | null }>({ active: false, label: '', by: null })
-  /** A reply of the open chat drives the browser, which is in this chat's panel. */
   browsingHere = $derived(this.control.active && this.browserSession !== null && this.browserSession === (this.view?.session.id ?? ''))
-  /** What the browser is doing for reply `messageId`, if it is the one driving it. */
   browsingFor(messageId: string): string | null {
     return this.control.active && this.control.by?.messageId === messageId ? this.control.label || 'Working' : null
   }
   /** Where the agent's pointer is, in page pixels; `clicks` increments per click for the ripple. */
   cursor = $state({ x: 0, y: 0, visible: false, clicks: 0 })
 
-  /** Whether this computer has computer use (Windows and macOS). */
   computerSupported = $state(false)
-  /** What computer use waits on the user for, in whichever chat. */
   computerWait = $state<ComputerWait>(null)
   /** The computer tool each running reply is using now, by message id (live only; never saved). */
   computerDoing = new SvelteMap<string, ComputerDoing>()
-  /** The mode each running computer reply works in, by message id: doing it, or showing how. */
   computerModes = new SvelteMap<string, ComputerMode>()
-  /** A Show-me step of the open chat waits: a message sent now answers it. */
   teaching = $derived(
     this.computerWait?.kind === 'teach' &&
       (this.computerWait.sessionId === this.view?.session.id ||
         // Talking to Tomo, a message answers a Show-me step waiting in any thread (Jobs.send).
         this.isPrimary)
   )
-  /** Point is under way: the user is marking part of the screen for their next message. */
   pointing = $state(false)
   /** Bumped each time a finished Point adds its attachments, so the composer can take focus. */
   pointAdded = $state(0)
   /** Point's image and note belong together: removing one from the draft removes the other. */
   private pointPairs = new Map<string, string>()
-  /** The attachment that came with `id` from the same Point, if any. */
   pointPartner(id: string): string | undefined {
     return this.pointPairs.get(id)
   }
 
   private toastSeq = 0
   private backfilling = new Map<string, Promise<void>>()
-  /** Optimistic changes in flight, newest first per thing they change (lib/optimistic.ts). */
+  private backfillAgain = new Set<string>()
   private optimist = new Optimist()
-  /** Opening a chat: only the newest open shows (a slow first click can't win over a second). */
   private nav = new Latest()
   private outSeq = 0
   private standInSeq = 0
 
-  /**
-   * Runs an optimistic action: `apply` shows it now and returns what takes it back; a failure takes
-   * it back and shows why. Resolves to the call's result, or undefined when it failed.
-   */
   private optimistic<A>(key: string, apply: () => (() => void) | void, call: () => Promise<A>, settle?: (result: A) => void, resync?: () => void) {
     return this.optimist.run({ key, apply, call, settle, resync, fail: (e) => this.toast(describe(e)) })
   }
@@ -340,14 +272,14 @@ class AppState {
   streaming = $derived(this.view?.path.some((n) => n.message.status === 'streaming') ?? false)
 
   private lastArtifacts: ChatArtifact[] = []
-  /**
-   * The artifacts along the open chat's visible branch, in the order each first appeared, each with
-   * its complete versions, oldest first: what the panel's + offers, and what an artifact tab shows.
-   */
+  /** Positions of artifact-bearing messages, updated when a view arrives or an opening tag streams in. */
+  private artifactSources = $state.raw<number[]>([])
+  /** Complete versions in branch order, grouped by the first appearance of each artifact. */
   chatArtifacts = $derived.by((): ChatArtifact[] => {
     const byId = new Map<string, ChatArtifact>()
-    for (const { message } of this.view?.path ?? []) {
-      if (message.role !== 'assistant' || !/<artifact/i.test(message.content)) continue
+    for (const index of this.artifactSources) {
+      const message = this.view?.path[index]?.message
+      if (message?.role !== 'assistant') continue
       for (const b of parseContentCached(message.content, message.id)) {
         if (b.type !== 'artifact' || !b.complete) continue
         const a = byId.get(b.identifier) ?? { identifier: b.identifier, title: b.title, versions: [] }
@@ -357,29 +289,15 @@ class AppState {
       }
     }
     const out = [...byId.values()]
-    // The same artifacts as before (a streamed line that changed none of them): the same array, so
-    // nothing that shows them updates.
+    // Preserve identity so unrelated streamed lines do not redraw artifact panels.
     const last = this.lastArtifacts
-    const same =
-      out.length === last.length &&
-      out.every((a, i) => {
-        const b = last[i]!
-        return (
-          a.identifier === b.identifier &&
-          a.title === b.title &&
-          a.versions.length === b.versions.length &&
-          a.versions.every((v, j) => v.messageId === b.versions[j]!.messageId && v.block.content === b.versions[j]!.block.content)
-        )
-      })
-    return same ? last : (this.lastArtifacts = out)
+    return same(out, last) ? last : (this.lastArtifacts = out)
   })
 
-  /** An artifact's complete versions along the open chat's visible branch, oldest first. */
   versionsOf(identifier: string): ChatArtifact['versions'] {
     return this.chatArtifacts.find((a) => a.identifier === identifier)?.versions ?? []
   }
 
-  /** The open chat's settings, or what has been picked for the new chat. */
   chat = $derived({
     // The primary's conversation runs on its bot's model.
     model: this.view ? (this.isPrimary ? (this.primaryBot?.model ?? null) : this.view.session.model) : (this.fresh.model ?? null),
@@ -391,16 +309,13 @@ class AppState {
 
   /** The panel's tabs that have something to show: an artifact not on this branch any more waits. */
   shownTabs = $derived(this.panelTabs.filter((t) => t.kind === 'browser' || this.versionsOf(t.identifier).length > 0))
-  /** The tab on show: the one picked, or the first there is. */
   activeTab = $derived<PanelTab | null>(this.shownTabs.find((t) => tabKey(t) === this.panelActive) ?? this.shownTabs[0] ?? null)
   browserOpen = $derived(this.panelTabs.some((t) => t.kind === 'browser'))
   panelOpen = $derived(this.panelShown)
-  /** The artifact on show in the panel, and which version: its card in the chat shows it open. */
   artifact = $derived<OpenArtifact | null>(
     this.panelShown && this.activeTab?.kind === 'artifact' ? { identifier: this.activeTab.identifier, messageId: this.activeTab.messageId } : null
   )
 
-  /** Opens a tab (or goes to it, as given), on show in the panel. */
   private openTab(tab: PanelTab) {
     // Over remote access the built-in browser is the computer's (a <webview> works only in Tomo's window).
     if (tab.kind === 'browser' && api.remote.here) return
@@ -413,11 +328,7 @@ class AppState {
     if (tab.kind === 'browser') this.browserSession = this.view?.session.id ?? ''
   }
 
-  /**
-   * Puts the browser in a chat's panel, on show there: the open chat's, or (a reply in another
-   * chat drives it) that chat's, which shows it when the user opens it. It leaves the panel it
-   * was in, so it never shows in a chat it has nothing to do with.
-   */
+  /** Move the single browser to the requesting chat, which may be in the background. */
   private placeBrowser(sessionId: string) {
     const here = this.view?.session.id ?? ''
     const was = this.browserSession
@@ -441,7 +352,6 @@ class AppState {
     this.browserSession = sessionId
   }
 
-  /** Switches the panel to another chat's: the one open keeps its tabs for when it comes back. */
   private switchPanel(from: string, to: string) {
     if (from === to) return
     this.panels.set(from, { tabs: this.panelTabs, active: this.panelActive, shown: this.panelShown })
@@ -452,22 +362,17 @@ class AppState {
     this.panelShown = next?.shown ?? false
   }
 
-  /**
-   * Forgets the panels of chats that were deleted; a browser left in one of them closes. Only
-   * chats that were listed and aren't any more: a thread made a moment ago may not be listed yet.
-   */
+  /** Only prune previously listed chats. A new thread may still be missing from the list. */
   private prunePanels(gone: ReadonlySet<string>) {
     for (const id of gone) this.panels.delete(id)
     const b = this.browserSession
     if (b !== null && gone.has(b) && b !== (this.view?.session.id ?? '')) this.browserSession = null
   }
 
-  /** Opens an artifact of the open chat in a tab of its own, at the given version. */
   showArtifact(artifact: OpenArtifact) {
     this.openTab({ kind: 'artifact', identifier: artifact.identifier, messageId: artifact.messageId })
   }
 
-  /** Which version of an open artifact its tab shows. */
   pickVersion(identifier: string, messageId: string) {
     const tab = this.panelTabs.find((t) => t.kind === 'artifact' && t.identifier === identifier)
     if (tab?.kind === 'artifact') tab.messageId = messageId
@@ -481,7 +386,6 @@ class AppState {
     this.panelActive = key
   }
 
-  /** Closes a tab; the one next to it shows, and with none left the panel goes. */
   closeTab(key: string) {
     const shown = this.shownTabs.map(tabKey)
     const at = shown.indexOf(key)
@@ -491,7 +395,6 @@ class AppState {
     if (key === 'browser' && this.browserSession === (this.view?.session.id ?? '')) this.browserSession = null
   }
 
-  /** The bar's panel toggle: shows or hides the panel, its tabs kept. Empty, it offers what to open. */
   togglePanel() {
     this.panelShown = !this.panelShown
   }
@@ -500,11 +403,7 @@ class AppState {
     this.draftAttachments.push(attachment)
   }
 
-  /**
-   * Adds files to a chat's unsent ones: the open chat's composer, or what waits for another chat.
-   * An upload that ends, or a send that fails, after the user opened another chat goes back to the
-   * chat it was for, not to the one now open.
-   */
+  /** Late uploads and failed sends return to the original chat even after navigation. */
   attachTo(key: string, files: Attachment[]) {
     if (files.length === 0) return
     if ((this.view?.session.id ?? '') === key) this.draftAttachments.push(...files)
@@ -514,7 +413,6 @@ class AppState {
   /** Audio uploads being measured; sending waits for these. */
   analyzing = new SvelteSet<string>()
 
-  /** Measures tempo and beats of an audio upload, then stores the result with it. */
   async analyzeDraft(attachment: Attachment, data: ArrayBuffer) {
     this.analyzing.add(attachment.id)
     try {
@@ -532,7 +430,6 @@ class AppState {
     }
   }
 
-  /** Saves an attachment where the user picks, and says where it went. */
   async saveAttachment(a: Attachment) {
     const path = await this.attempt(() => api.attachments.saveAs(a.id, a.name))
     if (path) this.toast(`Saved to ${path}`, 'info')
@@ -542,7 +439,6 @@ class AppState {
     return this.drafts.get(key)?.text ?? ''
   }
 
-  /** Whether a chat has anything unsent: text, or attachments waiting in its composer. */
   hasDraft(key: string) {
     if (this.drafts.has(key)) return true
     const open = (this.view?.session.id ?? '') === key
@@ -556,9 +452,7 @@ class AppState {
       if (!prev) return
       this.drafts.delete(key)
     } else if (prev && this.newestDraft() === key && (key !== '' || draftTitle(prev.text) === draftTitle(text))) {
-      // Typing on: the sidebar shows nothing new (the row is there, first among drafts, and the
-      // new chat's title is the same), so the draft changes in place. Setting it re-rendered the
-      // whole chat list on every key.
+      // Preserve list identity when typing changes neither the draft order nor the sidebar title.
       prev.text = text
       prev.at = Date.now()
     } else {
@@ -568,7 +462,6 @@ class AppState {
     this.draftsTimer = setTimeout(() => this.saveDrafts(), 300)
   }
 
-  /** The draft edited last, which the sidebar lists first. */
   private newestDraft(): string | null {
     let key: string | null = null
     let at = -Infinity
@@ -585,7 +478,6 @@ class AppState {
     }
   }
 
-  /** Called when the composer leaves a chat: its attachments wait until it comes back. */
   parkAttachments(key: string) {
     if (this.draftAttachments.length > 0) this.parked.set(key, this.draftAttachments)
     else this.parked.delete(key)
@@ -597,7 +489,6 @@ class AppState {
     this.parked.delete(key)
   }
 
-  /** Throws away a chat's unsent text and attachments. */
   discardDraft(key: string) {
     const open = (this.view?.session.id ?? '') === key
     const files = open ? this.draftAttachments : (this.parked.get(key) ?? [])
@@ -640,32 +531,23 @@ class AppState {
     // The new chat's unsent draft (from before bots) is now said to the primary.
     const loose = this.drafts.get('')
     if (loose && primary && !this.drafts.has(primary.session.id)) this.drafts.set(primary.session.id, loose)
-    // Only with both in hand: a list that failed to load would make every chat look gone, and
-    // every draft would be thrown away for good.
+    // Prune only after both lists load. A failed read would erase drafts.
     if (listed && primary) this.pruneDrafts(primary.session.id)
-    // Tomo opens on the primary bot's conversation, where everything is said to it.
     if (primary) this.setView(primary)
   }
 
-  /** Forgets the drafts of chats that are gone (deleted elsewhere, or empty ones cleared at startup). */
   pruneDrafts(primaryId: string) {
     const listed = new Set(this.sessions.map((s) => s.id))
     for (const key of [...this.drafts.keys()]) if (key !== primaryId && !listed.has(key)) this.setDraft(key, '')
   }
 
-  /**
-   * Over remote access, when the page couldn't be caught up after a drop (Tomo restarted, or the
-   * page was gone longer than the computer keeps events): what it shows is read again. A drop it
-   * can be caught up from never comes here: the missed events are sent instead.
-   */
+  /** Reload after a remote restart or a gap too large for event replay. */
   private async resync() {
-    const open = this.view?.session
     void api.computer.waiting().then((w) => (this.computerWait = w)).catch(() => {})
     void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
     await Promise.all([
       this.refreshSessions(),
-      this.refreshJobs(),
       this.loadBots(),
       this.loadSchedules(),
       this.loadSkills(),
@@ -673,7 +555,7 @@ class AppState {
       this.loadMcp(),
       this.loadSecrets(),
       ...(this.memory ? [this.loadMemory()] : []),
-      open?.kind === 'primary' ? this.reloadPrimary() : open ? this.reloadThread(open.id) : Promise.resolve(),
+      this.reloadView(),
       ...(this.jobDetail ? [this.loadJobDetail(this.jobDetail.job.id)] : [])
     ])
   }
@@ -683,7 +565,6 @@ class AppState {
     if (servers) this.mcpServers = servers
   }
 
-  /** The servers with one server's switches (on, access, its tools' access) changed, as a change will leave them. */
   mcpWith(id: string, input: Pick<McpServerInput, 'enabled' | 'access' | 'toolAccess'>) {
     return (servers: McpServerView[]) =>
       servers.map((s) =>
@@ -698,7 +579,6 @@ class AppState {
       )
   }
 
-  /** The servers with a bot given or taken a server, as setBot leaves them. */
   mcpWithBot(id: string, botId: string, on: boolean) {
     const all = this.bots.map((b) => b.id)
     return (servers: McpServerView[]) =>
@@ -710,10 +590,7 @@ class AppState {
       })
   }
 
-  /**
-   * Runs a change to the MCP servers and keeps the list it returns; true when it went through.
-   * `predict`, for a change whose outcome is plain (a switch), shows it at once, until the list comes back.
-   */
+  /** Predict simple changes immediately, then replace them with the confirmed server list. */
   async changeMcp(f: () => Promise<McpServerView[]>, predict?: (servers: McpServerView[]) => McpServerView[]) {
     const servers = await this.optimistic(
       'mcp',
@@ -730,7 +607,6 @@ class AppState {
     return servers.ok
   }
 
-  /** The card waiting in reply `messageId`, if any. */
   askIn(messageId: string) {
     return this.asks.find((a) => a.messageId === messageId) ?? null
   }
@@ -758,7 +634,6 @@ class AppState {
     if (list) this.skills = list
   }
 
-  /** The actions taken in the recorded part of the open chat so far (its step lines). */
   get recordedActions() {
     const r = this.recording
     const path = this.view?.path
@@ -769,13 +644,11 @@ class AppState {
     return n
   }
 
-  /** Whether the open chat is the one being recorded. */
   get recordingHere() {
     const r = this.recording
     return !!r && (r.sessionId === null ? this.view === null : r.sessionId === this.view?.session.id)
   }
 
-  /** Starts recording in the open chat: what comes after the last message shown. */
   startRecording() {
     const view = this.view
     this.recording = { sessionId: view?.session.id ?? null, fromMessageId: view?.path.at(-1)?.message.id ?? null, startedAt: Date.now() }
@@ -785,7 +658,6 @@ class AppState {
     this.recording = null
   }
 
-  /** Stops recording and drafts a skill from it, for review (nothing is saved yet). */
   async finishRecording() {
     const r = this.recording
     if (!r || this.draftingSkill) return
@@ -802,7 +674,6 @@ class AppState {
     }
   }
 
-  /** A blank skill to write by hand (Settings › Skills). */
   newSkill() {
     this.skillDraft = { name: '', when: '', steps: '', botId: null, sourceSessionId: null }
   }
@@ -832,9 +703,7 @@ class AppState {
     if (list) this.schedules = list
   }
 
-  /** The user cancels a schedule (from the job's bar, or Settings › Scheduled). */
   async cancelSchedule(id: string) {
-    // Gone from the lists at once; it comes back if the main process couldn't cancel it.
     const ended = await this.optimistic(
       `schedule:${id}`,
       () => {
@@ -861,7 +730,6 @@ class AppState {
   }
 
   async updateBot(id: string, patch: BotPatch) {
-    // A bot's fields are its patch's: they show at once (its avatar, name and model everywhere).
     const bots = await this.optimistic(
       `bot:${id}`,
       () => {
@@ -882,7 +750,6 @@ class AppState {
     return bots.ok
   }
 
-  /** A new worker bot; resolves to it. */
   async createBot(patch: BotPatch = {}) {
     const bots = await this.attempt(() => api.bots.create(patch))
     if (!bots) return null
@@ -900,7 +767,7 @@ class AppState {
     const bots = await this.attempt(() => api.bots.setPrimary(id))
     if (bots) this.bots = bots
     await this.refreshSessions()
-    if (this.isPrimary) await this.reloadPrimary()
+    if (this.isPrimary) await this.reloadView()
   }
 
   /** A bot's latest thread of its own (on its newest job), or null when it has none yet. */
@@ -910,22 +777,19 @@ class AppState {
 
   private jobsTimer: ReturnType<typeof setTimeout> | undefined
   private schedulesTimer: ReturnType<typeof setTimeout> | undefined
+  private jobsLoad = new Latest()
   async refreshJobs() {
+    const load = this.jobsLoad.take()
     clearTimeout(this.jobsTimer)
     const jobs = await this.attempt(() => api.jobs.list())
-    if (jobs) this.jobs = keepRows(this.jobs, jobs)
+    if (jobs && load.current()) this.jobs = keepRows(this.jobs, jobs)
   }
 
-  /** Opens the primary bot's conversation. */
   async openPrimary() {
-    if (this.isPrimary) return void (await this.reloadPrimary())
     await this.navigate(this.primaryId, () => api.jobs.primary())
   }
 
-  /**
-   * Opens a chat: the sidebar marks it at once (`opening`), and its messages show when they load.
-   * Only the newest open lands: one the user clicked away from before it loaded is dropped.
-   */
+  /** Highlight immediately. Only the latest navigation can replace the view. */
   private async navigate(id: string | null, load: () => Promise<SessionView>) {
     const ticket = this.nav.take()
     this.opening = id
@@ -935,28 +799,32 @@ class AppState {
     if (view) this.setView(view)
   }
 
-  private async reloadPrimary() {
-    const view = await this.attempt(() => api.jobs.primary())
-    if (view && this.isPrimary) this.setView(view)
+  private reloads = new Latest()
+  /** A refresh must not replace a newer refresh, turn or branch selection in the same thread. */
+  async reloadView() {
+    const current = this.view
+    if (!current) return
+    const path = current.path
+    const ticket = this.reloads.take()
+    const primary = current.session.kind === 'primary'
+    const view = await this.attempt(() => primary ? api.jobs.primary() : api.sessions.get(current.session.id))
+    if (!view || !ticket.current() || this.view !== current || current.path !== path) return
+    if (!primary) for (const n of view.path) if (n.message.status === 'streaming') this.liveIds.add(n.message.id)
+    this.setView(view)
   }
 
-  /**
-   * The primary's own thread on a job it handed itself, where the work is: a job opens there. (A
-   * job's shared thread then only holds the task and the report.)
-   */
+  /** Self-assigned jobs open in the primary’s worker thread. The shared thread only holds the task and report. */
   ownThreadOf(job: Job): ListedSession | null {
     const primary = this.primaryBot
     if (!primary || job.ownerBotId !== primary.id) return null
     return this.ownThreadByJob.get(job.id) ?? null
   }
 
-  /** Opens a job: its thread, or the primary's own thread on it when it handed the job itself. */
   async openJob(job: Job) {
     const id = this.ownThreadOf(job)?.id ?? job.threadId
     if (id) await this.open(id)
   }
 
-  /** Sets a field of a job on show, and returns what sets it back. */
   private patchJob<K extends keyof Job>(id: string, field: K, value: Job[K]) {
     const job = this.jobs.find((j) => j.id === id)
     if (!job) return
@@ -978,7 +846,6 @@ class AppState {
     )
   }
 
-  /** The open jobs that went quiet and can be finished in one go (shared/settle.ts). */
   get quietJobs() {
     return settleable({
       // A job with an unsent draft stays with the jobs that need the user.
@@ -990,14 +857,12 @@ class AppState {
     })
   }
 
-  /** Finishes these jobs at once, as each row's Mark finished would. */
   async settleJobs(ids: string[]) {
     for (const id of ids) this.patchJob(id, 'status', 'done')
     await this.attempt(() => api.jobs.settle(ids))
     void this.refreshJobs()
   }
 
-  /** Approvals on a job go to the user again: Tomo stops answering them. */
   async stopApproving(id: string) {
     await this.optimistic(
       `job-approver:${id}`,
@@ -1008,7 +873,6 @@ class AppState {
     )
   }
 
-  /** The composer's switch, turned on: Tomo answers this job's approvals by the switch's words. */
   async approveOnJob(id: string) {
     await this.optimistic(
       `job-approver:${id}`,
@@ -1019,17 +883,14 @@ class AppState {
     )
   }
 
-  /** The composer's switch, turned on outside a job: Tomo answers approvals everywhere, new jobs and threads too. */
   approveEverywhere() {
     return this.setApprovingEverywhere(SWITCH_WORDS)
   }
 
-  /** Approvals everywhere go to the user again: Tomo stops answering them on every job and thread. */
   stopApprovingEverywhere() {
     return this.setApprovingEverywhere(null)
   }
 
-  /** Whose answer approvals everywhere get: Tomo's, by `words`, or (null) the user's. */
   private async setApprovingEverywhere(words: string | null) {
     const primary = this.primaryBot
     if (!primary) return
@@ -1050,7 +911,6 @@ class AppState {
     )
   }
 
-  /** Shows a new title on a thread and its job (the sidebar, the open chat), and returns what puts the old one back. */
   private retitle(sessionId: string | null, jobId: string | null, title: string) {
     const session = sessionId ? this.sessions.find((s) => s.id === sessionId) : undefined
     const job = jobId ? this.jobs.find((j) => j.id === jobId) : sessionId ? this.jobByThread.get(sessionId) : undefined
@@ -1068,10 +928,7 @@ class AppState {
     }
   }
 
-  /**
-   * Takes a job and its threads off the list, and returns what puts them back. Nothing is thrown
-   * away here: the draft goes once the main process has deleted the job.
-   */
+  /** Remove optimistically but keep drafts until deletion succeeds. */
   private hideJob(job: Job | undefined, threadId: string | null) {
     const sessionGone = (s: ListedSession) => s.id === threadId || (!!job && s.jobId === job.id)
     const sessions = this.sessions.flatMap((item, at) => (sessionGone(item) ? [{ item, at }] : []))
@@ -1097,7 +954,7 @@ class AppState {
     if (threadId) this.discardDraft(threadId)
     await this.refreshSessions()
     if (open && this.view?.session.id === threadId) await this.openPrimary()
-    else if (this.isPrimary) await this.reloadPrimary()
+    else if (this.isPrimary) await this.reloadView()
   }
 
   toast(text: string, kind: Toast['kind'] = 'error') {
@@ -1110,7 +967,6 @@ class AppState {
     this.toasts = this.toasts.filter((t) => t.id !== id)
   }
 
-  /** Runs an API call, surfacing failures as a toast. */
   async attempt<A>(f: () => Promise<A>): Promise<A | undefined> {
     try {
       return await f()
@@ -1122,9 +978,10 @@ class AppState {
 
   /** Reads the threads (and the jobs) again; false when the threads couldn't be read. */
   async refreshSessions() {
+    const load = this.sessionsLoad.take()
     clearTimeout(this.sessionsTimer)
     const [list] = await Promise.all([this.attempt(() => api.sessions.list()), this.refreshJobs()])
-    if (!list) return false
+    if (!list || !load.current()) return false
     const now = new Set(list.map((s) => s.id))
     const gone = new Set(this.sessions.flatMap((s) => (now.has(s.id) ? [] : [s.id])))
     this.sessions = keepRows(this.sessions, list)
@@ -1133,13 +990,13 @@ class AppState {
   }
 
   /** Replies start and end in bursts (a job's bots, a reply and its report): one reload for them all. */
+  private sessionsLoad = new Latest()
   private sessionsTimer: ReturnType<typeof setTimeout> | undefined
   private refreshSessionsSoon() {
     clearTimeout(this.sessionsTimer)
     this.sessionsTimer = setTimeout(() => void this.refreshSessions(), 150)
   }
 
-  /** The user has seen what is in a thread: it isn't unread any more. */
   markRead(id: string) {
     const s = this.sessions.find((x) => x.id === id)
     if (s) s.state.readAt = Date.now()
@@ -1151,7 +1008,6 @@ class AppState {
     if (s) this.settings = s
   }
 
-  /** Keeps the window above other apps (saved, and applied by the main process). */
   async setPinned(on: boolean) {
     await this.optimistic(
       'always-on-top',
@@ -1170,23 +1026,31 @@ class AppState {
     )
   }
 
-  /** Installs a fresh view and catches up any replies that are still streaming. */
   setView(view: SessionView) {
     if (view.session.kind === 'primary') this.primaryId = view.session.id
-    // A recording started on a new chat goes with the chat it became.
     if (this.recording?.sessionId === null && this.view === null) this.recording.sessionId = view.session.id
-    // Another chat: its own panel shows, with the artifacts and the browser opened in it; this
-    // chat's waits for it to come back.
     this.switchPanel(this.view?.session.id ?? '', view.session.id)
-    const kept = this.view?.session.id === view.session.id ? keepUnchanged(this.view.path, this.sent, view.path) : view.path
-    this.sent = new Map(view.path.map((n) => [n.message.id, n]))
-    this.view = { ...view, path: kept }
-    // A job's thread, or a bot's own thread on it: the job bar shows its bots, notes and schedules.
+    // Reuse unchanged messages, including lines already received since the last snapshot.
+    const previous = this.view?.session.id === view.session.id ? this.view.path : undefined
+    const sent = new Map<string, SentNode>()
+    const sources: number[] = []
+    const path = view.path.map((node, index) => {
+      const id = node.message.id
+      sent.set(id, { node, index })
+      const old = previous && this.sent.get(id)
+      const shown = old && previous[old.index]
+      // An optimistic edit may have replaced this position with a stand-in.
+      const keep = shown?.message.id === id && same(old?.node, node) ? shown : node
+      if (keep.message.role === 'assistant' && /<artifact/i.test(keep.message.content)) sources.push(index)
+      return keep
+    })
+    this.sent = sent
+    this.artifactSources = sources
+    this.view = { ...view, path }
     const jobId = view.session.kind === 'primary' ? null : view.session.jobId
     if (jobId !== this.jobDetail?.job.id) this.jobDetail = null
     if (jobId) void this.loadJobDetail(jobId)
-    // An open thread is read: whatever ended in it is in front of the user. The primary's own
-    // thread on a job it handed itself stands for the job, so its shared thread is read with it.
+    // Opening the primary’s own worker thread also marks its shared job thread read.
     if (view.session.kind !== 'primary') this.markRead(view.session.id)
     const job = view.session.kind === 'worker' && view.session.botId === this.primaryBot?.id ? this.jobs.find((j) => j.id === view.session.jobId) : undefined
     if (job?.threadId && job.threadId !== view.session.id) this.markRead(job.threadId)
@@ -1199,10 +1063,7 @@ class AppState {
     await this.navigate(sessionId, () => api.sessions.get(sessionId))
   }
 
-  /**
-   * New topic: the primary's conversation, with a divider after which Tomo starts afresh (nothing
-   * before it is resumed). Nothing happens to a conversation that is empty or just divided.
-   */
+  /** Start fresh after the divider. Empty or already divided conversations stay unchanged. */
   async newSession() {
     await this.navigate(this.primaryId, () => api.jobs.newTopic())
   }
@@ -1217,10 +1078,8 @@ class AppState {
     )
   }
 
-  /** The thread an Export log is being written for, so its button waits. */
   exporting = $state<string | null>(null)
 
-  /** Export log: saves the thread's job, transcripts and files as a zip, for the user to send with an issue. */
   async exportLog(id: string) {
     if (this.exporting) return
     this.exporting = id
@@ -1253,7 +1112,6 @@ class AppState {
     )
   }
 
-  /** Deletes a thread's job (and so the thread). */
   async remove(id: string) {
     const job = this.jobByThread.get(id)
     if (job) return this.removeJob(job.id)
@@ -1288,7 +1146,6 @@ class AppState {
     const ok = await this.optimistic(
       `session:${id}`,
       () => {
-        // The chat's model and instructions show at once (the picker, the bar).
         const session = this.view?.session
         if (!session || session.id !== id) return
         const was = { model: session.model, systemPrompt: session.systemPrompt }
@@ -1300,9 +1157,7 @@ class AppState {
       },
       () => api.sessions.update(id, patch)
     )
-    if (!ok.ok) return
-    if (this.isPrimary) await this.reloadPrimary()
-    else await this.reloadThread(id)
+    if (ok.ok && this.view?.session.id === id) await this.reloadView()
   }
 
   /** The thread a message is in: in the primary's conversation, each turn is in its job's. */
@@ -1310,56 +1165,39 @@ class AppState {
     return this.find(messageId)?.sessionId ?? this.view?.session.id ?? ''
   }
 
-  /**
-   * Shows a turn's result. `from` is the chat it was asked in: the user may have opened another
-   * meanwhile, and then the result waits for them there (nothing pulls them back).
-   */
+  /** Ignore turns from a chat the user has since left. */
   private async afterTurn(view: SessionView | undefined, from: string) {
     if (!view) return
     for (const n of view.path) if (n.message.status === 'streaming') this.liveIds.add(n.message.id)
     const here = this.view?.session.id ?? ''
     // An action on a turn of the primary's conversation answers with its thread; the conversation stays open.
-    if (this.isPrimary && view.session.kind !== 'primary') await this.reloadPrimary()
+    if (this.isPrimary && view.session.kind !== 'primary') await this.reloadView()
     else if (here === from || here === view.session.id) this.setView(view)
-    await this.refreshSessions()
+    // The real message is visible. Retire its stand-in without waiting for the sidebar.
+    void this.refreshSessions()
   }
 
-  /**
-   * Shows a message in its chat the moment it is sent, with the reply starting under it, until the
-   * turn lands; returns what takes it back. The composer puts the text back if the send fails.
-   */
   private enqueue(sessionId: string, text: string, attachments: Attachment[]) {
     const out: Outgoing = { id: ++this.outSeq, sessionId, text, attachments }
     this.outbox.push(out)
     return () => (this.outbox = this.outbox.filter((o) => o.id !== out.id))
   }
 
-  /** A message to the primary bot, in its own conversation. */
-  private async sendToPrimary(text: string, attachments: Attachment[]) {
-    const from = this.view?.session.id ?? ''
-    const done = this.enqueue(from, text, attachments)
-    try {
-      const view = await this.attempt(() => api.jobs.send({ text, attachmentIds: attachments.map((a) => a.id) }))
-      if (!view) return false
-      const reply = view.path.at(-1)?.message
-      if (reply?.status === 'streaming') this.liveIds.add(reply.id)
-      if (this.isPrimary) this.setView(view)
-      await this.refreshSessions()
-      return true
-    } finally {
-      // After the view that holds the real message, so it never blinks out in between.
-      done()
-    }
-  }
-
   async send(text: string, attachments: Attachment[]) {
-    if (this.isPrimary) return this.sendToPrimary(text, attachments)
     let view = this.view
     const from = view?.session.id ?? ''
-    // It shows in the chat now; the main process takes it in the meantime.
     const done = this.enqueue(from, text, attachments)
     try {
-      // The new chat gets its row now, with whatever was picked for it.
+      const attachmentIds = attachments.map((a) => a.id)
+      if (this.isPrimary) {
+        const result = await this.attempt(() => api.jobs.send({ text, attachmentIds }))
+        if (!result) return false
+        const reply = result.path.at(-1)?.message
+        if (reply?.status === 'streaming') this.liveIds.add(reply.id)
+        if (this.isPrimary) this.setView(result)
+        void this.refreshSessions()
+        return true
+      }
       const created = !view
       if (!view) {
         view = (await this.attempt(() => api.sessions.create())) ?? null
@@ -1370,7 +1208,7 @@ class AppState {
       }
       const parentId = view.path.at(-1)?.message.id ?? view.session.rootId
       const sessionId = view.session.id
-      const result = await this.attempt(() => api.chat.send({ sessionId, parentId, text, attachmentIds: attachments.map((a) => a.id) }))
+      const result = await this.attempt(() => api.chat.send({ sessionId, parentId, text, attachmentIds }))
       if (created) {
         // Don't leave an empty chat behind when the first message didn't go through.
         if (!result) void api.sessions.remove(sessionId).catch(() => {})
@@ -1383,10 +1221,7 @@ class AppState {
     }
   }
 
-  /**
-   * Shows a turn's new branch at once: the path up to `index`, then `tail` (the message as edited,
-   * a reply starting). Returns what puts the path back, unless something else replaced it meanwhile.
-   */
+  /** Rollback restores the original branch only while this optimistic replacement is visible. */
   private branchAt(index: number, tail: Message[]) {
     const view = this.view
     if (!view || index < 0) return
@@ -1400,17 +1235,14 @@ class AppState {
     }
   }
 
-  /** A reply starting, until the real one comes back. */
   private replyStandIn(sessionId: string, authorBotId: string | null) {
     return standIn({ id: `stand-in-${++this.standInSeq}`, role: 'assistant', sessionId, status: 'streaming', authorBotId })
   }
 
-  /** The bot answering in the open chat. */
   private get answeringBot() {
     return this.currentBot?.id ?? null
   }
 
-  /** An action on a turn of the open chat: `apply` shows it at once, then the turn's result shows. */
   private async turn(apply: (view: SessionView) => (() => void) | void, call: () => Promise<SessionView>) {
     const view = this.view
     if (!view) return
@@ -1450,7 +1282,6 @@ class AppState {
   async continueReply(assistantId: string) {
     await this.turn(
       () => {
-        // The paused reply picks up at once: it shows as running again.
         const message = this.find(assistantId)
         if (!message || message.status === 'streaming') return
         const was = message.status
@@ -1463,10 +1294,7 @@ class AppState {
     )
   }
 
-  /**
-   * Stops a reply: Stop shows as pressed at once, and the reply ends when the main process says so
-   * (its last lines still land). If the stop didn't go through, Stop is back.
-   */
+  /** Keep accepting final lines until the main process confirms the stop. */
   private async stopReply(id: string) {
     await this.optimistic(
       `stop:${id}`,
@@ -1483,23 +1311,19 @@ class AppState {
     if (id) await this.stopReply(id)
   }
 
-  /** The open chat has a reply that the user stopped and that hasn't ended yet. */
   // A getter: a derived over the set can go stale when read outside a component.
   get stoppingHere() {
-    return this.view?.path.some((n) => n.message.status === 'streaming' && this.stopping.has(n.message.id)) ?? false
+    for (const id of this.stopping) if (this.find(id)?.status === 'streaming') return true
+    return false
   }
 
-  /** Take over in the browser: the reply driving it stops, wherever it runs. */
   async takeOverBrowser() {
     const id = this.control.by?.messageId
     if (id) await this.stopReply(id)
     else await this.stop()
   }
 
-  /**
-   * Answers what computer use waits on: the card goes at once. Nothing on the computer happens
-   * until the main process has the answer; if it didn't get there, the card is back.
-   */
+  /** Hide the card optimistically. Computer use waits for the main process to receive the answer. */
   private answerWait(id: string, call: () => Promise<unknown>) {
     return this.optimistic(
       `wait:${id}`,
@@ -1523,7 +1347,6 @@ class AppState {
     await this.answerWait(id, () => api.computer.teachDone(id))
   }
 
-  /** Switches a running computer reply between doing it and showing how. */
   async setComputerMode(messageId: string, mode: ComputerMode) {
     const view = this.view
     if (!view) return
@@ -1545,9 +1368,7 @@ class AppState {
   async switchBranch(messageId: string) {
     const view = this.view
     if (!view) return
-    const from = view.session.id
-    const next = await this.attempt(() => api.chat.switchBranch({ sessionId: this.sessionOf(messageId), messageId }))
-    if (next && this.view?.session.id === from) this.setView(next)
+    await this.navigate(view.session.id, () => api.chat.switchBranch({ sessionId: this.sessionOf(messageId), messageId }))
   }
 
   async fork(messageId: string) {
@@ -1561,28 +1382,35 @@ class AppState {
     if (this.view === view) this.setView(next)
   }
 
-  private find(messageId: string): Message | undefined {
-    return this.view?.path.find((n) => n.message.id === messageId)?.message
+  /** Look up a persisted message only if it is still visible on the current branch. */
+  find(messageId: string): Message | undefined {
+    const path = this.view?.path
+    const row = this.sent.get(messageId)
+    const message = row && path?.[row.index]?.message
+    return message?.id === messageId ? message : undefined
   }
 
-  /**
-   * Durable-stream reattach: fetch every persisted line past what this window has.
-   * Called after loading a view and whenever a gap shows up in the event sequence.
-   */
-  async backfill(messageId: string): Promise<void> {
+  /** Fetch missing persisted lines after a reload or a gap in live events. */
+  backfill(messageId: string): Promise<void> {
     const inFlight = this.backfilling.get(messageId)
     if (inFlight) {
-      // Re-run once the current request lands, so lines persisted after it was sent are not missed.
-      await inFlight
-      return this.backfill(messageId)
+      // A burst of gaps during one slow request needs only one more read, shared by all callers.
+      this.backfillAgain.add(messageId)
+      return inFlight
     }
-    const run = this.fetchMissing(messageId)
+    const catchUp = async () => {
+      try {
+        do {
+          await this.fetchMissing(messageId)
+        } while (this.backfillAgain.delete(messageId))
+      } finally {
+        this.backfillAgain.delete(messageId)
+        this.backfilling.delete(messageId)
+      }
+    }
+    const run = catchUp()
     this.backfilling.set(messageId, run)
-    try {
-      await run
-    } finally {
-      this.backfilling.delete(messageId)
-    }
+    return run
   }
 
   private async fetchMissing(messageId: string) {
@@ -1593,20 +1421,24 @@ class AppState {
       const from = message.lineCount
       const { lines, status } = await api.chat.linesSince(messageId, from)
       const current = this.find(messageId)
-      // A view set meanwhile holds fewer lines than were asked for; its own backfill runs next.
-      if (!current || current.lineCount < from) return
+      // A replacement snapshot has its own backfill. A late response must not reopen a finished reply.
+      if (current !== message || current.lineCount > from + lines.length) return
       // Events may have advanced the message while the request was in flight.
       const fresh = lines.slice(current.lineCount - from)
-      for (const line of fresh) this.appendLine(current, line)
-      current.status = status
+      if (fresh.length) this.appendLines(current, fresh.join('\n'), fresh.length)
+      if (current.status === 'streaming') current.status = status
     } catch {
       // The next event or a reload will retry.
     }
   }
 
-  private appendLine(message: Message, text: string) {
+  private appendLines(message: Message, text: string, count = 1) {
     message.content = message.lineCount === 0 ? text : `${message.content}\n${text}`
-    message.lineCount += 1
+    message.lineCount += count
+    if (/<artifact/i.test(text)) {
+      const row = this.sent.get(message.id)
+      if (row && !this.artifactSources.includes(row.index)) this.artifactSources = [...this.artifactSources, row.index].sort((a, b) => a - b)
+    }
   }
 
   async loadMemory() {
@@ -1614,7 +1446,6 @@ class AppState {
     if (m) this.memory = m
   }
 
-  /** Runs a change to memory from Settings and shows the result. */
   async editMemory(f: () => Promise<MemoryView>) {
     const m = await this.attempt(f)
     if (m) this.memory = m
@@ -1628,22 +1459,12 @@ class AppState {
     this.touched.add(sessionId)
     clearTimeout(this.touchTimer)
     this.touchTimer = setTimeout(() => {
-      const ids = [...this.touched]
-      this.touched.clear()
       const open = this.view?.session
-      if (open?.kind === 'primary') void this.reloadPrimary()
-      else if (open && ids.includes(open.id)) void this.reloadThread(open.id)
+      if (open && (open.kind === 'primary' || this.touched.has(open.id))) void this.reloadView()
+      this.touched.clear()
       if (this.jobDetail) void this.loadJobDetail(this.jobDetail.job.id)
       void this.refreshSessions()
     }, 80)
-  }
-
-  /** Reloads the open thread if it is still open, keeping replies that stream in it live. */
-  private async reloadThread(id: string) {
-    const view = await this.attempt(() => api.sessions.get(id))
-    if (!view || this.view?.session.id !== id) return
-    for (const n of view.path) if (n.message.status === 'streaming') this.liveIds.add(n.message.id)
-    this.setView(view)
   }
 
   async loadJobDetail(jobId: string | null) {
@@ -1656,7 +1477,6 @@ class AppState {
   private onEvent(e: StreamEvent) {
     if (e.type === 'presence') {
       this.presence = e.presence
-      // A reply started or ended somewhere: what runs (Working) and what is new change with it.
       this.refreshSessionsSoon()
       return
     }
@@ -1736,7 +1556,6 @@ class AppState {
       return
     }
     if (e.type === 'point') {
-      // Point marks the computer's screen, for the composer there.
       if (api.remote.here) return
       this.pointing = e.active
       for (const a of e.attachments) this.addDraftAttachment(a)
@@ -1745,8 +1564,6 @@ class AppState {
         this.pointPairs.set(first.id, second.id)
         this.pointPairs.set(second.id, first.id)
       }
-      // A mark's own chips and the composer taking focus say it was added; a toast would sit over
-      // the composer's controls meanwhile.
       if (e.error) this.toast(e.error)
       if (e.attachments.length) this.pointAdded++
       return
@@ -1764,20 +1581,22 @@ class AppState {
       else this.retrying.delete(e.messageId)
       return
     }
-    // Anything streaming in again means the connection is back.
     if ((e.type === 'line' || e.type === 'done') && this.retrying.size > 0) this.retrying.delete(e.messageId)
     const message = this.find(e.messageId)
     if (e.type === 'done') {
-      // A reply that ended where the user is looking (its thread, or Tomo's conversation it shows
-      // in) is seen; one that ended elsewhere makes its thread unread.
+      // A reply ending in the open primary view also marks its underlying thread read.
       if (message) this.markRead(message.sessionId)
+      this.stopping.delete(e.messageId)
+      this.computerDoing.delete(e.messageId)
+      this.computerModes.delete(e.messageId)
+      if (!message) this.liveIds.delete(e.messageId)
       this.refreshSessionsSoon()
     }
     if (!message) return
     if (e.type === 'line') {
       if (e.index < message.lineCount) return // already have it
       if (e.index > message.lineCount) return void this.backfill(e.messageId) // missed some
-      this.appendLine(message, e.text)
+      this.appendLines(message, e.text)
       return
     }
     if (e.type === 'attachment') {
@@ -1785,6 +1604,7 @@ class AppState {
       return
     }
     const end = () => {
+      this.liveIds.delete(e.messageId)
       const m = this.find(e.messageId)
       if (!m) return
       m.status = e.status
@@ -1792,48 +1612,23 @@ class AppState {
       if (e.usage) m.usage = e.usage
       if (e.model) m.model = e.model
       if (e.status === 'error' && e.error) this.toast(e.error)
-      this.liveIds.delete(e.messageId)
-      this.stopping.delete(e.messageId)
-      this.computerDoing.delete(e.messageId)
-      this.computerModes.delete(e.messageId)
     }
-    // A window that has every line ends the reply at once; otherwise a final backfill picks up
-    // anything flushed at the very end first.
-    if (e.lines !== undefined && message.lineCount === e.lines && !this.backfilling.has(e.messageId)) end()
+    // Fetch any final lines flushed after the last live event before ending the reply.
+    if (message.lineCount === e.lines) end()
     else void this.backfill(e.messageId).then(end)
   }
 }
 
-/** Whether two JSON values (what the main process sends) hold the same data. */
 const same = (a: unknown, b: unknown): boolean => {
   if (a === b) return true
   if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
   if (Array.isArray(a) !== Array.isArray(b)) return false
   const ka = Object.keys(a)
   if (ka.length !== Object.keys(b).length) return false
-  return ka.every((k) => same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+  return ka.every((k) => Object.hasOwn(b, k) && same((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
 }
 
-/**
- * The new path, with each message the window already shows kept as the same object when the main
- * process sent it as before: a send hands back the whole conversation, and new objects for all of
- * it made every message on screen update again, so each send took longer the longer the chat. A
- * kept message also keeps what events added to it since (streamed lines, its end).
- */
-const keepUnchanged = (shown: PathNode[], sent: Map<string, PathNode>, next: PathNode[]): PathNode[] => {
-  const byId = new Map(shown.map((n) => [n.message.id, n]))
-  return next.map((n) => {
-    const was = byId.get(n.message.id)
-    return was && same(sent.get(n.message.id), n) ? was : n
-  })
-}
-
-/**
- * A list as the main process sent it, with each row the window already shows kept as the same
- * object when it holds the same data, and the list itself when no row changed. The threads and
- * jobs are read again each time a reply starts or ends anywhere; new objects for every row made
- * everything that reads a row (the sidebar, most of all) work it out again each time.
- */
+/** Reuse unchanged rows and lists to avoid redrawing the sidebar on every reply. */
 const keepRows = <T extends { id: string }>(shown: T[], next: T[]): T[] => {
   const byId = new Map(shown.map((row) => [row.id, row]))
   const out = next.map((row) => {

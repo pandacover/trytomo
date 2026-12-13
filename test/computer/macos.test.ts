@@ -1,5 +1,4 @@
-// The macOS adapter with stand-ins for the OS's tools (it has not run on a Mac here), and the
-// process runner it shares with Linux, which runs anywhere.
+// The macOS tools are simulated. Process runner tests launch real child processes.
 import { describe, expect, test } from 'bun:test'
 import { writeFileSync } from 'node:fs'
 import { type MacTool, makeMacPlatform, pngSize } from '../../src/main/computer/platform/macos'
@@ -7,7 +6,6 @@ import { runProcess } from '../../src/main/computer/platform/proc'
 
 const OWN_PID = 4242
 
-/** A PNG's first 24 bytes, and the smallest JPEG `jpegSize` reads, of the given size. */
 const pngHead = (width: number, height: number) => {
   const b = Buffer.alloc(24)
   b.writeUInt32BE(0x89504e47, 0)
@@ -23,10 +21,7 @@ const jpeg = (width: number, height: number) => {
   return b
 }
 
-/**
- * Runs ui_elements' script as osascript would, against a window of `count` buttons, each of which
- * takes `costMs` to answer (on the script's own clock).
- */
+// Run the actual ui_elements script with a simulated per-control delay.
 const runUiScript = (script: string, ui: { count: number; costMs: number }) => {
   let clock = 0
   const button = (i: number) => ({
@@ -47,10 +42,7 @@ const runUiScript = (script: string, ui: { count: number; costMs: number }) => {
   return new Function('Application', 'Date', `${script}; return run()`)(Application, { now: () => clock }) as string
 }
 
-/**
- * The tools a Mac has, faked: a 2880x1800 capture of a 1440x900 primary display, with `front` the
- * app in front. Every run is recorded.
- */
+// Simulate a Retina display at two pixels per point.
 const mac = (front: { name: string; pid: number; title: string }) => {
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = { front, ui: { count: 3, costMs: 1 } }
@@ -95,7 +87,6 @@ describe('macOS screenshots', () => {
     const shot = await p.screenshot(1024)
     expect(shot).toMatchObject({ mime: 'image/jpeg', imageWidth: 1024, imageHeight: 640, screen: { x: 0, y: 0, width: 1440, height: 900 }, window: { title: 'Shopping', process: 'Notes' } })
     expect(Buffer.from(shot.data, 'base64').equals(jpeg(1024, 640))).toBe(true)
-    // It was six: a JPEG capture, two size reads, a second JPEG encode, the display, the app in front.
     expect(runs.map((r) => r.cmd).sort()).toEqual(['osascript', 'osascript', 'screencapture', 'sips'])
     const capture = runs.find((r) => r.cmd === 'screencapture')!.args
     expect(capture.slice(0, 5)).toEqual(['-x', '-C', '-m', '-t', 'png'])
@@ -114,7 +105,6 @@ describe('macOS screenshots', () => {
     const shot = await p.screenshot(4000, { region: { x: 10.4, y: 20, width: 300, height: 200 } })
     expect(shot.screen).toEqual({ x: 10.4, y: 20, width: 300, height: 200 })
     expect(shot.imageWidth).toBe(2880)
-    // No display read for a region: three runs.
     expect(runs.map((r) => r.cmd).sort()).toEqual(['osascript', 'screencapture', 'sips'])
     expect(runs.find((r) => r.cmd === 'screencapture')!.args).toContain('-R10,20,300,200')
     expect(runs.find((r) => r.cmd === 'sips')!.args).not.toContain('--resampleWidth')
@@ -158,7 +148,6 @@ describe('macOS control lists', () => {
     const some = await p.uiTree(4)
     expect(some.elements).toHaveLength(4)
     expect(some.truncated).toBe(true)
-    // Ids are never reused from one list to the next.
     expect(some.elements[0]!.id).toBe(all.elements.at(-1)!.id + 1)
   })
 

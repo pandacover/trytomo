@@ -1,7 +1,4 @@
-// Computer use: the model looks at the screen, reads and drives the user's apps, finds files, and
-// in Show-me mode spotlights each control and waits for the user to do it. This is the one entry
-// point; the driver adds `module(ctx, { mode })` to a reply, and the chat shows `subscribe`'s
-// waits (approvals and Show-me steps) and answers them with `approve` and `teachDone`.
+// Each reply gets its own tool module. The chat and overlay share its approvals and lesson steps.
 import { Context, Effect, Layer } from 'effect'
 import { APPROVE_ARM_MS, type ComputerDoing } from '@shared/computer'
 import { type Step, stepText } from '@shared/steps'
@@ -24,10 +21,8 @@ export { MAX_TASK_READS, MAX_TASK_TOOLS, STOPPED_TEXT, type Mode } from './tools
 export type { Waiting } from './interaction'
 export type { Platform } from './platform/types'
 
-/** Fast models think little on each click-and-look step; the thorough one a bit more. */
 export const effortFor = (model: string): 'low' | 'medium' => (/luna|sol/i.test(model) ? 'low' : 'medium')
 
-/** How one reply's computer use runs: its mode (read at every call), and the rules of its bot. */
 export interface ModuleOptions {
   readonly mode: () => Mode
   readonly setMode?: (mode: Mode) => void
@@ -39,20 +34,11 @@ export interface ModuleOptions {
 const defaultDecide = (name: string, input: Record<string, unknown>) => decideAccess(DEFAULT_ACCESS, name, input)
 
 export interface ComputerUseApi {
-  /** False where computer use can't run (e.g. Linux on Wayland), or when the layer was built without a platform. */
   readonly supported: boolean
-  /**
-   * The tool set for one reply. The mode is read at every tool call; `setMode` switches it (the
-   * overlay's "Do it for me"). `stop` is the chat's Stop for this reply, which the Stop shortcut runs.
-   */
+  /** The mode can change on any tool call. The global Stop shortcut invokes each active reply's stop. */
   readonly module: (ctx: RunContext, opts: ModuleOptions) => ToolModule
-  /**
-   * Asks the user to approve a call of another tool set, on the same card as computer use's own
-   * approvals (which brings the window forward). Waits its turn behind another reply's approval.
-   * With `kind` (what it is for), the deputy may answer it first, where the user let Tomo approve.
-   */
+  /** Queue behind other replies' approvals. With a kind, the deputy can answer before the user sees the card. */
   readonly ask: (owner: Owner, title: string, detail: string, kind?: ApprovalKind) => Effect.Effect<boolean>
-  /** Who answers approvals for the user where they let it (services/Chat.ts); asked before the card. */
   readonly setDeputy: (deputy: Deputy | null) => void
   /** Called with the computer tool each reply runs now, live (null once it ends); returns a function that stops listening. */
   readonly onDoing: (listener: (e: { sessionId: string; messageId: string; doing: ComputerDoing | null }) => void) => () => void
@@ -60,34 +46,21 @@ export interface ComputerUseApi {
   readonly stop: Effect.Effect<void>
   /** The chat's Stop for reply `messageId`: `stop`, unless another reply has the computer, which it leaves alone. */
   readonly stopReply: (messageId: string) => Effect.Effect<void>
-  /**
-   * A new user message (a new reply, or steering one that runs): input is allowed again, the
-   * takeover check starts afresh, the last screenshot is forgotten (coordinates need a fresh
-   * look), and the app the user was in is remembered. `module` calls it too.
-   */
+  /** Reset the input gate, pointer and screenshot on a new reply or steering message. Remember the active app. */
   readonly userTurn: Effect.Effect<void>
-  /** What computer use is waiting on the human for right now. */
   readonly waiting: () => Waiting
-  /** Called with every change of `waiting`; returns a function that stops listening. */
   readonly subscribe: (listener: (waiting: Waiting) => void) => () => void
   /** Answers the approval `id`; an id that is no longer waiting is ignored. */
   readonly approve: (id: string, approved: boolean) => Effect.Effect<void>
   /** Ends the Show-me step `id`: done (the default), or what the user typed instead. */
   readonly teachDone: (id: string, outcome?: Exclude<TeachOutcome, { kind: 'stopped' }>) => Effect.Effect<void>
-  /**
-   * Point is on (the overlay covers a display and takes every click) or over. Meanwhile a reply's
-   * input stops as a takeover, and presses don't count as a click inside a Show-me spotlight
-   * (nor one just after, from the click that finished the mark).
-   */
+  /** Point takes over input. Ignore its clicks, including the final click detected after it closes. */
   readonly pointing: (on: boolean) => void
 }
 
 export interface ComputerUseOptions {
-  /** The real platform (`makePlatform()`), a fake in tests, or null where computer use isn't supported. */
   readonly platform: Platform | null
-  /** The Electron overlay and Stop shortcut (`makeElectronOverlay()` from ./overlay), or `noOverlay`. */
   readonly overlay: OverlayPort
-  /** Saves a fact the model was told to remember (Tomo's memory). */
   readonly remember: (fact: string, ctx: RunContext) => Promise<void>
   /** How long an action gets to show its effect before the screenshot after it (tests shorten it). */
   readonly settleMs?: number
@@ -95,19 +68,13 @@ export interface ComputerUseOptions {
   readonly protectMs?: number
 }
 
-/**
- * Content protection is turned on this long before the model's screenshot is captured: the
- * compositor leaves protected windows out from its next frame on, not the moment it is asked.
- * After an action it is the last part of the settle (tools.ts `after`).
- */
+/** Allow the compositor a frame to hide protected windows, overlapping the action's settle time. */
 export const PROTECT_MS = 80
 
-/** The notch is narrow: longer step lines are cut (it ellipsizes any remainder itself). */
 const NOTCH_MAX = 60
 
 /** Show-me steps a click on the control completes ("Click Display", "Turn on Night light"); not "Type…" or "Drag…". */
 export const CLICK_STEP = /^\s*(click|double-click|right-click|tap|select|choose|pick|open|toggle|turn (on|off)|switch (on|off)|check|uncheck|tick|untick|expand)\b/i
-/** How often the mouse button is read while a click step waits. */
 export const CLICK_POLL_MS = 100
 /** After a click inside the spotlight, the app gets this long to react before the step counts as done. */
 export const CLICK_SETTLE_MS = 600
@@ -118,19 +85,11 @@ export const POINT_GRACE_MS = 400
 
 const make = (o: ComputerUseOptions): ComputerUseApi => {
   const overlay = o.overlay
-  /**
-   * Tomo's windows are left out of the model's screenshots, so it never sees (or clicks) its own
-   * chat. Only while a screenshot is being taken: protected for a whole reply, they vanished from
-   * the user's own screenshots and screen shares too, for as long as any computer reply ran.
-   */
+  // Protect only during captures. Longer protection also hides Tomo from the user's screen shares.
   let shooting = 0
   let shielded: Promise<void> = Promise.resolve()
   const protectMs = o.protectMs ?? PROTECT_MS
-  /**
-   * Counts a screenshot in (the first one turns protection on and starts its wait) and returns
-   * what counts it out again. An action's screenshot is counted in `protectMs` before its settle
-   * ends, so that wait runs inside the settle.
-   */
+  // Concurrent captures share protection until the last one releases it.
   const shield = (): (() => void) => {
     if (shooting++ === 0) {
       overlay.protect(true)
@@ -151,26 +110,18 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   let acting: Owner | null = null
   let spot: TeachTarget | null = null
   let live = 0
-  /**
-   * The reply using the computer: the first to call a computer tool holds it until it ends, and
-   * another chat's computer tools are refused meanwhile, so the two can't fight over the mouse,
-   * the approval card, or Stop.
-   */
+  // The first reply to use the computer owns input, approvals and Stop until it ends.
   let holder: Owner | null = null
   /** Who held the computer when it was last stopped; a later holder's input is allowed again. */
   let stoppedWith: Owner | null = null
-  /** The last step a computer reply took (what and to what), for the notch. */
   let lastStep: string | null = null
   /** The tool a computer reply runs now, for the notch (the newest, if several run). */
   let now: { messageId: string; text: string } | null = null
-  /** The chat's Stop of each computer reply running now. */
   const stops = new Set<() => void>()
-  /** How each running reply switches its mode, by message id. */
   const modeSetters = new Map<string, (mode: Mode) => void>()
   const doingListeners = new Set<(e: { sessionId: string; messageId: string; doing: ComputerDoing | null }) => void>()
   /** When the approval waiting now was asked; Approve from the notch only counts once it has armed. */
   let approvalAt = { id: '', at: 0 }
-  /** What the notch says while a computer reply runs. */
   const activity = (): Activity | null => {
     if (live === 0) return null
     const w = interaction.current()
@@ -192,10 +143,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     }
   })
   let deputy: Deputy | null = null
-  /**
-   * An approval: Tomo answers it first where the user let it approve for them (and `kind` says
-   * what it is for); what Tomo doesn't approve goes to the user's card, with its note on why.
-   */
+  // Forward the deputy's reason to the user when it defers.
   const approval = (owner: Owner, title: string, detail: string, kind?: ApprovalKind) =>
     Effect.gen(function* () {
       const d = deputy
@@ -228,13 +176,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     draw()
   })
 
-  /**
-   * A click step also ends when the user clicks inside the spotlight: the platform's button state
-   * is read every CLICK_POLL_MS (Windows; no hook), and a press with the pointer on the control
-   * (not on the overlay's callout) counts as done once the app has had CLICK_SETTLE_MS to react.
-   */
+  // Poll for clicks on the highlighted control, excluding the overlay's own buttons.
   let clicks: { id: string; timer: ReturnType<typeof setInterval> } | null = null
-  /** Point is on, or when it last ended. */
   let pointing = false
   let pointEndedAt = 0
   const pointsNow = () => pointing || Date.now() - pointEndedAt < POINT_GRACE_MS
@@ -291,7 +234,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
 
   const stopOne = (messageId: string): Effect.Effect<void> => (holder && holder.messageId !== messageId ? Effect.void : stop)
 
-  // The Stop shortcut stops every computer reply, as the chat's Stop would.
   overlay.onStopKey(() => {
     void Effect.runFork(stop)
     for (const f of [...stops]) f()
@@ -352,7 +294,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       else if (acting === owner) acting = null
       draw()
     }
-    // A runaway reply is stopped after MAX_TASK_TOOLS acting calls, or MAX_TASK_READS reads.
     const count = (kind: 'act' | 'read' = 'act') => {
       if (kind === 'read' ? ++reads <= MAX_TASK_READS : ++acts <= MAX_TASK_TOOLS) return true
       if (!tripped) {
@@ -373,7 +314,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (holder === owner) holder = null
       setActing(false)
       await Effect.runPromise(interaction.cancelAll(owner))
-      // A spotlight left on screen by this reply goes with it.
       if (!interaction.teachPending() && spot) {
         spot = null
         draw()
@@ -448,7 +388,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
 }
 
 export class ComputerUse extends Context.Service<ComputerUse, ComputerUseApi>()('chat-v2/ComputerUse') {
-  /** The platform's host process and the overlay window go when the layer is released. */
   static readonly layer = (o: ComputerUseOptions) =>
     Layer.effect(
       ComputerUse,

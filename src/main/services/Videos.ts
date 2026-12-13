@@ -1,7 +1,4 @@
-// What the video tools (agent/video.ts) run on: finding the video a call names, frames from the
-// video worker (video.ts, passed in so tests can fake them), and Scribe's transcripts, kept with the attachment
-// once made. Every reply gets the tools: a video may be attached, or saved on the computer (a
-// browser recording, say), and a bot handed the work may be given its id or path.
+// A delegated task can reference videos by ID or path, so all replies get the video tools.
 import { stat } from 'node:fs/promises'
 import { basename, extname, isAbsolute } from 'node:path'
 import { Effect, Layer } from 'effect'

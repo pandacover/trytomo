@@ -1,13 +1,8 @@
-// Sessions on disk: one `<id>.jsonl` per session, one entry per line. Each entry holds the
-// Responses API items it added to the conversation (the user's message, a model call's output, tool
-// results) and points at the entry before it, so a session is a tree: resuming at an entry reads its
-// chain back to the start, and a fork copies that chain into a new file. An entry's uuid is the
-// uuid of the message the query emitted for it, which the app keeps as its checkpoint.
+// One JSONL file per session. A checkpoint UUID selects a branch via parentUuid. Forks copy only that chain.
 import { closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs'
 import { appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
-/** A Responses API input item, as the API takes it back. */
 export type Item = Record<string, unknown> & { type: string }
 
 export interface Entry {
@@ -46,16 +41,9 @@ const parseEntries = (text: string, out: Entry[]) => {
   return out
 }
 
-/**
- * Sessions read lately, by file: their entries and how many bytes of the file they came from.
- * A session's file only grows (entries are appended), and every turn of a chat resumes it, so
- * a turn reads only what was appended since, not the whole conversation again: in a long chat
- * with tool output that was megabytes parsed per message. A file that shrank or changed in
- * another way is read whole.
- */
+// Cache parsed prefixes across turns. Reparse the file if it shrinks or gets replaced.
 const recent = new Map<string, { size: number; mtimeMs: number; ino: number; entries: Entry[] }>()
 const RECENT_FILES = 16
-/** And at most this many bytes of them: a computer-use session's screenshots run to tens of MB. */
 const RECENT_BYTES = 64 * 1024 * 1024
 
 const trimRecent = () => {
@@ -119,13 +107,13 @@ const readFrom = (file: string, from: number, to: number) => {
 /** The entries from the start of the session to `at` (the newest entry when absent), oldest first. */
 export const chainOf = (entries: Entry[], at?: string): Entry[] => {
   if (entries.length === 0) return []
-  const byId = new Map(entries.map((e) => [e.uuid, e]))
+  const byId = new Map<string, Entry>()
+  for (const e of entries) byId.set(e.uuid, e)
   let cur = at ? byId.get(at) : entries[entries.length - 1]
   if (!cur) throw Object.assign(new Error(`No message ${at} in the session to resume from.`), { code: 'no_checkpoint' })
   const chain: Entry[] = []
-  const seen = new Set<string>()
-  while (cur && !seen.has(cur.uuid)) {
-    seen.add(cur.uuid)
+  while (cur) {
+    if (chain.length >= byId.size) throw Object.assign(new Error(`Cycle at message ${cur.uuid} in the session.`), { code: 'no_checkpoint' })
     chain.push(cur)
     if (!cur.parentUuid) break
     const parent = byId.get(cur.parentUuid)
@@ -136,71 +124,63 @@ export const chainOf = (entries: Entry[], at?: string): Entry[] => {
   return chain.reverse()
 }
 
-/** What the model is told of a call that had started when the reply stopped (the app quit or crashed) and has no result. */
 export const INTERRUPTED_RUNNING =
   'This tool call had started when the reply stopped (the app quit or crashed) and its result was lost, so it may or may not have taken effect. Check whether it did before running it again.'
 
 /** How many tool results with images (screenshots) a model call carries the images of. */
 export const KEEP_IMAGES = 4
-/** What an older tool result's image is replaced with. */
 export const IMAGE_OMITTED = '[screenshot omitted — taken earlier]'
 
 const hasImage = (i: Item) => i.type === 'function_call_output' && Array.isArray(i.output) && (i.output as Item[]).some((p) => p.type === 'input_image')
 
-/**
- * The images of all but the newest tool results that have them are left out (the text stays).
- * Every call carries the whole conversation, so 200 screenshots kept made each request 51 MB. They
- * go in steps of `keep`, so the start of the prompt, which the cache reuses, changes once every
- * `keep` new images rather than with each: between `keep` and 2 × `keep` - 1 images are kept. The
- * session file keeps them all (a log export shows them).
- */
+// Remove old screenshots in batches to keep the prompt prefix cacheable. Preserve originals for export.
 export const withRecentImages = (items: Item[], keep = KEEP_IMAGES): Item[] => {
-  const at = items.flatMap((i, n) => (hasImage(i) ? [n] : []))
+  const at: number[] = []
+  for (let n = 0; n < items.length; n++) if (hasImage(items[n]!)) at.push(n)
   const drop = Math.floor((at.length - keep) / keep) * keep
   if (drop <= 0) return items
-  const dropped = new Set(at.slice(0, drop))
-  return items.map((i, n) =>
-    dropped.has(n) ? { ...i, output: (i.output as Item[]).map((p) => (p.type === 'input_image' ? { type: 'input_text', text: IMAGE_OMITTED } : p)) } : i
-  )
+  const out = items.slice()
+  for (let n = 0; n < drop; n++) {
+    const i = at[n]!
+    const parts = items[i]!.output as Item[]
+    out[i] = { ...items[i]!, output: parts.map((p) => (p.type === 'input_image' ? { type: 'input_text', text: IMAGE_OMITTED } : p)) }
+  }
+  return out
 }
 
-/**
- * The conversation a chain holds, ready to send: a tool call whose result never came (the reply
- * stopped in between) gets one saying so, and a result with no call is dropped, since the API
- * refuses both. Older screenshots are left out (withRecentImages).
- */
+// Repair missing tool results and skip orphan outputs before replaying the session.
 export const inputOf = (chain: Entry[]): Item[] => {
-  const items = chain.flatMap((e) => e.items)
-  const started = new Set(chain.flatMap((e) => e.running ?? []))
-  const calls = new Set(items.filter((i) => i.type === 'function_call').map((i) => i.call_id as string))
-  const outputs = new Set(items.filter((i) => i.type === 'function_call_output').map((i) => i.call_id as string))
+  const started = new Set<string>()
+  const outputs = new Set<string>()
+  for (const e of chain) {
+    if (e.running) for (const id of e.running) started.add(id)
+    for (const i of e.items) if (i.type === 'function_call_output') outputs.add(i.call_id as string)
+  }
+  const calls = new Set<string>()
   const out: Item[] = []
-  for (const [n, i] of items.entries()) {
-    if (i.type === 'function_call_output' && !calls.has(i.call_id as string)) continue
-    out.push(i)
-    if (i.type !== 'function_call' || outputs.has(i.call_id as string)) continue
-    // Answer it after the calls next to it, where its result would have come.
-    const next = items[n + 1]
-    if (next?.type === 'function_call') continue
-    for (const c of items.slice(0, n + 1).reverse()) {
-      if (c.type !== 'function_call') break
-      if (outputs.has(c.call_id as string)) continue
-      out.push({ type: 'function_call_output', call_id: c.call_id, output: started.has(c.call_id as string) ? INTERRUPTED_RUNNING : 'The user stopped the reply before this tool call ran.' })
-      outputs.add(c.call_id as string)
+  for (const e of chain) {
+    for (const i of e.items) {
+      const id = i.call_id as string
+      if (i.type === 'function_call_output' && !calls.has(id)) continue
+      if (i.type === 'function_call') calls.add(id)
+      out.push(i)
+    }
+    // A parallel batch can finish out of order. Repair every missing result, even if the
+    // last call succeeded. All calls from one response belong to the same assistant entry.
+    if (e.kind !== 'assistant') continue
+    for (const i of e.items) {
+      const id = i.call_id as string
+      if (i.type !== 'function_call' || outputs.has(id)) continue
+      out.push({ type: 'function_call_output', call_id: id, output: started.has(id) ? INTERRUPTED_RUNNING : 'The user stopped the reply before this tool call ran.' })
+      outputs.add(id)
     }
   }
   return withRecentImages(out)
 }
 
-/** Told to the model in place of the turns left out to fit its context window. */
 export const TURNS_LEFT_OUT = "Earlier turns of this conversation were left out here to fit the model's context window."
 
-/**
- * The newest whole turns of `items` (each starts at a user message) that come to at most `keep` (a
- * fraction) of its size, after a note saying earlier ones were left out; at least the last turn.
- * A tool call and its result are in the same turn, so they stay together. Null when there is only
- * one turn, and nothing to leave out.
- */
+// Trim at user turns so calls stay with their results. Keep at least the final turn.
 export const newestTurns = (items: Item[], keep: number): Item[] | null => {
   const starts = items.flatMap((i, n) => (n > 0 && i.type === 'message' && i.role === 'user' ? [n] : []))
   if (starts.length === 0) return null
@@ -224,30 +204,15 @@ export const newestTurns = (items: Item[], keep: number): Item[] | null => {
   ]
 }
 
-/** Whether `file` ends partway through a line (a write cut short by a crash). */
 const endsMidLine = (file: string) => {
-  let fd: number
-  try {
-    fd = openSync(file, 'r')
-  } catch {
-    return false
-  }
-  try {
-    const size = statSync(file).size
-    if (size === 0) return false
-    const last = Buffer.alloc(1)
-    readSync(fd, last, 0, 1, size - 1)
-    return last[0] !== 0x0a
-  } finally {
-    closeSync(fd)
-  }
+  const size = statSync(file, { throwIfNoEntry: false })?.size
+  return !!size && readFrom(file, size - 1, size)[0] !== 0x0a
 }
 
 /** Appends entries to a session file, one write at a time, in order. */
 export class SessionWriter {
   private chain: Promise<void> = Promise.resolve()
   private failed: Error | null = null
-  /** Whether the file's end was checked: a line a crash cut short is ended before the first entry. */
   private checked = false
   constructor(readonly file: string) {}
 
@@ -264,14 +229,15 @@ export class SessionWriter {
       // Appended onto a partial line, the first entry would be unreadable along with it.
       if (endsMidLine(this.file)) text = `\n${text}`
     }
+    // Don't append descendants of a missing entry. Persist the journal before an action runs.
+    const flush = entries.some((e) => e.running?.length)
     this.chain = this.chain
-      .then(() => appendFile(this.file, text))
+      .then(() => (this.failed ? undefined : appendFile(this.file, text, { flush })))
       .catch((e) => {
         this.failed ??= e as Error
       })
   }
 
-  /** Waits for every write so far; throws if one failed. */
   async flush() {
     await this.chain
     if (this.failed) throw this.failed

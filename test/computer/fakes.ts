@@ -18,6 +18,15 @@ export const until = async (f: () => boolean, ms = 1000) => {
   }
 }
 
+export const fakeShot = {
+  data: '',
+  mime: 'image/jpeg' as const,
+  imageWidth: 1024,
+  imageHeight: 576,
+  screen: { x: 0, y: 0, width: 2048, height: 1152 },
+  window: { title: 'Notepad', process: 'notepad' }
+}
+
 export const fakePlatform = (over: Partial<Platform> = {}) => {
   const calls: string[] = []
   let cursor = { x: 0, y: 0 }
@@ -31,15 +40,7 @@ export const fakePlatform = (over: Partial<Platform> = {}) => {
     foreground: async () => ({ title: 'Notepad', process: 'notepad' }),
     windows: async () => [],
     focusWindow: async () => ({ title: '', process: '' }),
-    // A 2048x1152 monitor captured down to 1024x576.
-    screenshot: async () => ({
-      data: '',
-      mime: 'image/jpeg',
-      imageWidth: 1024,
-      imageHeight: 576,
-      screen: { x: 0, y: 0, width: 2048, height: 1152 },
-      window: { title: 'Notepad', process: 'notepad' }
-    }),
+    screenshot: async () => fakeShot,
     cursor: async () => cursor,
     move: async (x, y) => {
       calls.push(`move ${x},${y}`)
@@ -74,7 +75,6 @@ export const fakePlatform = (over: Partial<Platform> = {}) => {
   return { p, calls, moveMouse: (x: number, y: number) => (cursor = { x, y }) }
 }
 
-/** An overlay that records what it was told to draw. */
 export const fakeOverlay = () => {
   const shown: Array<{ acting: boolean; teach: TeachTarget | null; activity: Activity | null }> = []
   const protect: boolean[] = []
@@ -142,13 +142,11 @@ export const harness = async (over: Partial<Platform> = {}, opts: { settleMs?: n
     await inProcess(mod).connect(a)
     const client = new Client({ name: 'test', version: '0' })
     await client.connect(b)
-    /** The permission check, then the tool itself, as the CLI would run it. */
     const tool = async (name: string, args: Record<string, unknown> = {}) => {
       const perm = await mod.canUseTool!(`mcp__computer__${name}`, args, new AbortController().signal)
       if (perm?.behavior === 'deny') return { denied: perm.message }
       return rawTool(name, args)
     }
-    /** The tool alone, as if the CLI skipped the permission check. */
     const rawTool = (name: string, args: Record<string, unknown> = {}) => client.callTool({ name, arguments: args })
     return { mod, ctx, steps, abort, tool, rawTool, client }
   }

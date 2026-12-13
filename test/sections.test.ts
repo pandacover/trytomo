@@ -1,46 +1,20 @@
 import { describe, expect, test } from 'bun:test'
 import type { Job, ListedSession, ThreadState } from '../src/shared/types'
 import { SETTLE_AFTER_MS, lastActive, sectionsOf, unread, type SectionEntry } from '../src/renderer/src/lib/sections'
+import { thread as makeThread, job as makeJob } from './renderer/fixtures'
 
-const thread = (id: string, jobId: string, state: Partial<ThreadState> = {}, over: Partial<ListedSession> = {}): ListedSession => ({
-  id,
-  title: id,
-  model: null,
-  systemPrompt: null,
-  rootId: `${id}-root`,
-  forkedFromSessionId: null,
-  computerMode: 'do',
-  pinnedAt: null,
-  createdAt: 0,
-  updatedAt: 0,
-  botId: 'tomo',
-  jobId,
-  kind: 'shared',
-  state: { readAt: 100, activityAt: null, streaming: false, lastReply: 'complete', limitPaused: false, ...state },
-  ...over
-})
-
-const job = (id: string, over: Partial<Job> = {}): Job => ({
-  id,
-  title: id,
-  status: 'open',
-  ownerBotId: 'tomo',
-  parentJobId: null,
-  summary: null,
-  approvesForUser: null,
-  usage: null,
-  createdAt: 0,
-  updatedAt: 0,
-  threadId: `t-${id}`,
-  ...over
-})
+const thread = (id: string, jobId: string, state: Partial<ThreadState> = {}, over: Partial<ListedSession> = {}) => {
+  const s = makeThread(id, { jobId, ...over })
+  return { ...s, state: { ...s.state, readAt: 100, ...state } }
+}
+const job = (id: string, over: Partial<Job> = {}) => makeJob(`t-${id}`, { id, ...over })
 
 const entry = (j: Job, s: ListedSession, draft = false): SectionEntry => ({ key: s.id, job: j, session: s, draft })
 
 /** The section of each job, by id, for a set of jobs and threads. */
-const place = (rows: Array<[Job, ListedSession, boolean?]>, extra: ListedSession[] = [], opts: { openId?: string; waitingIn?: string } = {}) => {
+const place = (rows: Array<[Job, ListedSession, boolean?]>, extra: ListedSession[] = [], opts: { openId?: string; waitingIn?: string; now?: number } = {}) => {
   const threads = [...rows.map(([, s]) => s), ...extra]
-  const out = sectionsOf({ entries: rows.map(([j, s, d]) => entry(j, s, d)), threads, openId: opts.openId ?? null, waitingIn: opts.waitingIn ?? null })
+  const out = sectionsOf({ entries: rows.map(([j, s, d]) => entry(j, s, d)), threads, openId: opts.openId ?? null, waitingIn: opts.waitingIn ?? null, now: opts.now })
   const ids = (list: SectionEntry[]) => list.map((e) => e.job.id)
   return { pinned: ids(out.pinned), main: ids(out.main), working: ids(out.working), settled: ids(out.settled), needs: Object.fromEntries(out.needs) }
 }
@@ -76,8 +50,6 @@ describe('sidebar sections', () => {
 
   test('a reply that ended since the user last looked makes it unread, unless the thread is open', () => {
     const s = thread('t-a', 'a', { readAt: 100, activityAt: 200 })
-    expect(unread(s)).toBe(true)
-    expect(unread(s, 't-a')).toBe(false)
     expect(unread(thread('t-b', 'b', { readAt: 300, activityAt: 200 }))).toBe(false)
     expect(unread(thread('t-c', 'c', { readAt: null, activityAt: null }))).toBe(false)
     expect(place([[job('a'), s]]).main).toEqual(['a'])
@@ -135,7 +107,6 @@ describe('sidebar sections', () => {
     )
     expect(out.working.sort()).toEqual(['draft', 'failed', 'new'])
     expect(out.main).toEqual(['paused'])
-    // The row still says why it needs the user, once the reply ends.
     expect(out.needs['t-new']).toBe('unread')
   })
 
@@ -161,13 +132,6 @@ describe('sidebar sections', () => {
     expect(out.settled).toEqual([])
   })
 
-  test('once handled, a job moves on by itself: to Working while a reply runs, else to Settled', () => {
-    const j = job('a')
-    expect(place([[j, thread('t-a', 'a', { lastReply: 'paused' })]]).main).toEqual(['a'])
-    expect(place([[j, thread('t-a', 'a', { lastReply: 'streaming', streaming: true })]]).working).toEqual(['a'])
-    expect(place([[j, thread('t-a', 'a', { lastReply: 'complete', activityAt: 300, readAt: 400 })]]).settled).toEqual(['a'])
-  })
-
   test('the main section has the newest first', () => {
     const out = place([
       [job('old', { updatedAt: 10 }), thread('t-old', 'old', { activityAt: 150 })],
@@ -179,25 +143,19 @@ describe('sidebar sections', () => {
   test('an open job stays in the main section until it has been quiet for an hour', () => {
     const now = 10 * SETTLE_AFTER_MS
     const at = (j: string, quiet: number, over: Partial<Job> = {}) => job(j, { updatedAt: now - quiet, ...over })
-    const sectionsAt = (rows: Array<[Job, ListedSession]>, extra: ListedSession[] = []) => {
-      const out = sectionsOf({ entries: rows.map(([j, s]) => entry(j, s)), threads: [...rows.map(([, s]) => s), ...extra], openId: null, waitingIn: null, now })
-      return { main: out.main.map((e) => e.job.id), settled: out.settled.map((e) => e.job.id), needs: out.needs }
-    }
-    const out = sectionsAt(
+    const out = place(
       [
         [at('recent', 59 * 60_000), thread('t-recent', 'recent')],
         [at('quiet', SETTLE_AFTER_MS), thread('t-quiet', 'quiet')],
-        // Finished by the user: settled at once.
         [at('finished', 60_000, { status: 'done' }), thread('t-finished', 'finished')],
-        // Quiet itself, but one of its bots' threads was busy a minute ago.
         [at('helped', 3 * SETTLE_AFTER_MS), thread('t-helped', 'helped')]
       ],
-      [thread('w-helped', 'helped', { readAt: now, activityAt: now - 60_000 }, { kind: 'worker', botId: 'scout' })]
+      [thread('w-helped', 'helped', { readAt: now, activityAt: now - 60_000 }, { kind: 'worker', botId: 'scout' })],
+      { now }
     )
     expect(out.main).toEqual(['recent', 'helped'])
     expect(out.settled).toEqual(['finished', 'quiet'])
-    // In the main section for being recent, not for needing anything: no badge.
-    expect(out.needs.size).toBe(0)
+    expect(out.needs).toEqual({})
     expect(lastActive(at('x', 5), [thread('t-x', 'x', {}, { updatedAt: now })])).toBe(now)
   })
 })

@@ -1,18 +1,7 @@
-// Which agent session a reply continues, and which messages its prompt has to carry.
-//
-// Chats are trees (edits, regenerations, forks and Continue add messages), and the agent runtime keeps
-// a chat's history as sessions. Every reply records its session and the last entry it wrote
-// there (its checkpoint). A new turn resumes the session of the reply it answers at that
-// checkpoint: in place when that reply is still the newest in its session, on a copy (a fork) when
-// the chat has since branched from there. The user message is then all the prompt carries, and
-// the agent runtime sends the earlier turns, tool calls and results included, as they were, so they
-// come from the prompt cache. A fresh session is the fallback when there is no session to resume
-// (old chats, and replies that failed before writing anything): its user message then carries the
-// earlier turns as a transcript.
+// Resume the latest checkpoint in place, fork earlier ones and fall back to a transcript for missing sessions.
 import { summarizeSteps } from '@shared/steps'
 import type { Message } from '@shared/types'
 
-/** Where a reply is in the agent's sessions. */
 export interface AgentPoint {
   session: string
   /** The last entry the reply wrote; null until it wrote one. */
@@ -21,11 +10,9 @@ export interface AgentPoint {
 
 export interface SessionLookup {
   point(messageId: string): AgentPoint | null
-  /** The reply that started in or last continued the session. */
   tip(session: string): string | null
   /** The agent runtime's running total for the session, in dollars. */
   cost(session: string): number
-  /** Whether the session's file is still there to resume. */
   exists(session: string): boolean
 }
 
@@ -34,30 +21,16 @@ export interface TurnPlan {
   baseCost: number
   /** The messages the prompt carries, oldest first. The last is the user message being answered, unless continuing from the reply's own checkpoint. */
   turns: Message[]
-  /**
-   * What the topic boundary the turns start after hands on to a fresh session (its text, framed as
-   * the prompt's first block), or null. Only when nothing after the boundary is resumed: a resumed
-   * session had it in its first prompt.
-   */
+  // A fresh session receives the boundary summary once, in its first prompt.
   carried: string | null
 }
 
-/**
- * Topic boundaries. In the primary's conversation, New topic puts a divider in the message tree
- * (an assistant row with post kind 'topic', which answers nothing): the next reply starts a fresh
- * agent session, and nothing before the divider is resumed or carried as transcript. Tomo
- * makes the same boundary itself (post kind 'rollover', never shown) when its chat has grown past
- * its budget and a pause has let the prompt cache go cold (rollover.ts): that one's text, a running
- * summary and the last few turns, is handed to the fresh session instead. This is the one place
- * that knows where a conversation's history starts.
- */
+// Both visible topics and hidden rollovers start a fresh session. No earlier turns cross the boundary.
 export const isTopicStart = (m: Pick<Message, 'role' | 'post'>): boolean =>
   m.role === 'assistant' && (m.post?.kind === 'topic' || m.post?.kind === 'rollover')
 
-/** A boundary Tomo made itself, which the user never sees (the New topic divider is the user's). */
 export const isRollover = (m: Pick<Message, 'role' | 'post'>): boolean => m.role === 'assistant' && m.post?.kind === 'rollover'
 
-/** Where the history a reply may see starts in `lineage` (root first): the index of its last topic divider, or -1. */
 export const topicStart = (lineage: readonly Pick<Message, 'role' | 'post'>[]): number => lineage.findLastIndex(isTopicStart)
 
 /** A boundary's text, as the first block of the fresh session after it. */
@@ -70,10 +43,7 @@ const resumableIn = (look: SessionLookup) => (m: Message) => {
   return p?.uuid && look.exists(p.session) ? { session: p.session, at: p.uuid } : null
 }
 
-/**
- * Whether `end`, the end of a lineage, holds all planTurn needs of it: a reply it can resume, or a
- * topic boundary. Before neither, the plan carries every turn since the root.
- */
+// Stop reading ancestors once the tail contains a resumable reply or a boundary.
 export const plannable =
   (look: SessionLookup) =>
   (end: readonly Message[]): boolean => {
@@ -81,12 +51,7 @@ export const plannable =
     return topicStart(end) >= 0 || end.some((m) => resumable(m) !== null)
   }
 
-/**
- * Plans the reply to the user message that ends `lineage` (root first). `reply` is the
- * assistant message being written; `continuing` when it already has text to carry on from.
- * Nothing before the last topic divider in `lineage` is resumed or carried. `lineage` may be just
- * its end, as long as that is `plannable`.
- */
+// Pass the full lineage or a tail accepted by plannable, oldest first.
 export const planTurn = (lineage: readonly Message[], reply: Message, continuing: boolean, look: SessionLookup): TurnPlan => {
   const resumable = resumableIn(look)
   const from = (m: Message, p: { session: string; at: string }) => {
@@ -114,7 +79,6 @@ export const HISTORY_NOTE =
 /** A bot's name for a prompt, by id; an unknown (deleted) bot is "a bot". */
 export type NameOf = (botId: string | null) => string
 
-/** NameOf for these bots. */
 export const namesOf = (bots: ReadonlyArray<{ id: string; name: string }>): NameOf => {
   const names = new Map(bots.map((b) => [b.id, b.name]))
   return (id) => (id ? names.get(id) : undefined) ?? 'a bot'
@@ -145,7 +109,6 @@ export const transcriptText = (m: Message, nameOf?: NameOf, job: TurnJob | null 
   return `<assistant>\n${text}\n</assistant>`
 }
 
-/** How much of a cut-off reply's end is quoted back when continuing it from its own session. */
 const TAIL_CHARS = 1500
 
 /** Continuing a reply: asks for the rest. `tail` is quoted when the session may not have it all. */

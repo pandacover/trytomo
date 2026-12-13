@@ -1,5 +1,3 @@
-// Reading a session file again after it grew parses only what was appended, and still sees every
-// change: a new entry, a line still being written, a file rewritten or removed.
 import { expect, test } from 'bun:test'
 import { appendFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -7,10 +5,7 @@ import { readEntries } from '../src/main/agent/runtime/sessions'
 import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-entries-')
-const fileIn = () => {
-  const d = tempDir()
-  return join(d, 's.jsonl')
-}
+const fileIn = () => join(tempDir(), 's.jsonl')
 const entry = (uuid: string) => JSON.stringify({ uuid, parentUuid: null, kind: 'user', items: [], cost: 0, at: '' })
 const ids = (file: string) => readEntries(file).map((e) => e.uuid)
 
@@ -18,6 +13,7 @@ test('sees appended entries, and a half-written line once it is finished', () =>
   const file = fileIn()
   expect(ids(file)).toEqual([])
   writeFileSync(file, entry('a') + '\n')
+  readEntries(file).push(JSON.parse(entry('z'))) // Mutating a returned array must not change the cache.
   expect(ids(file)).toEqual(['a'])
   appendFileSync(file, entry('b') + '\n')
   expect(ids(file)).toEqual(['a', 'b'])
@@ -44,11 +40,4 @@ test('a file rewritten shorter or removed is read again', () => {
   expect(ids(file)).toEqual(['x'])
   rmSync(file)
   expect(ids(file)).toEqual([])
-})
-
-test('callers get their own array', () => {
-  const file = fileIn()
-  writeFileSync(file, entry('a') + '\n')
-  readEntries(file).push(JSON.parse(entry('z')))
-  expect(ids(file)).toEqual(['a'])
 })

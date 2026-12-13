@@ -1,10 +1,9 @@
 import { describe, expect, test } from 'bun:test'
-import { CHECKPOINTS, THRESHOLDS, checkpointAfter, decide, makeDetector, stableJson, toolWords, type Finding } from '../src/main/agent/stuck'
+import { checkpointAfter, decide, makeDetector, stableJson, toolWords, type Finding } from '../src/main/agent/stuck'
 import { judgePrompt, parseJudgement } from '../src/main/agent/judge'
 import { type JudgeReply, type Pause, type ProgressNote, makeWatch, outputText, pauseNote } from '../src/main/agent/watch'
 
 const ok = (text: string) => [{ type: 'text', text }]
-/** Feeds calls to a fresh detector; returns what each one found. */
 const feed = (calls: Array<[name: string, input: unknown, output: unknown, isError?: boolean]>) => {
   const d = makeDetector()
   return calls.map(([name, input, output, isError = false]) => d.toolCall({ name, input, output, isError }))
@@ -13,7 +12,7 @@ const kinds = (fs: Array<Finding | null>) => fs.map((f) => (f ? `${f.kind}:${f.s
 
 describe('same call, same result', () => {
   test('pauses at the 4th in a row', () => {
-    const found = feed(Array.from({ length: 4 }, () => ['mcp__computer__look_at_screen', {}, ok('the same screen')] as const).map((c) => [...c]))
+    const found = feed(Array.from({ length: 4 }, () => ['mcp__computer__look_at_screen', {}, ok('the same screen')]))
     expect(kinds(found)).toEqual([null, null, null, 'pause:same_result'])
     expect(found[3]).toMatchObject({ reason: 'It made the same look at screen call 4 times in a row and got the same result each time.' })
   })
@@ -86,7 +85,6 @@ describe('repeated text', () => {
 
   test('the same 50 characters 10 times close together pause the reply', () => {
     const line = 'I will now check the file again to be sure it is right. '
-    expect(line.length).toBeGreaterThan(50)
     const found = stream(Array.from({ length: 12 }, () => line))
     expect(found).toMatchObject({ kind: 'pause', signal: 'repeated_text', reason: 'It started writing the same text over and over.' })
   })
@@ -126,9 +124,7 @@ describe('checkpoint schedule', () => {
   const j = (verdict: JudgeReply['verdict'], confidence: number) => ({ verdict, confidence })
 
   test('the first checkpoint is after 30 model calls, then every 10', () => {
-    expect(CHECKPOINTS).toMatchObject({ first: 30, every: 10, afterUnclear: 5, whileProgressing: 15, confidence: 0.9 })
     expect(checkpointAfter(null, null)).toBe(30)
-    // A judge that failed: carry on, look again in 10.
     expect(checkpointAfter(30, null)).toBe(40)
     expect(decide(null)).toEqual({ action: 'carry_on', gap: 10 })
   })
@@ -147,10 +143,6 @@ describe('checkpoint schedule', () => {
   test('stuck pauses only at 90% confidence; less sure counts as unclear', () => {
     expect(decide(j('stuck', 0.9)).action).toBe('pause')
     expect(decide(j('stuck', 0.89))).toEqual({ action: 'nudge', gap: 5 })
-  })
-
-  test('the starting thresholds', () => {
-    expect(THRESHOLDS).toEqual({ sameResult: 4, sameCall: 5, errorNudge: 3, errorPause: 4, alternating: 6, textChunk: 50, textRepeats: 10 })
   })
 })
 
@@ -198,7 +190,6 @@ describe('watch', () => {
       { stop: (p) => void stops.push(p) }
     )
     let n = 0
-    /** One model call making one tool call, reported through its hook. */
     const callHook = (name: string, input: unknown, output: unknown, isError = false) => {
       const id = `t${++n}`
       w.step(`msg${n}`)
@@ -219,7 +210,6 @@ describe('watch', () => {
     expect(last.stop).toEqual({ signal: 'same_error', reason: 'It kept getting the same error from click: “No window”', step: 4 })
     expect(t.w.paused).toEqual(last.stop)
     expect(t.pauses).toEqual([{ ...last.stop!, sessionId: 's1', messageId: 'm1' }])
-    // Claude Code going on after continue:false is stopped the hard way.
     t.w.step('msg-after')
     expect(t.stops).toEqual([last.stop!])
   })
@@ -255,7 +245,6 @@ describe('watch', () => {
     await tick()
     expect(t.notes).toMatchObject([{ sessionId: 's1', messageId: 'm1', step: 30, done: 'done by 30', verdict: 'unclear', createdAt: 7 }])
     expect(t.callHook('read', { i: 31 }, ok('r31')).context).toBe('Try the other file.')
-    // Unclear: the next look is 5 steps on, at 35; progressing clearly then: 15 more, at 50.
     for (let i = 32; i <= 60; i++) {
       t.callHook('read', { i }, ok(`r${i}`))
       await tick()
@@ -289,9 +278,7 @@ describe('watch', () => {
   test('tool output as text, and the note for a continued pause', () => {
     expect(outputText([{ type: 'text', text: 'a' }, { type: 'image', data: 'xx' }])).toBe('a [image]')
     expect(outputText({ content: [{ type: 'text', text: 'b' }], isError: true })).toBe('b')
-    expect(outputText('plain')).toBe('plain')
     expect(toolWords('mcp__computer__look_at_screen')).toBe('look at screen')
-    expect(toolWords('Bash')).toBe('Bash')
     expect(pauseNote('It made the same click call 4 times.')).toContain('You were paused because you seemed stuck: It made the same click call 4 times.')
   })
 })

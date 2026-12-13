@@ -1,12 +1,5 @@
-// Point: the user marks a spot or a box on screen for the agent. The overlay covers the display
-// under the pointer and takes every click (a crosshair; hovering highlights the control under it
-// where the platform can read controls); a click or a drag finishes, Esc cancels. The finished
-// mark becomes two attachments on the user's next message: the marked area with the mark drawn
-// in, and a note with its coordinates in the computer tools' own screenshot pixels (pointing.ts).
-//
-// Started from the chat (its Point button or shortcut), the chat windows are minimised for the
-// time, so they don't cover what the user wants to show, and come back after. Started from the
-// overlay's notch, focus goes back to the app the user was in.
+// Point attaches a marked crop and a note in screenshot coordinates to the next message.
+// Restore the chat if it started Point, or the previous app if the user started from the notch.
 import { BrowserWindow, desktopCapturer, globalShortcut, ipcMain, nativeImage, screen, type Display } from 'electron'
 import type { Attachment, IpcResult, NewAttachmentInput } from '@shared/types'
 import type { OverlayPointHit, OverlayPointMark } from '../../preload/computer-overlay'
@@ -26,11 +19,8 @@ export interface PointerOptions {
   readonly overlay: ElectronOverlay
   /** Null where computer use isn't supported: Point is off too. */
   readonly platform: Platform | null
-  /** Saves a file as an attachment waiting for the next message. */
   readonly attach: (file: NewAttachmentInput) => Promise<Attachment>
-  /** Tells the chat windows Point started or ended, with a finished mark's attachments. */
   readonly tell: (event: { active: boolean; attachments: Attachment[]; error?: string }) => void
-  /** Gives focus back to the app the user was in. */
   readonly refocus?: () => void
   /** Captures a whole display; the default asks Electron's desktopCapturer. Tests pass a fake. */
   readonly capture?: (display: Display) => Promise<Bitmap>
@@ -46,7 +36,6 @@ const FINISH_BUDGET_MS = 1500
 /** Past its own budget, how long a platform call may take before it's given up. */
 const GRACE_MS = 2000
 const CAPTURE_MS = 10_000
-/** How often the pointer is checked for moving to another display. */
 const FOLLOW_MS = 60
 
 const captureDisplay = async (d: Display): Promise<Bitmap> => {
@@ -110,7 +99,6 @@ export const makePointer = (o: PointerOptions) => {
   const fromOverlay = (sender: Electron.WebContents) => sender === overlayContents()
   const send = (channel: string, payload: unknown) => overlayContents()?.send(channel, payload)
 
-  /** Puts the overlay on `display` in Point mode and tells its page. */
   const place = (display: Display) => {
     o.overlay.point(display)
     const tell = () => send('computer-overlay:point', { display: display.id })
@@ -137,7 +125,6 @@ export const makePointer = (o: PointerOptions) => {
     session = null
   }
 
-  /** Brings back the chat windows Point minimised, and the chat to the front. */
   const restore = (s: Session, showChat: boolean) => {
     if (headless) return
     for (const w of s.minimized) if (!w.isDestroyed()) w.restore()
@@ -164,7 +151,6 @@ export const makePointer = (o: PointerOptions) => {
       minimized,
       dragging: false,
       finishing: false,
-      // The overlay follows the pointer to another display, except mid-drag.
       follow: setInterval(() => {
         if (session !== s || s.dragging || s.finishing) return
         const now = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
@@ -321,10 +307,8 @@ export const makePointer = (o: PointerOptions) => {
       o.tell({ active: false, attachments: [], error: message(e) })
     }
   })
-  // The overlay's page went mid-Point: nothing is left to click or to hear Esc, so it is cancelled
-  // (its windows come back, and Esc goes back to the other apps).
+  // Losing the overlay must release global Esc and restore the chat windows.
   o.overlay.onPageLost(() => cancel())
-  // The chat's Point button and shortcut. Answered as the app's other calls are (IpcResult).
   ipcMain.handle('computer:point', (): IpcResult<boolean> => {
     try {
       return { ok: true, value: toggle('chat') }

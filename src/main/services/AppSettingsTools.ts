@@ -1,7 +1,4 @@
-// The work behind the app tools (agent/appSettings.ts): Tomo changing the app's settings and MCP
-// servers when the user asks, each change only once the user approves it on the card. Settings kept
-// in the window (theme, text size) are sent to it as an event; the rest are saved here, and the
-// window is told to read them again. Only the primary has the tools, in its chat with the user.
+// The primary requests approval for each settings change. Window-only settings travel by event.
 import { Effect, Layer } from 'effect'
 import { type McpPairInput, type McpServerInput, mcpNameProblem } from '@shared/mcp'
 import type { Settings } from '@shared/types'
@@ -17,7 +14,6 @@ import { SettingsStore } from './SettingsStore'
 const fail = (text: string): ToolResult => ({ ok: false, text, step: null })
 const message = (e: unknown) => (e && typeof e === 'object' && 'message' in e ? String((e as { message: unknown }).message) : String(e))
 
-/** Pairs for the store, each `{{secret:name}}` replaced by its value (saved encrypted there). */
 const pairsOf = (pairs: Record<string, string> | undefined): McpPairInput[] | { error: string } | undefined => {
   if (!pairs) return undefined
   const out: McpPairInput[] = []

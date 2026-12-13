@@ -1,14 +1,8 @@
-/**
- * The user's own addresses: whatever they run that leads to Tomo's port (a named Cloudflare
- * tunnel, ngrok, ZeroTier, Caddy on a VPS, Headscale). Tomo only makes the QR codes, and tries
- * each address from this computer to say whether it reaches Tomo. (A network that won't route a
- * computer back to itself can make one look unreachable here though phones get through.)
- */
+// A failed local probe may reflect missing NAT loopback even when a phone can connect.
 import type { RemoteConfig } from '@shared/devices'
 import { answersAsTomo } from './cloudflare'
 import type { MakeProvider, ProviderEnv, ProviderReport } from './types'
 
-/** How long a try at an address stands before Settings tries again. */
 const FRESH_MS = 10_000
 
 export interface CustomDeps {

@@ -1,7 +1,3 @@
-// The data behind long-running replies (agent/watch.ts), part of the Db repository: the progress
-// notes checkpoints write, kept as the job's notes (kind progress, in memoryStore), and the record
-// of every pause for being stuck, with what tuning the thresholds reads from it. Kept out of Db.ts
-// so that file only gains the migration and one line.
 import type { Sql } from './sql'
 import type { makeMemoryStore } from './memoryStore'
 import type { Signal } from '../agent/stuck'
@@ -27,15 +23,11 @@ interface PauseRow {
   resumed_at: number | null
 }
 
-// A checkpoint's note is a job note of kind progress that any bot on the job, and the primary,
-// reads as written: "Checkpoint at step 30" over "Done: … | Left: … | getting closer; judged
-// progressing (95% sure)". The same text is read back for the next checkpoint's judge.
+// Checkpoint text is both a job note and input to the next judge.
 
-/** How checkpoint notes are titled; the step follows. */
 export const CHECKPOINT_PREFIX = 'Checkpoint at step '
 /** Checkpoint notes a job keeps in its notes; older ones are hidden (they stay in the history). */
 export const CHECKPOINT_KEEP = 5
-/** The revision note a checkpoint note is saved with, naming its reply. */
 const REPLY_NOTE = 'Checkpoint on reply '
 
 const CLOSER_WORDS: Record<Closer, string> = { closer: 'getting closer', same: 'no closer', further: 'further away' }
@@ -57,11 +49,8 @@ export const readCheckpoint = (r: { title: string; body: string; sessionId: stri
     : { sessionId: r.sessionId, messageId, step, done: r.body, left: '', closer: 'same', verdict: 'unclear', confidence: 0, createdAt: r.createdAt }
 }
 
-/**
- * Moves the progress notes of phase 4's first cut (a table by chat) into the notes of each chat's
- * job, as checkpoint notes written then, one revision each; notes of a chat with no job go. Then
- * drops the table. Appended to Db's MIGRATIONS: never edit it once released.
- */
+// Move legacy per-chat progress into job notes, preserving timestamps. Skip chats without jobs.
+// Released migrations are immutable.
 export const PROGRESS_NOTES_MIGRATION = `
   create temp table moved_notes as
     select p.*, s.job_id,
@@ -82,13 +71,10 @@ export const PROGRESS_NOTES_MIGRATION = `
   drop table moved_notes;
   drop table progress_notes;`
 
-/** How often pauses of one signal were resumed, and how often right away (a likely false alarm). */
 export interface SignalTuning {
   signal: Signal
   pauses: number
-  /** Continued at all. */
   resumed: number
-  /** Continued within the quick window of the pause. */
   resumedQuickly: number
   /** resumedQuickly / pauses: the share of this signal's pauses that were likely false alarms. */
   falseAlarmRate: number
@@ -97,10 +83,7 @@ export interface SignalTuning {
 /** A pause resumed within this long was likely a false alarm: the user saw nothing wrong. */
 export const QUICK_RESUME_MS = 30_000
 
-/**
- * Per signal, how many pauses there were and how many were resumed right away: the numbers to
- * tune stuck.ts's thresholds by. Most pauses first.
- */
+/** Rank pause signals by frequency to tune detector thresholds. */
 export const pauseTuning = (pauses: readonly Pick<StuckPause, 'signal' | 'createdAt' | 'resumedAt'>[], quickMs = QUICK_RESUME_MS): SignalTuning[] => {
   const by = new Map<Signal, SignalTuning>()
   for (const p of pauses) {
@@ -132,7 +115,6 @@ export const stuckStore = (run: Sql['run'], all: Sql['all'], writeCheckpoint: Wr
       resumedAt: r.resumed_at
     }))
   return {
-    /** A checkpoint's note, into the notes of the reply's job. */
     addProgressNote: (jobId: string, n: ProgressNote) => {
       writeCheckpoint(
         jobId,
@@ -167,7 +149,6 @@ export const stuckStore = (run: Sql['run'], all: Sql['all'], writeCheckpoint: Wr
         at
       )
     },
-    /** Continue was pressed on a paused reply: its latest pause was resumed. */
     resumePause: (messageId: string, at: number) => {
       run(
         `update stuck_pauses set resumed_at = ?
@@ -176,9 +157,7 @@ export const stuckStore = (run: Sql['run'], all: Sql['all'], writeCheckpoint: Wr
         messageId
       )
     },
-    /** Every pause, newest first: what tuning the thresholds reads. */
     stuckPauses,
-    /** pauseTuning over every recorded pause. */
     stuckTuning: (quickMs = QUICK_RESUME_MS): SignalTuning[] => pauseTuning(stuckPauses(100_000), quickMs)
   }
 }

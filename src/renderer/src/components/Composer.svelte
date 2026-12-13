@@ -25,16 +25,13 @@
     onmodel
   }: {
     placeholder?: string
-    /** Home: a taller box. */
     tall?: boolean
-    /** In a chat the mascot takes the mic's place while it listens; on Home the mascot is in the middle. */
     inChat?: boolean
     model: string
     onmodel: (id: string) => void
   } = $props()
 
   let text = $state('')
-  /** The open chat ('' is the new chat): what is unsent is kept by it. */
   const key = $derived(app.view?.session.id ?? '')
   /** Files on their way in, each for the chat it was added in: it shows as a chip there at once, until it is stored (or fails). */
   let uploads = $state<Array<{ key: number; chat: string; name: string; size: number }>>([])
@@ -44,10 +41,7 @@
   let dragging = $state(false)
   let focused = $state(false)
   let textarea: HTMLTextAreaElement | undefined = $state()
-  /**
-   * The box grows with its text by CSS (field-sizing). A browser without it (Safari before it
-   * shipped) would keep it one line tall, hiding what is typed: there script sizes it.
-   */
+  /** Measure in script only on browsers without CSS field-sizing. */
   const sizedByCss = typeof CSS !== 'undefined' && CSS.supports('field-sizing', 'content')
   $effect(() => {
     void text
@@ -57,18 +51,15 @@
   })
   let fileInput: HTMLInputElement | undefined = $state()
 
-  // Push-to-talk (lib/voice.svelte.ts): hold the mic to talk, or click once to start and again to stop.
   let pressedAt = 0
   let micButton: HTMLButtonElement | undefined = $state()
   const listening = $derived(voice.phase === 'recording' || voice.phase === 'starting' || voice.phase === 'transcribing')
-  /** The composer shows the listening line in place of the text (in a chat; Home has the stage). */
   const listenLine = $derived(inChat && listening)
 
   const busy = $derived(app.streaming)
   // A test, not text.trim(): that copied the whole draft on every key, and a paste can be megabytes.
   const hasText = $derived(/\S/.test(text))
-  // Nothing waits on a reply: a message sent while one runs (to Tomo, in a job or a bot's own
-  // thread) is queued and answered as soon as it ends.
+  // Messages sent during a reply queue until it ends.
   const sendsWhileBusy = $derived((app.isPrimary || !!app.view?.session.jobId) && (hasText || app.draftAttachments.length > 0))
   const canSend = $derived((hasText || app.draftAttachments.length > 0) && uploading === 0 && app.analyzing.size === 0 && (!busy || sendsWhileBusy))
   // While a Show-me step waits, a message answers it (the reply goes on); attachments stay in the draft.
@@ -76,10 +67,8 @@
   const computerOn = $derived(app.chat.computerEnabled && app.computerSupported)
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
-
   let root: HTMLDivElement | undefined = $state()
   export const focus = () => textarea?.focus()
-  /** Whether the keyboard is in the composer: its text, or one of its buttons. */
   export const holdsFocus = () => !!root?.contains(document.activeElement)
 
   /** Adds a block (such as a quoted reply) after the draft, as one undoable step. */
@@ -91,7 +80,6 @@
     textarea.scrollTop = textarea.scrollHeight
   }
 
-  // Each chat keeps its own unsent text and attachments.
   let loaded: string | null = null
   $effect.pre(() => {
     const next = key
@@ -121,7 +109,6 @@
   const addFiles = async (files: Iterable<File>) => {
     // The chat they are for: a file stored after another chat was opened still goes to this one.
     const chat = key
-    // Every file shows at once, by name, before any of them is read.
     const queued = [...files].map((file) => ({ file, key: ++uploadSeq }))
     uploads.push(...queued.map(({ file, key }) => ({ key, chat, name: file.name || 'pasted-image.png', size: file.size })))
     for (const { file, key } of queued) {
@@ -146,16 +133,12 @@
   }
 
   const removeAttachment = (a: Attachment) => {
-    // A Point's image and note go together.
     const gone = new Set([a.id, app.pointPartner(a.id)].filter((id): id is string => !!id && app.draftAttachments.some((x) => x.id === id)))
     app.draftAttachments = app.draftAttachments.filter((x) => !gone.has(x.id))
     for (const id of gone) void window.api.attachments.discard(id)
   }
 
-  /**
-   * A send that failed: its text and files go back to the chat it was sent in, also when another is
-   * open by now (they used to land in whichever was), above anything written there since.
-   */
+  /** Restore failed sends above any newer draft in the original chat. */
   const giveBack = (chat: string, body: string, files: Attachment[]) => {
     const here = chat === key
     const back = [body, here ? text : app.draftText(chat)].filter((s) => /\S/.test(s)).join('\n\n')
@@ -179,7 +162,6 @@
     const files = app.draftAttachments
     text = ''
     app.draftAttachments = []
-    // Put the draft back when it didn't go, so nothing is lost.
     if (!(await app.send(body, files))) giveBack(chat, body, files)
   }
 
@@ -200,7 +182,6 @@
     }
   }
 
-  // The transcript joins the draft; the voice stage can also clear it (Esc to start over).
   voice.onTranscript = (transcript) => {
     text = hasText ? `${text.trimEnd()} ${transcript}` : transcript
     queueMicrotask(() => textarea?.focus())
@@ -231,7 +212,6 @@
 
   const onWindowKey = (e: KeyboardEvent) => {
     if (app.settingsOpen || app.findOpen) return
-    // Cmd+M on a Mac, Ctrl+M elsewhere.
     if (modKey(e) && e.key.toLowerCase() === 'm') {
       e.preventDefault()
       // Holding the keys down must not flip the mic on and off.
@@ -249,7 +229,6 @@
     }
   }
 
-  // A ring leaves the mic's mascot on each spike in the voice.
   $effect(() => {
     void voice.spikes
     const host = untrack(() => micButton)
@@ -300,7 +279,6 @@
     <div class="flex flex-wrap items-center gap-2 px-2 pt-2">
       {#each app.draftAttachments as a (a.id)}<AttachmentChip attachment={a} onremove={() => removeAttachment(a)} />{/each}
       {#each uploadsHere as u (u.key)}
-        <!-- A file on its way in: its chip, by name, at once; the stored file takes its place. -->
         <div class="flex h-12 items-center gap-2 rounded-lg bg-card pr-4 pl-2 shadow-[0_0_0_1px_var(--ring)]" data-uploading in:pop>
           <div class="grid size-8 animate-pulse place-items-center rounded-sm bg-bubble text-fg-3" aria-hidden="true"><Icon name="paperclip" size={16} /></div>
           <div class="min-w-0">
@@ -330,7 +308,6 @@
         : ''}"
     ></textarea>
     {#if listenLine}
-      <!-- Voice in a chat: the mascot takes the mic's place, and this line the text's. -->
       <div class="listen absolute inset-x-0 top-0 flex items-center gap-2 px-4 pt-4 text-reading" in:fade={{ duration: 120 }}>
         <span class="thinking">{voice.phase === 'transcribing' ? 'Transcribing' : 'Listening'}</span>
         {#if voice.phase !== 'transcribing'}
@@ -353,8 +330,6 @@
         void addFiles([...(input.files ?? [])]).then(() => (input.value = ''))
       }}
     />
-    <!-- Left: what to add or start (+, Point among them), then what this chat's bot may do and
-         whether Tomo answers its approvals. Space alone groups them apart from the right. -->
     <ComposerAddMenu onattach={() => fileInput?.click()} point={computerOn && !window.api.remote.here} onpointadded={() => textarea?.focus()} />
     <ToolsChip />
     <span class="ml-auto"></span>
@@ -405,11 +380,7 @@
 </div>
 
 <style>
-  /*
-   * Glass, as app.css .glass-float, but the frosting is on a layer behind the content rather than on
-   * the box itself: a box with a backdrop filter stops its children's own backdrop filters seeing
-   * past it, and the model list (glass too) opens outside the composer.
-   */
+  /* Apply frosting behind the composer so the model menu can still blur the page outside it. */
   .composer {
     box-shadow:
       inset 0 1px 0 var(--glass-edge),
@@ -426,7 +397,6 @@
     -webkit-backdrop-filter: blur(24px) saturate(180%);
     backdrop-filter: blur(24px) saturate(180%);
   }
-  /* Focused, its ring firms up and a soft halo joins it. */
   .composer.focused {
     box-shadow:
       inset 0 1px 0 var(--glass-edge),
@@ -434,14 +404,10 @@
       0 0 0 4px var(--wash),
       var(--shadow-float);
   }
-  /*
-   * The box grows with its text up to its max-height. Script measured it on every key (height
-   * auto, then read scrollHeight), a forced layout of the window each time.
-   */
+  /* CSS sizing avoids a forced layout on every keystroke. */
   .fit {
     field-sizing: content;
   }
-  /* The listening line sits on the textarea's first line, at its height. */
   .listen {
     height: calc(var(--reading-lh) + 16px);
   }

@@ -1,19 +1,5 @@
-// One streamed call of OpenAI's Responses API, with retries. Requests are always streamed and
-// stateless (store: false): every call carries the whole conversation, so a ChatGPT sign-in (which
-// requires both) and an API key work the same way. Failures come back as ApiError with the kind of
-// failure the app words for the user (driver.ts describeFailure).
-//
-// What can go wrong on the way, and what happens:
-// - no answer at all (a hung server or a dead network path): each attempt gets HEADERS_TIMEOUT_MS to
-//   answer, then it is tried again;
-// - a stream that goes quiet: after IDLE_TIMEOUT_MS without a byte it is cut and reported as a
-//   retryable drop (query.ts picks the reply up where it stopped);
-// - an access token refused before its expiry (401): a ChatGPT sign-in gets a fresh one and the
-//   request goes again, once;
-// - a ChatGPT sign-in that can't give a token (signed out, plan not granted, …): not retried, it
-//   is the sign-in that failed, not the server; only a refresh that couldn't reach OpenAI is;
-// - 429, 5xx, overload and connection errors: retried with exponential backoff and jitter, or after
-//   what Retry-After asked.
+// Retry connection failures here. Once streaming starts, query.ts handles continuation.
+import { makeLineBuffer } from '@shared/lines'
 import type { Credentials, FetchFn, SDKAssistantMessageError } from './types'
 import { ChatGptAuthError } from './chatgpt'
 
@@ -23,11 +9,9 @@ const envMs = (name: string, fallback: number) => {
   const v = Number(process.env[name])
   return Number.isFinite(v) && v > 0 ? v : fallback
 }
-/** How long a request may wait for the server to start answering (TOMO_HTTP_HEADERS_TIMEOUT_MS). */
 export const headersTimeoutMs = () => envMs('TOMO_HTTP_HEADERS_TIMEOUT_MS', 90_000)
 /** How long an open stream may go without a byte before it counts as dropped (TOMO_STREAM_IDLE_TIMEOUT_MS). Reasoning can be quiet for a while, so this is long. */
 export const idleTimeoutMs = () => envMs('TOMO_STREAM_IDLE_TIMEOUT_MS', 300_000)
-/** The first retry's wait; each next one doubles (TOMO_RETRY_BASE_MS). */
 const retryBaseMs = () => envMs('TOMO_RETRY_BASE_MS', 500)
 
 export interface ClientOptions {
@@ -36,18 +20,14 @@ export interface ClientOptions {
   fetch?: FetchFn
   clientApp?: string
   signal: AbortSignal
-  /** Called before each retry, with its number (1, 2, …) and why. */
   onRetry?: (attempt: number, why: string) => void
-  /** How many times a failed request is retried before giving up. */
   maxRetries?: number
   /** Called once the response's stream has opened (every retry of the request is behind it). */
   onOpen?: () => void
-  /** Overrides headersTimeoutMs() and idleTimeoutMs(). */
   headersTimeoutMs?: number
   idleTimeoutMs?: number
 }
 
-/** A Responses API stream event (only the fields read here). */
 export interface ResponseEvent {
   type: string
   [k: string]: unknown
@@ -71,14 +51,10 @@ export class ApiError extends Error {
 
 export const abortError = () => Object.assign(new Error('The reply was stopped'), { name: 'AbortError' })
 
-/**
- * A ChatGPT sign-in that can't give a token: a sign-in failure, unless it only couldn't reach
- * OpenAI (null then: retried like any connection error).
- */
+// Only transient sign-in failures should retry.
 const signInFailure = (e: unknown): ApiError | null =>
   e instanceof ChatGptAuthError && e.code !== 'network' ? new ApiError('authentication_failed', e.message, null, e.code) : null
 
-/** The kind of failure an HTTP status and error code mean. */
 export const classify = (status: number | null, code: string | null, message: string): { kind: SDKAssistantMessageError; retryable: boolean } => {
   const c = code ?? ''
   if (c === 'subscription_sharing_usage_limit_exceeded' || c === 'usage_limit_reached') return { kind: 'rate_limit', retryable: false }
@@ -95,17 +71,12 @@ export const classify = (status: number | null, code: string | null, message: st
   return { kind: 'server_error', retryable: true }
 }
 
-/**
- * What a failed response said. OpenAI's usual body is `{ error: { message, code, param } }`, but a
- * ChatGPT sign-in can also answer `{ detail: "..." }` (or a list of `{ msg }`), and a proxy plain
- * text, so each is read; the status text is often empty, so it is never the only words.
- */
+// Proxies may return plain text and ChatGPT may use detail instead of error.
 export const errorFrom = async (res: Response): Promise<ApiError> => {
   let raw = ''
   try {
     raw = await res.text()
   } catch {
-    // No body.
   }
   let message = ''
   let code: string | null = null
@@ -125,7 +96,6 @@ export const errorFrom = async (res: Response): Promise<ApiError> => {
     if (e?.param && !message.includes(e.param)) message = `${message || 'Invalid parameter'} (parameter: ${e.param})`
     if (!message && code) message = code
   } catch {
-    // Not JSON: the text itself.
     message = raw.replace(/\s+/g, ' ').trim().slice(0, 300)
   }
   if (!message) message = res.statusText.trim() || 'No details were given.'
@@ -134,18 +104,15 @@ export const errorFrom = async (res: Response): Promise<ApiError> => {
   return new ApiError(kind, `API Error: ${res.status} ${message}`, res.status, code, retryable, Number.isFinite(after) && after > 0 ? after : null)
 }
 
-/** A stream that went `ms` without a byte: dropped, as far as the reply is concerned. */
 export const stalledError = (ms: number) =>
   new ApiError('server_error', `The connection went quiet for ${Math.round(ms / 1000)}s, so it was dropped.`, null, 'stream_stalled', true)
 
-/**
- * Server-sent events from a response body: one parsed JSON object per `data:` event. With `idleMs`,
- * a body that sends nothing for that long is cancelled and throws a retryable stalledError.
- */
+// Cancel a silent stream after idleMs so the caller can retry.
 export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal, idleMs?: number): AsyncGenerator<ResponseEvent> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
-  let buffer = ''
+  const lines = makeLineBuffer()
+  let data = ''
   let stalled = false
   let idle: ReturnType<typeof setTimeout> | undefined
   const stop = () => void reader.cancel().catch(() => undefined)
@@ -157,6 +124,7 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: Abort
   signal.addEventListener('abort', stop)
   try {
     for (;;) {
+      if (signal.aborted) throw abortError()
       arm()
       const { value, done } = await reader.read().catch((e) => {
         if (stalled || signal.aborted) return { value: undefined, done: true as const }
@@ -166,34 +134,33 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: Abort
       if (signal.aborted) throw abortError()
       if (stalled) throw stalledError(idleMs!)
       if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let end: number
-      while ((end = buffer.search(/\r?\n\r?\n/)) >= 0) {
-        const block = buffer.slice(0, end)
-        buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, '')
-        const data = block
-          .split(/\r?\n/)
-          .filter((l) => l.startsWith('data:'))
-          .map((l) => l.slice(5).trimStart())
-          .join('\n')
-        if (!data || data === '[DONE]') continue
-        try {
-          yield JSON.parse(data) as ResponseEvent
-        } catch {
-          // A malformed event: skip it.
+      // Split only completed lines. Rescanning a large unfinished JSON event per chunk is quadratic.
+      for (const line of lines.push(decoder.decode(value, { stream: true }))) {
+        if (signal.aborted) throw abortError()
+        if (line) {
+          if (line.startsWith('data:')) data += (data ? '\n' : '') + line.slice(5).trimStart()
+          continue
         }
+        if (!data) continue
+        if (data === '[DONE]') return
+        let event: ResponseEvent | null
+        try {
+          event = JSON.parse(data) as ResponseEvent
+        } catch {
+          event = null
+        }
+        data = ''
+        if (typeof event?.type === 'string') yield event
       }
     }
   } finally {
     clearTimeout(idle)
     signal.removeEventListener('abort', stop)
-    // An event loop left early (an error event, the caller stopped): the body is closed, not left open.
-    if (!signal.aborted) await reader.cancel().catch(() => undefined)
+    stop()
     reader.releaseLock()
   }
 }
 
-/** Waits `ms`, or throws an AbortError as soon as `signal` aborts. */
 export const sleep = (ms: number, signal: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
     if (signal.aborted) return reject(abortError())
@@ -208,19 +175,13 @@ export const backoff = (attempt: number, retryAfter: number | null) =>
 
 const bearer = async (c: Credentials) => (c.kind === 'apiKey' ? c.key : await c.token())
 
-/** An opened stream, and how to close the request behind it. */
 interface Opened {
   body: ReadableStream<Uint8Array>
   /** Ends this request's connection (its own controller, apart from the caller's signal). */
   close: () => void
 }
 
-/**
- * Opens a streamed Responses API call: the events, once the server has accepted it. A failure
- * before any event arrived is retried (`maxRetries`, default 8); `stream` handles the rest. Each
- * attempt has its own controller, so a server that never answers is given up on after the headers
- * timeout without stopping the reply.
- */
+// Each attempt has its own timeout controller so a retry can reuse the parent signal.
 const open = async (path: string, body: unknown, o: ClientOptions): Promise<Opened> => {
   const f = o.fetch ?? fetch
   const url = `${(o.baseURL ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}${path}`
@@ -251,10 +212,15 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
         body: payload,
         signal: request.signal
       })
-      clearTimeout(timer)
-      if (res.ok && res.body) return { body: res.body, close }
+      if (res.ok && res.body) {
+        clearTimeout(timer)
+        return { body: res.body, close }
+      }
+      // An error body can stall after headers, too. Keep the request timeout until it is read.
       failure = res.ok ? new ApiError('server_error', 'The API sent an empty response.', res.status, null, true) : await errorFrom(res)
+      clearTimeout(timer)
       close()
+      if (o.signal.aborted) throw abortError()
       if (failure.code === 'subscription_sharing_invalid_user' && o.credentials.kind === 'chatgpt') o.credentials.invalidate?.()
       // A ChatGPT token refused before its expiry (revoked, clock skew): a fresh one, once.
       else if (failure.status === 401 && o.credentials.kind === 'chatgpt' && o.credentials.refresh && !refreshed) {
@@ -293,20 +259,17 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
   }
 }
 
-/** A streamed `POST /responses`: every event until the response ends. Throws ApiError when it fails. */
 export async function* streamResponse(body: Record<string, unknown>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
   const opened = await open('/responses', { ...body, stream: true, store: false }, o)
-  o.onOpen?.()
   try {
+    o.onOpen?.()
     yield* events(opened.body, o)
   } finally {
     opened.close()
   }
 }
 
-/** The events of an opened stream, until it ends; throws ApiError when it fails or is cut off. */
 async function* events(stream: ReadableStream<Uint8Array>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
-  let ended = false
   const failed = (err: { code?: string; message?: string } | undefined, fallback: string) => {
     const { kind, retryable } = classify(null, err?.code ?? null, err?.message ?? '')
     return new ApiError(kind, err?.message ?? fallback, null, err?.code ?? null, retryable)
@@ -315,8 +278,7 @@ async function* events(stream: ReadableStream<Uint8Array>, o: ClientOptions): As
     if (e.type === 'error') throw failed(e as { code?: string; message?: string }, 'The API stopped with an error.')
     if (e.type === 'response.failed') throw failed((e.response as { error?: { code?: string; message?: string } } | undefined)?.error, 'The response failed.')
     yield e
-    if (e.type === 'response.completed' || e.type === 'response.incomplete') ended = true
+    if (e.type === 'response.completed' || e.type === 'response.incomplete') return
   }
-  // A stream that ends without its last event was cut off.
-  if (!ended) throw new ApiError('server_error', 'The connection closed before the response finished.', null, null, true)
+  throw new ApiError('server_error', 'The connection closed before the response finished.', null, null, true)
 }

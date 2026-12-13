@@ -1,21 +1,15 @@
-// The contract between the chat driver (agent runtime) and the tool sets it offers the model.
-// Each tool set (the browser, computer use) is one in-process SDK MCP server plus the prompt
-// section that explains it and the permission rule for its tools. The driver builds the modules
-// a reply needs, passes them to `query()`, and calls `end` when the reply ends however it ends.
+// The driver builds tool modules per reply and calls end even on cancellation or failure.
 import type { McpServerConfig, PermissionResult } from './runtime'
 import type { Step } from '@shared/steps'
 import type { NewAttachmentInput } from '@shared/types'
 
-/** What a tool set may do to the reply it runs in. */
 export interface RunContext {
   readonly sessionId: string
-  /** The assistant message being written. */
   readonly messageId: string
   /** The job the reply works on (its thread's job), for tool sets that keep job notes (agent/notes.ts). */
   readonly jobId?: string | null
   /** Adds a step line to the reply; it is saved with the message and shown at once. */
   readonly step: (step: Step) => Promise<void>
-  /** Adds a file the user asked for (a screenshot) to the reply. */
   readonly attach: (file: NewAttachmentInput) => Promise<void>
   /** Aborted when the reply ends: done, failed, or stopped. */
   readonly signal: AbortSignal
@@ -24,9 +18,7 @@ export interface RunContext {
 export interface ToolModule {
   /** The MCP server name; the model sees its tools as `mcp__<name>__<tool>`. */
   readonly name: string
-  /** The system prompt section that tells the model how to use these tools. */
   readonly instructions: string
-  /** In-process (createSdkMcpServer), or a server the agent runtime starts or connects to (the user's own, agent/mcp.ts). */
   readonly server: McpServerConfig
   /**
    * A server outside the app (the user's own): its calls get step lines from `stepFor` too, and the

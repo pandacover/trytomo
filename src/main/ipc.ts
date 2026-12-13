@@ -39,7 +39,6 @@ import { Scheduler } from './services/Scheduler'
 
 export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Skills | Asks | Browser | ComputerUse | Usage | Reconciler
 
-/** A change to a bot from Settings: blank instructions or an unknown model or effort are refused rather than saved. */
 const botPatch = (v: unknown): BotPatch => {
   const p = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
   return {
@@ -47,14 +46,12 @@ const botPatch = (v: unknown): BotPatch => {
     ...(typeof p.instructions === 'string' ? { instructions: p.instructions } : {}),
     ...(typeof p.model === 'string' && isOpenAIModel(p.model) ? { model: p.model } : {}),
     ...(EFFORTS.find((e) => e === p.effort) ? { effort: p.effort as BotPatch['effort'] } : {}),
-    // The fox, the name's initial (on a tint), or a small picture.
     ...(cleanAvatar(p.avatar) !== undefined ? { avatar: cleanAvatar(p.avatar)! } : {}),
     ...(Array.isArray(p.modules) ? { modules: cleanModules(p.modules) } : {}),
     ...(p.rules && typeof p.rules === 'object' ? { rules: cleanRules(p.rules) } : {})
   }
 }
 
-/** A server from Settings, in the shape the store takes; the store checks the values. */
 const mcpInput = (v: unknown): McpServerInput => {
   const p = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
   const pairs = (x: unknown) =>
@@ -78,7 +75,6 @@ const mcpInput = (v: unknown): McpServerInput => {
   return input
 }
 
-/** The settings view with who is signed in with ChatGPT, which the settings store doesn't keep. */
 const withAccount = (view: SettingsView) => ChatGpt.use((c) => Effect.sync((): SettingsView => ({ ...view, chatgpt: c.account() })))
 const settingsView = SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
 
@@ -87,7 +83,6 @@ type Handler = (...args: any[]) => Effect.Effect<unknown, { readonly _tag: strin
 /** What the composer's approval switch sends: words to approve by, or null for off. */
 const approverWords = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim().slice(0, 1500) : null)
 
-/** An answer to a card, as the window sent it: only the fields of its kind. */
 const askAnswer = (v: unknown): AskAnswer => {
   const a = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
   if (a.kind === 'chose')
@@ -108,14 +103,12 @@ const rect = (v: unknown): Rect | undefined => {
 }
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
 
-/** Asks where to save a file, over the window in front; null when the user cancels. */
 const saveDialog = async (options: Electron.SaveDialogOptions): Promise<string | null> => {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
   const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
   return result.canceled || !result.filePath ? null : result.filePath
 }
 
-/** Writes a browser recording to Videos/Tomo and returns its path. */
 const saveRecording = (data: ArrayBuffer) => {
   const dir = join(app.getPath('videos'), 'Tomo')
   mkdirSync(dir, { recursive: true })
@@ -131,7 +124,6 @@ const int = (v: unknown, name: string): number => {
   return v
 }
 
-/** A fact typed in Settings: one line, ending like a sentence. Secrets are refused here too. */
 const typedFact = (v: unknown): string => {
   const fact = str(v, 'fact').replace(/\s+/g, ' ').trim().slice(0, 200)
   if (!fact) throw new TypeError('The fact is empty')
@@ -156,7 +148,6 @@ const memoryView = Effect.gen(function* () {
 
 const dbUse = <A>(f: (d: DbApi) => A) => Db.use((db) => db.use(f))
 
-/** Runs a change to memory made in Settings, then returns the new state. */
 const editMemory = (f: (d: DbApi) => unknown) => dbUse(f).pipe(Effect.andThen(memoryView))
 
 /**
@@ -199,7 +190,6 @@ const handlers: Record<string, Handler> = {
       })
     ),
   'sessions:remove': (id) => Jobs.use((j) => j.removeThread(str(id, 'id'))),
-  // Export log: the thread's job, its transcripts and files in a zip the user saves, to attach to an issue.
   'sessions:exportLog': (id) =>
     Effect.gen(function* () {
       const data = yield* (yield* Db).require('Thread', (d) => collectLog(d, str(id, 'id')))
@@ -385,7 +375,6 @@ const handlers: Record<string, Handler> = {
         })
       )
     ),
-  // Sign in with ChatGPT: opens the sign-in page in the browser and waits for it to come back.
   'chatgpt:signIn': () => ChatGpt.use((c) => c.signIn).pipe(Effect.andThen(settingsView)),
   'chatgpt:cancel': () => ChatGpt.use((c) => Effect.sync(() => c.cancel())),
   'chatgpt:signOut': () => ChatGpt.use((c) => c.signOut).pipe(Effect.andThen(settingsView)),
@@ -434,7 +423,6 @@ const handlers: Record<string, Handler> = {
       return path
     }),
 
-  // Usage: an API key's dollars, and replies paused at a limit.
   'usage:get': () => Usage.use((u) => u.view),
   'usage:cancelPause': (messageId) =>
     Effect.gen(function* () {
@@ -457,9 +445,7 @@ const handlers: Record<string, Handler> = {
 /** Calls made while the app quits are never answered; the window closes before it could use one. */
 const unanswered = new Promise<never>(() => {})
 
-/** Remote access (remote.ts), once the app has made it. */
 let remoteAccess: RemoteAccess | null = null
-/** Its settings as last handed to it from a save (remoteKey). */
 let appliedRemote = ''
 export const setRemoteAccess = (r: RemoteAccess) => {
   remoteAccess = r

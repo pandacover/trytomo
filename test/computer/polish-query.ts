@@ -1,6 +1,4 @@
-// CHAT_V2_FAKE_QUERY for render-chat.mjs: a scripted model paced like a real one, so each state of
-// the chat's computer-use parts (live step line, failed and denied steps, the approval and Show-me
-// cards) stays up long enough to be captured.
+// Pace the scripted replies so render-chat.mjs can capture each state.
 import { fakeQuery, type Script } from '../fakeQuery'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))

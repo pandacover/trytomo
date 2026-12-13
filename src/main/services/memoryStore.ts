@@ -1,14 +1,5 @@
-// Memory records, versioned in SQLite: append-only, not git.
-//
-// A record (memory_records) has a stable id, a type, a title, aliases and a scope: the user's
-// profile, one bot's playbook, one job's notes, or the archive. What it says lives in its versions
-// (memory_versions): a version is current from the revision that added it until the one that
-// replaced or hid it, so any earlier profile can be read back and restored, under the same ids.
-// Each version says who wrote it and the job or chat it came from. Rows are never rewritten,
-// except by purge, which deletes a record and all its versions for good.
-//
-// memory_search is an FTS5 index over each record's title, aliases and current version, kept in
-// step by triggers, which `recall` searches. Hidden records (no current version) aren't in it.
+// A record keeps its ID across versions. Each version is visible from its opening revision
+// until replaced or hidden. Purge deletes all versions. Triggers index only live records in FTS5.
 import type { JobNoteKind, MemoryRecord, MemoryRecordType, MemoryRevision, MemoryScope, MemoryVersion, MemoryWriter } from '@shared/types'
 import type { ReconcilePlan } from '../reconciler'
 import { type Sql, groupBy, parseJson } from './sql'
@@ -18,11 +9,8 @@ export const MEMORY_LIMIT = 150
 /** Notes one job may keep; a bot that writes more is told to fold them into fewer. */
 export const JOB_NOTE_LIMIT = 200
 
-/**
- * Turns memory_facts into records. Every fact, live or not, becomes a profile record with one
- * version under the fact's own id, so the history and every earlier profile read back as before.
- * Appended to Db's MIGRATIONS: never edit it once released, add a migration instead.
- */
+// Keep legacy fact IDs and revision ranges, including hidden facts.
+// Released migrations are immutable. Append new ones to Db.MIGRATIONS.
 export const MEMORY_RECORDS_MIGRATION = `
   alter table memory_revisions add column writer text not null default 'user';
   update memory_revisions set writer = 'extractor' where kind = 'learned';
@@ -86,10 +74,8 @@ export const MEMORY_RECORDS_MIGRATION = `
       from memory_facts f left join memory_revisions r on r.rev = f.added_rev order by f.id;
   drop table memory_facts;`
 
-/** A fact for the profile; a plain string is a fact with no title. */
 export type NewFact = string | { fact: string; type?: MemoryRecordType; title?: string; aliases?: string[] }
 
-/** Changes to the profile; `update` and `remove` refer to record ids. */
 export interface MemoryChange {
   add: NewFact[]
   update: Array<{ id: number; fact: string }>
@@ -105,7 +91,6 @@ export interface MemoryOrigin {
   note?: string | null
 }
 
-/** A record `recall` found. */
 export interface RecallHit {
   id: number
   scope: MemoryScope
@@ -119,9 +104,7 @@ export interface RecallHit {
 }
 
 export interface RecallScope {
-  /** Also search this bot's playbook. */
   botId?: string | null
-  /** Also search this job's notes. */
   jobId?: string | null
   limit?: number
 }
@@ -136,19 +119,13 @@ interface SqlHelpers extends Sql {
 
 const FOREVER = Number.MAX_SAFE_INTEGER
 
-/** Two texts that differ only in case or a final full stop say the same thing. */
 export const sameText = (a: string, b: string) => textKey(a) === textKey(b)
 const textKey = (text: string) => text.trim().toLowerCase().replace(/[.!]+$/, '')
 
 const LINK = /\[\[([^[\]\n]{1,80})\]\]/g
-/** The names a body links to, written [[like this]]. */
 export const linkNames = (body: string) => [...body.matchAll(LINK)].map((m) => m[1]!.trim()).filter(Boolean)
 
-/**
- * The FTS5 query for what an agent asked: each word as a quoted term (so nothing it writes is
- * read as query syntax), words of three letters or more as prefixes too ("cat" finds "cats"),
- * any of them matching; bm25 ranks records that match more of them first. Null for no words.
- */
+/** Quote words to disable FTS syntax. Search prefixes for words of at least three letters. */
 export const ftsQuery = (text: string): string | null => {
   const words = [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 16)
   if (words.length === 0) return null
@@ -234,14 +211,11 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       rev
     )
 
-  /** The records in a scope now, or as they were at revision `rev`. */
   const records = (scope: MemoryScope = 'profile', scopeId: string | null = null, rev = FOREVER): MemoryRecord[] =>
     toRecords(rowsAt(scope, scopeId, rev))
 
-  /** The profile now, or as it was at revision `rev`. */
   const profile = (rev?: number) => records('profile', null, rev)
 
-  /** One record as it is now; undefined when it is hidden or gone. */
   const getRecord = (id: number): MemoryRecord | undefined => {
     const row = one<CurrentRow>(`select ${COLUMNS} from memory_records r join memory_versions v on v.record_id = r.id and v.removed_rev is null where r.id = ?`, id)
     return row ? toRecords([row])[0] : undefined
@@ -285,10 +259,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
     }
   }
 
-  /**
-   * After records get new names, links elsewhere that name them can now find them: those of records
-   * that can see them (in the same scope, or anywhere for a profile record; see `relink`).
-   */
+  /** A new name can resolve existing links in the same scope, or everywhere for a profile record. */
   const relinkNamed = (renamed: number[]) =>
     all<{ id: number }>(
       `select c.id from memory_current c where c.body like '%[[%' and exists (
@@ -297,7 +268,6 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       JSON.stringify(renamed)
     ).map((r) => r.id)
 
-  /** Writes puts and hides closes as one revision. */
   const apply = (puts: Put[], closes: number[], origin: MemoryOrigin): { rev: number; ids: number[] } => {
     const rev = revision(origin)
     const now = Date.now()
@@ -348,12 +318,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
     return { rev, ids }
   }
 
-  /**
-   * Applies a change to the profile as one new revision. An update is a new version of the same
-   * record. Adds that repeat a live record are skipped, so the extractor can be sloppy; one that
-   * repeats a hidden record brings it back under its old id. Returns what changed, or null when
-   * nothing did (no revision).
-   */
+  /** Skip live duplicates and revive hidden matches under their original IDs. A no-op creates no revision. */
   const changeMemory = (change: MemoryChange, origin: MemoryOrigin): { rev: number; added: string[]; removed: string[] } | null =>
     transaction(() => {
       const live = profile()
@@ -400,7 +365,6 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       }
     })
 
-  /** Hides every profile record, as one revision that can be restored from. */
   const clearMemory = () => changeMemory({ add: [], update: [], remove: profile().map((r) => r.id) }, { kind: 'cleared' })
 
   /** Every bot's playbook as it is now, or was at `rev`: long-term memory's other scope besides the profile. */
@@ -413,10 +377,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       rev
     )
 
-  /**
-   * Brings back the profile and the playbooks as they were at `rev`, as a new revision under the
-   * same ids, so history is kept. Purged records are gone, so they never come back.
-   */
+  /** Restore profile and playbooks as a new revision. Purged records cannot be restored. */
   const restoreMemory = (rev: number) =>
     transaction(() => {
       const target = [...rowsAt('profile', null, rev), ...playbookRowsAt(rev)]
@@ -441,21 +402,14 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
     exec('pragma wal_checkpoint(truncate)')
   }
 
-  /**
-   * Deletes records outright, then scrubs. Db opens the file with secure_delete on, so the
-   * deleted rows (and every earlier copy of them that an update or a merge freed) are zeroed.
-   */
+  /** SQLite secure_delete zeros deleted rows. Also scrub the FTS index and WAL. */
   const destroy = <A>(f: () => A): A => {
     const result = transaction(f)
     scrub()
     return result
   }
 
-  /**
-   * Deletes a record and every version of it, for good: for "forget this" and anything
-   * sensitive, where hiding isn't enough. A profile record's purge is a revision (with no text),
-   * so the history says something went. Returns whether there was such a record.
-   */
+  /** Purge removes every version. Record the deletion in history without retaining its text. */
   const purgeRecord = (id: number): boolean =>
     destroy(() => {
       const r = one<{ scope: string }>('select scope from memory_records where id = ?', id)
@@ -465,7 +419,6 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       return true
     })
 
-  /** A record's versions, newest first, with the chat each came from. */
   const recordVersions = (id: number): MemoryVersion[] =>
     all<{
       id: number
@@ -495,10 +448,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       createdAt: v.created_at
     }))
 
-  /**
-   * Changes to the profile and the playbooks, newest first; a playbook's lines say whose it is.
-   * Job notes and the archive have their own records.
-   */
+  /** Profile and playbook history excludes job notes and archived records. */
   const memoryHistory = (limit = 100): MemoryRevision[] => {
     const revs = all<{ rev: number; kind: string; writer: string; session_id: string | null; note: string | null; created_at: number }>(
       `select * from memory_revisions where kind not in ('noted', 'archived') order by rev desc limit ?`,
@@ -513,6 +463,8 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       oldest,
       oldest
     ).map((v) => (v.scope === 'bot' ? { ...v, body: `${v.bot ?? 'A bot'}’s playbook: ${v.body}` } : v))
+    const added = groupBy(versions, (v) => v.added_rev, (v) => v.body)
+    const removed = groupBy(versions, (v) => v.removed_rev, (v) => v.body)
     return revs.map((r) => ({
       rev: r.rev,
       kind: r.kind as MemoryRevision['kind'],
@@ -520,16 +472,12 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       sessionId: r.session_id,
       note: r.note,
       createdAt: r.created_at,
-      added: versions.filter((v) => v.added_rev === r.rev).map((v) => v.body),
-      removed: versions.filter((v) => v.removed_rev === r.rev).map((v) => v.body)
+      added: added.get(r.rev) ?? [],
+      removed: removed.get(r.rev) ?? []
     }))
   }
 
-  /**
-   * Saves a note a bot wrote on a job. There is one note of each SINGLE_NOTES kind per job (a new
-   * one is its next version); decisions and progress notes pile up, a record each. Returns the
-   * record's id, and null for `rev` when the note said what the current one already does.
-   */
+  /** Singleton notes gain versions. Decisions and progress notes get separate records. Unchanged notes return a null revision. */
   const writeNote = (
     jobId: string,
     note: { kind: JobNoteKind; text: string; title?: string },
@@ -551,12 +499,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       return { id: saved.ids[0]!, rev: saved.rev, replaced: !!existing }
     })
 
-  /**
-   * Saves a progress note a checkpoint wrote (agent/watch.ts), titled `title` (which starts with
-   * `prefix`), and hides all but the latest `keep` of the job's notes titled so, in one revision:
-   * checkpoints come every 10 or so steps, and only the latest few are worth a place in every
-   * prompt. The hidden ones stay in the history.
-   */
+  /** Keep only the latest matching checkpoints in prompts. Hidden notes remain in history. */
   const writeCheckpointNote = (
     jobId: string,
     note: { title: string; text: string },
@@ -583,7 +526,6 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       return { id: saved.ids[0]!, rev: saved.rev }
     })
 
-  /** A job's notes, oldest first. */
   const jobNotes = (jobId: string) => records('job', jobId)
 
   const archive = (
@@ -605,23 +547,14 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       return { id: saved.ids[0]!, rev: saved.rev }
     })
 
-  /**
-   * Files a finished job in the archive: its summary, searched with `recall`, never in a prompt.
-   * Archiving the same job again writes a new version of its record. `sessionId` is the thread
-   * the summary was written from.
-   */
+  /** Rearchiving a job adds a version. Summaries are available through recall only. */
   const archiveJob = (jobId: string, summary: string, opts: { title: string; aliases?: string[]; sessionId?: string | null; writer?: MemoryWriter }) =>
     archive('job', jobId, summary, opts)
 
-  /** Files an old conversation in the archive, as archiveJob does a job. */
   const archiveConversation = (sessionId: string, summary: string, opts: { title: string; aliases?: string[]; jobId?: string | null; writer?: MemoryWriter }) =>
     archive('conversation', sessionId, summary, { ...opts, sessionId })
 
-  /**
-   * Files a stretch of the primary's chat with the user in the archive (type 'chat', scope id the
-   * bot whose chat it is), where only that bot's recall finds it. Each stretch is a record of its
-   * own; `sessionId` is the conversation it came from.
-   */
+  /** Each conversation segment is searchable only by the originating bot. */
   const archiveChat = (botId: string, record: { title: string; body: string }, opts: { sessionId: string | null }): { id: number; rev: number } =>
     transaction(() => {
       const saved = apply([{ body: record.body, type: 'chat', title: record.title, aliases: [], scope: 'archive', scopeId: botId }], [], {
@@ -632,7 +565,6 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       return { id: saved.ids[0]!, rev: saved.rev }
     })
 
-  /** Deletes a job's notes and its archive record for good (when the job itself is deleted). */
   const forgetJob = (jobId: string): number =>
     destroy(() =>
       Number(
@@ -640,11 +572,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       )
     )
 
-  /**
-   * Full-text search over the titles, aliases and current versions of the profile and the
-   * archive, plus the playbook of `botId` and the notes of `jobId` when given. Best match first.
-   * The archive's stretches of a bot's chat with the user are that bot's alone.
-   */
+  /** Search the shared profile and archive, plus the current bot’s playbook, private chats and job notes. */
   const recall = (query: string, scope: RecallScope = {}): RecallHit[] => {
     const match = ftsQuery(query)
     if (!match) return []
@@ -683,12 +611,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
     }))
   }
 
-  /**
-   * Saves what the daily reconciler planned (reconciler.ts) as one revision written by
-   * 'reconciler', each version with the job it came from. A change is skipped when its record is no
-   * longer live as the plan saw it: purged, hidden, edited, or outside the profile and playbooks.
-   * New records past the profile's limit are dropped. `rev` is null when nothing was left to change.
-   */
+  /** Apply one revision, skipping records changed since planning and additions beyond the profile limit. */
   const reconcile = (plan: ReconcilePlan, note: string): { rev: number | null; added: string[]; removed: string[]; applied: string[]; skipped: number } =>
     transaction(() => {
       const current = (id: number) => one<{ scope: string; body: string }>(`select scope, body from memory_current where id = ?`, id)
@@ -730,16 +653,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
       return { rev: saved.rev, added: puts.map((p) => p.body), removed, applied, skipped }
     })
 
-  /** Each bot's playbook now, by bot id. */
-  const playbooks = (): Map<string, MemoryRecord[]> => {
-    const out = new Map<string, MemoryRecord[]>()
-    for (const r of toRecords(playbookRowsAt(FOREVER))) {
-      const list = out.get(r.scopeId ?? '') ?? []
-      list.push(r)
-      out.set(r.scopeId ?? '', list)
-    }
-    return out
-  }
+  const playbooks = () => groupBy(toRecords(playbookRowsAt(FOREVER)), (r) => r.scopeId ?? '', (r) => r)
 
   return {
     records,
@@ -762,10 +676,7 @@ export const makeMemoryStore = ({ all, one, run, transaction, exec }: SqlHelpers
     archiveChat,
     forgetJob,
     recall,
-    /**
-     * The memory revision a chat sees. It is fixed the first time the chat asks, so the
-     * profile reaches the model once per chat and the system prompt stays the same after.
-     */
+    /** Pin the revision on first use to keep the system prompt stable for the chat. */
     sessionMemoryRev: (sessionId: string): number => {
       const row = one<{ memory_rev: number | null }>('select memory_rev from sessions where id = ?', sessionId)
       if (row?.memory_rev != null) return row.memory_rev

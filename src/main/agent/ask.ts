@@ -1,15 +1,4 @@
-// The ask tools: how a bot puts a question to the user as a card and waits for the answer, instead of
-// writing it in prose and ending its reply. services/Asks.ts keeps what waits and shows the cards.
-//
-//   ask_user(question, options, multiple?)  a pick between 2–6 options, each with a line on what it
-//                                           means and an optional preview; the user may answer in
-//                                           their own words instead
-//   request_secret(label, reason, name?)    a private card for a password, key or token; the bot
-//                                           gets a placeholder, never the value (agent/secrets.ts)
-//   list_secrets()                          the secrets saved so far, by name
-//
-// Every bot has them, in every thread: the reply waits on the card (a job's thread shows as waiting
-// in the sidebar), and Stop or the reply ending takes the card away.
+// The reply waits for the user’s card. Secret answers return only a placeholder to the model.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import { type AskAnswer, type AskOption, MAX_OPTIONS, SECRET_NAME, secretNameOf, secretRef } from '@shared/asks'
@@ -23,7 +12,6 @@ export type AskRequest =
 export interface AskDeps {
   /** Shows the card and waits for the user's answer; declined when the reply ends first. */
   ask: (ctx: RunContext, request: AskRequest) => Promise<AskAnswer>
-  /** The saved secrets' names and labels. */
   secrets: () => Array<{ name: string; label: string }>
 }
 
@@ -45,7 +33,6 @@ const sanitizeOptions = (options: AskOption[]) =>
     }))
     .filter((o, i, all) => o.label && all.findIndex((x) => x.label.toLowerCase() === o.label.toLowerCase()) === i)
 
-/** What the model is told of the user's answer to a choice. */
 export const choiceAnswerText = (a: AskAnswer) => {
   if (a.kind === 'chose') return `The user chose: ${a.labels.join('; ')}.${a.note ? ` They added: ${a.note}` : ''}`
   if (a.kind === 'said') return `The user answered in their own words instead of picking an option: ${a.text}`

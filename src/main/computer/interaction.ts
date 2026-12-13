@@ -11,7 +11,6 @@ import type { ScreenRect } from './platform/types'
  */
 export type ApprovalKind = RuleId | 'team' | 'mcp'
 
-/** An approval Tomo may answer for the user: where it is asked, what it is, and what it is for. */
 export interface DeputyRequest {
   readonly owner: Owner
   readonly title: string
@@ -25,7 +24,6 @@ export interface DeputyRequest {
  */
 export type Deputy = (request: DeputyRequest, signal: AbortSignal) => Promise<{ approved: true } | { approved: false; note: string } | null>
 
-/** The reply a wait belongs to, so the chat can show it in the right place. */
 export interface Owner {
   readonly sessionId: string
   readonly messageId: string
@@ -54,7 +52,6 @@ export type TeachOutcome =
   | { kind: 'said'; text: string }
   | { kind: 'stopped' }
 
-/** What computer use is waiting on the human for; null when the wait is over. */
 export type Waiting =
   | ({ kind: 'approval'; id: string; title: string; detail: string } & Owner)
   | ({ kind: 'teach'; id: string; instruction: string; step: number; total: number } & Owner)
@@ -65,7 +62,6 @@ export type Waiting =
  * Show-me mode. Each has at most one outstanding request; a new one releases the old.
  */
 export const makeInteraction = (hooks: {
-  /** Show or clear the Show-me spotlight. */
   readonly spotlight: (target: TeachTarget | null) => void
   /** The overlay frame goes while the human decides. */
   readonly notActing: () => void
@@ -105,7 +101,6 @@ export const makeInteraction = (hooks: {
 
   const mine = (o: Owner, w: Owner) => o.sessionId === w.sessionId && o.messageId === w.messageId
 
-  /** Completes at the next change of what waits. */
   const nextChange = Effect.callback<void>((resume) => {
     listeners.add(on)
     function on() {
@@ -116,10 +111,7 @@ export const makeInteraction = (hooks: {
   })
 
   return {
-    /**
-     * Shows Approve / Deny and waits for the answer. A new approval of the same reply releases its
-     * old one (denied); another reply's waits its turn, so two chats never deny each other's.
-     */
+    /** Replace this reply's previous approval, but queue behind another reply's. */
     requestApproval: (owner: Owner, title: string, detail: string) =>
       Effect.gen(function* () {
         while (approval && !mine(owner, approval.wait)) yield* nextChange
@@ -164,7 +156,6 @@ export const makeInteraction = (hooks: {
     teachPending: () => teach !== null,
     /** The Show-me step waiting now, even while an approval waits too. */
     teachWait: () => teach?.wait ?? null,
-    /** The spotlight of the step waiting now (input space), if one waits. */
     teachTarget: (): TeachTarget | null => teach?.target ?? null,
     /** The control of step `id` moved: the spotlight follows it. Ignored once that step is over. */
     moveTeach: (id: string, rect: ScreenRect) =>

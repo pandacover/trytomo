@@ -66,7 +66,6 @@ const looksBinary = (bytes: Uint8Array) => bytes.subarray(0, 8000).includes(0)
 
 /** Makes an image smaller before it goes to a model, or returns null to send it as it is. */
 export type ShrinkImage = (data: Buffer, mime: string) => { data: Buffer; mime: string } | null
-/** Reads a saved video's length and size (video.ts), or null when it can't be decoded. */
 export type ProbeVideo = (path: string) => Promise<VideoInfo | null>
 
 const clock = (s: number) => {
@@ -76,10 +75,7 @@ const clock = (s: number) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`
 }
 
-/**
- * How a video is put to the model: what it is, and how to see and hear it. The file itself isn't
- * sent (the model doesn't take video); the video tools (agent/video.ts) give frames and a transcript.
- */
+/** The model gets metadata and can request frames or a transcript through tools. */
 export const describeVideo = (a: Pick<Attachment, 'id' | 'name' | 'size' | 'video'>): string => {
   const name = a.name.replace(/"/g, "'")
   const mb = `${(a.size / 1024 / 1024).toFixed(1)} MB`
@@ -91,30 +87,21 @@ ${about} The video itself isn't in this message: you see it through the video to
 </video>`
 }
 
-/**
- * Characters of encoded attachments kept in memory. A reply usually sends only its own message's
- * files (the session has the rest), but one that starts a session sends the whole chat's, and
- * reading and base64-encoding a 20 MB PDF makes a 27 MB string. The files never change, so their
- * blocks are kept.
- */
+/** Cache immutable blocks for fresh sessions that need to resend the entire chat. */
 const PART_CACHE_CHARS = 96 * 1024 * 1024
 
 export class Attachments extends Context.Service<
   Attachments,
   {
     readonly add: (input: NewAttachmentInput) => Effect.Effect<Attachment, InvalidInput | FileError | DbError>
-    /** A video the user picked or dropped, copied from where it is on disk (a large one never passes through memory). */
     readonly addVideoFile: (input: { path: string; name: string; mime: string }) => Effect.Effect<Attachment, InvalidInput | FileError | DbError>
     readonly discard: (id: string) => Effect.Effect<void, DbError>
     readonly read: (id: string) => Effect.Effect<{ data: Uint8Array<ArrayBuffer>; mime: string }, NotFound | FileError | DbError>
-    /** Where a file is on disk and its type, to serve it without reading it into memory. */
     readonly locate: (id: string) => Effect.Effect<{ path: string; mime: string }, NotFound | DbError>
-    /** The files as content blocks: images and PDFs as the model reads them, text files inline. */
     readonly toBlocks: (attachments: readonly StoredAttachment[]) => Effect.Effect<PromptBlock[], FileError>
     readonly removeFiles: (paths: readonly string[]) => Effect.Effect<void>
   }
 >()('chat-v2/Attachments') {
-  /** With `shrink`, images too big for a model are made smaller before they are sent. */
   static layerWith(shrink: ShrinkImage, probe: ProbeVideo = async () => null) {
     return Layer.effect(
       Attachments,
@@ -158,14 +145,12 @@ export class Attachments extends Context.Service<
         const tooLarge = (name: string, limit: number) =>
           new InvalidInput({ message: `${name} is larger than ${limit >= 1024 ** 3 ? `${limit / 1024 ** 3} GB` : `${limit / 1024 / 1024} MB`}` })
 
-        /** Writes the file into the attachments folder (`write` given its path) and records it. */
         const save = Effect.fn('Attachments.save')(function* (name: string, given: string, kind: AttachmentKind, size: number, write: (path: string) => Promise<void>) {
           const ext = extname(name).toLowerCase().replace(/[^.\w]/g, '')
           const path = join(paths.attachmentsDir, `${randomUUID()}${ext}`)
           yield* Effect.tryPromise({ try: () => write(path), catch: fileError('Could not save file') })
           const mime =
             kind === 'image' ? imageMime(name, given) : given || (kind === 'audio' ? 'audio/mpeg' : kind === 'video' ? videoMime(name) : 'text/plain')
-          // A video's length and size are read now, for its chip and for the model.
           const video = kind === 'video' ? yield* Effect.promise(() => probe(path).catch(() => null)) : null
           const stored = yield* db.use((d) => d.insertAttachment({ name, mime, size, kind, path, video }))
           const { path: _path, ...attachment } = stored
@@ -205,14 +190,12 @@ export class Attachments extends Context.Service<
               blocks.push({ type: 'text', text: describeAudio(a.name, a.analysis) })
               continue
             }
-            // So does video: what it is, and the tools that show and transcribe it.
             if (a.kind === 'video') {
               blocks.push({ type: 'text', text: describeVideo(a) })
               continue
             }
             const known = cache.get(a.id)
             if (known) {
-              // Used just now, so it goes to the back of the line.
               cache.delete(a.id)
               cache.set(a.id, known)
               blocks.push(known.block)
@@ -227,7 +210,6 @@ export class Attachments extends Context.Service<
               block = { type: 'image', source: { type: 'base64', media_type: image.mime as 'image/png', data: encoded } }
               chars = encoded.length
             } else if (a.kind === 'pdf') {
-              // The model reads the PDF itself: its text, and its pages as images.
               const encoded = data.toString('base64')
               block = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: encoded }, title: a.name }
               chars = encoded.length

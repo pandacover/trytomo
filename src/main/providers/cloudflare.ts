@@ -1,17 +1,5 @@
-/**
- * Cloudflare: a quick tunnel (`cloudflared tunnel --url http://127.0.0.1:<port>`) gives Tomo a
- * public https://<words>.trycloudflare.com address, from anywhere, with nothing to install on the
- * phone. Tomo runs cloudflared while it's on and stops it with the app.
- *
- * It's on the open internet: anyone with the address reaches the pairing page, and only the
- * pairing code lets them further. Cloudflare carries the traffic. A quick tunnel's address is new
- * each time it starts, so devices pair again after Tomo restarts; a fixed address is a named
- * tunnel the user runs (Settings' own address).
- *
- * The address counts as ready once Tomo answers at it (a new name took a minute to reach DNS),
- * asked of Cloudflare's DNS: the computer's own resolver remembers a "no such name" from the first
- * try, before the name existed, for minutes.
- */
+// A quick tunnel has a new public address each run, so users must pair again.
+// Check readiness via Cloudflare DNS to avoid cached negative responses from the local resolver.
 import { type ChildProcess, spawn } from 'node:child_process'
 import { lookup as dnsLookup } from 'node:dns'
 import { Resolver } from 'node:dns/promises'
@@ -23,7 +11,6 @@ import { tool } from './tools'
 import type { MakeProvider, ProviderEnv, ProviderReport } from './types'
 
 export const tunnelArgs = (port: number) => ['tunnel', '--no-autoupdate', '--url', `http://127.0.0.1:${port}`]
-/** The address cloudflared prints once the tunnel is up. */
 export const tunnelUrl = (output: string): string | undefined => /https:\/\/[a-z0-9-]+\.trycloudflare\.com/.exec(output)?.[0]
 /** The few lines that say why it stopped, without the banner. */
 const lastLines = (output: string) =>
@@ -34,13 +21,10 @@ const lastLines = (output: string) =>
     .slice(-3)
     .join(' ')
 
-/** Waits between restarts of a tunnel that stopped by itself. */
 const BACKOFF_MS = [2000, 5000, 15_000, 60_000]
 
 export interface CloudflareDeps {
-  /** Starts cloudflared; a stand-in in tests. */
   readonly spawn?: (args: string[]) => ChildProcess
-  /** Whether Tomo answers at the address (remote.ts's x-tomo-server header). */
   readonly reaches?: (url: string) => Promise<boolean>
 }
 
@@ -64,7 +48,6 @@ const lookup: LookupFunction = (host, options, done) => {
   )
 }
 
-/** Whether Tomo answers at a new tunnel's address, by way of Cloudflare's DNS. */
 export const answersThroughTunnel = (url: string) =>
   new Promise<boolean>((resolve) => {
     const req = request(new URL('api/ping', url.endsWith('/') ? url : `${url}/`), { timeout: 4000, lookup }, (res) => {

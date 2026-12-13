@@ -1,4 +1,3 @@
-// attachment:// (src/main/protocols.ts): which bytes of a file a Range header asks for.
 import { describe, expect, test } from 'bun:test'
 import { byteRange } from '../src/main/services/Attachments'
 

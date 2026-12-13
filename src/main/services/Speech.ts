@@ -1,8 +1,5 @@
-// Voice input to text. OpenAI transcribes it by default, on the same credentials replies use (the
-// ChatGPT sign-in or the API key, stt.ts); Settings › Voice can pick ElevenLabs Scribe instead.
-// The ChatGPT plan token isn't documented to allow transcription, so when OpenAI refuses it, a
-// saved OpenAI API key is tried, then ElevenLabs if it has a key. Video transcripts stay on
-// ElevenLabs (services/Videos.ts): they need word times, speakers and files far over 25 MB.
+// If ChatGPT refuses transcription, try a saved API key and then ElevenLabs.
+// Video transcripts always use ElevenLabs for speaker labels, word timing and larger files.
 import { Context, Effect, Layer } from 'effect'
 import { InvalidInput, MissingApiKey, ProviderError, type ConfigError, errorMessage } from '../errors'
 import { OPENAI_MAX_AUDIO_BYTES, SttError, transcribeWithOpenAI, type Bearer } from '../stt'
@@ -49,7 +46,6 @@ export class Speech extends Context.Service<
           if (audio.byteLength > OPENAI_MAX_AUDIO_BYTES) return yield* new InvalidInput({ message: 'Recording is too long to transcribe (over 25 MB).' })
           const view = yield* settings.view
           const signedIn = config.auth === 'login' && chatgpt.account() !== null
-          // The sign-in replies use first; a saved API key when that is the sign-in, or as the fallback.
           const tries: Bearer[] = []
           if (signedIn) tries.push({ kind: 'chatgpt', token: chatgpt.token, refresh: chatgpt.refresh, invalidate: chatgpt.invalidate })
           if (view.hasOpenAIKey) tries.push({ kind: 'apiKey', key: yield* settings.apiKey('openai') })

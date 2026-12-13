@@ -1,5 +1,3 @@
-// The runtime's built-in tools (Read, Glob, Grep, Bash): Claude Code's input keys and behaviour,
-// errors as results rather than throws, and abort/timeout killing a running command.
 import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -20,19 +18,10 @@ const put = (root: string, rel: string, body: string | Buffer, ageSec = 0) => {
   return p
 }
 
-describe('schemas', () => {
-  test('each is a strict-friendly object schema with Claude Code keys', () => {
-    expect(Object.keys(BUILTINS).sort()).toEqual(['Bash', 'Glob', 'Grep', 'Read'])
-    for (const b of Object.values(BUILTINS)) {
-      expect(b.parameters.type).toBe('object')
-      expect(b.parameters.additionalProperties).toBe(false)
-      expect(b.description.length).toBeGreaterThan(20)
-    }
-    expect((BUILTINS.Read!.parameters.required as string[])).toEqual(['file_path'])
-    expect((BUILTINS.Glob!.parameters.required as string[])).toEqual(['pattern'])
-    expect((BUILTINS.Grep!.parameters.required as string[])).toEqual(['pattern'])
-    expect((BUILTINS.Bash!.parameters.required as string[])).toEqual(['command'])
-  })
+test('the API schemas require each tool’s primary argument and reject extra fields', () => {
+  for (const [name, arg] of Object.entries({ Read: 'file_path', Glob: 'pattern', Grep: 'pattern', Bash: 'command' })) {
+    expect(BUILTINS[name]!.parameters).toMatchObject({ type: 'object', additionalProperties: false, required: [arg] })
+  }
 })
 
 describe('Read', () => {

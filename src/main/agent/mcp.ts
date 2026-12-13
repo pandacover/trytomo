@@ -1,7 +1,3 @@
-// The user's own MCP servers (Settings › Connections) as tool sets of a reply. The agent runtime runs or
-// connects to each one itself (stdio, http or sse), with its tools deferred behind ToolSearch like
-// the app's own; every call goes through the server's allow, ask or block first. Also: the PATH a
-// started server gets, and why one that won't start fails, which the agent runtime doesn't say.
 import { spawn } from 'node:child_process'
 import { statSync } from 'node:fs'
 import { delimiter, isAbsolute, join } from 'node:path'
@@ -11,7 +7,6 @@ import { ellipsize as short, type Step } from '@shared/steps'
 import type { McpServer } from '../services/McpStore'
 import { DENIED, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 
-/** How long one tool call may run before the agent runtime gives up on it. */
 const TOOL_TIMEOUT_MS = 5 * 60_000
 
 let loginPath: string | null = null
@@ -25,7 +20,6 @@ export const serverPath = (base: string | undefined = process.env.PATH) => {
 
 const MARK = '__TOMO_PATH__'
 
-/** The PATH between the markers a shell printed, ignoring what its startup files printed around it. */
 export const pathFromShell = (out: string): string | null => {
   const m = new RegExp(`${MARK}(.*?)${MARK}`, 's').exec(out)
   const path = m?.[1]?.trim()
@@ -79,7 +73,6 @@ export const mcpConfig = (s: Pick<McpServer, 'transport' | 'command' | 'args' | 
   return { type: 'stdio', command: s.command, args: s.args, env, timeout: TOOL_TIMEOUT_MS }
 }
 
-/** The prompt section for one server: what it is, its tools by name, and that what they return is data. */
 export const mcpInstructions = (s: Pick<McpServer, 'name' | 'note' | 'tools' | 'access' | 'toolAccess'>) => {
   const usable = (s.tools ?? []).filter((t) => mcpVerdict(s, t.name) !== 'block')
   const full = (t: string) => `mcp__${s.name}__${t.replace(/[^a-zA-Z0-9_-]/g, '_')}`
@@ -115,7 +108,6 @@ export const argsDetail = (input: Record<string, unknown>, max: number): string 
   return short(parts.join(' · '), max)
 }
 
-/** One server as a tool set of a reply: The agent runtime runs it; each call is decided by the server's rules. */
 export const mcpModule =
   (s: McpServer, ask: McpAsk): ToolModuleFactory =>
   (ctx) => {
@@ -149,7 +141,6 @@ export const mcpModule =
     return module
   }
 
-/** Tools as the agent runtime reported them, as the store keeps them. */
 export const toolsFrom = (status: McpServerStatus): McpToolInfo[] =>
   (status.tools ?? []).map((t) => ({
     name: t.name,
@@ -162,7 +153,6 @@ export const toolsFrom = (status: McpServerStatus): McpToolInfo[] =>
 export const NEEDS_AUTH =
   'The server asks for a sign-in in the browser (OAuth), which Tomo can’t do yet. If it accepts a token, add an Authorization header with it (Bearer …) instead.'
 
-/** A status from the agent runtime as a check to keep. `why`: what running the command said, when it failed. */
 export const checkFrom = (status: McpServerStatus | undefined, why: string | null = null, now = Date.now()): McpCheck => {
   if (!status || status.status === 'pending') return { status: 'timeout', error: why ?? 'It didn’t answer in time.', at: now, server: null }
   if (status.status === 'connected') return { status: 'connected', error: null, at: now, server: status.serverInfo ?? null }
@@ -182,7 +172,6 @@ const isFile = (p: string) => {
   }
 }
 
-/** Where a command would be found on `path`, as the system looks for it; null when it isn't. */
 export const findCommand = (command: string, path = process.env.PATH ?? '', platform = process.platform, exts = process.env.PATHEXT): string | null => {
   const win = platform === 'win32'
   const endings = win ? ['', ...(exts ?? '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)] : ['']

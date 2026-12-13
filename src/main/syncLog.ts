@@ -1,14 +1,4 @@
-/**
- * One log of what main tells the places Tomo is open, in the order it happened (see @shared/sync).
- * Each entry gets the next number, at once, in the call that publishes it: no two places can hear
- * two entries in different orders. The log keeps the latest entries, up to a count and a size, so a
- * device that dropped off can be sent what it missed.
- *
- * An entry can name the client whose call it echoes (`origin`): that client already shows the
- * change, and is not sent it, now or in a catch-up.
- *
- * No Electron here: tests drive it directly.
- */
+// Number events synchronously for ordered replay. Skip the caller’s own optimistic changes on live delivery and reconnect.
 import { randomBytes } from 'node:crypto'
 
 export interface Entry {
@@ -18,6 +8,7 @@ export interface Entry {
   readonly origin: string | undefined
   /** The entry as it goes on the wire, made once for every device. */
   readonly line: string
+  readonly bytes: number
 }
 
 export type Listener = (entry: Entry) => void
@@ -25,7 +16,6 @@ export type Listener = (entry: Entry) => void
 export interface SyncLog {
   /** New for every start of the app: numbers from another run mean nothing to this one. */
   readonly epoch: string
-  /** The last number given out (0 before the first). */
   readonly seq: () => number
   readonly publish: (channel: string, payload: unknown, origin?: string) => Entry
   /**
@@ -33,7 +23,6 @@ export interface SyncLog {
    * out. `restarted` when its epoch isn't this one, `behind` when the log no longer reaches back.
    */
   readonly since: (epoch: string | null, seq: number, client: string) => Entry[] | 'restarted' | 'behind'
-  /** Hears every entry as it's published, in order. */
   readonly listen: (listener: Listener) => () => void
   /**
    * Whether to keep entries for catching up (remote access on). Off, entries are only numbered and
@@ -66,14 +55,14 @@ export const makeSyncLog = (options: SyncLogOptions = {}): SyncLog => {
 
   const publish = (channel: string, payload: unknown, origin?: string): Entry => {
     const seq = ++last
-    // Nobody to tell and nothing to keep (remote access off, the usual case): no work.
-    if (!keeping && listeners.size === 0) return { seq, channel, payload, origin, line: '' }
-    const entry: Entry = { seq, channel, payload, origin, line: JSON.stringify({ t: 'ev', seq, channel, payload }) }
+    if (!keeping && listeners.size === 0) return { seq, channel, payload, origin, line: '', bytes: 0 }
+    const line = JSON.stringify({ t: 'ev', seq, channel, payload })
+    const entry: Entry = { seq, channel, payload, origin, line, bytes: Buffer.byteLength(line) }
     if (keeping) {
       entries.push(entry)
-      bytes += entry.line.length
+      bytes += entry.bytes
+      while (entries.length && (entries.length > maxEntries || bytes > maxBytes)) bytes -= entries.shift()!.bytes
     }
-    while (entries.length > maxEntries || (bytes > maxBytes && entries.length > 1)) bytes -= entries.shift()!.line.length
     for (const l of listeners) l(entry)
     return entry
   }
@@ -82,11 +71,14 @@ export const makeSyncLog = (options: SyncLogOptions = {}): SyncLog => {
     // A page that never connected has seen nothing, and has nothing to catch up on: it loads what it shows itself.
     if (from === null) return []
     if (from !== epoch || seq > last) return 'restarted'
-    if (seq === last) return []
-    const first = entries[0]?.seq ?? last + 1
-    // It needs seq + 1 onwards; the log must still hold that one.
-    if (seq + 1 < first) return 'behind'
-    return entries.slice(seq + 1 - first).filter((e) => e.origin !== client)
+    const start = entries.length - (last - seq)
+    if (start < 0 || !Number.isSafeInteger(start)) return 'behind'
+    const missed: Entry[] = []
+    for (let i = start; i < entries.length; i++) {
+      const entry = entries[i]!
+      if (entry.origin !== client) missed.push(entry)
+    }
+    return missed
   }
 
   return {
