@@ -254,8 +254,9 @@ export const failureLine = (content: unknown): string | null => {
 export const replyHooks = (watch: Watch | null, steer: (() => string | null) | undefined): Options['hooks'] => {
   const answer = (a: HookAnswer, event: 'PostToolUse' | 'PostToolUseFailure'): HookJSONOutput => {
     if (a.stop) return { continue: false, stopReason: a.stop.reason }
-    const context = [a.context, steer?.()].filter(Boolean).join('\n\n')
-    return context ? { hookSpecificOutput: { hookEventName: event, additionalContext: context } } : {}
+    const steering = steer?.()
+    const context = [a.context, steering].filter(Boolean).join('\n\n')
+    return context ? { ...(steering ? { replan: true } : {}), hookSpecificOutput: { hookEventName: event, additionalContext: context } } : {}
   }
   const after: HookCallback = async (input) => {
     if (input.hook_event_name !== 'PostToolUse') return {}
@@ -445,6 +446,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         .filter(Boolean)
         .join('\n\n')
       const { resume } = req.session
+      const steer = hooks.steer && (() => (abort.signal.aborted ? null : hooks.steer!()))
       const options: Options = {
         ...base(req.auth),
         model: req.model,
@@ -458,7 +460,8 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         canUseTool: permit(modules),
         includePartialMessages: true,
         // No cap on model calls: the watch pauses a reply that is stuck instead.
-        ...(watch || hooks.steer ? { hooks: replyHooks(watch, hooks.steer && (() => (abort.signal.aborted ? null : hooks.steer!()))) } : {}),
+        ...(watch || steer ? { hooks: replyHooks(watch, steer) } : {}),
+        ...(steer ? { beforeDesktopAction: steer } : {}),
         abortController: abort,
         ...(resume
           ? { resume: resume.session, resumeSessionAt: resume.at, ...(resume.fork ? { forkSession: true, sessionId: req.session.id } : {}) }
@@ -525,12 +528,14 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             const content = m.message.content
             for (const b of Array.isArray(content) ? content : []) {
               if (b.type === 'tool_result') {
-                watch?.result(b.tool_use_id, b.content, b.is_error ?? false)
+                // A skipped call never ran. It cannot be evidence that the bot is looping.
+                if (!b.skipped) watch?.result(b.tool_use_id, b.content, b.is_error ?? false)
                 if (pendingCalls.delete(b.tool_use_id) && pendingCalls.size === 0) hooks.tool?.(false)
               }
               const step = b.type === 'tool_result' ? builtinCalls.get(b.tool_use_id) : undefined
               if (!step || b.type !== 'tool_result') continue
               builtinCalls.delete(b.tool_use_id)
+              if (b.skipped) continue
               // A failed built-in says why on its step line, not only that it failed.
               const why = b.is_error ? failureLine(b.content) : null
               await ctx.step({ ...step, ok: step.ok && !b.is_error, ...(why ? { detail: step.detail ? `${step.detail} · ${why}` : why } : {}) })

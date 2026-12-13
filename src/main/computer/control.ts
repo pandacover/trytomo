@@ -1,5 +1,5 @@
 import { Data, Effect } from 'effect'
-import type { FileHit, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
+import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string }> {}
 
@@ -42,9 +42,21 @@ export const typeChunks = (text: string, size = TYPE_CHUNK): string[] => {
   return out
 }
 
+export const sameWindow = (a: WindowInfo, b: WindowInfo) =>
+  a.process === b.process && (a.id || b.id ? a.id === b.id : a.title === b.title)
+
+const sameField = (a: FocusedControl, b: FocusedControl) =>
+  a.id || b.id ? a.id === b.id : a.type === b.type && a.name === b.name
+
+const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+
 /** Shared input checks and coordinate mapping for a platform. */
-export const makeControl = (p: Platform) => {
+type Capture = (signal: AbortSignal, ...args: Parameters<Platform['screenshot']>) => Promise<Screenshot>
+
+export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.screenshot(...args)) => {
   let shot: Pick<Screenshot, 'imageWidth' | 'imageHeight' | 'screen' | 'window'> | null = null
+  // Keep identity only, never a field value. The next dispatch may be delayed by an approval.
+  let verified: { window: WindowInfo; field: FocusedControl | null } | null = null
   let leftAt: { x: number; y: number } | null = null
   let graceUntil = 0
   const leave = (at: { x: number; y: number }) => {
@@ -52,6 +64,10 @@ export const makeControl = (p: Platform) => {
   }
   /** The user is pointing at the screen (Point): the overlay takes every click, so no input meanwhile. */
   let held = false
+  let paused = false
+  let mayAct = () => true
+  let mayInspect = () => true
+  const interrupt = () => void p.cancel?.().catch(() => undefined)
   const names = new Map<number, string>()
   let gate = new AbortController()
 
@@ -59,33 +75,72 @@ export const makeControl = (p: Platform) => {
 
   const whenStopped: Effect.Effect<void> = Effect.suspend(() => whenAborted(gate.signal))
 
-  const lift = <A>(f: () => Promise<A>): Ctl<A> =>
+  const lift = <A>(f: (signal: AbortSignal) => Promise<A>): Ctl<A> =>
     Effect.tryPromise({
       try: f,
       catch: (e) => new ControlError({ message: e instanceof Error ? e.message : String(e) })
     })
 
-  const preflight: Act<void> = Effect.gen(function* () {
+  const checkInput = Effect.gen(function* () {
     yield* checkpoint
-    const fg = yield* lift(() => p.restoreFocus())
-    if (fg.blocked) {
-      return yield* new ControlError({
-        message: `"${fg.title || fg.process}" is running as administrator, so Windows blocks Tomo's input to it. Tell the user; they can run Tomo as administrator to allow it.`
-      })
-    }
-    // Input now would land on Point's layer: the user has the screen, as after a takeover.
-    if (held) {
-      leftAt = null
+    if (!mayAct()) return yield* new ControlError({ message: 'Switched to Show me. Guide the user instead.' })
+    if (held || paused) {
+      paused = true
       return yield* new UserTookOver()
     }
-    if (leftAt) {
+  })
+  const pointer = Effect.gen(function* () {
+    yield* checkInput
+    const at = leftAt
+    if (at) {
       const now = yield* lift(() => p.cursor())
-      if (Math.hypot(now.x - leftAt.x, now.y - leftAt.y) > TAKEOVER_PX) {
-        leftAt = null
+      if (Math.hypot(now.x - at.x, now.y - at.y) > TAKEOVER_PX) {
+        paused = true
+        shot = null
         return yield* new UserTookOver()
       }
     }
-    yield* checkpoint
+    yield* checkInput
+  })
+  const checkFrame = (fg: WindowInfo) => Effect.suspend(() => {
+    if (shot && (!sameWindow(shot.window, fg) ||
+      (fg.screen && !sameRect(shot.screen, fg.screen)) ||
+      (shot.window.bounds && fg.bounds && !sameRect(shot.window.bounds, fg.bounds)))) {
+      shot = null
+      return Effect.fail(new ControlError({ message: 'The active window or display changed. Call look_at_screen again before acting.' }))
+    }
+    return Effect.void
+  })
+
+  const focused = () => p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
+  const preflight = Effect.gen(function* () {
+    yield* pointer
+    const fg = yield* lift(() => p.restoreFocus())
+    if (fg.blocked) return yield* new ControlError({
+      message: `"${fg.title || fg.process}" is running as administrator, so Windows blocks Tomo's input to it. Tell the user; they can run Tomo as administrator to allow it.`
+    })
+    yield* checkFrame(fg)
+    const prior = verified
+    verified = null
+    if (prior) {
+      const current = prior.field ? yield* focused() : null
+      if (!sameWindow(prior.window, fg) || (prior.field && (!current || !sameField(prior.field, current)))) {
+        shot = null
+        return yield* new ControlError({ message: 'The verified target changed. No input was sent. Check the screen again.' })
+      }
+    }
+    yield* checkInput
+    return fg
+  })
+  const confirmEntry = (window: WindowInfo, field: FocusedControl | null) => Effect.gen(function* () {
+    yield* pointer
+    const current = yield* lift(() => p.actualForeground?.() ?? p.foreground())
+    const now = field && (yield* focused())
+    if (!sameWindow(window, current) || current.blocked || (field && (!now || !sameField(field, now)))) {
+      shot = null
+      return yield* new ControlError({ message: 'Focus changed during entry. Some text may have been entered. Check the field before continuing.' })
+    }
+    yield* checkInput
   })
 
   const act = <A>(f: () => Promise<A>, cursorAfter?: { x: number; y: number }): Act<A> =>
@@ -98,24 +153,50 @@ export const makeControl = (p: Platform) => {
     shot ? Effect.succeed(shot) : Effect.fail(new ControlError({ message: 'Call look_at_screen first so coordinates have a frame of reference.' }))
   )
 
-  const toScreenPoint = (s: NonNullable<typeof shot>, x: number, y: number) => ({
-    x: Math.round(s.screen.x + (x * s.screen.width) / s.imageWidth),
-    y: Math.round(s.screen.y + (y * s.screen.height) / s.imageHeight)
-  })
+  const toScreen = (x: number, y: number) => needShot.pipe(Effect.flatMap((s) => {
+    if (!(x >= 0 && x < s.imageWidth && y >= 0 && y < s.imageHeight))
+      return Effect.fail(new ControlError({ message: `Point outside the ${s.imageWidth}x${s.imageHeight} screenshot. Use coordinates inside this frame.` }))
+    return Effect.succeed({
+      x: s.screen.x + Math.min(s.screen.width - 1, Math.round(x * s.screen.width / s.imageWidth)),
+      y: s.screen.y + Math.min(s.screen.height - 1, Math.round(y * s.screen.height / s.imageHeight))
+    })
+  }))
 
   return {
+    bind: (act: () => boolean, inspect: () => boolean) => {
+      verified = null
+      mayAct = act
+      mayInspect = inspect
+      shot = null
+      names.clear()
+    },
+    paused: () => paused,
+    pointing: () => held,
+    interrupt,
+    foreground: () => lift(() => p.foreground()),
+    actualForeground: () => lift(() => p.actualForeground?.() ?? p.foreground()),
+    rememberVerified: (window: WindowInfo, field: FocusedControl | null) => {
+      verified = { window, field: field && { type: field.type, name: field.name, id: field.id } }
+    },
+    elementState: (id: number) => p.elementState ? lift(() => p.elementState!(id)) : Effect.succeed(null),
+    checkFrame: () => lift(() => p.foreground()).pipe(Effect.flatMap(checkFrame)),
+    checkInput,
     platform: p.name,
     controls: p.controls !== false,
     remember: (): Ctl<WindowInfo> => lift(() => p.remember()),
     otherWindows: p.otherWindows === true,
     /** A full screenshot; it becomes the frame pixel coordinates are read in. */
-    screenshot: (): Ctl<Screenshot> =>
-      lift(() => p.screenshot(SHOT_WIDTH)).pipe(
+    screenshot: (explicit = false): Ctl<Screenshot> =>
+      lift((signal) => {
+        if (explicit) verified = null
+        return capture(signal, SHOT_WIDTH)
+      }).pipe(
+        Effect.tapError(() => Effect.sync(() => { shot = null })),
         Effect.tap((s) => Effect.sync(() => void (shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window })))
       ),
     lastWindow: (): WindowInfo | null => shot?.window ?? null,
     /** Clip to the last full screenshot and return zoom pixels per screenshot pixel. Zoom never replaces the frame. */
-    zoom: (area: ScreenRect): Ctl<{ shot: Screenshot; area: ScreenRect; scale: number }> =>
+    zoom: (area: ScreenRect, compare = false): Ctl<{ shot: Screenshot; area: ScreenRect; scale: number }> =>
       needShot.pipe(
         Effect.flatMap((s) => {
           const x = Math.max(0, Math.min(s.imageWidth, Math.round(area.x)))
@@ -128,15 +209,16 @@ export const makeControl = (p: Platform) => {
           const kx = s.screen.width / s.imageWidth
           const ky = s.screen.height / s.imageHeight
           const region = { x: s.screen.x + a.x * kx, y: s.screen.y + a.y * ky, width: a.width * kx, height: a.height * ky }
-          return lift(() => p.screenshot(ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT })).pipe(
+          return lift(() => p.foreground()).pipe(
+            Effect.flatMap(checkFrame),
+            Effect.andThen(lift((signal) => capture(signal, ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT, ...(compare ? { cursor: false } : {}) }))),
             Effect.map((z) => ({ shot: z, area: a, scale: z.imageWidth / a.width }))
           )
         })
       ),
     /** The control with keyboard focus, or null where that can't be read (never fails). */
-    focused: (): Effect.Effect<FocusedControl | null> =>
-      p.focused ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null),
-    toScreen: (x: number, y: number): Ctl<{ x: number; y: number }> => needShot.pipe(Effect.map((s) => toScreenPoint(s, x, y))),
+    focused,
+    toScreen,
     rectToScreen: (r: ScreenRect): Ctl<ScreenRect> =>
       needShot.pipe(
         Effect.map((s) => {
@@ -166,19 +248,34 @@ export const makeControl = (p: Platform) => {
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
     drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => act(() => p.drag(x1, y1, x2, y2), { x: x2, y: y2 }),
     scroll: (x: number, y: number, dy: number, dx: number): Act<void> => act(() => p.scroll(x, y, dy, dx), { x, y }),
-    type: (text: string): Act<void> =>
+    type: (text: string, submit = false): Act<void> =>
       Effect.gen(function* () {
-        yield* preflight
-        for (const part of typeChunks(text)) {
-          yield* checkpoint
-          // Point started mid-run: the rest would type into its layer.
-          if (held) return yield* new UserTookOver()
-          yield* lift(() => p.type(part))
+        const window = yield* preflight
+        const parts = typeChunks(text, p.typeChunkSize)
+        const monitor = parts.length > 1 || submit
+        const field = monitor ? yield* focused() : null
+        if (monitor && !leftAt && Date.now() >= graceUntil) leftAt = yield* lift(() => p.cursor())
+        for (const [i, part] of parts.entries()) {
+          if (i) yield* p.checksTypingTarget ? pointer : confirmEntry(window, field)
+          yield* checkInput
+          yield* lift(() => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part))
+        }
+        if (submit) {
+          yield* confirmEntry(window, field)
+          yield* lift(() => p.keys('enter'))
         }
       }),
+    submitField: (id: number, window: WindowInfo): Act<void> => Effect.gen(function* () {
+      const field = yield* focused()
+      const expected = names.get(id)
+      if (expected && field && field.name !== expected)
+        return yield* new ControlError({ message: 'The intended field does not have focus. Enter was not pressed.' })
+      yield* confirmEntry(window, field)
+      yield* lift(() => p.keys('enter'))
+    }),
     keys: (combo: string): Act<void> => act(() => p.keys(combo)),
-    uiTree: (max: number, window?: string): Ctl<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }> =>
-      lift(() => (window ? p.uiTree(max, { window }) : p.uiTree(max))).pipe(
+    uiTree: (max: number, window?: string, name?: string): Ctl<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }> =>
+      lift(() => p.uiTree(max, window || name ? { window, name } : undefined)).pipe(
         Effect.tap((t) =>
           Effect.sync(() => {
             // Ids aren't reused across lists, so older names stay right; keep the latest few lists'.
@@ -210,8 +307,8 @@ export const makeControl = (p: Platform) => {
     elementRect: (id: number): Ctl<ScreenRect> => lift(() => p.elementRect(id)),
     /** Map a point from the last screenshot to screen space and return the control there, if any. */
     elementAtImagePoint: (x: number, y: number): Ctl<{ point: { x: number; y: number }; rect: ScreenRect | null }> =>
-      needShot.pipe(
-        Effect.map((s) => toScreenPoint(s, x, y)),
+      toScreen(x, y).pipe(
+        Effect.tap(() => lift(() => p.foreground()).pipe(Effect.flatMap(checkFrame))),
         Effect.flatMap((point) =>
           lift(() => p.elementAt(point.x, point.y)).pipe(
             Effect.orElseSucceed(() => null),
@@ -222,12 +319,26 @@ export const makeControl = (p: Platform) => {
     /** The control at a point in screen space, if any (read again while a Show-me step waits). */
     elementAt: (x: number, y: number): Ctl<ScreenRect | null> => lift(() => p.elementAt(x, y)),
     windows: (): Ctl<ReadonlyArray<WindowInfo & { minimized?: boolean }>> => lift(() => p.windows()),
-    focusWindow: (title: string): Ctl<WindowInfo> => lift(() => p.focusWindow(title)),
-    search: (q: SearchQuery): Ctl<ReadonlyArray<FileHit>> => lift(() => p.search(q)),
-    open: (target: string): Ctl<void> => lift(() => p.open(target)),
-    reveal: (path: string): Ctl<void> => lift(() => p.reveal(path)),
+    focusWindow: (title: string): Act<WindowInfo> => pointer.pipe(Effect.andThen(lift(() => {
+      shot = null
+      verified = null
+      return p.focusWindow(title)
+    }))),
+    search: (q: SearchQuery): Ctl<FileHits> => lift(() => p.search(q)),
+    open: (target: string): Act<void> => pointer.pipe(Effect.andThen(lift(() => {
+      shot = null
+      verified = null
+      return p.open(target)
+    }))),
+    reveal: (path: string): Act<void> => pointer.pipe(Effect.andThen(lift(() => {
+      shot = null
+      verified = null
+      return p.reveal(path)
+    }))),
     restoreFocus: (): Ctl<WindowInfo> => lift(() => p.restoreFocus()),
     resetTakeover: () => {
+      paused = false
+      graceUntil = 0
       leftAt = null
     },
     /** The user just answered on the card or the overlay: their mouse moves meanwhile and just after aren't a takeover. */
@@ -235,18 +346,24 @@ export const makeControl = (p: Platform) => {
       leftAt = null
       graceUntil = Date.now() + ANSWER_GRACE_MS
     },
-    hold: (on: boolean) => {
+    hold: (on: boolean, acting = false) => {
       held = on
+      if (on) {
+        if (acting) paused = true
+        shot = null
+        interrupt()
+      }
     },
     /** Forget the last screenshot (a new user turn): the screen may have changed since, so coordinates need a fresh look. */
     forgetShot: () => {
+      verified = null
       shot = null
     },
     /** Stop between input steps, including individual typing chunks, until resume. */
     cancel: () => {
       gate.abort()
       // Also abort the host's in-flight step (a long type, a drag, a slow UI tree read).
-      void p.cancel?.().catch(() => undefined)
+      interrupt()
     },
     resume: () => {
       if (gate.signal.aborted) gate = new AbortController()

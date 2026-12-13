@@ -6,11 +6,11 @@ import type { RunContext, ToolModule } from '../agent/module'
 import { makeControl } from './control'
 import { type ApprovalKind, type Deputy, makeInteraction, type Owner, type TeachOutcome, type TeachTarget, type Waiting } from './interaction'
 import type { Platform } from './platform/types'
-import { DEFAULT_ACCESS, decide as decideAccess } from '../agent/rules'
+import { callDetail, DEFAULT_ACCESS, decide as decideAccess } from '../agent/rules'
 import { makePolicy, builtinStep, BUILTIN_TOOLS, type PolicyDecision } from './policy'
 import type { Activity, OverlayPort } from './port'
 import { instructions } from './prompt'
-import { MAX_TASK_READS, MAX_TASK_TOOLS, SERVER, makeServer, type Mode } from './tools'
+import { MAX_TASK_READS, MAX_TASK_TOOLS, SERVER, STOPPED_TEXT, makeServer, type Mode } from './tools'
 
 export { supported, makePlatform } from './platform'
 export { noOverlay, type Activity, type OverlayAnswer, type OverlayPort } from './port'
@@ -48,6 +48,9 @@ export interface ComputerUseApi {
   readonly stopReply: (messageId: string) => Effect.Effect<void>
   /** Reset the input gate, pointer and screenshot on a new reply or steering message. Remember the active app. */
   readonly userTurn: Effect.Effect<void>
+  readonly stopShortcut: () => boolean
+  readonly teachWait: ReturnType<typeof makeInteraction>['teachWait']
+  readonly modeChanged: (messageId: string, mode: Mode) => void
   readonly waiting: () => Waiting
   readonly subscribe: (listener: (waiting: Waiting) => void) => () => void
   /** Answers the approval `id`; an id that is no longer waiting is ignored. */
@@ -74,8 +77,8 @@ export const PROTECT_MS = 80
 const NOTCH_MAX = 60
 
 /** Show-me steps a click on the control completes ("Click Display", "Turn on Night light"); not "Type…" or "Drag…". */
-export const CLICK_STEP = /^\s*(click|double-click|right-click|tap|select|choose|pick|open|toggle|turn (on|off)|switch (on|off)|check|uncheck|tick|untick|expand)\b/i
-export const CLICK_POLL_MS = 100
+export const CLICK_STEP = /^(?!.*\b(?:twice|double|triple|right[- ]click|secondary|ctrl|shift|alt|control[- ]click)\b)\s*(click|tap|select|choose|pick|open|toggle|turn (on|off)|switch (on|off)|check|uncheck|tick|untick|expand)\b/i
+export const CLICK_POLL_MS = 40
 /** After a click inside the spotlight, the app gets this long to react before the step counts as done. */
 export const CLICK_SETTLE_MS = 600
 /** A click this close outside the control (input pixels) still counts: the spotlight's own padding. */
@@ -102,11 +105,17 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (--shooting === 0) overlay.protect(false)
     }
   }
-  const shielding = <A>(take: () => Promise<A>): Promise<A> => {
+  const p = o.platform
+  const control = p ? makeControl(p, async (signal, ...args) => {
     const letGo = shield()
-    return shielded.then(take).finally(letGo)
-  }
-  const p: Platform | null = o.platform ? Object.assign(Object.create(o.platform) as Platform, { screenshot: (...args: Parameters<Platform['screenshot']>) => shielding(() => o.platform!.screenshot(...args)) }) : null
+    try {
+      await shielded
+      signal.throwIfAborted()
+      return await p.screenshot(...args)
+    } finally {
+      letGo()
+    }
+  }) : null
   let acting: Owner | null = null
   let spot: TeachTarget | null = null
   let live = 0
@@ -118,6 +127,9 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   /** The tool a computer reply runs now, for the notch (the newest, if several run). */
   let now: { messageId: string; text: string } | null = null
   const stops = new Set<() => void>()
+  const owners = new Map<string, Owner>()
+  const revoked = new Set<string>()
+  const switches = new Map<string, () => void>()
   const modeSetters = new Map<string, (mode: Mode) => void>()
   const doingListeners = new Set<(e: { sessionId: string; messageId: string; doing: ComputerDoing | null }) => void>()
   /** When the approval waiting now was asked; Approve from the notch only counts once it has armed. */
@@ -131,7 +143,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     return { text: doing ? `Working · ${doing}` : 'Working', waiting: false }
   }
   const draw = () => overlay.show(acting !== null, spot, activity())
-  const control = p ? makeControl(p) : null
   const interaction = makeInteraction({
     spotlight: (t) => {
       spot = t
@@ -155,7 +166,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
       // Whatever tool set asked (a command, a browser step, a request between bots): the user
       // moved the mouse to answer, which isn't taking over.
-      return yield* interaction.requestApproval(owner, title, shown).pipe(Effect.ensuring(Effect.sync(() => control?.answered())))
+      return yield* interaction.requestApproval(owner, title, shown).pipe(Effect.ensuring(Effect.sync(() => { if (holder?.messageId === owner.messageId) control?.answered() })))
     })
   // The overlay answers a wait by its id, through the same calls as the chat's card, so both stay in step.
   overlay.onAnswer((a) => {
@@ -191,16 +202,18 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     if (id === (clicks?.id ?? null)) return
     unwatchClicks()
     if (!id || !p?.pressed) return
-    const pressed = () => p.pressed!().catch(() => false)
-    // A press from before the step (the "since the last read" bit) doesn't count.
-    let busy = true
-    void pressed().finally(() => (busy = false))
+    // A button already down when the step appears, or held while moving from
+    // the overlay into the target, is not a new press inside the spotlight.
+    let wasDown = true
+    let busy = false
     const timer = setInterval(() => {
       if (busy) return
       busy = true
       void (async () => {
-        if (!(await pressed()) || overlay.pointerOnControl?.() || pointsNow()) return
-        const c = await p.cursor()
+        const c = await p.pressed!()
+        const fresh = !wasDown
+        wasDown = !!c
+        if (!fresh || !c || overlay.pointerOnControl?.() || pointsNow()) return
         const r = interaction.teachTarget()
         if (r?.id !== id || clicks?.id !== id) return
         const inside =
@@ -232,7 +245,18 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     return interaction.cancelAll()
   })
 
-  const stopOne = (messageId: string): Effect.Effect<void> => (holder && holder.messageId !== messageId ? Effect.void : stop)
+  const stopOne = (messageId: string) => Effect.suspend(() => {
+    const owner = owners.get(messageId)
+    if (!owner) return Effect.void
+    revoked.add(messageId)
+    if (holder === owner) {
+      stoppedWith = owner
+      control?.cancel()
+      acting = null
+      draw()
+    }
+    return interaction.cancelAll(owner)
+  })
 
   overlay.onStopKey(() => {
     void Effect.runFork(stop)
@@ -242,6 +266,22 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   const module = (ctx: RunContext, opts: ModuleOptions): ToolModule => {
     if (!control || !p) throw new Error('Computer use needs Windows, macOS, or Linux with an X11 display.')
     const owner: Owner = { sessionId: ctx.sessionId, messageId: ctx.messageId }
+    owners.set(ctx.messageId, owner)
+    const decide = opts.decide ?? defaultDecide
+    const canObserve = () => decide('mcp__computer__look_at_screen', {}).verdict === 'allow'
+    let input = new AbortController()
+    switches.set(ctx.messageId, () => {
+      input.abort()
+      input = new AbortController()
+      if (holder === owner) {
+        control.interrupt()
+        control.forgetShot()
+        acting = null
+        draw()
+        const w = interaction.current()
+        if (w?.kind === 'approval' && w.messageId === owner.messageId) void Effect.runFork(interaction.resolveApproval(w.id, false))
+      }
+    })
     let ended = false
     let acts = 0
     let reads = 0
@@ -253,9 +293,11 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       void Effect.runPromise(userTurn)
     }
     const claim = (): string | null => {
+      if (ended || revoked.has(ctx.messageId)) return STOPPED_TEXT
       if (holder === owner) return null
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
+      control.bind(() => opts.mode() === 'do' && !ended, canObserve)
       if (!turned) turn()
       else {
         control.resetTakeover()
@@ -311,7 +353,13 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const end = async () => {
       if (ended) return
       ended = true
-      if (holder === owner) holder = null
+      if (holder === owner) {
+        if (ctx.signal.aborted && !control.stopped()) control.interrupt()
+        holder = null
+      }
+      owners.delete(ctx.messageId)
+      revoked.delete(ctx.messageId)
+      switches.delete(ctx.messageId)
       setActing(false)
       await Effect.runPromise(interaction.cancelAll(owner))
       if (!interaction.teachPending() && spot) {
@@ -345,6 +393,9 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         step,
         doing,
         mode: opts.mode,
+        canObserve,
+        inputSignal: () => input.signal,
+        preload: canObserve() ? ['look_at_screen', ...(control.controls ? ['ui_elements'] : [])] : [],
         signal: ctx.signal,
         count,
         ...(o.settleMs != null ? { settleMs: o.settleMs } : {}),
@@ -353,7 +404,23 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }),
       builtins: BUILTIN_TOOLS,
       stepFor: builtinStep,
-      canUseTool: makePolicy({ control, interaction, owner, mode: opts.mode, ended: () => ended || ctx.signal.aborted, count, claim, decide: opts.decide ?? defaultDecide, ask: approval }),
+      canUseTool: makePolicy({
+        control,
+        interaction,
+        owner,
+        mode: opts.mode,
+        ended: () => ended || ctx.signal.aborted,
+        count,
+        claim,
+        inputSignal: () => input.signal,
+        decide: (name, args) => {
+          const rule = decide(name, args)
+          if (rule.rule !== 'computer.act' || rule.verdict !== 'ask') return rule
+          const context = holder === owner ? { window: control.lastWindow()?.title, elementName: typeof args.element === 'number' ? control.elementName(args.element) : undefined } : {}
+          return { ...rule, detail: callDetail(args, name, context) }
+        },
+        ask: approval
+      }),
       end
     }
   }
@@ -367,6 +434,9 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     stopReply: stopOne,
     userTurn,
     waiting: interaction.current,
+    teachWait: interaction.teachWait,
+    stopShortcut: () => overlay.hasStopKey?.() ?? false,
+    modeChanged: (id, mode) => { if (mode === 'teach') switches.get(id)?.() },
     subscribe: interaction.subscribe,
     onDoing: (f) => {
       doingListeners.add(f)
@@ -378,7 +448,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (on === pointing) return
       pointing = on
       if (!on) pointEndedAt = Date.now()
-      control?.hold(on)
+      control?.hold(on, acting !== null)
       if (on && acting) {
         acting = null
         draw()

@@ -90,6 +90,7 @@ export interface PolicyDeps {
   readonly interaction: Interaction
   readonly owner: Owner
   readonly mode: () => Mode
+  readonly inputSignal: () => AbortSignal
   readonly ended: () => boolean
   /** Counts a tool call; false once the reply has made too many. */
   readonly count: () => boolean
@@ -116,12 +117,14 @@ export const makePolicy =
     if (d.control.stopped()) return { behavior: 'deny', message: STOPPED_TEXT, interrupt: true }
     // MCP tool calls are counted when they run; built-ins only pass through here.
     if (!name.startsWith('mcp__') && !d.count()) return { behavior: 'deny', message: STOPPED_TEXT, interrupt: true }
-    if (ACT_TOOLS.has(name) && d.mode() === 'teach')
+    const acting = ACT_TOOLS.has(name) || name === 'mcp__computer__reveal_file'
+    if (acting && d.mode() === 'teach')
       return { behavior: 'deny', message: "The user wants to learn this (teach mode): don't act for them. Guide them with teach_step instead." }
     if (rule.verdict === 'allow' || name === ASK_APPROVAL) return allow(input)
-    return Effect.runPromise(d.ask(d.owner, rule.title, rule.detail, rule.rule ?? undefined), { signal })
+    const decision = acting ? AbortSignal.any([signal, d.inputSignal()]) : signal
+    return Effect.runPromise(d.ask(d.owner, rule.title, rule.detail, rule.rule ?? undefined), { signal: decision })
       .then(
-        (ok): PermissionResult => (ok ? allow(input) : { behavior: 'deny', message: 'The user denied this.' }),
+        (ok): PermissionResult => (ok && !decision.aborted && !d.ended() && (!acting || d.mode() === 'do') ? allow(input) : { behavior: 'deny', message: 'The user denied this.' }),
         (): PermissionResult => ({ behavior: 'deny', message: 'The user denied this.' })
       )
       .finally(() => d.control.answered())

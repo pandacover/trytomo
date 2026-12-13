@@ -4,6 +4,7 @@ import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, 
 import type { Bot } from '@shared/types'
 import { isReadOnlyCommand } from '../computer/policy'
 import { DENIED, ownsTool, type RunContext, type ToolModuleFactory } from './module'
+import { scrubSecrets, shownText } from './secrets'
 
 export type AccessBot = Pick<Bot, 'name' | 'modules' | 'rules' | 'isPrimary'>
 
@@ -97,21 +98,63 @@ const TOOL_TITLES: Record<string, string> = {
 
 const DETAIL_KEYS = ['command', 'file_path', 'url', 'query', 'pattern', 'text', 'fact', 'keys', 'action', 'detail', 'target', 'ref', 'path', 'code', 'title']
 
+interface ComputerTarget {
+  window?: string
+  elementName?: string
+}
+
+const preview = (text: string, limit = 120) => {
+  const safe = shownText(scrubSecrets(text))
+  return safe.length > limit ? `${safe.slice(0, limit)}…` : safe
+}
+
+/** Both the card and the deputy see the actual action before any secret is substituted. */
+const computerDetail = (tool: string, a: Record<string, unknown>, target: ComputerTarget) => {
+  const point = (x: unknown, y: unknown) => `(${x}, ${y})`
+  const at = a.element != null
+    ? [target.elementName && `“${preview(target.elementName, 72)}”`, `element ${a.element}`].filter(Boolean).join(' · ')
+    : a.x != null && a.y != null ? point(a.x, a.y) : 'focused control'
+  const action = () => {
+    switch (tool) {
+      case 'click': {
+        const mods = Array.isArray(a.modifiers) && a.modifiers.length ? `${a.modifiers.join('+')} + ` : ''
+        const count = a.triple ? 'triple ' : a.double ? 'double ' : ''
+        return `${mods}${count}${a.button ?? 'left'} click · ${at}`
+      }
+      case 'move_mouse': return `Hover · ${at}`
+      case 'press_keys': return `Press ${a.combo}`
+      case 'type_text': return `Type${a.submit ? ' and press Enter' : ''} · ${at} · ${JSON.stringify(preview(String(a.text ?? ''), 160))}`
+      case 'scroll': {
+        const amount = Number(a.amount)
+        const direction = a.horizontal ? (amount < 0 ? 'left' : 'right') : (amount < 0 ? 'up' : 'down')
+        return `Scroll ${direction} ${Math.abs(amount)} · ${at}`
+      }
+      case 'drag': return `Drag ${point(a.from_x, a.from_y)} → ${point(a.to_x, a.to_y)}`
+      case 'open': return `Open ${a.target}`
+      case 'focus_window': return `Switch to ${a.title}`
+    }
+    return ''
+  }
+  return preview([target.window && preview(target.window, 80), action()].filter(Boolean).join(' · '), 400)
+}
+
 /** What the call will act on, for the card: its main arguments. */
-export const callDetail = (input: Record<string, unknown>): string =>
-  DETAIL_KEYS.flatMap((k) => {
+export const callDetail = (input: Record<string, unknown>, tool = '', target: ComputerTarget = {}): string => {
+  if (TOOL_RULES.get(tool) === 'computer.act') return computerDetail(tool.slice('mcp__computer__'.length), input, target)
+  return DETAIL_KEYS.flatMap((k) => {
     const v = input[k]
     return typeof v === 'string' && v.trim() ? [v.trim()] : typeof v === 'number' ? [`${k} ${v}`] : []
   })
     .join(' · ')
     .slice(0, 400)
+}
 
 const MODULE_LABELS = new Map(MODULES.map((m) => [m.id, m.label]))
 
 export const decide = (bot: AccessBot, tool: string, input: Record<string, unknown>): Decision => {
   if (tool === 'ToolSearch') return { verdict: 'allow', rule: null, title: '', detail: '' }
   const rule = ruleOf(tool, input)
-  const detail = callDetail(input)
+  const detail = callDetail(input, tool)
   if (!rule) return { verdict: 'block', rule: null, title: tool, detail, reason: `${tool} isn't available to ${bot.name}.` }
   const verdict = rulesFor(bot)[rule]
   const title = TOOL_TITLES[tool] ?? ASK_TITLES[rule]

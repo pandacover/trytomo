@@ -37,7 +37,7 @@ export const lazyValidator = (): jsonSchemaValidator => {
   return { getValidator: <T>(schema: JsonSchemaType) => (ajv ??= new AjvJsonSchemaValidator()).getValidator<T>(schema) }
 }
 
-export const createSdkMcpServer = (o: { name: string; version?: string; tools?: ReadonlyArray<SdkTool<any>> }): McpSdkServerConfigWithInstance => {
+export const createSdkMcpServer = (o: { name: string; version?: string; tools?: ReadonlyArray<SdkTool<any>>; preload?: readonly string[] }): McpSdkServerConfigWithInstance => {
   const server = new McpServer({ name: o.name, version: o.version ?? '1.0.0' }, { capabilities: { tools: {} }, jsonSchemaValidator: lazyValidator() })
   for (const t of o.tools ?? [])
     server.registerTool(
@@ -50,5 +50,5 @@ export const createSdkMcpServer = (o: { name: string; version?: string; tools?: 
       },
       t.handler as never
     )
-  return { type: 'sdk', name: o.name, instance: server }
+  return { type: 'sdk', name: o.name, instance: server, ...(o.preload ? { preload: o.preload } : {}) }
 }

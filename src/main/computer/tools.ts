@@ -1,6 +1,8 @@
 import { createSdkMcpServer, tool } from '../agent/runtime'
 import { Cause, Effect } from 'effect'
 import { z } from 'zod'
+import { expectation, ready, verify, type Expectation } from './verification'
+import { compareCrops } from './visual'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
@@ -23,6 +25,9 @@ export interface ToolDeps {
   readonly doing: (doing: ComputerDoing | null) => void
   /** The reply's mode now; the user can switch it mid-reply. */
   readonly mode: () => Mode
+  readonly canObserve: () => boolean
+  readonly inputSignal: () => AbortSignal
+  readonly preload: readonly string[]
   readonly signal: AbortSignal
   /** Reads have a separate, higher cap to catch loops. */
   readonly count: (kind?: 'act' | 'read') => boolean
@@ -106,13 +111,14 @@ export const focusText = (f: FocusedControl | null): string =>
   f && (f.type || f.name) ? ` Focus: ${f.type || 'control'}${f.name ? ` "${clip(f.name, 50)}"` : ''}${f.value ? ` value="${clip(f.value, 60)}"` : ''}.` : ''
 
 export const zoomText = (z: { shot: Screenshot; area: ScreenRect; scale: number }): string => {
-  const k = Math.round(z.scale * 100) / 100
+  const k = z.scale
+  const ky = z.shot.imageHeight / z.area.height
   const { x, y, width, height } = z.area
   const cx = Math.round(z.shot.imageWidth / 2)
   const cy = Math.round(z.shot.imageHeight / 2)
   return (
-    `Zoom of the screenshot's region x ${x}–${x + width}, y ${y}–${y + height}, at ${k}x (${z.shot.imageWidth}x${z.shot.imageHeight}px). ` +
-    `Only for looking: coordinates you pass to tools stay in the full screenshot. A point (u, v) here is (${x} + u/${k}, ${y} + v/${k}) there; e.g. this image's centre ${cx},${cy} is ${Math.round(x + cx / z.scale)},${Math.round(y + cy / z.scale)}.`
+    `Zoom of the screenshot's region x ${x}–${x + width}, y ${y}–${y + height}, at ${k === ky ? `${k}x` : `${k}x horizontal, ${ky}x vertical`} (${z.shot.imageWidth}x${z.shot.imageHeight}px). ` +
+    `Only for looking: coordinates you pass to tools stay in the full screenshot. A point (u, v) here is (${x} + u/${k}, ${y} + v/${ky}) there; e.g. this image's centre ${cx},${cy} is ${Math.round(x + cx / z.scale)},${Math.round(y + cy / ky)}.`
   )
 }
 
@@ -142,14 +148,18 @@ const allToolDefs = (d: ToolDeps) => {
     return { ...r, content: [...r.content, { type: 'text', text: MODE_SWITCHED[now] }] }
   }
 
+  type Feedback = { screenshot?: boolean; expect?: Expectation; inspect?: ScreenRect; shouldCapture?: () => boolean }
+  type ToolEffect = Effect.Effect<CallToolResult, { readonly _tag: string; readonly message?: string }>
+  let takeoverReported = false
   // Stop blocks queued calls and interrupts running ones. The saved step replaces the live line.
   const run = (
     name: string,
     label: string,
     detail: string,
-    eff: Effect.Effect<CallToolResult, { readonly _tag: string; readonly message?: string }>,
+    eff: ToolEffect,
     opts: {
       acting?: boolean
+      feedback?: Feedback
       quiet?: boolean
       read?: boolean
       live?: string | false
@@ -162,6 +172,9 @@ const allToolDefs = (d: ToolDeps) => {
     const busy = d.claim()
     if (busy) return Promise.resolve(text(busy, true))
     if (d.control.stopped()) return Promise.resolve(text(STOPPED_TEXT, true))
+    const guarded = opts.acting || name === 'reveal_file'
+    if (guarded && d.mode() === 'teach') return Promise.resolve(text(MODE_SWITCHED.teach, true))
+    if (!guarded && d.control.paused()) return Promise.resolve(text('The user has taken over. Wait for their next request.', true))
     if (!d.count(opts.read ? 'read' : 'act')) return Promise.resolve(text(opts.read ? TOO_MANY_READS_TEXT : TOO_MANY_TEXT, true))
     if (opts.live !== false)
       d.doing(opts.quiet ? { label: opts.live ?? label, quiet: true } : { label, ...(detail ? { detail } : {}), quiet: false })
@@ -179,8 +192,12 @@ const allToolDefs = (d: ToolDeps) => {
       mark(false)
       return text(STOPPED_TEXT, true)
     })
+    const withFeedback = opts.feedback ? observe(name, opts.feedback, eff) : eff
+    const operation = guarded ? Effect.andThen(d.control.checkInput, withFeedback) : withFeedback
+    const switched = guarded ? whenAborted(d.inputSignal()).pipe(Effect.as(text(MODE_SWITCHED.teach, true))) : Effect.never
     return Effect.runPromise(
-      eff.pipe(
+      operation.pipe(
+        Effect.raceFirst(switched),
         Effect.map((r) => {
           mark(!r.isError)
           return withModeNote(r)
@@ -189,8 +206,12 @@ const allToolDefs = (d: ToolDeps) => {
           Effect.sync(() => {
             mark(false)
             if (e._tag === 'Stopped') return text(STOPPED_TEXT, true)
-            if (e._tag === 'UserTookOver') {
+            if (e._tag === 'UserTookOver' || (guarded && d.control.pointing())) {
               d.setActing(false)
+              if (!takeoverReported) {
+                takeoverReported = true
+                d.step({ tool: 'computer_takeover', label: 'Paused', detail: 'You took control. Tell me when to continue.', ok: true })
+              }
               return text(
                 "The user just moved the mouse: they have taken over. Stop acting now. Say briefly that you've paused and wait for them to tell you to continue.",
                 true
@@ -252,38 +273,89 @@ const allToolDefs = (d: ToolDeps) => {
   /** The pointer of a full screenshot, in its pixels (call after it became the frame). */
   const pointerIn = (s: Screenshot) => (s.cursor ? d.control.rectToImage({ ...s.cursor, width: 0, height: 0 }) : null)
 
-  // The post-action screenshot becomes the new coordinate frame.
-  const after = (did: string, o: { look?: boolean | undefined; focus?: boolean } = {}): Effect.Effect<CallToolResult> => {
-    if (o.look === false) return Effect.succeed(text(did))
-    return Effect.gen(function* () {
-      const before = d.control.lastWindow()
-      const settle = d.settleMs ?? SETTLE_MS
-      // The wait for Tomo's windows to leave the screen is the end of the settle, not a wait after it.
-      const lead = Math.min(settle, d.shield?.leadMs ?? 0)
-      yield* Effect.sleep(settle - lead)
-      const s = yield* Effect.acquireUseRelease(
-        Effect.sync(() => d.shield?.hold() ?? (() => {})),
-        () => Effect.sleep(lead).pipe(Effect.andThen(d.control.screenshot()), Effect.catch((e) => Effect.succeed(e))),
-        (letGo) => Effect.sync(letGo)
-      )
-      const focus = o.focus ? focusText(yield* d.control.focused()) : ''
-      if (s instanceof ControlError) return text(`${did}${focus} (No screenshot after it: ${s.message} Call look_at_screen.)`)
-      return {
-        content: [
-          { type: 'text', text: `${did}${focus}` },
-          image(s),
-          { type: 'text', text: `${shotText(s, pointerIn(s), before)} This is now the frame for coordinates.` }
-        ]
-      } satisfies CallToolResult
-    })
-  }
+  // A crop can help the model decide what changed, but cannot authorize more input.
+  const observe = (name: string, o: Feedback, action: ToolEffect): ToolEffect => Effect.gen(function* () {
+    const c = d.control
+    const observationAllowed = d.canObserve() || name === 'wait' || name === 'teach_step'
+    if ((o.expect || o.inspect) && !observationAllowed)
+      return text('This step needs screen access to verify it. Request a separate authorized observation first. No input was sent.', true)
+    if (o.expect && o.inspect) return text('Choose a local expectation or an inspection region, not both.', true)
+    const before = c.lastWindow()
+    const initial = o.expect && !before && !o.expect.window ? yield* c.foreground() : before
+    const focus = name === 'press_keys' || name === 'click' || name === 'type_text'
+    const previous = focus && c.platform === 'windows' && observationAllowed && o.screenshot !== false && !o.expect && !o.inspect && d.settleMs == null
+      ? yield* c.focused().pipe(Effect.timeout(100), Effect.orElseSucceed(() => null)) : null
+    const first = o.inspect ? yield* c.zoom(o.inspect, true) : null
+    const r = yield* action
+    if (r.isError || !observationAllowed || o.shouldCapture?.() === false) return r
+    const did = r.content[0]?.type === 'text' ? r.content[0].text : ''
+    if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
+    const verdict = o.expect ? yield* verify(c, o.expect, initial) : null
+    const summary = did + (verdict ? ` Local check: ${verdict}.` : '')
+    const verified = verdict === 'verified'
+    const meta = verified ? { 'tomo/verified': true } : { 'tomo/replan': true }
+    if (o.screenshot === false && !first && !verdict) return r
+    if (verified && o.screenshot === false) return { ...text(summary), _meta: meta }
+    if (first && o.inspect) {
+      // Require two similar post-action samples before using the small region.
+      // If a new window appeared, zoom fails and we expand to the full screen.
+      const samples = yield* Effect.gen(function* () {
+        yield* Effect.sleep(65)
+        const second = yield* c.zoom(first.area, true)
+        yield* Effect.sleep(60)
+        const last = yield* c.zoom(first.area, true)
+        return { second, last }
+      }).pipe(Effect.timeout(1100), Effect.orElseSucceed(() => null))
+      if (samples) {
+        const { second, last } = samples
+        const change = compareCrops(first.shot.data, second.shot.data, last.shot.data)
+        if (change !== 'unknown') {
+          const changed = change === 'changed'
+          return { _meta: meta, content: [
+            { type: 'text', text: `${did} ${changed ? 'Region changed' : 'No stable change detected'}. Check the before and after crops before continuing. ${zoomText(last)}` },
+            image(first.shot), image(last.shot)
+          ] }
+        }
+      }
+    }
+    // Verification and explicit waits have already waited for the UI. Overlap
+    // protection with the end of a normal settle, including its fast path.
+    const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : d.settleMs ?? SETTLE_MS
+    const lead = Math.min(settle, d.shield?.leadMs ?? 0)
+    yield* ready(c, previous, settle - lead)
+    const s = yield* Effect.acquireUseRelease(
+      Effect.sync(() => d.shield?.hold() ?? (() => {})),
+      () => Effect.sleep(lead).pipe(Effect.andThen(c.screenshot()), Effect.timeout(5000), Effect.catch((e) => {
+        c.forgetShot()
+        return Effect.succeed(e instanceof ControlError ? e : new ControlError({ message: 'Capture timed out.' }))
+      })),
+      (letGo) => Effect.sync(letGo)
+    )
+    const f = focus ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
+    const note = scrubSecrets(summary + f)
+    if (s instanceof ControlError) return { ...text(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`), _meta: { 'tomo/replan': true } }
+    return {
+      ...(verdict ? { _meta: meta } : {}),
+      content: [
+        { type: 'text', text: note },
+        image(s),
+        { type: 'text', text: `${shotText(s, pointerIn(s), before)} This is now the frame for coordinates.` }
+      ]
+    }
+  })
 
   const mod = d.control.platform === 'macos' ? 'cmd' : 'ctrl'
-  const look = z.boolean().optional().describe('Return a screenshot taken just after (default true). Set false only when chaining quick actions you will check afterwards.')
+  const look = z.boolean().optional().describe('Return a screenshot taken just after (default true). For intermediate actions set false with an explicit expect check. Unverified actions stop subsequent input.')
   const pointerDrawn = d.control.platform !== 'linux'
   const zoomArea = z
     .object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() })
     .describe('Zoom: a region of the latest full screenshot, in its pixels')
+
+  const feedback = {
+    screenshot: look,
+    expect: expectation.optional(),
+    inspect: zoomArea.optional().describe('Return a stable before/after crop at these full-frame coordinates for visual review instead of a full screenshot. Ends a batch.')
+  }
 
   return [
     tool(
@@ -300,7 +372,7 @@ const allToolDefs = (d: ToolDeps) => {
           region
             ? d.control.zoom(region).pipe(Effect.map((z): CallToolResult => ({ content: [image(z.shot), { type: 'text', text: zoomText(z) }] })))
             : d.control
-                .screenshot()
+                .screenshot(true)
                 .pipe(
                   Effect.map((s): CallToolResult => ({ content: [image(s), { type: 'text', text: `${shotText(s, pointerIn(s))} Coordinates you give are pixels in this image.` }] }))
                 ),
@@ -330,11 +402,11 @@ const allToolDefs = (d: ToolDeps) => {
             const other = d.control.otherWindows ? a.window?.trim() || undefined : undefined
             const limit = max ?? UI_DEFAULT
             // Read more than is shown, so the note below can say how many there are.
-            const t = yield* d.control.uiTree(Math.max(limit, UI_SCAN), other)
+            const t = yield* d.control.uiTree(Math.max(limit, UI_SCAN), other, name?.trim() || undefined)
             const { lines, total } = formatElements(t.elements, d.control.rectToImage, { filter: name, max: limit })
             const head = `Window "${t.window.title}" (${t.window.process})${other ? ", which may not be in front: call focus_window before you click in it (centres are where it sits on screen, and other windows may cover it)" : ''}`
             // The host stopped early (time budget or size): what isn't listed may still be there.
-            const cut = t.truncated ? 'The list was cut short (time or size limit), so more controls may exist: narrow by name or call again.' : ''
+            const cut = t.truncated ? 'The list was cut short (time or size limit), so more controls may exist: narrow by name or inspect the screen.' : ''
             if (!lines.length) {
               const none = name ? `${head}: no control named like "${name}"${t.truncated ? ' among those read' : ''}.` : `${head}: no controls found.`
               return text(cut ? `${none} ${cut}` : none)
@@ -361,7 +433,7 @@ const allToolDefs = (d: ToolDeps) => {
             .pipe(Effect.map((ws) => text(ws.map((w) => `"${w.title}" — ${w.process}${w.minimized ? ' (minimized)' : ''}`).join('\n') || 'No windows.'))),
           { quiet: true, read: true, live: 'Listing the windows' }
         ),
-      { searchHint: 'open windows apps running programs taskbar switch' }
+      { annotations: { readOnlyHint: true }, searchHint: 'open windows apps running programs taskbar switch' }
     ),
 
     tool(
@@ -389,14 +461,14 @@ const allToolDefs = (d: ToolDeps) => {
               modifiedWithinDays: a.modified_within_days,
               limit: a.limit ?? 25
             })
-            if (!hits.length) return text('No matches in the search index.')
+            if (!hits.length) return text(hits.partial ? `Search incomplete: ${hits.partial} Narrow your search.` : 'No matches in the search index.')
             return text(
-              hits.map((h, i) => `${i + 1}. ${h.name} (${h.kind}) — ${h.path}${h.modified ? ` — modified ${h.modified.slice(0, 10)}` : ''}`).join('\n')
+              (hits.partial ? `Search incomplete: ${hits.partial} Narrow your search.\n` : '') + hits.map((h, i) => `${i + 1}. ${h.name} (${h.kind}) — ${h.path}${h.modified ? ` — modified ${h.modified.slice(0, 10)}` : ''}`).join('\n')
             )
           }),
           { read: true }
         ),
-      { searchHint: 'find search locate files folders documents recent pdf spotlight windows search' }
+      { annotations: { readOnlyHint: true }, searchHint: 'find search locate files folders documents recent pdf spotlight windows search' }
     ),
 
     tool(
@@ -418,7 +490,7 @@ const allToolDefs = (d: ToolDeps) => {
         double: z.boolean().optional(),
         triple: z.boolean().optional(),
         modifiers: z.array(z.enum(['ctrl', 'shift', 'alt', 'cmd'])).optional().describe(d.control.platform === 'macos' ? 'cmd is Command' : 'ctrl, shift or alt'),
-        screenshot: look
+        ...feedback
       },
       (a) => {
         const mods = [...new Set(a.modifiers ?? [])]
@@ -444,9 +516,9 @@ const allToolDefs = (d: ToolDeps) => {
               const p = yield* d.control.toScreen(a.x, a.y)
               yield* d.control.click(p.x, p.y, button, count, mods)
             }
-            return yield* after(did, { look: a.screenshot, focus: true })
+            return text(did)
           }),
-          { acting: true }
+          { acting: true, feedback: a }
         )
       },
       { searchHint: 'click press button mouse double-click triple-click right-click ctrl-click shift-click desktop app' }
@@ -455,7 +527,7 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'move_mouse',
       'Move the mouse pointer without clicking, to hover: show a tooltip, open a hover menu, reveal controls that appear on hover. Give an element id from ui_elements, or x/y pixels in the latest full screenshot. Answers with a screenshot taken just after.',
-      { element: z.number().int().optional(), x: z.number().optional(), y: z.number().optional(), screenshot: look },
+      { element: z.number().int().optional(), x: z.number().optional(), y: z.number().optional(), ...feedback },
       (a) =>
         run(
           'move_mouse',
@@ -469,9 +541,9 @@ const allToolDefs = (d: ToolDeps) => {
               p = yield* d.control.toScreen(a.x, a.y)
             }
             yield* d.control.move(p.x, p.y)
-            return yield* after('Moved the pointer.', { look: a.screenshot })
+            return text('Moved the pointer.')
           }),
-          { acting: true }
+          { acting: true, feedback: a }
         ),
       { searchHint: 'hover mouse over move pointer tooltip hover menu mouseover' }
     ),
@@ -479,7 +551,7 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'type_text',
       "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed. Answers with a screenshot taken just after and, where it can be read, the control that has focus.",
-      { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), screenshot: look },
+      { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), ...feedback },
       (a) => {
         // {{secret:name}} becomes the saved value only here: the step line and the overlay show the name.
         const typed = withSecrets(a.text)
@@ -492,20 +564,19 @@ const allToolDefs = (d: ToolDeps) => {
           Effect.gen(function* () {
             let how = 'typed'
             if (a.element != null) {
+              const window = a.submit ? yield* d.control.foreground() : null
               how = yield* d.control.setValue(a.element, value)
               // A value set through UI Automation doesn't move focus: put it in the field before Enter.
               if (a.submit && how === 'set') {
                 const c = centre(yield* d.control.elementRect(a.element))
                 yield* d.control.click(c.x, c.y, 'left', 1)
               }
-            } else yield* d.control.type(value)
-            if (a.submit) yield* d.control.keys('enter')
+              if (window) yield* d.control.submitField(a.element, window)
+            } else yield* d.control.type(value, a.submit)
             const did = how === 'set' || how === 'replaced' ? "Replaced the field's text" : 'Typed'
-            const r = yield* after(a.submit ? `${did} and pressed Enter.` : `${did}.`, { look: a.screenshot, focus: true })
-            // The focused control's value can echo the secret back: never to the model.
-            return { ...r, content: r.content.map((b) => (b.type === 'text' ? { ...b, text: scrubSecrets(b.text) } : b)) }
+            return text(a.submit ? `${did} and pressed Enter.` : `${did}.`)
           }),
-          { acting: true }
+          { acting: true, feedback: a }
         )
       },
       { searchHint: 'type text keyboard enter write into field input desktop app' }
@@ -514,14 +585,14 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'press_keys',
       `Press a key or chord in the active app, e.g. "enter", "${mod}+s", "${d.control.platform === 'macos' ? 'cmd+tab' : 'alt+tab'}", "${mod}+/", "${mod}+plus". ${KEY_NAMES[d.control.platform]} Answers with a screenshot taken just after.`,
-      { combo: z.string(), screenshot: look },
-      ({ combo, screenshot }) =>
+      { combo: z.string(), ...feedback },
+      (a) =>
         run(
           'press_keys',
           'Press',
-          combo,
-          d.control.keys(combo).pipe(Effect.andThen(after('Pressed.', { look: screenshot, focus: true }))),
-          { acting: true }
+          a.combo,
+          d.control.keys(a.combo).pipe(Effect.as(text('Pressed.'))),
+          { acting: true, feedback: a }
         ),
       { searchHint: 'keyboard shortcut hotkey press key chord ctrl alt escape' }
     ),
@@ -529,7 +600,7 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'scroll',
       'Scroll at a point in the latest full screenshot. Positive amount scrolls down / right. Answers with a screenshot taken just after.',
-      { x: z.number(), y: z.number(), amount: z.number().describe('Notches, e.g. 3 or -5'), horizontal: z.boolean().optional(), screenshot: look },
+      { x: z.number(), y: z.number(), amount: z.number().describe('Notches, e.g. 3 or -5'), horizontal: z.boolean().optional(), ...feedback },
       (a) =>
         run(
           'scroll',
@@ -538,9 +609,9 @@ const allToolDefs = (d: ToolDeps) => {
           Effect.gen(function* () {
             const p = yield* d.control.toScreen(a.x, a.y)
             yield* d.control.scroll(p.x, p.y, a.horizontal ? 0 : a.amount, a.horizontal ? a.amount : 0)
-            return yield* after('Scrolled.', { look: a.screenshot })
+            return text('Scrolled.')
           }),
-          { acting: true }
+          { acting: true, feedback: a }
         ),
       { searchHint: 'scroll down up mouse wheel page desktop app' }
     ),
@@ -548,7 +619,7 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'drag',
       'Drag with the left button between two points in the latest full screenshot. Answers with a screenshot taken just after.',
-      { from_x: z.number(), from_y: z.number(), to_x: z.number(), to_y: z.number(), screenshot: look },
+      { from_x: z.number(), from_y: z.number(), to_x: z.number(), to_y: z.number(), ...feedback },
       (a) =>
         run(
           'drag',
@@ -558,9 +629,9 @@ const allToolDefs = (d: ToolDeps) => {
             const p1 = yield* d.control.toScreen(a.from_x, a.from_y)
             const p2 = yield* d.control.toScreen(a.to_x, a.to_y)
             yield* d.control.drag(p1.x, p1.y, p2.x, p2.y)
-            return yield* after('Dragged.', { look: a.screenshot })
+            return text('Dragged.')
           }),
-          { acting: true }
+          { acting: true, feedback: a }
         ),
       { searchHint: 'drag drop move slider mouse desktop' }
     ),
@@ -568,23 +639,23 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'open',
       'Open an app by name, a URL, a file or folder path, or a settings URI on the user\'s computer.',
-      { target: z.string() },
-      ({ target }) =>
-        run('open', 'Open', target, d.control.open(target).pipe(Effect.as(text('Opened. Look at the screen once it has loaded.'))), { acting: true }),
+      { target: z.string().trim().min(1), ...feedback },
+      (a) =>
+        run('open', 'Open', a.target, d.control.open(a.target).pipe(Effect.as(text('Opened.'))), { acting: true, feedback: a }),
       { searchHint: 'open launch start app program file folder url settings page' }
     ),
 
     tool(
       'focus_window',
       'Bring an open window to the front by part of its title or its app name.',
-      { title: z.string() },
-      ({ title }) =>
+      { title: z.string().trim().min(1), ...feedback },
+      (a) =>
         run(
           'focus_window',
           'Switch to',
-          title,
-          d.control.focusWindow(title).pipe(Effect.map((w) => text(`Now in "${w.title}" (${w.process}).`))),
-          { acting: true }
+          a.title,
+          d.control.focusWindow(a.title).pipe(Effect.map((w) => text(`Now in "${w.title}" (${w.process}).`))),
+          { acting: true, feedback: a }
         ),
       { searchHint: 'switch to window bring to front focus activate app' }
     ),
@@ -592,8 +663,8 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'wait',
       'Wait for something on the user\'s computer to load.',
-      { seconds: z.number().min(0.2).max(10) },
-      ({ seconds }) => run('wait', 'Wait', `${seconds}s`, Effect.sleep(`${seconds} seconds`).pipe(Effect.as(text('Waited.'))), { quiet: true, read: true, live: 'Waiting for it to load' }),
+      { seconds: z.number().min(0.2).max(10), screenshot: look },
+      ({ seconds, screenshot }) => run('wait', 'Wait', `${seconds}s`, Effect.sleep(`${seconds} seconds`).pipe(Effect.as(text('Waited.'))), { quiet: true, read: true, live: 'Waiting for it to load', feedback: { screenshot } }),
       { searchHint: 'wait pause sleep let it load' }
     ),
 
@@ -612,6 +683,7 @@ const allToolDefs = (d: ToolDeps) => {
       },
       (a) => {
         let after = ''
+        let capture = false
         return run(
           'teach_step',
           `Step ${a.step} of ${a.total}`,
@@ -645,6 +717,7 @@ const allToolDefs = (d: ToolDeps) => {
             const outcome = yield* reread ? Effect.raceFirst(waiting, follow(reread, rect)) : waiting
             d.control.answered()
             yield* d.interaction.clearTeach()
+            capture = outcome.kind === 'done' || outcome.kind === 'clicked' || outcome.kind === 'cant_find'
             switch (outcome.kind) {
               case 'done':
                 return text('The user did it. Look at the screen before the next step.')
@@ -667,7 +740,7 @@ const allToolDefs = (d: ToolDeps) => {
                 return text('The user stopped the lesson.')
             }
           }),
-          { detail: () => (after ? `${a.instruction} · ${after}` : a.instruction) }
+          { feedback: { shouldCapture: () => capture }, detail: () => (after ? `${a.instruction} · ${after}` : a.instruction) }
         )
       },
       { searchHint: 'show me teach guide highlight spotlight step tutorial how to' }
@@ -698,7 +771,7 @@ const allToolDefs = (d: ToolDeps) => {
             d.setActing(false)
             const ok = yield* d.interaction.requestApproval(d.owner, a.action, a.detail).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
             denied = !ok
-            return text(ok ? 'Approved. Go ahead.' : "Denied. Don't do it; ask what they'd like instead.")
+            return ok ? text('Approved. Go ahead.') : { ...text("Denied. Don't do it; ask what they'd like instead."), _meta: { 'tomo/replan': true } }
           }),
           { outcome: () => (denied ? 'denied' : null) }
         )
@@ -725,4 +798,4 @@ const allToolDefs = (d: ToolDeps) => {
   ]
 }
 
-export const makeServer = (d: ToolDeps) => createSdkMcpServer({ name: SERVER, version: '0.1.0', tools: toolDefs(d) })
+export const makeServer = (d: ToolDeps) => createSdkMcpServer({ name: SERVER, preload: d.preload, version: '0.1.0', tools: toolDefs(d) })
