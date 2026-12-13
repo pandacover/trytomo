@@ -1,20 +1,5 @@
-// "Sign in with ChatGPT": OpenAI's open-source token sharing flow, so a user can run Tomo on
-// their own ChatGPT plan. OAuth 2 authorization code with PKCE over a loopback redirect:
-//
-// 1. Listen on 127.0.0.1 (port 1455 first; only the port may vary later).
-// 2. Open the authorize URL in the system browser. The first sign-in on a machine uses
-//    client_id=dynamic_agent_client and OpenAI issues Tomo its own oaiapp_ id.
-// 3. Wait for the redirect, exchange the code, verify the ID token against OpenAI's JWKS and
-//    require the chatgpt.tokens.use.direct scope.
-// 4. ChatGptSession hands out access tokens and refreshes them (one refresh at a time).
-//
-// The issued client id: keep it for every later sign-in, even after sign-out. A CredentialStore
-// keeps it: save(c) stores the credentials (client id included); save(null) clears the tokens
-// but must keep the last client id, which the store returns from its optional clientId(). Read
-// it with savedClientId(store) before calling signIn. ChatGptSession.clientId() also keeps it in
-// memory after invalidate().
-//
-// Docs: https://developers.openai.com/siwc/token-sharing-open-source/sign-in
+// ChatGPT OAuth uses PKCE and a loopback redirect. Keep the issued client ID across sign-outs.
+// https://developers.openai.com/siwc/token-sharing-open-source/sign-in
 import { createPublicKey, createHash, randomBytes, randomUUID, timingSafeEqual, verify as rsaVerify, type KeyObject } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 
@@ -39,7 +24,6 @@ const MIN_BACKOFF_MS = 5_000
 const MAX_BACKOFF_MS = 5 * 60_000
 
 export interface ChatGptCredentials {
-  /** The issued oaiapp_ client id. */
   clientId: string
   accessToken: string
   refreshToken: string | null
@@ -86,7 +70,6 @@ export const isTerminal = (e: unknown): boolean => e instanceof ChatGptAuthError
 export interface AuthDeps {
   fetch?: (url: string, init?: RequestInit) => Promise<Response>
   openExternal: (url: string) => Promise<void> | void
-  /** Tests point it at a mock. */
   authBase?: string
   /** Defaults to <authBase>/.well-known/jwks.json. */
   jwksUrl?: string
@@ -99,8 +82,6 @@ const base = (d: AuthDeps) => (d.authBase ?? AUTH_BASE).replace(/\/+$/, '')
 const nowOf = (d: AuthDeps) => (d.now ?? Date.now)()
 const fetchOf = (d: AuthDeps): ((url: string, init?: RequestInit) => Promise<Response>) => d.fetch ?? globalThis.fetch
 const err = (code: ChatGptAuthErrorCode, message: string) => new ChatGptAuthError(code, message)
-
-// Random values and PKCE
 
 const randomToken = () => randomBytes(32).toString('base64url')
 export const codeChallenge = (verifier: string) => createHash('sha256').update(verifier).digest('base64url')
@@ -121,8 +102,6 @@ const lifetimeMs = (expiresIn: unknown) => {
   return Math.min(Math.max(s, 0), 86_400) * 1000
 }
 
-// HTTP helpers
-
 const withTimeout = (signal?: AbortSignal) => {
   const t = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
   return signal ? AbortSignal.any([signal, t]) : t
@@ -140,7 +119,6 @@ interface TokenResponse {
 
 const TERMINAL_CODES = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired', 'refresh_token_invalidated', 'refresh_token_reused'])
 
-/** The OAuth error code of a response body: {error: "x"} or {error: {code: "x"}}. */
 const oauthCode = (body: unknown): string => {
   if (!body || typeof body !== 'object') return ''
   const e = (body as { error?: unknown }).error
@@ -212,11 +190,9 @@ const fetchKeys = async (deps: AuthDeps, url: string): Promise<Map<string, KeyOb
     if (j.alg !== undefined && j.alg !== 'RS256') continue
     try {
       const key = createPublicKey({ key: { kty: 'RSA', n: j.n, e: j.e }, format: 'jwk' })
-      // Keys under 2048 bits are not accepted.
       if ((key.asymmetricKeyDetails?.modulusLength ?? 0) < 2048) continue
       keys.set(j.kid, key)
     } catch {
-      // Skip a key node can't read.
     }
   }
   return keys
@@ -247,7 +223,6 @@ const keyFor = async (deps: AuthDeps, kid: string): Promise<KeyObject | undefine
   return (await pending).get(kid)
 }
 
-/** Drops cached signing keys (tests). */
 export const clearKeyCache = () => keyCaches.clear()
 
 const decodeJson = (part: string): Record<string, unknown> => {
@@ -362,8 +337,6 @@ interface Callback {
   scope: string | null
 }
 
-// Sign-in
-
 export const signIn = async (
   deps: AuthDeps,
   o: {
@@ -384,7 +357,6 @@ export const signIn = async (
   const nonce = randomToken()
   const verifier = randomToken()
 
-  // Listen before opening the browser.
   const server = await listenWithFallback(o.port ?? DEFAULT_PORT)
   const port = (server.address() as { port: number }).port
   const redirectUri = `http://127.0.0.1:${port}${CALLBACK_PATH}`
@@ -496,8 +468,6 @@ export const signIn = async (
   }
 }
 
-// Refresh and revoke
-
 /**
  * Refreshes c. Replaces the access token, expiry, scope and the rotated refresh token together.
  * A new ID token must verify and belong to the same account. Throws reauth_required or
@@ -543,8 +513,6 @@ export const revoke = async (deps: AuthDeps, c: ChatGptCredentials): Promise<boo
   }
 }
 
-// Session
-
 /**
  * Persists credentials. save(null) clears the tokens but keeps the last issued client id,
  * which clientId() returns (see the note at the top of this file).
@@ -586,18 +554,12 @@ export class ChatGptSession {
     if (now + REFRESH_MARGIN_MS < c.expiresAt) return c.accessToken
     const stillValid = now < c.expiresAt
 
-    if (!this.refreshing) {
-      if (now < this.retryAt) {
-        // Backing off after a failed refresh.
-        if (stillValid) return c.accessToken
-        throw this.lastError ?? err('network', 'Could not refresh the ChatGPT sign-in.')
-      }
-      this.refreshing = this.runRefresh(c).finally(() => {
-        this.refreshing = null
-      })
+    if (!this.refreshing && now < this.retryAt) {
+      if (stillValid) return c.accessToken
+      throw this.lastError ?? err('network', 'Could not refresh the ChatGPT sign-in.')
     }
     try {
-      return (await this.refreshing).accessToken
+      return await this.refreshNow()
     } catch (e) {
       if (isTerminal(e)) throw e
       // Transient: keep using the current token while it is valid.
@@ -607,21 +569,18 @@ export class ChatGptSession {
     }
   }
 
-  /**
-   * A new access token now, whatever the saved expiry says: the API refused `stale` (it was
-   * revoked, or the clock is off). Shares a refresh already running, and when `stale` was already
-   * replaced (another request's refresh finished first) returns the current token without another
-   * refresh. Throws like token().
-   */
+  // Concurrent 401s share a refresh. A late 401 for a replaced token reuses the current token.
   async refreshNow(stale?: string): Promise<string> {
     if (this.dead) throw this.dead
     const c = this.creds
     if (!c || !c.accessToken) throw err('reauth_required', 'Not signed in to ChatGPT.')
     if (stale !== undefined && c.accessToken !== stale && !this.refreshing) return c.accessToken
-    this.refreshing ??= this.runRefresh(c).finally(() => {
-      this.refreshing = null
-    })
-    return (await this.refreshing).accessToken
+    const pending = this.refreshing ??= this.runRefresh(c)
+    try {
+      return (await pending).accessToken
+    } finally {
+      if (this.refreshing === pending) this.refreshing = null
+    }
   }
 
   private async runRefresh(c: ChatGptCredentials): Promise<ChatGptCredentials> {
@@ -645,10 +604,12 @@ export class ChatGptSession {
       return next
     } catch (e) {
       const ae = e instanceof ChatGptAuthError ? e : err('network', (e as Error).message)
+      // A late failure belongs to the old sign-in. It must not lock out a replacement.
+      if (this.creds !== c) throw ae
       this.lastError = ae
       if (isTerminal(ae)) {
         this.dead = ae
-        if (ae.code === 'reauth_required' && this.creds === c) this.dropTokens()
+        if (ae.code === 'reauth_required') this.dropTokens()
       } else {
         this.backoffMs = Math.min(Math.max(this.backoffMs * 2, MIN_BACKOFF_MS), MAX_BACKOFF_MS)
         this.retryAt = nowOf(this.deps) + this.backoffMs
@@ -657,7 +618,6 @@ export class ChatGptSession {
     }
   }
 
-  /** Who is signed in, or null. */
   account(): { email: string | null; plan: string | null; subject: string | null } | null {
     const c = this.creds
     if (!c || !c.accessToken) return null
@@ -669,18 +629,16 @@ export class ChatGptSession {
     return this.lastClientId
   }
 
-  /** The saved account's subject and email, for reauthorization (expectedSubject, loginHint, idTokenHint). */
   hints(): { subject: string | null; email: string | null; idToken: string | null } | null {
     const c = this.creds
     return c ? { subject: c.subject, email: c.email, idToken: c.idToken } : null
   }
 
-  /** Swaps in credentials from a new sign-in and clears a latched error. */
   replace(c: ChatGptCredentials): void {
+    this.store.save(c)
     this.creds = c
     this.lastClientId = c.clientId
     this.clearErrors()
-    this.store.save(c)
   }
 
   /** After a confirmed disconnection: drops the tokens (keeps clientId for the next sign-in via store). */
@@ -690,6 +648,7 @@ export class ChatGptSession {
   }
 
   private clearErrors() {
+    this.refreshing = null
     this.dead = null
     this.lastError = null
     this.retryAt = 0
@@ -709,7 +668,6 @@ export class ChatGptSession {
     try {
       this.store.save(null)
     } catch {
-      // Already dropped in memory.
     }
   }
 }

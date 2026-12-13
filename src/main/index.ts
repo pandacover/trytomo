@@ -79,30 +79,18 @@ const cipher: SecretCipher = {
       : Buffer.from(value.replace(/^b64:/, ''), 'base64').toString('utf8')
 }
 
-/**
- * Set once quitting starts. From then on the window hears nothing more and its calls get no
- * answer: shutting down interrupts replies, and a window that reacted to that would only call
- * back into services that are already closed.
- */
+// Suppress window traffic during shutdown so interrupted replies cannot call disposed services.
 let quitting = false
 const isQuitting = () => quitting
 
-/**
- * How long quitting waits for the services to close (replies marked interrupted, the database
- * closed) before it goes ahead anyway. Anything left is recovered on the next launch.
- */
+// Recover unfinished work on the next launch if disposal times out.
 const DISPOSE_TIMEOUT_MS = 3000
 /** After that, how long app.quit() gets before app.exit() ends the process regardless. */
 const EXIT_DEADLINE_MS = 2000
 
 let quitStarted = 0
-/** Each step of quitting, timed from its start, to find whatever holds it up. */
 const quitLog = (step: string) => console.log(`[quit] ${step} +${Math.round(performance.now() - quitStarted)} ms`)
 
-/**
- * The first request to quit (Cmd+Q, the Dock, an update): from here the app looks gone at once,
- * and the child processes are asked to exit, before the services close.
- */
 const beginQuit = (why: string) => {
   if (quitting) return
   quitting = true
@@ -112,16 +100,11 @@ const beginQuit = (why: string) => {
   stopAllChildren()
 }
 
-/**
- * What main tells the places Tomo is open, in one order: the windows here, and each device over
- * remote access through the sync log (syncLog.ts), which numbers it in the same turn. Never two
- * orders, and a device that dropped off is sent what it missed.
- */
+// Assign sequence numbers before publishing so local and remote views see the same order.
 const syncLog = makeSyncLog({ keep: false })
 /** The windows on this computer, as the origin of a call: what they did isn't echoed back to them. */
 const DESK = 'desk'
 
-/** The windows on this computer only. */
 const sendWindows = (channel: string, payload: unknown) => {
   if (quitting) return
   for (const win of BrowserWindow.getAllWindows()) {
@@ -143,7 +126,6 @@ const withoutRemoteSettings = (patch: unknown): unknown => {
   return { ...p, settings }
 }
 
-/** Remote access (remote.ts): Tomo on the user's other devices, over the providers turned on. */
 let remote: RemoteAccess | null = null
 
 const broadcaster = Broadcaster.of({ send: (event: StreamEvent) => sendAll('chat:event', event) })
@@ -223,9 +205,7 @@ const agentDeps = (root: string, chatgpt: ChatGpt['Service']): AgentDeps => {
   }
 }
 
-/** The computer-use overlay window and Stop shortcut; made once the app is ready. */
 let overlay: ReturnType<typeof makeElectronOverlay> | null = null
-/** What Point (the user marking part of the screen for the agent) needs from the computer layer. */
 let pointDeps: { platform: Platform | null; refocus: () => void; capture?: (d: Electron.Display) => Promise<Bitmap>; unavailable?: string } | null = null
 let pointer: Pointer | null = null
 
@@ -286,12 +266,9 @@ const makeRuntime = () => {
   const paths = AppPaths.layer(root)
   const db = Layer.unwrap(AppPaths.use((p) => Effect.succeed(Db.layer(p.dbFile)))).pipe(Layer.provide(paths))
   const settings = SettingsStore.layer(cipher).pipe(Layer.provide(paths))
-  // The user's MCP servers (Settings › Connections), their tokens encrypted like API keys.
   const mcp = McpStore.layer(cipher).pipe(Layer.provide(paths))
-  // Sign in with ChatGPT: its tokens encrypted like API keys, the sign-in page opened in the browser.
   const chatgpt = makeChatGpt(join(root, 'chatgpt.json'), cipher, { openExternal: (url) => shell.openExternal(url), fetch: (url, init) => net.fetch(url, init) })
   const base = Layer.mergeAll(db, settings, mcp, paths, ChatGpt.layer(chatgpt))
-  // Voice input: OpenAI on the app's sign-in, ElevenLabs as the choice or the fallback (services/Speech.ts).
   const speech = Speech.layer({ fetch: (url, init) => net.fetch(url, init), userAgent: `tomo/${app.getVersion()}` }).pipe(Layer.provideMerge(ElevenLabs.layer))
   const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), speech, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
     Layer.provideMerge(base)
@@ -303,33 +280,23 @@ const makeRuntime = () => {
   const timing = Number.isFinite(minPause) && minPause >= 0 ? { minPauseMs: minPause, marginMs: Math.min(minPause, 15_000) } : {}
   const usage = Usage.layer((e) => sendAll('usage:event', e), timing).pipe(Layer.provide(providers))
   const chat = Chat.layer.pipe(Layer.provide(Layer.mergeAll(providers, computer, usage)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  // The primary bot's conversation and its jobs, over Chat.
   const jobs = Jobs.layer.pipe(
     Layer.provideMerge(chat),
     Layer.provide(Layer.merge(providers, computer)),
     Layer.provide(Layer.succeed(Broadcaster, broadcaster))
   )
-  // Workers: the team tools, reports and presence (services/Team.ts), over the same Chat.
   const team = Team.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  // Bots' own future work (services/Scheduler.ts): the schedule tools, and the timer that runs them.
-  // CHAT_V2_WATCH_EVERY_MS and CHAT_V2_GITHUB_API (tests only): every watch checks this often,
-  // instead of every few minutes, and GitHub's API is a local server.
+  // Tests can shorten watch intervals and redirect GitHub requests to a local server.
   const watchEvery = Number(process.env.CHAT_V2_WATCH_EVERY_MS)
   const scheduler = Scheduler.layerWith({
     ...(Number.isFinite(watchEvery) && watchEvery > 0 ? { watchEveryMs: watchEvery } : {}),
     ...(process.env.CHAT_V2_GITHUB_API ? { githubApi: process.env.CHAT_V2_GITHUB_API } : {})
   }).pipe(Layer.provide(Layer.mergeAll(team, chat, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  // The video tools (agent/video.ts): frames decoded in a short-lived worker view (video.ts), transcripts from Scribe.
   const videos = videosLayer({ probe: probeVideo, frames: videoFrames }).pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
-  // The daily memory review (reconciler.ts), when the app is idle.
   const reconciler = Reconciler.layer.pipe(Layer.provide(providers), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  // The user's MCP servers as tool sets of replies (services/McpTools.ts).
   const mcpTools = mcpToolsLayer.pipe(Layer.provide(Layer.mergeAll(chat, providers, computer)))
-  // Skills the user recorded (services/Skills.ts): drafted from chats, and the tools bots follow them with.
   const skills = Skills.layer.pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  // Cards bots wait on: a pick between options, or a secret typed privately (services/Asks.ts).
   const asks = Asks.layer(cipher).pipe(Layer.provide(Layer.mergeAll(chat, providers)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  // Tomo changing the app's settings and MCP servers when the user asks, each on their OK (services/AppSettingsTools.ts).
   const appTools = appSettingsLayer({
     settingsChanged: (s) => {
       for (const win of BrowserWindow.getAllWindows()) pinWindow(win, s.alwaysOnTop)
@@ -343,13 +310,7 @@ let runtime: ManagedRuntime.ManagedRuntime<MainServices | AppPaths, unknown> | n
 // For automated testing: the window is never shown but keeps rendering, so screenshots still work.
 const headless = process.env.CHAT_V2_HEADLESS === '1'
 
-/**
- * The window has no title bar of its own: the top strip of the page (app.css --bar-h) is Tomo's
- * app bar. The chat fills the window to its top and right edges, so Windows and Linux draw their
- * window buttons over the chat's canvas, in its colour (--canvas), with the theme's text colour
- * (--fg-2); the page tells the window when the theme changes. A Mac keeps its traffic lights, at
- * the bar's left end, over the sidebar.
- */
+// Match --bar-h in app.css. Native window controls overlay the renderer’s custom title bar.
 const BAR_HEIGHT = 36
 /** A colour under black at `alpha`, as a modal's scrim (app.css --scrim) shows it. */
 const dim = (hex: string, alpha: number) =>
@@ -376,7 +337,6 @@ const createWindow = async () => {
     minWidth: 760,
     minHeight: 520,
     show: false,
-    // The sidebar's colour (app.css --side), so the window never flashes another before it paints.
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#09090a' : '#f5f3f1',
     title: 'Tomo',
     autoHideMenuBar: true,
@@ -525,7 +485,6 @@ app.whenReady().then(async () => {
     // The page the window shows: electron-vite's dev server in development, the built renderer otherwise.
     page: process.env.ELECTRON_RENDERER_URL ? { devUrl: process.env.ELECTRON_RENDERER_URL } : { dir: join(__dirname, '../renderer') },
     home: app.getPath('userData'),
-    // Settings › Remote access on the computer follows devices pairing, connecting and going.
     onChange: () => sendWindows('chat:event', { type: 'remote' } satisfies StreamEvent)
   })
   setRemoteAccess(remote)
@@ -610,5 +569,4 @@ const quitTest = () => {
   if (!win || !win.webContents.isLoading()) quit()
   else win.webContents.once('did-finish-load', quit)
 }
-/** How long the quit test lets the window settle after it loads. */
 const SETTLE_MS = 5000

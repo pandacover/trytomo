@@ -1,7 +1,4 @@
-// Skills in chat.db (shared/skills.ts, agent/skills.ts): a way of doing a task, recorded from a chat
-// and saved by the user. A skill for one bot goes with that bot (on delete cascade); one for every
-// bot has no bot. Only the user writes them (Settings › Skills, the review after recording); bots
-// read them, and each use is counted.
+// Only the user edits skills. Bot-specific skills cascade on bot deletion. Shared skills have a null bot ID.
 import { randomUUID } from 'node:crypto'
 import type { Sql } from './sql'
 import type { Skill, SkillDraft } from '@shared/skills'
@@ -52,14 +49,12 @@ export const makeSkillsDb = ({ all, one, run }: Pick<Sql, 'all' | 'one' | 'run'>
     return r ? toSkill(r) : undefined
   }
   return {
-    /** Every skill, or (with `botId`) the ones that bot may use: its own and those for every bot. Most used first. */
     listSkills: (botId?: string): Skill[] =>
       (botId === undefined
         ? all<SkillRow>('select * from skills order by uses desc, updated_at desc')
         : all<SkillRow>('select * from skills where bot_id is null or bot_id = ? order by uses desc, updated_at desc', botId)
       ).map(toSkill),
     getSkill,
-    /** A new skill, or the one with the draft's id changed. Undefined when that one is gone. */
     saveSkill: (d: SkillDraft, now = Date.now()): Skill | undefined => {
       if (d.id) {
         const changed = run(
@@ -90,7 +85,6 @@ export const makeSkillsDb = ({ all, one, run }: Pick<Sql, 'all' | 'one' | 'run'>
       return getSkill(id)
     },
     deleteSkill: (id: string) => Number(run('delete from skills where id = ?', id).changes) > 0,
-    /** A bot followed it. */
     markSkillUsed: (id: string, now = Date.now()) => void run('update skills set uses = uses + 1, last_used_at = ? where id = ?', now, id)
   }
 }

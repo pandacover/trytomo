@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import { stepLine } from '../src/shared/steps'
 import { Attachments } from '../src/main/services/Attachments'
@@ -18,6 +18,7 @@ import { ComputerUse, noOverlay, type OverlayPort, type Platform } from '../src/
 import type { Call, Script } from './fakeQuery'
 import { fakeOverlay, fakePlatform } from './computer/fakes'
 import { makeTestApp, useTempDirs } from './kit'
+import { isAsk, promptText, systemOf, until as settle } from './teamKit'
 
 const page = (over: Partial<PageSnapshot> = {}): PageSnapshot => ({
   url: 'http://shop.test/',
@@ -28,7 +29,6 @@ const page = (over: Partial<PageSnapshot> = {}): PageSnapshot => ({
   ...over
 })
 
-/** Records browser calls instead of driving a real page. */
 const fakeBrowser = (log: string[]) =>
   Layer.succeed(
     Browser,
@@ -56,17 +56,12 @@ const fakeBrowser = (log: string[]) =>
     } satisfies BrowserApi)
   )
 
-const { tempDir } = useTempDirs('chat-v2-')
+const { tempDir, runtimes } = useTempDirs('chat-v2-')
 
 const reply: Script = async function* (t) {
   yield* t.text('ok')
   yield t.result()
 }
-
-/** Whether a call is a one-off ask (a title, a memory read) rather than a reply. */
-const isAsk = (c: Call) => c.options.persistSession === false
-const promptText = (c: Call) => c.prompt.map((b) => b.text ?? `[${b.type}]`).join('\n---\n')
-const systemOf = (c: Call) => (c.options.systemPrompt as { prompt: string }).prompt
 
 const setup = (
   script: Script,
@@ -74,7 +69,6 @@ const setup = (
   config: Record<string, unknown> = { titleModel: '', memoryModel: '' },
   dir = tempDir(),
   browserLog: string[] = [],
-  // No computer use unless a test brings a (fake) platform.
   computer: { platform: Platform | null; overlay: OverlayPort } = { platform: null, overlay: noOverlay }
 ) => {
   const waiters: Array<() => void> = []
@@ -91,6 +85,7 @@ const setup = (
     }
   })
   const runtime = ManagedRuntime.make(Layer.mergeAll(app.chat, app.providers))
+  runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Chat | Db | SettingsStore | Attachments | Agent | ComputerUse>) => runtime.runPromise(eff)
   const doneCount = () => events.filter((e) => e.type === 'done').length
   const waitForDone = async (n: number) => {
@@ -108,11 +103,26 @@ const newSession = Effect.gen(function* () {
 const sendTo = (session: { id: string }, parentId: string, text: string, attachmentIds: string[] = []) =>
   Chat.use((c) => c.send({ sessionId: session.id, parentId, text, attachmentIds }))
 
-const settle = async (ok: () => boolean) => {
-  for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 5))
-}
-
 describe('replies', () => {
+  test('a failed reply insert rolls back the turn, its automatic rename and attachment bindings', async () => {
+    const t = setup(reply)
+    const session = await t.run(newSession)
+    const upload = await t.run(Db.use((db) => db.use((d) =>
+      d.insertAttachment({ name: 'draft.txt', mime: 'text/plain', size: 1, kind: 'text', path: '/draft.txt' })
+    )))
+    const raw = new DatabaseSync(join(t.dir, 'chat.db'))
+    raw.exec(`create trigger abort_reply before insert on messages when new.role = 'assistant'
+      begin select raise(abort, 'cannot insert reply'); end;`)
+    raw.close()
+    await t.run(Chat.use((chat) => chat.view(session.id))) // Warm the branch cache.
+    const error = await t.run(Effect.flip(sendTo(session, session.rootId, 'Hi', [upload.id])))
+    expect(error.message).toContain('cannot insert reply')
+    const view = await t.run(Chat.use((chat) => chat.view(session.id)))
+    expect(view.session.title).toBe(session.title)
+    expect(view.path).toEqual([])
+    expect(await t.run(Db.use((db) => db.use((d) => d.getAttachment(upload.id)?.messageId)))).toBeNull()
+  })
+
   test('stream line by line, persist, and run on one query set up for the chat', async () => {
     const leaked = process.env.OPENAI_API_KEY
     process.env.OPENAI_API_KEY = 'sk-from-the-shell'
@@ -152,6 +162,7 @@ describe('replies', () => {
         sessionsDir: join(t.dir, 'sessions'),
         cwd: t.dir
       })
+      expect(await call.options.canUseTool!('mcp__browser__search', {}, { signal: new AbortController().signal } as never)).toMatchObject({ behavior: 'deny' })
       expect(call.options.resume).toBeUndefined()
       expect(call.options.sessionId).toMatch(/^[0-9a-f-]{36}$/)
       const system = systemOf(call)
@@ -159,12 +170,10 @@ describe('replies', () => {
       expect(system).toContain(WRITING_GUIDELINES)
       expect(system).toContain(HISTORY_NOTE)
       expect(system).not.toContain(BROWSER_INSTRUCTIONS)
-      // A ChatGPT sign-in: replies are signed with its token, never with a key from the shell.
       expect(call.options.credentials?.kind).toBe('chatgpt')
       expect(call.options.credentials?.kind === 'chatgpt' && (await call.options.credentials.token())).toBe('chatgpt-token')
 
       expect(await t.run(Chat.use((c) => c.linesSince(view.path[1]!.message.id, 1)))).toEqual({ lines: ['world', 'end'], status: 'complete' })
-      await t.runtime.dispose()
     } finally {
       if (leaked === undefined) delete process.env.OPENAI_API_KEY
       else process.env.OPENAI_API_KEY = leaked
@@ -181,7 +190,6 @@ describe('replies', () => {
     const view = await t.run(sendTo(s, s.rootId, 'Look'))
     await t.waitForDone(1)
     expect((await t.run(Db.use((db) => db.use((d) => d.getMessage(view.path[1]!.message.id)))))!.content).toBe('Let me check.\n\nFound it.')
-    await t.runtime.dispose()
   })
 
   test('with an API key chosen, replies are signed with the key; without one, the reply says where to add it', async () => {
@@ -200,7 +208,6 @@ describe('replies', () => {
       await t.run(Chat.use((c) => c.regenerate({ sessionId: s.id, assistantId: failed.id })))
       await t.waitForDone(2)
       expect(t.calls[0]!.options.credentials).toEqual({ kind: 'apiKey', key: 'sk-123' })
-      await t.runtime.dispose()
     } finally {
       if (before !== undefined) process.env.OPENAI_API_KEY = before
     }
@@ -213,9 +220,7 @@ describe('replies', () => {
       ['billing_error', 'Credit balance is too low'],
       // The runtime can also throw, with no assistant message saying what kind of error it was.
       ['thrown', 'Invalid API key · Fix external API key'],
-      // An API 500 after the runtime's own retries: said as OpenAI's, not the task's, without the JSON.
       ['server_error', 'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"},"request_id":"req_011abc"}'],
-      // The same with no kind.
       ['unknown', 'API Error: 502 {"type":"error","error":{"type":"api_error","message":"Bad gateway"}}']
     ]
     let n = 0
@@ -244,16 +249,12 @@ describe('replies', () => {
       "OpenAI's API had a server error (500), still failing after 10 retries. That's on OpenAI's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute. (500: Internal server error)",
       "OpenAI's API had a server error (502). That's on OpenAI's side, not a problem with the task or a tool; the work so far is kept, so Continue in a minute. (502: Bad gateway)"
     ])
-    // What streamed before the error is kept.
     expect((await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message).toMatchObject({ status: 'error', content: 'Partial ' })
-    // Each retry reaches the page while it runs, so the reply shows as reconnecting.
     expect(t.events.flatMap((e) => (e.type === 'retrying' ? [e.attempt] : []))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
-    await t.runtime.dispose()
   })
 
   test('a reply has no step limit: 55 different calls run to the end, judged at checkpoints by the primary, noted in the job', async () => {
     const t = setup(async function* (t) {
-      // The checkpoint judge (a hidden call to the primary): clearly progressing.
       if (isAsk(t.call)) {
         yield* t.text('{"done": "Read 30 pages", "left": "30 more", "closer": "closer", "verdict": "progressing", "confidence": 0.95}')
         return void (yield t.result())
@@ -270,7 +271,6 @@ describe('replies', () => {
       yield* t.text('Done after 55 calls.')
       yield t.result({ turns: 56 })
     })
-    // A job's thread, as every chat is; the primary on Opus, with instructions of its own.
     const { job, thread: s } = await t.run(
       Db.use((db) =>
         db.use((d) => {
@@ -292,7 +292,6 @@ describe('replies', () => {
       [30, 'progressing', 'Read 30 pages', replyId],
       [45, 'progressing', 'Read 30 pages', replyId]
     ])
-    // In the job's notes, for the bots on it and the primary.
     const jobNotes = await t.run(Db.use((db) => db.use((d) => d.jobNotes(job.id))))
     expect(jobNotes.map((n) => [n.type, n.title])).toEqual([
       ['decision', 'Scope'],
@@ -301,7 +300,6 @@ describe('replies', () => {
     ])
     const judged = t.calls.filter(isAsk)
     expect(judged).toHaveLength(2)
-    // The primary judges, as itself, on Sonnet rather than its Opus.
     expect(judged[0]!.options.model).toBe('gpt-6.2-sol')
     expect(systemOf(judged[0]!)).toContain("You are Tomo, the user's primary assistant")
     expect(systemOf(judged[0]!)).toContain('<instructions>\nCall me Sam.\n</instructions>')
@@ -311,14 +309,12 @@ describe('replies', () => {
     // The reply's own checkpoints come as its earlier notes, not again in the job's.
     expect(promptText(judged[1]!)).toContain('- At step 30: done: Read 30 pages')
     expect(promptText(judged[1]!)).not.toContain('Checkpoint at step 30')
-    // The next reply on the job has them in its notes.
     await t.run(sendTo(s, replyId, 'What did you read?'))
     await t.waitForDone(2)
     expect(systemOf(t.replies()[1]!)).toContain('Checkpoint at step 45: Done: Read 30 pages | Left: 30 more | getting closer; judged progressing (95% sure)')
-    await t.runtime.dispose()
   })
 
-  test('the small model judges when the primary has no Claude model, and a reply off a job keeps its notes to itself', async () => {
+  test('the small model judges when the primary has no supported model, and a reply off a job keeps its notes to itself', async () => {
     const t = setup(async function* (t) {
       if (isAsk(t.call)) {
         yield* t.text('{"done": "Read pages", "left": "More", "closer": "closer", "verdict": "progressing", "confidence": 0.5}')
@@ -336,12 +332,10 @@ describe('replies', () => {
     await t.run(sendTo(s, s.rootId, 'Look around'))
     await t.waitForDone(1)
     const judged = t.calls.filter(isAsk)
-    // At 30, then 10 later (progressing, but not clearly).
     expect(judged).toHaveLength(2)
     expect(judged[0]!.options.model).toBe('gpt-6-luna')
     expect(systemOf(judged[0]!)).toContain('You check on an AI assistant')
     expect(promptText(judged[1]!)).toContain('- At step 30: done: Read pages')
-    await t.runtime.dispose()
   })
 
   test('images and PDFs go as content blocks, text files inline, before the message', async () => {
@@ -359,12 +353,10 @@ describe('replies', () => {
     expect(prompt[1]).toMatchObject({ type: 'document', source: { type: 'base64', media_type: 'application/pdf' }, title: 'paper.pdf' })
     expect(prompt[2]!.text).toBe('<file name="notes.md">\n# Notes\n</file>')
     expect(prompt[3]!.text).toBe('What are these?')
-    await t.runtime.dispose()
   })
 })
 
 describe('history', () => {
-  /** Each reply adds a cent to its session's running total, as Claude Code's does. */
   const ledger = () => {
     const totals = new Map<string, number>()
     let n = 0
@@ -389,7 +381,6 @@ describe('history', () => {
     expect(p1.session).toBe(t.calls[0]!.session)
     expect(p1.uuid).toBeString()
 
-    // Answering the newest reply: resumed in place, and the prompt is the new message alone.
     const two = await t.run(sendTo(s, r1, 'Second'))
     await t.waitForDone(2)
     const r2 = two.path[3]!.message.id
@@ -400,7 +391,6 @@ describe('history', () => {
     // The session's running total was 0.01 before: this reply cost the difference.
     expect((await t.run(Chat.use((c) => c.view(s.id)))).path[3]!.message.usage!.cost).toBeCloseTo(0.01, 10)
 
-    // Regenerating the second reply branches at the first: a fork, with a session id of its own.
     await t.run(Chat.use((c) => c.regenerate({ sessionId: s.id, assistantId: r2 })))
     await t.waitForDone(3)
     const fork = t.calls[2]!
@@ -408,13 +398,11 @@ describe('history', () => {
     expect(fork.session).not.toBe(p1.session)
     expect(fork.prompt).toEqual([{ type: 'text', text: 'Second' }])
 
-    // Editing the second message branches there too.
     await t.run(Chat.use((c) => c.edit({ sessionId: s.id, messageId: two.path[2]!.message.id, text: 'Second, edited', attachmentIds: [] })))
     await t.waitForDone(4)
     expect(t.calls[3]!.options).toMatchObject({ resume: p1.session, resumeSessionAt: p1.uuid, forkSession: true })
     expect(t.calls[3]!.prompt).toEqual([{ type: 'text', text: 'Second, edited' }])
 
-    // Going on from the edited branch resumes its own session in place.
     const edited = await t.run(Chat.use((c) => c.view(s.id)))
     const r4 = edited.path[3]!.message.id
     const p4 = (await point(r4))!
@@ -424,17 +412,14 @@ describe('history', () => {
     expect(t.calls[4]!.options).toMatchObject({ resume: p4.session, resumeSessionAt: p4.uuid })
     expect(t.calls[4]!.options.forkSession).toBeUndefined()
 
-    // Switching back shows the first branch as it was.
     const back = await t.run(Chat.use((c) => c.switchBranch({ sessionId: s.id, messageId: r2 })))
     expect(back.path.map((n) => n.message.content)).toEqual(['First', 'reply 1', 'Second', 'reply 2'])
     expect(back.path[3]!.siblingIds).toHaveLength(2)
-    await t.runtime.dispose()
   })
 
   test('with no session to resume (a chat from before OpenAI, a missing file), the earlier turns go as a transcript', async () => {
     const t = setup(ledger())
     const s = await t.run(newSession)
-    // A chat from the OpenRouter days: its replies never ran in Claude Code.
     const old = await t.run(
       Db.use((db) =>
         db.use((d) => {
@@ -451,7 +436,6 @@ describe('history', () => {
     expect(t.calls[0]!.options.model).toBe('gpt-6.2-sol')
     expect(promptText(t.calls[0]!)).toBe('<user>\nFind a camera guide\n</user>\n---\n<assistant>\n[Used the browser: Searched “camera”]\nHere is one.\n</assistant>\n---\nThanks')
 
-    // The next turn resumes the session that one started.
     const r = view.path[3]!.message.id
     await t.run(sendTo(s, r, 'And another'))
     await t.waitForDone(2)
@@ -466,10 +450,9 @@ describe('history', () => {
     expect(t.calls[2]!.options.resume).toBeUndefined()
     expect(promptText(t.calls[2]!)).toContain('<user>\nAnd another\n</user>')
     expect(promptText(t.calls[2]!).endsWith('Last one')).toBe(true)
-    await t.runtime.dispose()
   })
 
-  test('deleting a chat deletes the Claude Code sessions only it used', async () => {
+  test('deleting a chat deletes only its unshared agent sessions', async () => {
     const t = setup(ledger())
     const s = await t.run(newSession)
     await t.run(sendTo(s, s.rootId, 'Hi'))
@@ -480,7 +463,6 @@ describe('history', () => {
     expect(orphans.agentSessions).toEqual([session])
     await t.run(Agent.use((a) => Effect.sync(() => a.forget(orphans.agentSessions))))
     expect(await t.run(Agent.use((a) => Effect.sync(() => a.hasSession(session))))).toBe(false)
-    await t.runtime.dispose()
   })
 })
 
@@ -505,11 +487,10 @@ describe('stop, interrupt, continue', () => {
     await settle(() => aborted)
     expect(aborted).toBe(true)
     expect((await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message).toMatchObject({ status: 'stopped', content: 'First line\nhalf a li' })
-    await t.runtime.dispose()
   })
 
   test('quitting mid-reply leaves it interrupted; Continue resumes its own session and completes the line', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-v2-'))
+    const dir = tempDir()
     const hang: Script = async function* (t) {
       yield* t.text('First line\nSecond ha')
       await t.wait(new Promise(() => {}))
@@ -536,21 +517,21 @@ describe('stop, interrupt, continue', () => {
     expect(promptText(call)).toContain('<cut_off>\nFirst line\nSecond ha\n</cut_off>')
     const after = (await second.run(Chat.use((c) => c.view(s.id)))).path[1]!.message
     expect(after).toMatchObject({ status: 'complete', content: 'First line\nSecond half, done.' })
-    await second.runtime.dispose()
   })
 
   test('a reply cut off before its first checkpoint is continued with the partial reply in the transcript', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-v2-'))
+    const dir = tempDir()
+    const streamed = Promise.withResolvers<void>()
     const first = setup(async function* (t) {
       // Text streams, but the assistant message that would hold it never arrives.
       yield* t.text('Half a').slice(0, 2)
+      streamed.resolve()
       await t.wait(new Promise(() => {}))
     }, undefined, dir)
     const s = await first.run(newSession)
     const view = await first.run(sendTo(s, s.rootId, 'Tell me'))
     const id = view.path[1]!.message.id
-    await settle(() => first.events.length > 0)
-    await new Promise((r) => setTimeout(r, 20))
+    await streamed.promise
     await first.runtime.dispose()
 
     const second = setup(async function* (t) {
@@ -564,7 +545,6 @@ describe('stop, interrupt, continue', () => {
       "<user>\nTell me\n</user>\n---\n<assistant>\nHalf a\n</assistant>\n---\nYour reply above was cut off. Continue it from exactly where it stopped: don't repeat anything you already wrote, don't start over, and don't say that you are continuing."
     )
     expect((await second.run(Chat.use((c) => c.view(s.id)))).path[1]!.message.content).toBe('Half a story.')
-    await second.runtime.dispose()
   })
 })
 
@@ -592,7 +572,6 @@ describe('titles', () => {
     await t.run(sendTo(s, view.path[1]!.message.id, 'And goodbye'))
     await t.waitForDone(2)
     expect(t.calls.filter(isAsk)).toHaveLength(1)
-    await t.runtime.dispose()
   })
 
   test('renaming a chat before its generated title arrives keeps the new name', async () => {
@@ -620,7 +599,6 @@ describe('titles', () => {
     await new Promise((r) => setTimeout(r, 20))
     expect((await t.run(Chat.use((c) => c.view(s.id)))).session.title).toBe('Mine')
     expect(t.events.some((e) => e.type === 'title')).toBe(false)
-    await t.runtime.dispose()
   })
 
   test('a fork keeps its title, and its first reply starts a session of its own', async () => {
@@ -642,11 +620,9 @@ describe('titles', () => {
     await t.waitForDone(2)
     await new Promise((r) => setTimeout(r, 20))
     expect(t.calls.filter(isAsk)).toHaveLength(1)
-    // Forks copy no Claude Code session: the copy's history goes as a transcript, once.
     const call = t.replies()[1]!
     expect(call.options.resume).toBeUndefined()
     expect(promptText(call)).toBe('<user>\nPlan my week\n</user>\n---\n<assistant>\nok\n</assistant>\n---\nNow plan June')
-    await t.runtime.dispose()
   })
 })
 
@@ -677,12 +653,10 @@ describe('memory', () => {
     await t.run(sendTo(later, later.rootId, 'What should I see this weekend?'))
     await t.waitForDone(2)
     expect(systemOf(t.replies().at(-1)!)).toContain('- Lives in Lisbon.')
-    // Replies can search long-term memory, read-only, with recall.
     const reply = t.replies().at(-1)!
     expect(Object.keys(reply.options.mcpServers!)).toEqual(['memory'])
     expect(reply.options.tools).toEqual(['ToolSearch'])
     expect(systemOf(reply)).toContain(RECALL_INSTRUCTIONS)
-    await t.runtime.dispose()
   })
 
   test('failed and unreadable memory checks are reported, not swallowed', async () => {
@@ -709,7 +683,6 @@ describe('memory', () => {
     await settle(() => t.events.filter((e) => e.type === 'memory').length === 2)
     expect(await lastRun()).toMatchObject({ outcome: 'unreadable', detail: 'I could not find anything.' })
     await t.waitForDone(2)
-    await t.runtime.dispose()
   })
 
   test("the bot's playbook reaches its prompt when a thread starts, and stays as it was for the rest of it", async () => {
@@ -742,7 +715,6 @@ describe('memory', () => {
     await t.run(sendTo(next, next.rootId, 'Another function.'))
     await t.waitForDone(3)
     expect(systemOf(t.replies().at(-1)!)).toContain('- Use tabs for indentation.')
-    await t.runtime.dispose()
   })
 
   test('with memory off, nothing is read or sent', async () => {
@@ -754,7 +726,6 @@ describe('memory', () => {
     expect(t.calls).toHaveLength(1)
     expect(t.events.some((e) => e.type === 'memory')).toBe(false)
     expect(t.calls[0]!.options.mcpServers).toEqual({})
-    await t.runtime.dispose()
   })
 })
 
@@ -814,7 +785,6 @@ describe('browser', () => {
       ].join('\n')
     )
     expect(message.usage!.requests).toBe(5)
-    await t.runtime.dispose()
   })
 
   test('a screenshot comes back as an image, a saved one goes on the reply, and a recording is saved to a file', async () => {
@@ -847,18 +817,6 @@ describe('browser', () => {
     expect(t.events.some((e) => e.type === 'attachment')).toBe(true)
     expect(message.content).toContain(stepLine({ tool: 'browser_record', label: 'Recorded 7s of the browser', ok: true, detail: 'C:\\Videos\\Tomo\\recording-1.webm' }))
     expect(log).toContain('record stop')
-    await t.runtime.dispose()
-  })
-
-  test('chats without the browser get no tools at all, not even ToolSearch', async () => {
-    const t = setup(reply)
-    const s = await t.run(newSession)
-    await t.run(sendTo(s, s.rootId, 'Hi'))
-    await t.waitForDone(1)
-    expect(t.calls[0]!.options.tools).toEqual([])
-    expect(t.calls[0]!.options.mcpServers).toEqual({})
-    expect(await t.calls[0]!.options.canUseTool!('mcp__browser__search', {}, { signal: new AbortController().signal } as never)).toMatchObject({ behavior: 'deny' })
-    await t.runtime.dispose()
   })
 })
 
@@ -912,7 +870,6 @@ describe('computer use', () => {
     expect(t.overlay.protect.length).toBeGreaterThan(0)
     expect(t.overlay.protect).toEqual(t.overlay.protect.map((_, i) => i % 2 === 0))
     expect(t.overlay.stopKey).toEqual([true, false])
-    await t.runtime.dispose()
   })
 
   test('with the browser on too, the prompt says which to use for what', async () => {
@@ -923,7 +880,6 @@ describe('computer use', () => {
     await t.waitForDone(1)
     expect(Object.keys(t.calls[0]!.options.mcpServers ?? {}).sort()).toEqual(['browser', 'computer'])
     expect(systemOf(t.calls[0]!)).toContain(BROWSER_AND_COMPUTER_NOTE)
-    await t.runtime.dispose()
   })
 
   test('without a platform (Linux) a computer chat replies without computer use', async () => {
@@ -933,14 +889,12 @@ describe('computer use', () => {
     await t.waitForDone(1)
     expect(t.calls[0]!.prompt).toEqual([{ type: 'text', text: 'Hi' }])
     expect(t.calls[0]!.options.tools).toEqual([])
-    await t.runtime.dispose()
   })
 
   test('an approval waits in its chat, is answered through the API, and Stop resolves the next one as denied', async () => {
     const results: string[] = []
     const t = withComputer(async function* (t) {
       results.push(resultText(yield* t.tool('mcp__computer__ask_approval', { action: 'Delete 3 files', detail: 'a.txt, b.txt, c.txt' })))
-      // A command that changes something asks too, from the permission check.
       const signal = new AbortController().signal
       const answer = await t.call.options.canUseTool!('Bash', { command: 'del report.txt' }, { signal, toolUseID: 'toolu_bash' } as never)
       results.push(answer?.behavior === 'deny' ? answer.message : 'allowed')
@@ -966,7 +920,6 @@ describe('computer use', () => {
     const message = await messageOf(t, s.id)
     expect(message.status).toBe('stopped')
     expect(message.content).toBe(stepLine({ tool: 'computer_ask_approval', label: 'Approval', ok: true, detail: 'Delete 3 files' }))
-    await t.runtime.dispose()
   })
 
   test("Show me: a step ends with the overlay's Done or a typed message, and acting is refused", async () => {
@@ -993,7 +946,7 @@ describe('computer use', () => {
     expect(t.calls[0]!.prompt).toEqual([{ type: 'text', text: '[mode: teach] Show me how to turn on night light' }])
     expect(t.lastWait()).toMatchObject({ kind: 'teach', instruction: 'Click Display', step: 1, total: 3, sessionId: s.id, messageId: id })
     expect(t.overlay.last().teach?.instruction).toBe('Click Display')
-    t.overlay.pressDone()
+    t.overlay.press('done')
     await settle(atStep(2))
     // Typed while a step waits: an answer to the step, not a new message.
     await t.run(sendTo(s, id, "There's no Night light in my menu"))
@@ -1019,7 +972,6 @@ describe('computer use', () => {
       ].join('\n')
     )
     expect(t.overlay.last().teach).toBeNull()
-    await t.runtime.dispose()
   })
 
   test('each message picks the mode: "show me how" teaches, "just do it" mid-step hands over, a follow-up keeps the mode', async () => {
@@ -1058,7 +1010,6 @@ describe('computer use', () => {
       await t.waitForDone(i + 2)
       expect([text, tagOf(i + 1)]).toEqual([text, mode])
     }
-    await t.runtime.dispose()
   })
 
   test('the reply shows its mode and the tool under way; switching to do mid-step hands the step over, as "Do it for me" does', async () => {
@@ -1080,10 +1031,8 @@ describe('computer use', () => {
     const doings = () => t.events.flatMap((e) => (e.type === 'computerDoing' && e.messageId === id ? [e.doing?.label ?? null] : []))
     await settle(() => t.lastWait()?.kind === 'teach')
     expect(modes()).toEqual(['teach'])
-    // The overlay's "Can't find it" answers the step it shows.
     t.overlay.press('cant_find')
     await settle(() => { const w = t.lastWait(); return w?.kind === 'teach' && w.step === 2 })
-    // The chip: switched to do while step 2 waits.
     await t.run(Chat.use((c) => c.setComputerMode({ sessionId: s.id, messageId: id, mode: 'do' })))
     await t.waitForDone(1)
     expect(modes()).toEqual(['teach', 'do'])
@@ -1091,12 +1040,10 @@ describe('computer use', () => {
     expect(results[1]).toContain('the mode is do from now on')
     expect(click).toBe('allow')
     expect((await t.run(Chat.use((c) => c.view(s.id)))).session.computerMode).toBe('do')
-    // Live: the look (quiet), each step, the click; each cleared once over.
     expect(doings()).toEqual(['Looking at the screen', null, 'Step 1 of 2', null, 'Step 2 of 2', null, 'Click', null])
     const content = (await messageOf(t, s.id)).content
     expect(content).toContain(stepLine({ tool: 'computer_teach_step', label: 'Step 1 of 2', ok: true, detail: "Click Display · Couldn't find it" }))
     expect(content).toContain(stepLine({ tool: 'computer_teach_step', label: 'Step 2 of 2', ok: true, detail: 'Click Scale · Handed over' }))
-    await t.runtime.dispose()
   })
 
   test('Stop cuts off typing in progress, and the next reply may act again', async () => {
@@ -1126,7 +1073,6 @@ describe('computer use', () => {
     await t.run(sendTo(s, id, 'Save it again'))
     await t.waitForDone(2)
     expect(t.fake.calls).toContain('keys ctrl+s')
-    await t.runtime.dispose()
   })
 
   test('the Stop shortcut stops the computer reply as the chat Stop would', async () => {
@@ -1143,10 +1089,8 @@ describe('computer use', () => {
     expect(t.lastWait()).toBeNull()
     expect((await messageOf(t, s.id)).status).toBe('stopped')
     expect(t.overlay.stopKey).toEqual([true, false])
-    await t.runtime.dispose()
   })
 })
-
 
 describe('stuck replies', () => {
   test('a reply looping on the same browser call is paused with why, kept, recorded, and Continue resumes it with the reason', async () => {
@@ -1188,11 +1132,10 @@ describe('stuck replies', () => {
     expect(done.content.endsWith('Tried another way: done.')).toBe(true)
     const [resumed] = await t.run(Db.use((db) => db.use((d) => d.stuckPauses())))
     expect(resumed!.resumedAt).not.toBeNull()
-    await t.runtime.dispose()
   })
 
   test('progress notes (in the job) and pauses survive a restart in chat.db', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'chat-v2-'))
+    const dir = tempDir()
     const first = setup(reply, undefined, dir)
     const { job, thread: s } = await first.run(Db.use((db) => db.use((d) => d.createJob({ title: 'Job', botId: d.primaryBot().id }))))
     await first.run(
@@ -1209,12 +1152,10 @@ describe('stuck replies', () => {
     const [notes, pauses] = await second.run(Db.use((db) => db.use((d) => [d.progressNotes(job.id, s.id, 1), d.stuckPauses()] as const)))
     expect(notes.map((n) => [n.step, n.done, n.left, n.closer, n.verdict, n.confidence])).toEqual([[45, 'c', 'd', 'same', 'unclear', 0.5]])
     expect(pauses).toMatchObject([{ signal: 'alternating', step: 9, createdAt: 3, resumedAt: null }])
-    await second.runtime.dispose()
   })
 })
 
 describe('rules', () => {
-  /** A chat whose bot has these modules and rules. */
   const chatWith = (modules: Array<'browser' | 'computer'>, rules: Record<string, string>) =>
     Effect.gen(function* () {
       const s = yield* newSession
@@ -1251,7 +1192,6 @@ describe('rules', () => {
     expect(waitsOf(t).filter(Boolean)).toEqual([])
     const message = (await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message
     expect(message.status).toBe('complete')
-    await t.runtime.dispose()
   })
 
   test('an ask tool waits on the approval card in its chat: approved it runs, denied it does not', async () => {
@@ -1284,7 +1224,6 @@ describe('rules', () => {
     expect(log).toContain('click e1')
     expect(log.some((l) => l.startsWith('type'))).toBe(false)
     expect(out[1]).toBe('denied: The user denied this.')
-    await t.runtime.dispose()
   })
 
   test("computer use follows the bot's rules, and irreversible commands ask even when other commands are allowed", async () => {
@@ -1316,7 +1255,6 @@ describe('rules', () => {
     // The bot's stored rules never say allow for a locked rule.
     const bot = await t.run(Db.use((db) => db.use((d) => d.botOf(s.id))))
     expect(bot.rules).toEqual({ 'shell.run': 'allow', 'files.write': 'block', 'shell.irreversible': 'ask' })
-    await t.runtime.dispose()
   })
 
   test('two chats asking at once each get their turn on the card, rather than denying each other', async () => {
@@ -1339,7 +1277,6 @@ describe('rules', () => {
     await t.run(ComputerUse.use((c) => c.approve(waitsOf(t).at(-1)!.id, true)))
     await t.waitForDone(2)
     expect(out.filter((o) => o.startsWith('denied'))).toEqual([])
-    await t.runtime.dispose()
   })
 })
 
@@ -1366,7 +1303,6 @@ describe('sessions that went missing or were left behind', () => {
     expect(promptText(calls[2]!)).toContain('Second')
     const view = await t.run(Chat.use((c) => c.view(s.id)))
     expect(view.path[3]!.message).toMatchObject({ status: 'complete', content: 'reply 3' })
-    await t.runtime.dispose()
   })
 
   test("a reply that ended before its first checkpoint, run again in another session, leaves no file behind", async () => {
@@ -1390,6 +1326,5 @@ describe('sessions that went missing or were left behind', () => {
     expect(second).not.toBe(first)
     expect(existsSync(file(first))).toBe(false)
     expect(existsSync(file(second))).toBe(true)
-    await t.runtime.dispose()
   })
 })

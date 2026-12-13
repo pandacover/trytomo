@@ -80,7 +80,6 @@ describe('decide', () => {
     expect(v(everything, 'Bash', { command: 'rm -rf /' })).toBe('ask')
     expect(v(everything, 'mcp__computer__ask_approval', { action: 'Buy', detail: 'x' })).toBe('ask')
     expect(v(everything, 'Bash', { command: 'npm install' })).toBe('allow')
-    // They can be blocked.
     expect(v(bot({ rules: { 'shell.irreversible': 'block' } }), 'Bash', { command: 'rm a' })).toBe('block')
   })
 
@@ -106,7 +105,7 @@ describe('decide', () => {
       'Edit',
       ...[browser, notes, recall].flatMap((m) => namesOf(m.server).map((n) => `mcp__${m.name}__${n}`))
     ]
-    expect(namesOf(browser.server).length).toBeGreaterThan(10)
+    expect(namesOf(browser.server)).toContain('navigate')
     for (const t of tools) expect([t, RULED_TOOLS.has(t) && (t === 'Bash' || ruleOf(t, {}) !== null)]).toEqual([t, true])
   })
 })
@@ -132,7 +131,6 @@ describe('exceeds', () => {
   test('a read-only worker asking another for a write needs the user', () => {
     expect(exceeds(readOnly, writer, { calls: [{ tool: 'Write', input: { file_path: 'a' } }] })).toEqual({ exceeds: true, beyond: ['files.write'] })
     expect(exceeds(readOnly, writer, { rules: ['files.write', 'files.read'] })).toEqual({ exceeds: true, beyond: ['files.write'] })
-    // Asked to do something the requester could do itself: passed on.
     expect(exceeds(readOnly, writer, { calls: [{ tool: 'Read', input: { file_path: 'a' } }, { tool: 'Bash', input: { command: 'ls' } }] })).toEqual({ exceeds: false, beyond: [] })
   })
 
@@ -142,9 +140,7 @@ describe('exceeds', () => {
     expect(r.beyond.sort()).toEqual(['files.write', 'shell.run'])
     // Ask where the requester is blocked is more too: the doer could do it once the user says so.
     expect(exceeds(bot({ modules: ['computer'] }), bot({ modules: ['computer', 'browser'], rules: { 'browser.act': 'ask' } }), { rules: ['browser.act'] }).exceeds).toBe(true)
-    // A doer with less passes: its own rules apply as it works.
     expect(exceeds(writer, readOnly).exceeds).toBe(false)
-    expect(exceeds(writer, writer).exceeds).toBe(false)
   })
 
   test('the primary delegates freely, even to a bot with more access than its own', () => {

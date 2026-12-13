@@ -1,7 +1,4 @@
-// The daily reconciler's tables in chat.db (see reconciler.ts): a row per run, and which finished
-// jobs it has read (and as of when, so a job reopened and finished again is read again). Also what a
-// run reads: the jobs, with their archive summary, notes and the end of their thread. Kept out of
-// Db.ts so that file only gains the migration and one line.
+// Record each job’s last reviewed update time so reopening and finishing it makes it eligible again.
 import { summarizeSteps } from '@shared/steps'
 import type { PathNode, ReconcilerRun, Session } from '@shared/types'
 import type { ReconcileJob } from '../reconciler'
@@ -27,11 +24,8 @@ export const RECONCILER_MIGRATION = `create table reconciler_runs (
     run_id integer not null
   );`
 
-/** Of a job's thread, the reconciler reads this many of the last messages, */
 const TURNS = 16
-/** what the user wrote up to this many characters (corrections are there), */
 const USER_CHARS = 800
-/** and the start of each reply. */
 const REPLY_CHARS = 300
 
 interface RunRow {
@@ -67,7 +61,6 @@ export interface ReconcilerDbDeps extends Sql {
   activePath: (session: Session) => PathNode[]
 }
 
-// Finished jobs it hasn't read since they last changed.
 const PENDING = `from jobs j where j.status = 'done'
     and not exists (select 1 from reconciled_jobs r where r.job_id = j.id and r.job_updated_at >= j.updated_at)
     and exists (select 1 from sessions s join messages m on m.session_id = s.id where s.job_id = j.id and m.role = 'user')`
@@ -118,7 +111,6 @@ export const makeReconcilerDb = ({ all, one, run, transaction, getSession, activ
     return row ? toRun(row) : null
   },
 
-  /** Runs the app quit in the middle of: over, unfinished. */
   endStaleReconcilerRuns: (now = Date.now()): number =>
     Number(
       (run(`update reconciler_runs set finished_at = ?, outcome = 'error', detail = 'Cut off when the app quit.' where outcome = 'running'`, now) as { changes: number | bigint })
@@ -127,7 +119,6 @@ export const makeReconcilerDb = ({ all, one, run, transaction, getSession, activ
 
   pendingReconcileCount: (): number => one<{ n: number }>(`select count(*) as n ${PENDING}`)?.n ?? 0,
 
-  /** When anything was last written in any thread: the app counts as idle a while after. */
   // The newest row is the latest written (rows are added in time order), found without reading every one.
   lastActivityAt: (): number | null => one<{ at: number }>(`select created_at as at from messages where role != 'root' order by seq desc limit 1`)?.at ?? null,
 
@@ -170,7 +161,6 @@ export const makeReconcilerDb = ({ all, one, run, transaction, getSession, activ
     })
   },
 
-  /** Every bot, the primary first, for its playbook. */
   playbookBots: (): Array<{ id: string; name: string; avatar: string | null }> =>
     all<{ id: string; name: string; avatar: string | null }>('select id, name, avatar from bots order by is_primary desc, created_at')
 })

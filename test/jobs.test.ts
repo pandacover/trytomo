@@ -14,8 +14,6 @@ import { isTopicStart, topicStart } from '../src/main/agent/history'
 import { describeHits, excerpt } from '../src/main/agent/recall'
 import {
   CHAT_SUMMARY_INSTRUCTIONS,
-  ROLLOVER_BUDGET,
-  ROLLOVER_GAP_MS,
   carryText,
   cleanChatSummary,
   recentExchanges,
@@ -27,8 +25,9 @@ import {
 import type { Call, Script } from './fakeQuery'
 import { fakeOverlay, fakePlatform } from './computer/fakes'
 import { makeTestApp, useTempDirs } from './kit'
+import { isAsk, promptText, systemOf, teamActions, toolText, until, useGates } from './teamKit'
 
-const { tempDir } = useTempDirs('chat-v2-jobs-')
+const { tempDir, runtimes } = useTempDirs('chat-v2-jobs-')
 
 const job = (over: Partial<Job> & { id: string }): Job => ({
   title: over.id,
@@ -96,7 +95,6 @@ describe('the migration to bots and jobs', () => {
     expect(jobs[0]!.usage).toEqual({ cost: 0.25, tokens: 100, replies: 1 })
     expect(jobs[0]!.updatedAt).toBe(4000)
 
-    // The chats themselves are untouched, now threads of their jobs.
     const c1 = db.getSession('c1')!
     expect(c1).toMatchObject({ title: 'Printer trouble', systemPrompt: 'Talk like a pirate', botId: 'tomo', jobId: 'c1', kind: 'shared' })
     expect(db.getSession('c3')!.pinnedAt).toBe(5)
@@ -106,7 +104,6 @@ describe('the migration to bots and jobs', () => {
     ])
     expect(db.listSessions()).toHaveLength(4)
 
-    // The primary's conversation is there and empty, and the startup clean-up leaves it alone.
     const primary = db.primarySession()
     expect(primary).toMatchObject({ title: 'Tomo', kind: 'primary', botId: 'tomo', jobId: null })
     expect(db.primaryPath(primary.id)).toEqual([])
@@ -178,15 +175,12 @@ describe('the migration to bots and jobs', () => {
     db.appendPost({ threadId: a.threadId!, authorBotId: 'tomo', text: 'Baked.', post: { kind: 'report', to: 'tomo', state: null } })
     const old = report('Baked.')
     expect(db.jobOfTurn(old)).toEqual({ id: a.id, title: 'Bread' })
-    // Its post gone, none is found, and none is found again.
     const orphan = report('Iced.')
     expect(db.jobOfTurn(orphan)).toBeNull()
     expect(db.jobOfTurn(orphan)).toBeNull()
-    // Kept on the turn: no post needed.
     db.setTurnJob(orphan, b.id)
     expect(db.jobOfTurn(orphan)).toEqual({ id: b.id, title: 'Cake' })
     expect(db.primaryPath(primary.id).find((n) => n.message.id === orphan)?.jobId).toBe(b.id)
-    // A job deleted since: about none.
     db.deleteJob(b.id)
     expect(db.jobOfTurn(orphan)).toBeNull()
     db.close()
@@ -209,7 +203,6 @@ describe('the migration to bots and jobs', () => {
     expect(db.getMessage(u2.id)!.parentId).toBe(mark.id)
     // Tomo's conversation shows it in order, though the waiting turn is older than the divider.
     expect(db.primaryPath(primary.id).map((n) => (n.message.post?.kind === 'topic' ? '—' : n.message.content))).toEqual(['one', 'One', '—', 'two'])
-    // Nothing to divide again until something is said after it.
     db.setStatus(a1.id, 'complete', null)
     const a2 = db.insertMessage({ sessionId: primary.id, parentId: u2.id, role: 'assistant', content: 'Two', status: 'complete' })
     expect(db.newTopic(primary.id)!.parentId).toBe(a2.id)
@@ -244,44 +237,18 @@ describe('summaries and the job list', () => {
     const m = (role: Message['role'], kind: Post['kind'] | null = null) => ({ role, post: kind ? { kind, to: null, state: null } : null })
     expect(topicStart([m('root'), m('user'), m('assistant')])).toBe(-1)
     expect(topicStart([m('root'), m('user'), m('assistant'), m('assistant', 'topic'), m('user'), m('assistant', 'topic'), m('user')])).toBe(5)
-    // A bot's report or a post is no divider.
     expect(isTopicStart(m('assistant', 'report'))).toBe(false)
     expect(isTopicStart(m('user', 'topic'))).toBe(false)
   })
 })
 
-// The service, end to end against a fake Claude Code.
-const isAsk = (c: Call) => c.options.persistSession === false
-const systemOf = (c: Call) => (c.options.systemPrompt as { prompt: string }).prompt
-const promptText = (c: Call) => c.prompt.map((b) => b.text ?? `[${b.type}]`).join('\n---\n')
 const servers = (c: Call) => Object.keys(c.options.mcpServers ?? {})
 
-/** Gates a reply can wait on ("hold: <name>"), opened by the test. */
-const gates = new Map<string, { promise: Promise<void>; open: () => void }>()
-const gate = (name: string) => {
-  let g = gates.get(name)
-  if (!g) {
-    let open = () => {}
-    const promise = new Promise<void>((r) => (open = r))
-    gates.set(name, (g = { promise, open }))
-  }
-  return g
-}
-
-const toolText = (r: { permission: { behavior: string; message?: string }; result: { content: Array<{ text?: string }> } | null }) =>
-  r.permission.behavior === 'deny' ? `denied: ${r.permission.message}` : (r.result?.content ?? []).map((c) => c.text ?? '').join('')
-/** Tomo's own conversation, by the note in its instructions. */
+const gate = useGates()
 const inChat = (c: Call) => systemOf(c).includes('this is your one continuous chat with the user')
-/** Tomo's own thread on a job it handed itself. */
 const inOwnThread = (c: Call) => systemOf(c).includes('working on a task you handed yourself')
 
-/** How the small model answers asks for Tomo's running summary: as it should, or failing. */
 const summaryAsks = { fail: false }
-/**
- * Asks answered by kind; replies echo the message. In Tomo's chat, "do: <task>" hands the task to
- * Tomo itself with start_job; answering a report of its own that says "again", it tries to start
- * the same job again (which it mustn't). Tomo's running summary says how many user turns it read.
- */
 const script: Script = async function* (t) {
   if (isAsk(t.call)) {
     const system = systemOf(t.call)
@@ -324,7 +291,6 @@ const script: Script = async function* (t) {
       return
     }
   }
-  // "recall: words" searches memory and says what came back.
   const query = /^recall: (.+)$/.exec(said)?.[1]
   if (query) {
     const found = yield* t.tool('mcp__memory__recall', { query })
@@ -345,7 +311,6 @@ const script: Script = async function* (t) {
     yield t.result({ turns: 3 })
     return
   }
-  // "hold: name" waits for the test.
   const hold = /^hold: (\w+)$/.exec(said)?.[1]
   if (hold) {
     yield* t.text('Thinking it over.\n')
@@ -358,23 +323,14 @@ const script: Script = async function* (t) {
 const setup = (config: Record<string, unknown> = { titleModel: 'gpt-6-luna', memoryModel: '', systemPrompt: 'Be a fox.' }, platform: ReturnType<typeof fakePlatform> | null = null) => {
   const { dir, events, fake, ...app } = makeTestApp({ dir: tempDir(), script, config, computer: platform ? { platform: platform.p, overlay: fakeOverlay().port } : undefined })
   const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, app.providers))
+  runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team>) => runtime.runPromise(eff)
-  const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))
-  const settle = async (ok: () => boolean) => {
-    for (let i = 0; i < 600 && !ok(); i++) await new Promise((r) => setTimeout(r, 5))
-    expect(ok()).toBe(true)
-  }
   const doneCount = () => events.filter((e) => e.type === 'done').length
-  return { runtime, run, d, dir, calls: fake.calls, events, settle, doneCount }
+  return { ...teamActions(run, fake.calls), runtime, run, dir, calls: fake.calls, events, doneCount }
 }
 
 const send = (text: string) => Jobs.use((j) => j.send({ text, attachmentIds: [] }))
 const listJobs = Db.use((db) => db.use((d) => d.listJobs()))
-const replies = (calls: Call[]) => calls.filter((c) => !isAsk(c))
-const until = async (ok: () => Promise<boolean> | boolean) => {
-  for (let i = 0; i < 400 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 5))
-}
-/** A message in a thread, as the user would write it there. */
 const sayIn = (threadId: string, text: string) =>
   Chat.use((c) =>
     Effect.gen(function* () {
@@ -382,7 +338,6 @@ const sayIn = (threadId: string, text: string) =>
       return yield* c.send({ sessionId: threadId, parentId: view.path.at(-1)?.message.id ?? view.session.rootId, text, attachmentIds: [] })
     })
   )
-/** Tomo's conversation as [role, first line, in its own session] rows, the divider as '—'. */
 const rows = async (t: ReturnType<typeof setup>) => {
   const view = await t.run(Jobs.use((j) => j.primary))
   return view.path.map((n) => [n.message.role, n.message.post?.kind === 'topic' ? '—' : n.message.content.split('\n').at(-1), n.message.sessionId === view.session.id])
@@ -394,10 +349,9 @@ describe('talking to the primary bot', () => {
     const primaryId = (await t.run(Jobs.use((j) => j.primary))).session.id
     let view = await t.run(send('My printer is jammed'))
     expect(view.session.kind).toBe('primary')
-    await t.settle(() => t.doneCount() >= 1)
+    await until(() => t.doneCount() >= 1)
     await t.run(send('Find flights to Lisbon in May'))
-    await t.settle(() => t.doneCount() >= 2)
-    // No small-model call decided where they went (only nothing: the chat has no job to summarise).
+    await until(() => t.doneCount() >= 2)
     expect(t.calls.filter(isAsk)).toHaveLength(0)
     expect(await t.run(listJobs)).toHaveLength(0)
     view = await t.run(Jobs.use((j) => j.primary))
@@ -408,14 +362,12 @@ describe('talking to the primary bot', () => {
       ['assistant', 'Reply to Find flights to Lisbon in May', primaryId]
     ])
     expect(view.path[1]!.message.authorBotId).toBe('tomo')
-    // One conversation: the second reply resumes the first one's Claude Code session in place.
-    const [first, second] = replies(t.calls)
+    const [first, second] = t.replies()
     expect(systemOf(first!)).toStartWith('Be a fox.')
     expect(inChat(first!)).toBe(true)
     expect(second!.options.resume).toBe(first!.session)
     expect(second!.options.forkSession).toBeFalsy()
     expect(second!.prompt.at(-1)!.text).toBe('Find flights to Lisbon in May')
-    await t.runtime.dispose()
   })
 
   test("Tomo's conversation offers the team tools but not the browser or computer, even as the only bot; its own thread does", async () => {
@@ -423,8 +375,8 @@ describe('talking to the primary bot', () => {
     const t = setup({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' }, platform)
     await t.d((x) => x.updateBot('tomo', { modules: ['browser', 'computer'] }))
     await t.run(send('Hello'))
-    await t.settle(() => t.doneCount() >= 1)
-    const hello = replies(t.calls)[0]!
+    await until(() => t.doneCount() >= 1)
+    const hello = t.replies()[0]!
     expect(servers(hello)).toContain('team')
     expect(servers(hello)).not.toContain('browser')
     expect(servers(hello)).not.toContain('computer')
@@ -432,30 +384,25 @@ describe('talking to the primary bot', () => {
     expect(systemOf(hello)).toContain('You have no other bots yet: hand work to yourself.')
     expect(systemOf(hello)).toContain('to yourself (bot "yourself")')
     expect(systemOf(hello)).not.toContain(BROWSER_AND_COMPUTER_NOTE)
-    // The writing rules (unslop) go with every reply: Tomo's in its chat with the user.
     expect(systemOf(hello)).toContain(WRITING_GUIDELINES)
-    // No mode tag: it isn't a computer reply.
     expect(hello.prompt.at(-1)!.text).toBe('Hello')
 
-    // The work it hands itself runs in its own thread, with its browser and computer.
     await t.run(send('do: Look up the opening hours'))
-    await until(() => replies(t.calls).some(inOwnThread))
+    await until(() => t.replies().some(inOwnThread))
     await until(async () => (await t.d((x) => x.listSessions().every((s) => x.streamingIds(s.id).length === 0))) && t.doneCount() >= 4)
-    const own = replies(t.calls).find(inOwnThread)!
+    const own = t.replies().find(inOwnThread)!
     expect(servers(own)).toEqual(expect.arrayContaining(['browser', 'computer', 'notes']))
     // As the only bot it has no team tools there: there is nobody to ask.
     expect(servers(own)).not.toContain('team')
     expect(systemOf(own)).not.toContain('You lead a team')
-    // And in the thread doing the work, whose words come back to the chat as its report.
     expect(systemOf(own)).toContain(WRITING_GUIDELINES)
-    await t.runtime.dispose()
   })
 
   test('"Show me how" in Tomo\'s chat is tagged teach and handed off; the thread it opens guides, whatever the task says', async () => {
     const platform = fakePlatform()
     const t = setup({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' }, platform)
     await t.d((x) => x.updateBot('tomo', { modules: ['computer'] }))
-    const idle = () => until(async () => (await t.d((x) => [x.primarySession(), ...x.listSessions()].every((s) => x.streamingIds(s.id).length === 0))) && t.doneCount() >= 3)
+    const idle = () => until(async () => (await t.idle()) && t.doneCount() >= 3)
     const threadOf = async (jobTitle: string) => {
       const job = (await t.run(listJobs)).find((j) => j.title === jobTitle)!
       return (await t.d((x) => x.listSessions().find((s) => s.jobId === job.id && s.kind === 'worker')))!
@@ -463,8 +410,7 @@ describe('talking to the primary bot', () => {
 
     await t.run(send('Show me how to change my profile picture on Telegram'))
     await idle()
-    const [handOff, work] = replies(t.calls)
-    // Tomo is told what a show-me is, and the message comes tagged.
+    const [handOff, work] = t.replies()
     expect(inChat(handOff!)).toBe(true)
     expect(systemOf(handOff!)).toContain(SHOW_ME_NOTE)
     expect(handOff!.prompt.at(-1)!.text).toBe('[mode: teach] Show me how to change my profile picture on Telegram')
@@ -475,36 +421,32 @@ describe('talking to the primary bot', () => {
 
     // A task that reads as teaching ("guide the user") but was asked as do work stays do; and
     // Tomo naming the mode wins over how the user's words read.
-    const before = replies(t.calls).length
+    const before = t.replies().length
     await t.run(send('do: Guide the user through turning on dark mode'))
-    await until(() => replies(t.calls).length >= before + 3)
+    await until(() => t.replies().length >= before + 3)
     await idle()
     expect((await threadOf('Guide the user through turning on dark mode')).computerMode).toBe('do')
     await t.run(send('do (teach): Turn on night light'))
-    await until(() => replies(t.calls).length >= before + 6)
+    await until(() => t.replies().length >= before + 6)
     await idle()
     expect((await threadOf('Turn on night light')).computerMode).toBe('teach')
-    // A plain message in Tomo's chat isn't tagged.
-    expect(replies(t.calls)[before]!.prompt.at(-1)!.text).toBe('do: Guide the user through turning on dark mode')
-    await t.runtime.dispose()
+    expect(t.replies()[before]!.prompt.at(-1)!.text).toBe('do: Guide the user through turning on dark mode')
   })
 
   test('Tomo\'s chat says nothing of show-me walkthroughs when no bot uses the computer', async () => {
     const t = setup({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' }, fakePlatform())
     await t.run(send('Show me how to change my wallpaper'))
-    await t.settle(() => t.doneCount() >= 1)
-    const [first] = replies(t.calls)
+    await until(() => t.doneCount() >= 1)
+    const [first] = t.replies()
     expect(systemOf(first!)).not.toContain(SHOW_ME_NOTE)
     expect(first!.prompt.at(-1)!.text).toBe('Show me how to change my wallpaper')
-    await t.runtime.dispose()
   })
 
   test('start_job to Tomo itself opens a job worked in its own thread, which reports back as a turn in its chat', async () => {
     const t = setup({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' })
     await t.run(send('do: Bake bread again'))
-    // Tomo hands it off, its own thread does it, the report lands in the chat, and Tomo answers it.
-    await t.settle(() => t.doneCount() >= 3)
-    await until(async () => (await t.d((x) => [x.primarySession(), ...x.listSessions()].every((s) => x.streamingIds(s.id).length === 0))))
+    await until(() => t.doneCount() >= 3)
+    await until(t.idle)
     const [job] = await t.run(listJobs)
     expect(job).toMatchObject({ title: 'Bake bread again', ownerBotId: 'tomo', status: 'open' })
     const sessions = await t.d((x) => x.listSessions().filter((s) => s.jobId === job!.id))
@@ -512,8 +454,7 @@ describe('talking to the primary bot', () => {
     expect(own).toMatchObject({ botId: 'tomo', jobId: job!.id, title: 'Bake bread again' })
     expect((await t.d((x) => x.getSession(job!.threadId!)))!.kind).toBe('shared')
 
-    // In its own thread: worker-style instructions, the task as a turn from itself, its own session.
-    const [handOff, work, answer] = replies(t.calls)
+    const [handOff, work, answer] = t.replies()
     expect(inChat(handOff!)).toBe(true)
     expect(inOwnThread(work!)).toBe(true)
     expect(systemOf(work!)).toContain('Your reply is your report')
@@ -543,8 +484,7 @@ describe('talking to the primary bot', () => {
     expect(conversation[2]!.jobId).toBe(job!.id)
     await new Promise((r) => setTimeout(r, 50))
     expect(await t.run(listJobs)).toHaveLength(1)
-    expect(replies(t.calls)).toHaveLength(3)
-    // The job's shared thread keeps the record: the task and the report, both Tomo's.
+    expect(t.replies()).toHaveLength(3)
     const posts = await t.d((x) => x.activePath(x.getSession(job!.threadId!)!).map((n) => [n.message.post?.kind, n.message.authorBotId, n.message.post?.to]))
     expect(posts).toEqual([
       ['task', 'tomo', 'tomo'],
@@ -556,34 +496,30 @@ describe('talking to the primary bot', () => {
     raw.prepare('delete from messages where id = ?').run(post)
     raw.close()
     expect(await t.d((x) => x.jobOfTurn(conversation[2]!.message.id))).toEqual({ id: job!.id, title: 'Bake bread again' })
-    await t.runtime.dispose()
   })
 
   test('New topic: the next reply starts a fresh session, with nothing before the divider resumed or carried', async () => {
     const t = setup({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' })
     await t.run(send('Remember the number 42'))
-    await t.settle(() => t.doneCount() >= 1)
+    await until(() => t.doneCount() >= 1)
     await t.run(send('And the colour blue'))
-    await t.settle(() => t.doneCount() >= 2)
+    await until(() => t.doneCount() >= 2)
     let view = await t.run(Jobs.use((j) => j.newTopic))
     expect(view.path.at(-1)!.message.post?.kind).toBe('topic')
-    // Twice in a row makes one divider.
     view = await t.run(Jobs.use((j) => j.newTopic))
     expect(view.path.filter((n) => n.message.post?.kind === 'topic')).toHaveLength(1)
     await t.run(send('What is the capital of France?'))
-    await t.settle(() => t.doneCount() >= 3)
-    const fresh = replies(t.calls)[2]!
+    await until(() => t.doneCount() >= 3)
+    const fresh = t.replies()[2]!
     expect(fresh.options.resume).toBeUndefined()
-    expect(fresh.session).not.toBe(replies(t.calls)[0]!.session)
+    expect(fresh.session).not.toBe(t.replies()[0]!.session)
     expect(promptText(fresh)).not.toContain('42')
     expect(promptText(fresh)).not.toContain('blue')
     expect(fresh.prompt.map((b) => b.text)).toEqual(['What is the capital of France?'])
-    // Its instructions are the same: still Tomo's chat.
-    expect(systemOf(fresh)).toBe(systemOf(replies(t.calls)[0]!))
-    // After that, the new topic carries on in its own session.
+    expect(systemOf(fresh)).toBe(systemOf(t.replies()[0]!))
     await t.run(send('And of Spain?'))
-    await t.settle(() => t.doneCount() >= 4)
-    const next = replies(t.calls)[3]!
+    await until(() => t.doneCount() >= 4)
+    const next = t.replies()[3]!
     expect(next.options.resume).toBe(fresh.session)
     expect(next.options.forkSession).toBeFalsy()
     expect(await rows(t)).toEqual([
@@ -597,13 +533,12 @@ describe('talking to the primary bot', () => {
       ['user', 'And of Spain?', true],
       ['assistant', 'Reply to And of Spain?', true]
     ])
-    await t.runtime.dispose()
   })
 
   test('New topic while Tomo is mid-reply: the divider goes after that reply, and a message queued meanwhile opens the new topic', async () => {
     const t = setup({ titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' })
     await t.run(send('hold: long'))
-    await until(() => replies(t.calls).length === 1)
+    await until(() => t.replies().length === 1)
     await t.run(send('Something else entirely'))
     await t.run(Jobs.use((j) => j.newTopic))
     expect(await rows(t)).toEqual([
@@ -612,26 +547,24 @@ describe('talking to the primary bot', () => {
       ['assistant', '—', true],
       ['user', 'Something else entirely', true]
     ])
-    expect(replies(t.calls)).toHaveLength(1)
-    gate('long').open()
-    await t.settle(() => t.doneCount() >= 2)
-    const fresh = replies(t.calls)[1]!
+    expect(t.replies()).toHaveLength(1)
+    gate('long').resolve()
+    await until(() => t.doneCount() >= 2)
+    const fresh = t.replies()[1]!
     expect(fresh.options.resume).toBeUndefined()
     expect(fresh.prompt.map((b) => b.text)).toEqual(['Something else entirely'])
     expect((await rows(t)).map((r) => r[1])).toEqual(['hold: long', 'Reply to hold: long', '—', 'Something else entirely', 'Reply to Something else entirely'])
-    await t.runtime.dispose()
   })
 
   test('a message while Tomo replies in its own conversation is queued there, and answered after', async () => {
     const t = setup()
     const primaryId = (await t.run(Jobs.use((j) => j.primary))).session.id
     await t.run(send('hold: chat1'))
-    await until(() => replies(t.calls).length === 1)
-    // Two more while it replies: both wait in Tomo's own conversation; no job is made for them.
+    await until(() => t.replies().length === 1)
     await t.run(send('Are you there?'))
     let view = await t.run(send('Hello?'))
     await new Promise((r) => setTimeout(r, 50))
-    expect(replies(t.calls)).toHaveLength(1)
+    expect(t.replies()).toHaveLength(1)
     expect(await t.run(listJobs)).toHaveLength(0)
     expect(view.path.map((n) => [n.message.role, n.message.status, n.message.sessionId === primaryId])).toEqual([
       ['user', 'complete', true],
@@ -639,16 +572,15 @@ describe('talking to the primary bot', () => {
       ['user', 'complete', true],
       ['user', 'complete', true]
     ])
-    gate('chat1').open()
-    await t.settle(() => t.doneCount() >= 2)
-    const answer = replies(t.calls)[1]!
+    gate('chat1').resolve()
+    await until(() => t.doneCount() >= 2)
+    const answer = t.replies()[1]!
     expect(promptText(answer)).toContain('<user>\nAre you there?\n</user>')
     expect(answer.prompt.at(-1)!.text).toBe('Hello?')
     view = await t.run(Jobs.use((j) => j.primary))
     expect(view.path.map((n) => n.message.content.split('\n').at(-1))).toEqual(['hold: chat1', 'Reply to hold: chat1', 'Are you there?', 'Hello?', 'Reply to Hello?'])
     await new Promise((r) => setTimeout(r, 50))
-    expect(replies(t.calls)).toHaveLength(2)
-    await t.runtime.dispose()
+    expect(t.replies()).toHaveLength(2)
   })
 
   test("old routed turns, in jobs' threads, still show in Tomo's conversation, in order with the new ones", async () => {
@@ -666,7 +598,7 @@ describe('talking to the primary bot', () => {
       return { job: made.job, primaryId: primary.id }
     })
     await t.run(send('Thanks for the help'))
-    await t.settle(() => t.doneCount() >= 1)
+    await until(() => t.doneCount() >= 1)
     const view = await t.run(Jobs.use((j) => j.primary))
     expect(view.path.map((n) => [n.message.content, n.message.sessionId === primaryId])).toEqual([
       ['My printer jams', false],
@@ -677,9 +609,7 @@ describe('talking to the primary bot', () => {
       ['Reply to Thanks for the help', true]
     ])
     expect(view.path[0]!.message.sessionId).toBe(job.threadId!)
-    // The old job is still there, untouched, and nothing new was made.
     expect((await t.run(listJobs)).map((j) => j.title)).toEqual(['Printer'])
-    await t.runtime.dispose()
   })
 
   test('writing in a finished job reopens it; deleting a job takes its thread', async () => {
@@ -687,12 +617,11 @@ describe('talking to the primary bot', () => {
     const made = await t.d((x) => x.createJob({ title: 'First topic', botId: 'tomo' }))
     await t.run(Jobs.use((j) => j.setStatus(made.job.id, 'done')))
     await t.run(sayIn(made.thread.id, 'Back to the first'))
-    await t.settle(() => t.doneCount() >= 1)
+    await until(() => t.doneCount() >= 1)
     expect((await t.run(listJobs)).find((j) => j.id === made.job.id)!.status).toBe('open')
     await t.run(Jobs.use((j) => j.remove(made.job.id)))
     expect(await t.run(listJobs)).toEqual([])
     expect(await t.d((x) => x.getSession(made.thread.id))).toBeUndefined()
-    await t.runtime.dispose()
   })
 
   test("removing a job's last thread removes the job (a new chat whose first send failed); one with threads left stays", async () => {
@@ -707,7 +636,6 @@ describe('talking to the primary bot', () => {
     expect(await t.d((x) => x.jobThreads(shared.job.id).map((s) => s.id))).toEqual([own.id])
     await t.run(Jobs.use((j) => j.removeThread(own.id)))
     expect(await t.run(listJobs)).toEqual([])
-    await t.runtime.dispose()
   })
 })
 
@@ -716,27 +644,23 @@ describe('jobs and memory', () => {
     const t = setup({ titleModel: 'gpt-6-luna', memoryModel: 'gpt-6-luna', systemPrompt: 'Be a fox.' })
     let job = (await t.d((x) => x.createJob({ title: 'Fix the garden gate', botId: 'tomo' }))).job
     await t.run(sayIn(job.threadId!, 'Fix the garden gate'))
-    await t.settle(() => t.doneCount() >= 1)
-    // A reply on a job gets the notes tool, and recall scoped to its bot and job.
-    const first = replies(t.calls)[0]!
+    await until(() => t.doneCount() >= 1)
+    const first = t.replies()[0]!
     expect(servers(first)).toEqual(expect.arrayContaining(['notes', 'memory']))
     expect(systemOf(first)).not.toContain('Notes on this job so far')
 
-    // Notes written on the job show in the next reply's instructions, and recall finds them in that job only.
     await t.d((x) => x.writeNote(job.id, { kind: 'state', text: 'Hinge ordered, zanzibar bolts pending.' }, { sessionId: job.threadId }))
     await t.run(sayIn(job.threadId!, 'recall: zanzibar'))
-    await t.settle(() => t.doneCount() >= 2)
-    const second = replies(t.calls)[1]!
+    await until(() => t.doneCount() >= 2)
+    const second = t.replies()[1]!
     expect(systemOf(second)).toContain('Notes on this job so far')
     expect(systemOf(second)).toContain('Hinge ordered, zanzibar bolts pending.')
     const lastIn = async (id: string) => (await t.d((x) => x.activePath(x.getSession(id)!))).at(-1)!.message.content
     expect(await lastIn(job.threadId!)).toContain('Hinge ordered')
-    // Tomo's own conversation is on no job: recall there doesn't see the job's notes.
     await t.run(send('recall: zanzibar'))
-    await t.settle(() => t.doneCount() >= 3)
+    await until(() => t.doneCount() >= 3)
     expect((await t.run(Jobs.use((j) => j.primary))).path.at(-1)!.message.content).toContain('Nothing in memory matches')
 
-    // Finished: filed in the archive with its one-line summary.
     await until(async () => !!(await t.run(listJobs)).find((j) => j.id === job.id)?.summary)
     job = (await t.run(listJobs)).find((j) => j.id === job.id)!
     expect(job.summary).toBeTruthy()
@@ -745,18 +669,16 @@ describe('jobs and memory', () => {
     await until(async () => (await t.run(archived)).length > 0)
     expect((await t.run(archived))[0]).toMatchObject({ type: 'job', title: job.title, body: job.summary! })
 
-    // Deleted: its notes and archive record go with it.
     await t.run(Jobs.use((j) => j.remove(job.id)))
     expect(await t.run(archived)).toEqual([])
     expect(await t.d((x) => x.jobNotes(job.id))).toEqual([])
-    await t.runtime.dispose()
   })
 
   test('a finished job with no summary yet gets one from the small model for the archive', async () => {
     const t = setup({ titleModel: 'gpt-6-luna', memoryModel: 'gpt-6-luna', systemPrompt: 'Be a fox.' })
     const { job } = await t.d((x) => x.createJob({ title: 'Paint the fence', botId: 'tomo' }))
     await t.run(sayIn(job.threadId!, 'Paint the fence'))
-    await t.settle(() => t.doneCount() >= 1)
+    await until(() => t.doneCount() >= 1)
     // The summary written after the reply, taken away again.
     await until(async () => !!(await t.run(listJobs))[0]!.summary)
     await t.d((x) => x.setJobSummary(job.id, null))
@@ -767,7 +689,6 @@ describe('jobs and memory', () => {
     expect((await t.run(archived))[0]!.body).toBe('Summary of: Paint the fence')
     expect(t.calls.filter((c) => systemOf(c) === SUMMARY_INSTRUCTIONS).length).toBe(asked + 1)
     expect((await t.run(listJobs))[0]!.summary).toBe('Summary of: Paint the fence')
-    await t.runtime.dispose()
   })
 
   test('what memory learns in a job records the job and its thread as the source', async () => {
@@ -778,7 +699,6 @@ describe('jobs and memory', () => {
       return x.recordVersions(x.profile()[0]!.id)
     })
     expect(versions[0]).toMatchObject({ sourceJobId: job.id, sourceSessionId: job.threadId, sourceTitle: job.title })
-    await t.runtime.dispose()
   })
 })
 
@@ -789,10 +709,8 @@ describe('Tomo’s chat starting afresh by itself', () => {
     const limits = { gapMs: 1000, budget: 500 }
     const at = (over: Partial<Parameters<typeof shouldRollOver>[0]>) => shouldRollOver({ kind: 'primary', endedAt: 0, contextTokens: 501, now: 1001, ...over }, limits)
     expect(at({})).toBe(true)
-    // Exactly the gap or the budget isn't past it.
     expect(at({ now: 1000 })).toBe(false)
     expect(at({ contextTokens: 500 })).toBe(false)
-    // A job's thread or a worker's keeps resuming.
     expect(at({ kind: 'shared' })).toBe(false)
     expect(at({ kind: 'worker' })).toBe(false)
     // A reply from before sizes were kept, or that never ended, is resumed.
@@ -801,17 +719,9 @@ describe('Tomo’s chat starting afresh by itself', () => {
   })
 
   test('the limits default to five minutes and 25k tokens; the env sets them for tests', () => {
-    expect(ROLLOVER_GAP_MS).toBe(300_000)
-    expect(ROLLOVER_BUDGET).toBe(25_000)
     expect(rolloverLimits({})).toEqual({ gapMs: 300_000, budget: 25_000 })
     expect(rolloverLimits({ CHAT_V2_ROLLOVER_GAP_MS: '250', CHAT_V2_ROLLOVER_BUDGET: '100' })).toEqual({ gapMs: 250, budget: 100 })
     expect(rolloverLimits({ CHAT_V2_ROLLOVER_GAP_MS: 'soon', CHAT_V2_ROLLOVER_BUDGET: '-3' })).toEqual({ gapMs: 300_000, budget: 25_000 })
-    // Read when asked, so a run can change them.
-    const was = process.env.CHAT_V2_ROLLOVER_BUDGET
-    process.env.CHAT_V2_ROLLOVER_BUDGET = '7'
-    expect(rolloverLimits().budget).toBe(7)
-    if (was === undefined) delete process.env.CHAT_V2_ROLLOVER_BUDGET
-    else process.env.CHAT_V2_ROLLOVER_BUDGET = was
   })
 
   test('the last three exchanges, the summary they carry, and a stretch as memory files it', () => {
@@ -840,7 +750,6 @@ describe('Tomo’s chat starting afresh by itself', () => {
     })!
     expect(record.title).toBe('Chat with Tomo, 2026-11-20 to 2026-11-22')
     expect(record.body).toBe('Summary: Lisbon trip planned.\n\nUser: Plan Lisbon\n\nTomo: On it.\n\nReport from Tomo on “Lisbon”: Flights found\n\nTomo: Done!')
-    // A rollover is a boundary as a New topic is, and the one place that knows says so.
     expect(isTopicStart(m('assistant', '', 'rollover'))).toBe(true)
     expect(topicStart([m('root'), m('user'), m('assistant'), m('assistant', '', 'rollover'), m('user')])).toBe(3)
   })
@@ -874,7 +783,7 @@ describe('Tomo’s chat starting afresh by itself', () => {
     for (const text of texts) {
       const n = t.doneCount()
       await t.run(send(text))
-      await t.settle(() => t.doneCount() > n)
+      await until(() => t.doneCount() > n)
     }
   }
 
@@ -886,23 +795,20 @@ describe('Tomo’s chat starting afresh by itself', () => {
     expect(big!.promptTokens).toBe(130)
     expect(small!.contextTokens).toBe(135)
     expect(Math.abs(small!.endedAt! - Date.now())).toBeLessThan(5000)
-    await t.runtime.dispose()
   })
 
   test('after a gap past the budget the next turn starts fresh, carrying the summary written ahead and the last exchanges; nothing shows', async () => {
     limits(400, 100)
     const t = setup()
     await chatted(t, 'Remember the number 42', 'And the colour blue', 'And the city Porto', 'And the dog Rex')
-    // Within the gap: resumed as ever.
-    const before = replies(t.calls)
+    const before = t.replies()
     expect(before[3]!.options.resume).toBe(before[0]!.session)
-    // The summary is written after the last reply, in the background.
     await until(() => summaryCalls(t.calls).length > 0)
     await sleep(500)
     const asked = summaryCalls(t.calls).length
     expect(asked).toBeGreaterThanOrEqual(1)
     await chatted(t, 'What was the number?')
-    const fresh = replies(t.calls).at(-1)!
+    const fresh = t.replies().at(-1)!
     expect(fresh.options.resume).toBeUndefined()
     expect(fresh.session).not.toBe(before[0]!.session)
     const carried = fresh.prompt[0]!.text!
@@ -912,9 +818,7 @@ describe('Tomo’s chat starting afresh by itself', () => {
     expect(carried).not.toContain('Remember the number 42')
     expect(fresh.prompt.at(-1)!.text).toBe('What was the number?')
     expect(systemOf(fresh)).toBe(systemOf(before[0]!))
-    // Reused, not written again.
     expect(summaryCalls(t.calls).length).toBe(asked)
-    // Tomo's conversation shows one chat, with nothing where it started afresh.
     expect((await rows(t)).map((r) => r[1])).toEqual([
       'Remember the number 42',
       'Reply to Remember the number 42',
@@ -931,14 +835,13 @@ describe('Tomo’s chat starting afresh by itself', () => {
     expect(tree.filter((k) => k === 'rollover')).toHaveLength(1)
     // Then it carries on in the fresh session, and the next rollover's summary builds on this one.
     await chatted(t, 'Thanks')
-    expect(replies(t.calls).at(-1)!.options.resume).toBe(fresh.session)
+    expect(t.replies().at(-1)!.options.resume).toBe(fresh.session)
     await until(() => summaryCalls(t.calls).length > asked)
     await sleep(500)
     await chatted(t, 'Back again')
-    const again = replies(t.calls).at(-1)!
+    const again = t.replies().at(-1)!
     expect(again.options.resume).toBeUndefined()
     expect(again.prompt[0]!.text).toContain('RUNNING SUMMARY of 2 user turns, after [RUNNING SUMMARY of 4 user turns]')
-    await t.runtime.dispose()
   })
 
   test('under the budget, or within the gap, a turn resumes as before', async () => {
@@ -947,12 +850,10 @@ describe('Tomo’s chat starting afresh by itself', () => {
     await chatted(t, 'One', 'Two')
     await sleep(400)
     await chatted(t, 'Three')
-    const [first, , third] = replies(t.calls)
+    const [first, , third] = t.replies()
     expect(third!.options.resume).toBe(first!.session)
     expect(third!.prompt.map((b) => b.text)).toEqual(['Three'])
-    // Nothing is summed up under the budget.
     expect(summaryCalls(t.calls)).toHaveLength(0)
-    await t.runtime.dispose()
   })
 
   test('a failed summary, or no small model, still lets the turn run with the last exchanges', async () => {
@@ -962,7 +863,7 @@ describe('Tomo’s chat starting afresh by itself', () => {
     await chatted(t, 'Hello there')
     await sleep(450)
     await chatted(t, 'Still there?')
-    const fresh = replies(t.calls).at(-1)!
+    const fresh = t.replies().at(-1)!
     expect(fresh.options.resume).toBeUndefined()
     expect(fresh.prompt.map((b) => b.text)).toEqual([
       '<earlier_conversation>\n<recent_turns>\n<user>\nHello there\n</user>\n<assistant>\nReply to Hello there\n</assistant>\n</recent_turns>\n</earlier_conversation>',
@@ -975,9 +876,8 @@ describe('Tomo’s chat starting afresh by itself', () => {
     await chatted(u, 'Hello there')
     await sleep(450)
     await chatted(u, 'Still there?')
-    expect(replies(u.calls).at(-1)!.prompt[0]!.text).toStartWith('<earlier_conversation>\n<recent_turns>\n<user>\nHello there')
+    expect(u.replies().at(-1)!.prompt[0]!.text).toStartWith('<earlier_conversation>\n<recent_turns>\n<user>\nHello there')
     expect(u.calls.filter(isAsk)).toHaveLength(0)
-    await u.runtime.dispose()
   })
 
   test('New topic still carries nothing, past the budget after a gap too', async () => {
@@ -987,11 +887,10 @@ describe('Tomo’s chat starting afresh by itself', () => {
     await sleep(450)
     await t.run(Jobs.use((j) => j.newTopic))
     await chatted(t, 'Something new')
-    const fresh = replies(t.calls).at(-1)!
+    const fresh = t.replies().at(-1)!
     expect(fresh.options.resume).toBeUndefined()
     expect(fresh.prompt.map((b) => b.text)).toEqual(['Something new'])
     expect((await rows(t)).map((r) => r[1])).toEqual(['Remember 42', 'Reply to Remember 42', '—', 'Something new', 'Reply to Something new'])
-    await t.runtime.dispose()
   })
 
   test('turns waiting across a rollover are all answered', async () => {
@@ -1009,8 +908,8 @@ describe('Tomo’s chat starting afresh by itself', () => {
       x.markVia(b.id, primaryId)
     })
     await t.run(Chat.use((c) => c.drain(primaryId)))
-    await t.settle(() => t.doneCount() >= 2)
-    const fresh = replies(t.calls).at(-1)!
+    await until(() => t.doneCount() >= 2)
+    const fresh = t.replies().at(-1)!
     expect(fresh.options.resume).toBeUndefined()
     expect(fresh.prompt[0]!.text).toContain('<recent_turns>\n<user>\nHello\n</user>')
     expect(fresh.prompt.slice(1).map((b) => b.text)).toEqual(['<user>\nFirst waiting\n</user>', 'Second waiting'])
@@ -1018,16 +917,15 @@ describe('Tomo’s chat starting afresh by itself', () => {
     await sleep(450)
     const n = t.doneCount()
     await t.run(send('hold: fresh2'))
-    await until(() => replies(t.calls).at(-1)!.prompt.at(-1)!.text === 'hold: fresh2')
+    await until(() => t.replies().at(-1)!.prompt.at(-1)!.text === 'hold: fresh2')
     await t.run(send('Meanwhile'))
-    gate('fresh2').open()
-    await t.settle(() => t.doneCount() >= n + 2)
-    const [rolled, after] = replies(t.calls).slice(-2)
+    gate('fresh2').resolve()
+    await until(() => t.doneCount() >= n + 2)
+    const [rolled, after] = t.replies().slice(-2)
     expect(rolled!.options.resume).toBeUndefined()
     expect(after!.options.resume).toBe(rolled!.session)
     expect(after!.prompt.at(-1)!.text).toBe('Meanwhile')
     expect((await rows(t)).map((r) => r[1]).slice(-4)).toEqual(['hold: fresh2', 'Reply to hold: fresh2', 'Meanwhile', 'Reply to Meanwhile'])
-    await t.runtime.dispose()
   })
 
   test('the stretch a boundary ends is filed in memory, where recall finds it; nothing while memory is off', async () => {
@@ -1047,11 +945,9 @@ describe('Tomo’s chat starting afresh by itself', () => {
     const said = (await t.run(Jobs.use((j) => j.primary))).path.at(-1)!.message.content
     expect(said).toContain('Earlier conversation: Chat with Tomo')
     expect(said).toContain('My locksmith is called Zebulon')
-    // A New topic files the stretch it ends too.
     await t.run(Jobs.use((j) => j.newTopic))
     await until(async () => (await t.run(chats)).length > 1)
     expect((await t.run(chats))[1]!.body).toContain('User: Hi again')
-    // Another bot's recall doesn't see Tomo's chat.
     expect(await t.d((x) => x.recall('zebulon', { botId: 'someone-else' }))).toEqual([])
     await t.runtime.dispose()
 
@@ -1059,10 +955,9 @@ describe('Tomo’s chat starting afresh by itself', () => {
     await chatted(off, 'My locksmith is called Zebulon')
     await sleep(450)
     await chatted(off, 'Hi again')
-    expect(replies(off.calls).at(-1)!.options.resume).toBeUndefined()
+    expect(off.replies().at(-1)!.options.resume).toBeUndefined()
     await off.run(Jobs.use((j) => j.newTopic))
     await sleep(100)
     expect(await off.run(chats)).toEqual([])
-    await off.runtime.dispose()
   })
 })

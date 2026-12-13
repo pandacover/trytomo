@@ -1,17 +1,6 @@
-// Export log: a thread's whole job in one zip, for a user to attach when they report a problem.
-//
-// log.md reads top to bottom: the job, its bots and notes, then every thread on it (every branch,
-// oldest first), each reply with its error and the tool calls it made (input, result, and whether
-// it failed), and the primary's own turns about the job (the reply that started it, the bots'
-// reports to it and its answers). log.json is the same as data. transcripts/ holds the agent runtime's
-// own session files for the threads' replies, whole; of the primary's conversation, one session
-// across every job, only the entries of its replies about this job. attachments/ holds the files
-// sent in the threads.
-//
-// A reply's tool calls are read from its agent session: walking back from the last entry it
-// wrote (its checkpoint) along parentUuid to the prompt that started it. Parallel calls fork that
-// chain (their results hang off the first call), so results are found by tool_use_id across the
-// file. Only 'user' and 'assistant' entries count: 'api-request-blob' entries repeat what was sent.
+// Export the entire job but only its related turns from the shared primary session.
+// Legacy parallel results can branch off the first call, so match them by tool_use_id across the file.
+import { randomUUID } from 'node:crypto'
 import { open, readFile, rename, rm, stat } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { promisify } from 'node:util'
@@ -20,7 +9,6 @@ import { parseStep } from '@shared/steps'
 import type { Bot, Job, MemoryRecord, Session, Settings } from '@shared/types'
 import type { DbApi, LoggedMessage, StoredAttachment } from './services/Db'
 
-/** What a log is of: a job's threads (or the primary's conversation), with who is on it. */
 export interface LogData {
   job: Job | null
   /** Each thread's messages, every branch, oldest first; `shown` is the branch the thread shows. */
@@ -31,7 +19,6 @@ export interface LogData {
   notes: MemoryRecord[]
 }
 
-/** The primary's turns in its own conversation that are about `job`. */
 const primaryTurns = (d: DbApi, job: Job): LoggedMessage[] => {
   const conversation = d.threadLog(d.primarySession().id)
   const byId = new Map(conversation.map((m) => [m.id, m]))
@@ -41,7 +28,6 @@ const primaryTurns = (d: DbApi, job: Job): LoggedMessage[] => {
     keep.add(m.id)
     for (let up = m.parentId ? byId.get(m.parentId) : undefined; up?.role === 'user'; up = up.parentId ? byId.get(up.parentId) : undefined) keep.add(up.id)
   }
-  // The reply that opened it: the last one started before the job was, that started a job.
   const starter = conversation.findLast((m) => m.role === 'assistant' && !m.post && m.createdAt <= job.createdAt && m.content.includes('"tool":"team_start_job"'))
   if (starter) withAsked(starter)
   // The bots' reports and messages to the primary about it, and its answers to them.
@@ -53,7 +39,6 @@ const primaryTurns = (d: DbApi, job: Job): LoggedMessage[] => {
   return conversation.filter((m) => keep.has(m.id))
 }
 
-/** What a log of `sessionId` holds: its job's every thread, or the one thread when it has no job. */
 export const collectLog = (d: DbApi, sessionId: string): LogData | undefined => {
   const session = d.getSession(sessionId)
   if (!session) return undefined
@@ -75,11 +60,8 @@ export interface ToolCall {
   id: string
   name: string
   input: unknown
-  /** When the model asked for it (ISO time), as the transcript has it. */
   at: string | null
-  /** The result's text (images as [image]); null while it has none. */
   result: string | null
-  /** Its result was an error: it failed, or was refused. */
   failed: boolean
 }
 
@@ -98,7 +80,6 @@ interface Entry {
 export interface Transcript {
   entries: Map<string, Entry>
   calls: Map<string, ToolCall>
-  /** The entry holding each call's result, by call id. */
   results: Map<string, string>
   /** Each model call's assistant entries, in the file's order, by its message id. */
   byCall: Map<string, string[]>
@@ -149,12 +130,10 @@ const fromRuntime = (raw: { uuid: string; parentUuid: string | null; kind: strin
     parentUuid: raw.parentUuid,
     timestamp: raw.at,
     ...(raw.error ? { isApiErrorMessage: true, error: raw.error } : {}),
-    // One entry per model call: its uuid stands for the call.
     message: { ...(raw.kind === 'assistant' ? { id: raw.uuid } : {}), content }
   }
 }
 
-/** Reads an agent session file: its entries by uuid, and every tool call in it with its result. */
 export const readTranscript = (jsonl: string): Transcript => {
   const entries = new Map<string, Entry>()
   const calls = new Map<string, ToolCall>()
@@ -191,7 +170,6 @@ export const readTranscript = (jsonl: string): Transcript => {
   return { entries, calls, results, byCall }
 }
 
-/** The lines of a session file whose entries are in `uuids`, in the file's order. */
 export const excerpt = (jsonl: string, uuids: ReadonlySet<string>): string =>
   jsonl
     .split('\n')
@@ -265,7 +243,6 @@ export const replyActivity = (t: Transcript, checkpoint: string): ReplyActivity 
 
 // ---- log.md ------------------------------------------------------------------------------------
 
-/** About the app the log came from. */
 export interface LogAbout {
   version: string
   platform: string
@@ -274,7 +251,6 @@ export interface LogAbout {
   electron: string | null
 }
 
-/** What an attachment became in the archive: its file there, or why it was left out. */
 type Placed = { file: string } | { skipped: string }
 
 const when = (ms: number) => new Date(ms).toISOString().replace('T', ' ').replace(/\.\d+Z$/, 'Z')
@@ -326,7 +302,6 @@ export interface RenderInput {
   placed: Map<string, Placed>
 }
 
-/** log.md. */
 export const renderLog = (input: RenderInput): string => {
   const { data, about, settings, transcripts, placed } = input
   const out: string[] = []
@@ -456,23 +431,7 @@ export interface ZipEntry {
   data: Uint8Array
 }
 
-const CRC_TABLE = (() => {
-  const t = new Uint32Array(256)
-  for (let n = 0; n < 256; n++) {
-    let c = n
-    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-    t[n] = c >>> 0
-  }
-  return t
-})()
-
-export const crc32 = (data: Uint8Array): number => {
-  const native = (zlib as { crc32?: (d: Uint8Array) => number }).crc32
-  if (typeof native === 'function') return native(data) >>> 0
-  let c = 0xffffffff
-  for (let i = 0; i < data.length; i++) c = CRC_TABLE[(c ^ data[i]!) & 0xff]! ^ (c >>> 8)
-  return (c ^ 0xffffffff) >>> 0
-}
+export const crc32 = zlib.crc32
 
 const deflate = promisify(zlib.deflateRaw)
 
@@ -484,8 +443,8 @@ const PACKED = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.pdf', '.zip'
  * an entry at a time, to `file`. It is written beside it first, so a failure leaves nothing half made.
  */
 export const writeZip = async (file: string, entries: Iterable<ZipEntry> | AsyncIterable<ZipEntry>) => {
-  const part = `${file}.part`
-  const fh = await open(part, 'w')
+  const part = `${file}.${randomUUID()}.part`
+  const fh = await open(part, 'wx', 0o600)
   const now = new Date()
   const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)
   const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate()
@@ -499,7 +458,7 @@ export const writeZip = async (file: string, entries: Iterable<ZipEntry> | Async
       const packed = PACKED.has(extname(entry.name).toLowerCase()) ? null : await deflate(entry.data)
       const method = packed && packed.length < entry.data.length ? 8 : 0
       const body = method === 8 ? packed! : entry.data
-      const head = Buffer.alloc(30)
+      const head = Buffer.alloc(30 + name.length)
       head.writeUInt32LE(0x04034b50, 0)
       head.writeUInt16LE(20, 4)
       head.writeUInt16LE(0x0800, 6)
@@ -510,25 +469,17 @@ export const writeZip = async (file: string, entries: Iterable<ZipEntry> | Async
       head.writeUInt32LE(body.length, 18)
       head.writeUInt32LE(entry.data.length, 22)
       head.writeUInt16LE(name.length, 26)
-      head.writeUInt16LE(0, 28)
-      await fh.write(head)
-      await fh.write(name)
-      await fh.write(body)
+      name.copy(head, 30)
+      // FileHandle.write can succeed with a partial write. writeFile completes each buffer.
+      await fh.writeFile(head)
+      await fh.writeFile(body)
       const dir = Buffer.alloc(46)
       dir.writeUInt32LE(0x02014b50, 0)
       dir.writeUInt16LE(20, 4)
-      dir.writeUInt16LE(20, 6)
-      dir.writeUInt16LE(0x0800, 8)
-      dir.writeUInt16LE(method, 10)
-      dir.writeUInt16LE(time, 12)
-      dir.writeUInt16LE(date, 14)
-      dir.writeUInt32LE(crc, 16)
-      dir.writeUInt32LE(body.length, 20)
-      dir.writeUInt32LE(entry.data.length, 24)
-      dir.writeUInt16LE(name.length, 28)
+      head.copy(dir, 6, 4, 30) // shared fields, version needed through extra field length
       dir.writeUInt32LE(offset, 42)
       central.push(dir, name)
-      offset += head.length + name.length + body.length
+      offset += head.length + body.length
       count++
     }
     const dirBytes = Buffer.concat(central)
@@ -538,8 +489,9 @@ export const writeZip = async (file: string, entries: Iterable<ZipEntry> | Async
     end.writeUInt16LE(count, 10)
     end.writeUInt32LE(dirBytes.length, 12)
     end.writeUInt32LE(offset, 16)
-    await fh.write(dirBytes)
-    await fh.write(end)
+    await fh.writeFile(dirBytes)
+    await fh.writeFile(end)
+    await fh.sync()
     await fh.close()
     await rename(part, file)
   } catch (e) {
@@ -549,15 +501,12 @@ export const writeZip = async (file: string, entries: Iterable<ZipEntry> | Async
   }
 }
 
-/** A name safe in an archive and on any disk. */
 const safeName = (name: string) => name.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-').replace(/^\.+/, '').slice(0, 120) || 'file'
 
-/** The archive's name for a log of `title`. */
 export const logFileName = (title: string, at: Date) =>
   `tomo-log-${safeName(title).replace(/\s+/g, '-').toLowerCase().slice(0, 40)}-${at.toISOString().slice(0, 19).replace(/[:T]/g, '-')}.zip`
 
 export interface ExportDeps {
-  /** A agent session's files (agent/driver.ts transcripts). */
   transcripts: (id: string) => Array<{ path: string; name: string }>
   about: LogAbout
   settings: Settings | null
@@ -572,7 +521,6 @@ export interface ExportResult {
   attachments: number
 }
 
-/** Writes the log of `data` to `file`, a zip. */
 export const exportLog = async (data: LogData, file: string, deps: ExportDeps): Promise<ExportResult> => {
   const exportedAt = deps.now ?? Date.now()
   const all = [...data.threads.flatMap((t) => t.messages), ...data.primary]

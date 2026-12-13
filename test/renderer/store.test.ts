@@ -1,7 +1,6 @@
-// The renderer's store (lib/store.svelte.ts), loaded as the app builds it, with the main process
-// replaced by a fake `window.api`: each action shows at once, and is taken back when its call fails.
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import './svelteModules'
+import { thread, job } from './fixtures'
 import type { Bot, Job, ListedSession, Message, PathNode, SessionView } from '../../src/shared/types'
 import type { McpServerView } from '../../src/shared/mcp'
 
@@ -30,12 +29,10 @@ const fakeApi = new Proxy(
 )
 
 const saved = { window: (globalThis as any).window, localStorage: (globalThis as any).localStorage }
-// The store is typed for the renderer (DOM, runes), so the Node typecheck doesn't follow it: it is
-// loaded by a path held in a variable, and used untyped here.
+// Dynamic path keeps DOM types and Svelte runes out of the Node typecheck.
 const storeModule = '../../src/renderer/src/lib/store.svelte'
 let app: Store
 
-/** What these tests use of the store. */
 interface Store {
   toasts: { kind: string; text: string }[]
   sessions: ListedSession[]
@@ -57,6 +54,11 @@ interface Store {
   settings: any
   chat: { model: string | null }
   primaryBot: Bot | undefined
+  chatArtifacts: { identifier: string; versions: { messageId: string; block: { content: string } }[] }[]
+  liveIds: Set<string>
+  openPrimary(): Promise<void>
+  reloadView(): Promise<void>
+  switchBranch(id: string): Promise<void>
   setView(view: SessionView): void
   setDraft(key: string, text: string): void
   draftText(key: string): string
@@ -79,6 +81,16 @@ interface Store {
   updateSession(patch: { model?: string }): Promise<void>
   changeMcp(f: () => Promise<McpServerView[]>, predict?: (s: McpServerView[]) => McpServerView[]): Promise<boolean>
   mcpWith(id: string, input: { enabled?: boolean }): (s: McpServerView[]) => McpServerView[]
+  refreshSessions(): Promise<boolean>
+  pruneDrafts(primaryId: string): void
+  ownThreadOf(job: Job): ListedSession | null
+  draftAttachments: { id: string }[]
+  attachTo(key: string, files: { id: string }[]): void
+  hasDraft(key: string): boolean
+  parkAttachments(key: string): void
+  unparkAttachments(key: string): void
+  approveEverywhere(): Promise<void>
+  onEvent(e: unknown): void
   mcpWithBot(id: string, botId: string, on: boolean): (s: McpServerView[]) => McpServerView[]
 }
 
@@ -94,46 +106,9 @@ afterAll(() => {
   ;(globalThis as any).localStorage = saved.localStorage
 })
 
-const deferred = <A = unknown>() => {
-  let resolve!: (a: A) => void
-  let reject!: (e: unknown) => void
-  const promise = new Promise<A>((res, rej) => ((resolve = res), (reject = rej)))
-  return { promise, resolve, reject }
-}
-const tick = () => new Promise((r) => setTimeout(r, 0))
+const tick = () => Bun.sleep(0)
 const fails = (message: string) => () => Promise.reject(new Error(message))
 
-const thread = (id: string, over: Partial<ListedSession> = {}): ListedSession => ({
-  id,
-  title: `Title ${id}`,
-  model: null,
-  systemPrompt: null,
-  rootId: `${id}-root`,
-  forkedFromSessionId: null,
-  computerMode: 'do',
-  pinnedAt: null,
-  createdAt: 0,
-  updatedAt: 0,
-  botId: 'tomo',
-  jobId: `job-${id}`,
-  kind: 'shared',
-  state: { readAt: 0, activityAt: null, streaming: false, lastReply: 'complete', limitPaused: false },
-  ...over
-})
-const job = (id: string, over: Partial<Job> = {}): Job => ({
-  id: `job-${id}`,
-  title: `Title ${id}`,
-  status: 'open',
-  ownerBotId: 'tomo',
-  parentJobId: null,
-  summary: null,
-  approvesForUser: null,
-  usage: null,
-  createdAt: 0,
-  updatedAt: 0,
-  threadId: id,
-  ...over
-})
 const message = (id: string, role: 'user' | 'assistant', over: Partial<Message> = {}): Message => ({
   id,
   sessionId: 'a',
@@ -197,7 +172,7 @@ const errors = () => app.toasts.filter((t) => t.kind === 'error').map((t) => t.t
 
 describe('renaming', () => {
   test('the new title shows on the thread, its job and the open chat before the call ends', async () => {
-    const call = deferred()
+    const call = Promise.withResolvers()
     handlers.set('sessions.rename', () => call.promise)
     const done = app.rename('a', 'Groceries')
     expect(app.sessions.find((s) => s.id === 'a')!.title).toBe('Groceries')
@@ -219,8 +194,8 @@ describe('renaming', () => {
   })
 
   test('two renames in a row: the first failing late leaves the second on show, then reloads', async () => {
-    const first = deferred()
-    const second = deferred()
+    const first = Promise.withResolvers()
+    const second = Promise.withResolvers()
     const pending = [first, second]
     handlers.set('sessions.rename', () => pending.shift()!.promise)
     handlers.set('sessions.list', async () => [thread('a', { title: 'Second' }), thread('b'), thread('c')])
@@ -232,7 +207,7 @@ describe('renaming', () => {
     await Promise.all([one, two])
     await tick()
     expect(app.sessions.find((s) => s.id === 'a')!.title).toBe('Second')
-    expect(calls.filter((c) => c === 'sessions.list').length).toBeGreaterThan(0)
+    expect(calls).toContain('sessions.list')
   })
 
   test("renaming a job's thread that isn't open shows on the job at once and rolls back on failure", async () => {
@@ -246,43 +221,35 @@ describe('renaming', () => {
 
 describe('pinning, finishing and approvals', () => {
   test('pin shows at once and comes off again when the call fails', async () => {
-    const call = deferred()
-    handlers.set('sessions.update', () => call.promise)
+    handlers.set('sessions.update', fails('read-only'))
     const done = app.pin('b', true)
     expect(app.sessions.find((s) => s.id === 'b')!.pinnedAt).toBeNumber()
-    call.reject(new Error('read-only'))
     await done
     expect(app.sessions.find((s) => s.id === 'b')!.pinnedAt).toBeNull()
   })
 
   test('marking a job finished shows at once, and rolls back on failure', async () => {
-    const call = deferred()
-    handlers.set('jobs.setStatus', () => call.promise)
+    handlers.set('jobs.setStatus', fails('no'))
     const done = app.setJobStatus('job-b', 'done')
     expect(app.jobs.find((j) => j.id === 'job-b')!.status).toBe('done')
-    call.reject(new Error('no'))
     await done
     expect(app.jobs.find((j) => j.id === 'job-b')!.status).toBe('open')
   })
 
   test('"Ask me instead" hides the approver strip at once, and it is back if the call fails', async () => {
     app.jobs.find((j) => j.id === 'job-a')!.approvesForUser = 'approve git pushes'
-    const call = deferred()
-    handlers.set('jobs.stopApproving', () => call.promise)
+    handlers.set('jobs.stopApproving', fails('no'))
     const done = app.stopApproving('job-a')
     expect(app.jobs.find((j) => j.id === 'job-a')!.approvesForUser).toBeNull()
-    call.reject(new Error('no'))
     await done
     expect(app.jobs.find((j) => j.id === 'job-a')!.approvesForUser).toBe('approve git pushes')
   })
 
   test('"Ask me instead" on the standing approval hides it at once, and it is back if the call fails', async () => {
     app.bots[0]!.approvesForUser = 'approve things for me'
-    const call = deferred()
-    handlers.set('bots.stopApproving', () => call.promise)
+    handlers.set('bots.stopApproving', fails('no'))
     const done = app.stopApprovingEverywhere()
     expect(app.primaryBot!.approvesForUser).toBeNull()
-    call.reject(new Error('no'))
     await done
     expect(app.primaryBot!.approvesForUser).toBe('approve things for me')
   })
@@ -290,22 +257,27 @@ describe('pinning, finishing and approvals', () => {
   test('answering a computer approval hides its card at once; a failed answer brings it back', async () => {
     const wait = { kind: 'approval' as const, id: 'w1', title: 'Click Buy', detail: '', sessionId: 'a', messageId: 'r1' }
     app.computerWait = wait
-    const call = deferred()
-    handlers.set('computer.approve', () => call.promise)
+    handlers.set('computer.approve', fails('the reply ended'))
     const done = app.approve('w1', true)
     expect(app.computerWait).toBeNull()
-    call.reject(new Error('the reply ended'))
     await done
     expect(app.computerWait).toEqual(wait)
   })
 
+  test('the standing approval turns on at once, and off again if the call fails', async () => {
+    handlers.set('bots.approve', fails('no'))
+    const done = app.approveEverywhere()
+    expect(app.primaryBot!.approvesForUser).toContain('Approve what my bots need')
+    await done
+    expect(app.primaryBot!.approvesForUser).toBeNull()
+    expect(calls).not.toContain('bots.stopApproving')
+  })
+
   test('the window pin flips at once and back on failure', async () => {
-    app.settings = { settings: { alwaysOnTop: false } } as any
-    const call = deferred()
-    handlers.set('settings.update', () => call.promise)
+    app.settings = { settings: { alwaysOnTop: false } }
+    handlers.set('settings.update', fails('no'))
     const done = app.setPinned(true)
     expect(app.settings!.settings.alwaysOnTop).toBe(true)
-    call.reject(new Error('no'))
     await done
     expect(app.settings!.settings.alwaysOnTop).toBe(false)
   })
@@ -314,7 +286,7 @@ describe('pinning, finishing and approvals', () => {
 describe('deleting', () => {
   test('a job leaves the list at once; its draft is only thrown away once the delete went through', async () => {
     app.setDraft('b', 'half a thought')
-    const call = deferred()
+    const call = Promise.withResolvers()
     handlers.set('jobs.remove', () => call.promise)
     const done = app.removeJob('job-b')
     expect(app.jobs.map((j) => j.id)).toEqual(['job-a', 'job-c'])
@@ -336,9 +308,8 @@ describe('deleting', () => {
   })
 
   test('cancelling a schedule hides it at once and brings it back on failure', async () => {
-    app.schedules = [{ id: 's1' } as any, { id: 's2' } as any]
+    app.schedules = [{ id: 's1' }, { id: 's2' }]
     handlers.set('schedules.cancel', fails('no'))
-    handlers.set('schedules.list', async () => undefined)
     const done = app.cancelSchedule('s1')
     expect(app.schedules.map((s) => s.id)).toEqual(['s2'])
     await done
@@ -347,8 +318,21 @@ describe('deleting', () => {
 })
 
 describe('sending', () => {
+  test('a slow sidebar refresh never leaves the pending message beside the real one', async () => {
+    const sidebar = Promise.withResolvers<ListedSession[]>()
+    handlers.set('sessions.list', () => sidebar.promise)
+    handlers.set('chat.send', async () => viewOf('a', [message('sent', 'user', { content: 'Hello' })]))
+    const sending = app.send('Hello', [])
+    await tick()
+    expect(app.view!.path[0]!.message.id).toBe('sent')
+    expect(app.pending).toEqual([])
+    sidebar.resolve([thread('a')])
+    await sending
+    await tick()
+  })
+
   test('a message in a job thread shows at once, with a reply starting, until the turn lands', async () => {
-    const call = deferred<SessionView>()
+    const call = Promise.withResolvers<SessionView>()
     handlers.set('chat.send', () => call.promise)
     const sent = app.send('Hello there', [])
     expect(app.pending.map((p) => p.text)).toEqual(['Hello there'])
@@ -370,7 +354,7 @@ describe('sending', () => {
     const primary = viewOf('p')
     primary.session.kind = 'primary'
     app.setView(primary)
-    const call = deferred<SessionView>()
+    const call = Promise.withResolvers<SessionView>()
     handlers.set('jobs.send', () => call.promise)
     const sent = app.send('Plan my week', [])
     expect(app.pending.map((p) => p.text)).toEqual(['Plan my week'])
@@ -380,7 +364,7 @@ describe('sending', () => {
   })
 
   test('a reply landing after the user opened another chat does not pull them back', async () => {
-    const call = deferred<SessionView>()
+    const call = Promise.withResolvers<SessionView>()
     handlers.set('chat.send', () => call.promise)
     handlers.set('sessions.get', async (id: string) => viewOf(id))
     const sent = app.send('Hello', [])
@@ -392,8 +376,38 @@ describe('sending', () => {
 })
 
 describe('opening chats', () => {
+  test('a slow refresh and an older branch selection cannot replace the last branch picked', async () => {
+    const refresh = Promise.withResolvers<SessionView>()
+    const branch = Promise.withResolvers<SessionView>()
+    handlers.set('sessions.get', () => refresh.promise)
+    handlers.set('chat.switchBranch', async ({ messageId }) =>
+      messageId === 'first' ? branch.promise : viewOf('a', [message(messageId, 'assistant')]))
+    const loading = app.reloadView()
+    const first = app.switchBranch('first')
+    await app.switchBranch('second')
+    branch.resolve(viewOf('a', [message('first', 'assistant')]))
+    refresh.resolve(viewOf('a'))
+    await Promise.all([first, loading])
+    expect(app.view!.path[0]!.message.id).toBe('second')
+  })
+
+  test('picking the already visible primary cancels a slow open of another chat', async () => {
+    const primary = viewOf('p')
+    primary.session.kind = 'primary'
+    app.setView(primary)
+    const slow = Promise.withResolvers<SessionView>()
+    handlers.set('sessions.get', () => slow.promise)
+    handlers.set('jobs.primary', async () => primary)
+    const pending = app.open('b')
+    await app.openPrimary()
+    slow.resolve(viewOf('b'))
+    await pending
+    expect(app.shownId).toBe('p')
+    expect(app.view!.session.id).toBe('p')
+  })
+
   test('the sidebar marks the chat being opened at once', async () => {
-    const call = deferred<SessionView>()
+    const call = Promise.withResolvers<SessionView>()
     handlers.set('sessions.get', () => call.promise)
     const opened = app.open('b')
     expect(app.shownId).toBe('b')
@@ -405,7 +419,7 @@ describe('opening chats', () => {
   })
 
   test('a slow first open does not win over a quicker second one', async () => {
-    const slow = deferred<SessionView>()
+    const slow = Promise.withResolvers<SessionView>()
     handlers.set('sessions.get', (id: string) => (id === 'b' ? slow.promise : Promise.resolve(viewOf(id))))
     const first = app.open('b')
     await app.open('c')
@@ -424,34 +438,30 @@ describe('opening chats', () => {
 
 describe('turns', () => {
   test('regenerate shows a new reply starting at once; failure puts the old reply back', async () => {
-    const call = deferred<SessionView>()
-    handlers.set('chat.regenerate', () => call.promise)
+    handlers.set('chat.regenerate', fails('rate limited'))
     const done = app.regenerate('r1')
     const now = app.view!.path.map((n) => n.message)
     expect(now[0]!.id).toBe('u1')
     expect(now[1]!.status).toBe('streaming')
     expect(now[1]!.content).toBe('')
     expect(app.streaming).toBe(true)
-    call.reject(new Error('rate limited'))
     await done
     expect(app.view!.path.map((n) => n.message.id)).toEqual(['u1', 'r1'])
     expect(app.streaming).toBe(false)
   })
 
   test('an edit shows the edited message and a reply starting at once', async () => {
-    const call = deferred<SessionView>()
-    handlers.set('chat.edit', () => call.promise)
+    handlers.set('chat.edit', fails('no'))
     const done = app.edit('u1', 'Try this instead', [])
     const now = app.view!.path.map((n) => n.message)
     expect(now[0]!.content).toBe('Try this instead')
     expect(now[1]!.status).toBe('streaming')
-    call.reject(new Error('no'))
     await done
     expect(app.view!.path.map((n) => n.message.content)).toEqual(['user u1', 'assistant r1'])
   })
 
   test('continue shows the paused reply running again at once', async () => {
-    app.setView(viewOf('a', [message('u1', 'user'), message('r1', 'assistant', { status: 'paused' as Message['status'] })]))
+    app.setView(viewOf('a', [message('u1', 'user'), message('r1', 'assistant', { status: 'paused' })]))
     handlers.set('chat.continue', fails('no'))
     const done = app.continueReply('r1')
     expect(app.view!.path[1]!.message.status).toBe('streaming')
@@ -461,11 +471,9 @@ describe('turns', () => {
 
   test('Stop shows as pressed at once, until the reply ends; a failed stop gives Stop back', async () => {
     app.setView(viewOf('a', [message('u1', 'user'), message('r1', 'assistant', { status: 'streaming' })]))
-    const call = deferred()
-    handlers.set('chat.stop', () => call.promise)
+    handlers.set('chat.stop', fails('no'))
     const done = app.stop()
     expect(app.stoppingHere).toBe(true)
-    call.reject(new Error('no'))
     await done
     expect(app.stoppingHere).toBe(false)
   })
@@ -492,20 +500,18 @@ describe('settings that show at once', () => {
   test('an MCP switch flips at once, and the list from the main process wins', async () => {
     const server = { id: 'm1', enabled: true, bots: 'all' } as McpServerView
     app.mcpServers = [server]
-    const call = deferred<McpServerView[]>()
-    handlers.set('mcp.update', () => call.promise)
-    const done = app.changeMcp(() => (globalThis as any).window.api.mcp.update('m1', { enabled: false }), app.mcpWith('m1', { enabled: false }))
+    const call = Promise.withResolvers<McpServerView[]>()
+    const done = app.changeMcp(() => call.promise, app.mcpWith('m1', { enabled: false }))
     expect(app.mcpServers[0]!.enabled).toBe(false)
-    call.resolve([{ ...server, enabled: false }])
+    call.resolve([server])
     expect(await done).toBe(true)
-    expect(app.mcpServers[0]!.enabled).toBe(false)
+    expect(app.mcpServers[0]!.enabled).toBe(true)
   })
 
   test('a failed MCP switch flips back', async () => {
     app.mcpServers = [{ id: 'm1', enabled: true, bots: 'all' } as McpServerView]
     app.bots = [bot(), bot({ id: 'w', isPrimary: false })]
-    handlers.set('mcp.setBot', fails('no'))
-    const done = app.changeMcp(() => (globalThis as any).window.api.mcp.setBot('m1', 'w', false), app.mcpWithBot('m1', 'w', false))
+    const done = app.changeMcp(fails('no'), app.mcpWithBot('m1', 'w', false))
     expect(app.mcpServers[0]!.bots).toEqual(['tomo'])
     await done
     expect(app.mcpServers[0]!.bots).toBe('all')
@@ -513,7 +519,76 @@ describe('settings that show at once', () => {
 })
 
 describe('reconnecting', () => {
-  const event = (e: unknown) => (app as unknown as { onEvent(e: unknown): void }).onEvent(e)
+  const event = (e: unknown) => app.onEvent(e)
+
+  test('a burst of missing lines shares one follow-up read, without duplicating live lines', async () => {
+    const first = Promise.withResolvers()
+    const offsets: number[] = []
+    handlers.set('chat.linesSince', async (_id, from) => {
+      offsets.push(from)
+      return offsets.length === 1 ? first.promise : { lines: ['three', '', 'five'], status: 'complete' }
+    })
+    app.setView(viewOf('a', [message('r', 'assistant', { status: 'streaming', content: '', lineCount: 0 })]))
+    event({ type: 'line', messageId: 'r', index: 0, text: 'one' })
+    for (let i = 2; i <= 4; i++) event({ type: 'line', messageId: 'r', index: i, text: 'gap' })
+    event({ type: 'done', messageId: 'r', status: 'complete', lines: 5, model: 'example', error: null })
+    first.resolve({ lines: ['one', 'two'], status: 'streaming' })
+    await tick()
+    expect(offsets).toEqual([0, 2])
+    expect(app.view!.path[0]!.message).toMatchObject({ content: 'one\ntwo\nthree\n\nfive', lineCount: 5, status: 'complete', model: 'example' })
+  })
+
+  test('a stale backfill cannot reopen a reply in a newer completed snapshot', async () => {
+    const slow = Promise.withResolvers()
+    handlers.set('chat.linesSince', () => slow.promise)
+    app.setView(viewOf('a', [message('r', 'assistant', { status: 'streaming' })]))
+    app.setView(viewOf('a', [message('r', 'assistant')]))
+    slow.resolve({ lines: [], status: 'streaming' })
+    await tick()
+    expect(app.streaming).toBe(false)
+  })
+
+  test('a finish event with all lines wins immediately over a slow streaming response at the same offset', async () => {
+    const slow = Promise.withResolvers()
+    handlers.set('chat.linesSince', () => slow.promise)
+    app.setView(viewOf('a', [message('r', 'assistant', { status: 'streaming' })]))
+    event({ type: 'done', messageId: 'r', status: 'complete', lines: 1, error: null })
+    expect(app.streaming).toBe(false)
+    slow.resolve({ lines: [], status: 'streaming' })
+    await tick()
+    expect(app.streaming).toBe(false)
+    expect(calls.filter((name) => name === 'chat.linesSince')).toHaveLength(1)
+  })
+
+  test('finishing a reply after navigation releases its live and stop markers', () => {
+    app.stopping.add('away')
+    app.liveIds.add('away')
+    event({ type: 'done', messageId: 'away', status: 'complete', lines: 1 })
+    expect(app.stopping.has('away')).toBe(false)
+    expect(app.liveIds.has('away')).toBe(false)
+  })
+
+  test('streamed artifacts stay in branch order across a refresh, an optimistic edit and rollback', async () => {
+    const initial = viewOf('a', [
+      message('r1', 'assistant'),
+      message('r2', 'assistant', { content: '<artifact id="page">second</artifact>' })
+    ])
+    app.setView(initial)
+    const before = app.chatArtifacts
+    event({ type: 'line', messageId: 'r1', index: 1, text: '<Artifact id="page">first' })
+    expect(app.chatArtifacts).toBe(before)
+    event({ type: 'line', messageId: 'r1', index: 2, text: '</artifact>' })
+    app.setView(initial)
+    const contents = () => app.chatArtifacts[0]?.versions.map((v) => v.block.content)
+    expect(contents()).toEqual(['first', 'second'])
+    handlers.set('chat.regenerate', fails('offline'))
+    const attempt = app.regenerate('r1')
+    event({ type: 'line', messageId: 'r1', index: 0, text: 'wrong branch' })
+    expect(app.view!.path[0]!.message.content).toBe('')
+    expect(app.chatArtifacts).toEqual([])
+    await attempt
+    expect(contents()).toEqual(['first', 'second'])
+  })
 
   test('a dropped model call shows as reconnecting, until lines stream in again', () => {
     app.setView(viewOf('a', [message('u1', 'user'), message('r1', 'assistant', { status: 'streaming', content: 'Half', lineCount: 1 })]))
@@ -536,27 +611,33 @@ describe('reconnecting', () => {
 
 describe('the thread and job lists, read again', () => {
   /** What these tests use of the store beyond the above. */
-  const store = () =>
-    app as unknown as Store & {
-      refreshSessions(): Promise<boolean>
-      refreshJobs(): Promise<void>
-      pruneDrafts(primaryId: string): void
-      ownThreadOf(job: Job): ListedSession | null
-    }
+  test('an older sidebar refresh finishing late cannot replace newer threads or jobs', async () => {
+    const sessions = Promise.withResolvers<ListedSession[]>()
+    const jobs = Promise.withResolvers<Job[]>()
+    handlers.set('sessions.list', () => sessions.promise)
+    handlers.set('jobs.list', () => jobs.promise)
+    const old = app.refreshSessions()
+    handlers.set('sessions.list', async () => [thread('new')])
+    handlers.set('jobs.list', async () => [job('new')])
+    await app.refreshSessions()
+    sessions.resolve([thread('old')])
+    jobs.resolve([job('old')])
+    await old
+    expect(app.sessions[0]!.id).toBe('new')
+    expect(app.jobs[0]!.id).toBe('job-new')
+  })
 
   test('rows that hold the same data stay the same objects, and an unchanged list the same list', async () => {
     const [sessions, jobs] = [app.sessions, app.jobs]
     const rows = [...app.sessions]
-    // As the main process would send them: new objects holding what shows now.
     const sent = JSON.parse(JSON.stringify(app.sessions)) as ListedSession[]
     handlers.set('sessions.list', () => Promise.resolve(sent))
     handlers.set('jobs.list', () => Promise.resolve([job('a'), job('b'), job('c')]))
-    expect(await store().refreshSessions()).toBe(true)
+    expect(await app.refreshSessions()).toBe(true)
     expect(app.sessions).toBe(sessions)
     expect(app.jobs).toBe(jobs)
-    // One thread changed, one came, one went: only those are new objects.
     handlers.set('sessions.list', () => Promise.resolve([thread('d'), sent[0]!, { ...sent[1]!, title: 'Renamed' }]))
-    await store().refreshSessions()
+    await app.refreshSessions()
     expect(app.sessions.map((s) => s.id)).toEqual(['d', 'a', 'b'])
     expect(app.sessions[1]).toBe(rows[0]!)
     expect(app.sessions[2]).not.toBe(rows[1]!)
@@ -569,7 +650,7 @@ describe('the thread and job lists, read again', () => {
     app.sessions.find((s) => s.id === 'b')!.state.readAt = 5
     handlers.set('sessions.list', () => Promise.resolve([thread('a'), thread('b'), thread('c')]))
     handlers.set('jobs.list', () => Promise.resolve([job('a'), job('b'), job('c')]))
-    await store().refreshSessions()
+    await app.refreshSessions()
     expect(app.jobs.find((j) => j.id === 'job-b')!.status).toBe('open')
     expect(app.sessions.find((s) => s.id === 'b')!.state.readAt).toBe(0)
   })
@@ -577,7 +658,7 @@ describe('the thread and job lists, read again', () => {
   test('a list that could not be read says so, keeps what shows and leaves every draft', async () => {
     app.setDraft('b', 'half a thought')
     handlers.set('sessions.list', fails('offline'))
-    expect(await store().refreshSessions()).toBe(false)
+    expect(await app.refreshSessions()).toBe(false)
     expect(app.sessions.map((s) => s.id)).toEqual(['a', 'b', 'c'])
     expect(app.draftText('b')).toBe('half a thought')
   })
@@ -586,7 +667,7 @@ describe('the thread and job lists, read again', () => {
     app.setDraft('b', 'for b')
     app.setDraft('gone', 'for a deleted chat')
     app.setDraft('primary', 'for Tomo')
-    store().pruneDrafts('primary')
+    app.pruneDrafts('primary')
     expect([...app.drafts.keys()].sort()).toEqual(['b', 'primary'])
   })
 
@@ -603,50 +684,30 @@ describe('the thread and job lists, read again', () => {
       thread('b-own', { kind: 'worker', jobId: 'job-b' }),
       thread('b-scout', { kind: 'worker', jobId: 'job-b', botId: 'scout' })
     ]
-    expect(store().ownThreadOf(app.jobs[0]!)?.id).toBe('a-own')
-    // Another bot's job has no thread of the primary's to open on; nor has a job with none yet.
-    expect(store().ownThreadOf(app.jobs[1]!)).toBeNull()
-    expect(store().ownThreadOf(app.jobs[2]!)).toBeNull()
+    expect(app.ownThreadOf(app.jobs[0]!)?.id).toBe('a-own')
+    expect(app.ownThreadOf(app.jobs[1]!)).toBeNull()
+    expect(app.ownThreadOf(app.jobs[2]!)).toBeNull()
     app.sessions = app.sessions.filter((s) => s.id !== 'a-own')
-    expect(store().ownThreadOf(app.jobs[0]!)?.id).toBe('a-own-2')
+    expect(app.ownThreadOf(app.jobs[0]!)?.id).toBe('a-own-2')
   })
 })
 
 describe('files for a chat', () => {
-  const store = () =>
-    app as unknown as Store & {
-      draftAttachments: { id: string }[]
-      attachTo(key: string, files: { id: string }[]): void
-      hasDraft(key: string): boolean
-      parkAttachments(key: string): void
-      unparkAttachments(key: string): void
-    }
   const file = (id: string) => ({ id, name: `${id}.png`, kind: 'image' })
 
   test('go to the open chat, or wait for the chat they are for', () => {
-    store().draftAttachments = []
-    store().attachTo('a', [file('one')])
-    expect(store().draftAttachments.map((f) => f.id)).toEqual(['one'])
+    app.draftAttachments = []
+    app.attachTo('a', [file('one')])
+    expect(app.draftAttachments.map((f) => f.id)).toEqual(['one'])
     // An upload for chat b ends while chat a is open: it waits in b, and a's files are untouched.
-    store().attachTo('b', [file('two')])
-    store().attachTo('b', [file('three')])
-    expect(store().draftAttachments.map((f) => f.id)).toEqual(['one'])
-    expect(store().hasDraft('b')).toBe(true)
-    store().parkAttachments('a')
+    app.attachTo('b', [file('two')])
+    app.attachTo('b', [file('three')])
+    expect(app.draftAttachments.map((f) => f.id)).toEqual(['one'])
+    expect(app.hasDraft('b')).toBe(true)
+    app.parkAttachments('a')
     app.setView(viewOf('b'))
-    store().unparkAttachments('b')
-    expect(store().draftAttachments.map((f) => f.id)).toEqual(['two', 'three'])
-    store().draftAttachments = []
-  })
-
-  test('the standing approval turns on at once, and off again if the call fails', async () => {
-    const call = deferred()
-    handlers.set('bots.approve', () => call.promise)
-    const done = (app as unknown as { approveEverywhere(): Promise<void> }).approveEverywhere()
-    expect(app.primaryBot!.approvesForUser).toContain('Approve what my bots need')
-    call.reject(new Error('no'))
-    await done
-    expect(app.primaryBot!.approvesForUser).toBeNull()
-    expect(calls).not.toContain('bots.stopApproving')
+    app.unparkAttachments('b')
+    expect(app.draftAttachments.map((f) => f.id)).toEqual(['two', 'three'])
+    app.draftAttachments = []
   })
 })

@@ -1,7 +1,6 @@
-// The "Sign in with ChatGPT" account: signing in and out, and access tokens for replies. The
-// tokens, the client id OpenAI issued Tomo and this install's host id are kept in chatgpt.json,
-// encrypted (safeStorage in the app), never logged.
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+// Store tokens, client ID and host ID together in encrypted chatgpt.json. Never log them.
+import { writeAtomic } from '../atomic'
+import { existsSync, readFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
 import type { ChatGptAccount } from '@shared/types'
 import { ConfigError, errorMessage } from '../errors'
@@ -14,7 +13,6 @@ interface Saved {
   hostId: string
 }
 
-/** chatgpt.json: the saved state, encrypted as one value. */
 export const fileStore = (file: string, cipher: SecretCipher) => {
   let cache: Saved | null = null
   const read = (): Saved => {
@@ -30,9 +28,8 @@ export const fileStore = (file: string, cipher: SecretCipher) => {
     return (cache = { credentials: null, clientId: null, hostId: newHostId() })
   }
   const write = (next: Saved) => {
+    writeAtomic(file, JSON.stringify({ data: cipher.encrypt(JSON.stringify(next)) }) + '\n')
     cache = next
-    writeFileSync(`${file}.tmp`, JSON.stringify({ data: cipher.encrypt(JSON.stringify(next)) }) + '\n', { encoding: 'utf8', mode: 0o600 })
-    renameSync(`${file}.tmp`, file)
   }
   const store: CredentialStore & { hostId(): string } = {
     load: () => read().credentials,
@@ -53,13 +50,11 @@ export const fileStore = (file: string, cipher: SecretCipher) => {
 export class ChatGpt extends Context.Service<
   ChatGpt,
   {
-    /** Who is signed in, or null. */
     readonly account: () => ChatGptAccount | null
     /** Opens the browser to sign in and waits for it (up to 5 minutes, or until cancel). */
     readonly signIn: Effect.Effect<ChatGptAccount, ConfigError>
     readonly cancel: () => void
     readonly signOut: Effect.Effect<void>
-    /** A valid access token for a reply (refreshed as needed). */
     readonly token: () => Promise<string>
     /** A new access token now: the API refused `stale` before its expiry time (the current one if a refresh already replaced it). */
     readonly refresh: (stale?: string) => Promise<string>
@@ -70,7 +65,6 @@ export class ChatGpt extends Context.Service<
   static readonly layer = (svc: ChatGpt['Service']) => Layer.succeed(ChatGpt, svc)
 }
 
-/** The sign-in, made once for the app: the agent asks it for tokens, Settings signs in and out. */
 export const makeChatGpt = (file: string, cipher: SecretCipher, deps: AuthDeps): ChatGpt['Service'] => {
   const store = fileStore(file, cipher)
   const session = new ChatGptSession(store, deps)
@@ -113,7 +107,6 @@ export const makeChatGpt = (file: string, cipher: SecretCipher, deps: AuthDeps):
   })
 }
 
-/** What to tell the user when signing in failed. */
 export const signInMessage = (e: ChatGptAuthError) => {
   switch (e.code) {
     case 'access_denied':

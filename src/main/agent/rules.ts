@@ -1,18 +1,10 @@
-// A bot's access: which rule each tool call falls under, and whether it may run (allow), needs the
-// user's OK first (ask), or may not run at all (block). Every reply's tool calls go through
-// `decide` (computer/policy.ts for computer use, `ruled` below for the other tool sets), and
-// approvals use the same card as computer use's. Pure, apart from `ruled`'s ask.
-//
-// Across bots (phase 3, workers): the primary hands its work to any worker without asking, and
-// the worker's own rules apply to what it does. When a worker asks another worker for something
-// beyond its own access, `exceeds` says so, and the primary asks the user before passing it on.
+// Workers use their own permissions. Requests to another worker that exceed the requester’s access need user approval.
 import type { PermissionResult } from './runtime'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, ruleValue } from '@shared/rules'
 import type { Bot } from '@shared/types'
 import { isReadOnlyCommand } from '../computer/policy'
 import { DENIED, ownsTool, type RunContext, type ToolModuleFactory } from './module'
 
-/** What access is worked out from. */
 export type AccessBot = Pick<Bot, 'name' | 'modules' | 'rules' | 'isPrimary'>
 
 export interface Decision {
@@ -22,7 +14,6 @@ export interface Decision {
   /** For the approval card: what will be done, and to what. */
   title: string
   detail: string
-  /** For the model, when blocked. */
   reason?: string
 }
 
@@ -59,15 +50,12 @@ export const RULED_TOOLS: ReadonlySet<string> = new Set([...TOOL_RULES.keys(), '
 const IRREVERSIBLE_COMMAND =
   /(?:^|[\s;&|(`'"])(?:rm|rmdir|rd|del|erase|unlink|shred|format|mkfs(?:\.\w+)?|diskpart|dd|remove-item|ri|clear-recyclebin|clear-content|passwd|chpasswd|useradd|userdel|usermod|dscl|cmdkey|set-localuser|new-localuser|remove-localuser|shutdown|reboot|halt|poweroff|stop-computer|restart-computer|sudo|runas|net\s+user|reg\s+delete|remove-itemproperty|git\s+(?:push|reset\s+--hard|clean))(?=$|[\s;&|)`'"])/i
 
-/** The rule a shell command falls under. */
 export const commandRule = (cmd: string): RuleId =>
   isReadOnlyCommand(cmd) ? 'shell.read' : IRREVERSIBLE_COMMAND.test(cmd) ? 'shell.irreversible' : 'shell.run'
 
-/** The rule a tool call falls under; null for a tool no rule covers. */
 export const ruleOf = (tool: string, input: Record<string, unknown>): RuleId | null =>
   tool === 'Bash' ? commandRule(String(input.command ?? '')) : (TOOL_RULES.get(tool) ?? null)
 
-/** The module a rule's tools come with, if it needs one. */
 const needs = (id: RuleId): ModuleId | null => RULE_ITEMS.get(id)?.group.needs ?? null
 
 /**
@@ -120,7 +108,6 @@ export const callDetail = (input: Record<string, unknown>): string =>
 
 const MODULE_LABELS = new Map(MODULES.map((m) => [m.id, m.label]))
 
-/** Whether `bot` may make this call: allow, ask (the user's OK first) or block. ToolSearch always runs. */
 export const decide = (bot: AccessBot, tool: string, input: Record<string, unknown>): Decision => {
   if (tool === 'ToolSearch') return { verdict: 'allow', rule: null, title: '', detail: '' }
   const rule = ruleOf(tool, input)
@@ -161,10 +148,8 @@ export const exceeds = (requester: AccessBot, doer: AccessBot, request: AccessRe
   return { exceeds: beyond.length > 0, beyond }
 }
 
-/** How a reply asks the user and decides its calls (built per reply in services/Chat.ts). */
 export interface Gate {
   readonly decide: (tool: string, input: Record<string, unknown>) => Decision
-  /** Shows the approval card in the reply's chat (or asks Tomo, where the user let it approve); true if approved. */
   readonly ask: (ctx: RunContext, title: string, detail: string, signal: AbortSignal, rule?: RuleId) => Promise<boolean>
 }
 
@@ -186,5 +171,4 @@ export const ruled =
     return { ...m, canUseTool }
   }
 
-/** A bot with Tomo's defaults: both modules, no rules of its own. What a reply without a bot runs under. */
 export const DEFAULT_ACCESS: AccessBot = { name: 'Tomo', modules: ['computer', 'browser'], rules: {}, isPrimary: true }

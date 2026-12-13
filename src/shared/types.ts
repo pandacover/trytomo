@@ -1,4 +1,3 @@
-// Types shared by the main process, preload bridge and renderer.
 import type { Connection } from './sync'
 import type { ComputerDoing, ComputerMode, ComputerWait } from './computer'
 import type { UsageEvent, UsageView } from './usage'
@@ -10,12 +9,7 @@ import type { Ask, AskAnswer, SecretInfo } from './asks'
 
 export type Role = 'root' | 'system' | 'user' | 'assistant'
 
-/**
- * Lifecycle of an assistant message. `interrupted` means the app stopped mid-stream; `paused`,
- * that the reply seemed stuck (its `error` says why, in plain words) and waits for Continue.
- * A reply that hit a usage limit is `stopped` instead, with a UsagePause (shared/usage.ts) that
- * continues it by itself once the limit resets; Continue and that resume take the same path.
- */
+/** An interrupted reply lost its stream on shutdown. Paused replies need Continue. Usage limits use stopped with an automatic UsagePause resume. */
 export type MessageStatus = 'complete' | 'streaming' | 'interrupted' | 'stopped' | 'paused' | 'error'
 
 export type AttachmentKind = 'image' | 'pdf' | 'text' | 'audio' | 'video'
@@ -27,7 +21,6 @@ export interface VideoInfo {
   height: number
 }
 
-/** Tempo and beats of an audio upload, measured on this device. */
 export interface AudioAnalysis {
   duration: number
   sampleRate: number
@@ -57,11 +50,7 @@ export interface Attachment {
   video: VideoInfo | null
 }
 
-/**
- * Tokens and dollars for one reply, summed over every model call it made. Replies from before
- * Claude (OpenRouter) have no cacheWriteTokens, and their cost is in OpenRouter credits, which
- * were dollars too.
- */
+/** Usage sums all calls in a reply. Legacy OpenRouter amounts are in dollars and omit cacheWriteTokens. */
 export interface Usage {
   /** Every input token, cached or not. */
   promptTokens: number
@@ -77,10 +66,7 @@ export interface Usage {
   cost: number | null
   /** Model calls behind the reply (more than one when it used tools). */
   requests: number
-  /**
-   * How big the reply's agent session is once it ends: what its last model call read
-   * (input, cached or not) plus what it wrote. Missing on replies from before it was kept.
-   */
+  /** Last call’s input plus output, including cached input. Older replies may omit it. */
   contextTokens?: number
   /** When the reply ended, in ms since the epoch: the prompt cache was last written then. */
   endedAt?: number
@@ -102,28 +88,15 @@ export interface Message {
   createdAt: number
   attachments: Attachment[]
   usage: Usage | null
-  /**
-   * The bot that wrote an assistant reply or a post. On a user turn: null when the user wrote it,
-   * else the bot that sent it (a message to a worker, in the worker's own thread).
-   */
+  /** For user turns, null means the user wrote it. Bots can also send turns to workers. */
   authorBotId: string | null
-  /** Set on a bot's post in a job's shared thread (a task, a message or a report); null otherwise. */
+  /** Bot posts and topic boundaries share the same storage. */
   post: Post | null
 }
 
-/**
- * A post in a job's shared thread, where bots talk in the open: a task handed to a bot, a message
- * between bots, or a bot's report. `to` is the bot it is addressed to; null is everyone on the job.
- * held: waiting for the user's OK (a request beyond the asking bot's access); declined: the user
- * said no; stopped: not passed on, because the same request kept bouncing between two bots.
- * steered: a bot's turn in a bot's own thread that the reply running when it came took in mid-reply
- * (services/Chat.ts), so nothing answers it again.
- *
- * 'topic' isn't a bot's post: it is the New topic divider in the primary's conversation (an
- * assistant row that answers nothing), where the next reply starts afresh (agent/history.ts).
- * 'rollover' is the same boundary made by Tomo itself, after a pause in a chat grown too big to
- * resume cheaply: it is never shown, and hands the fresh session a summary and the last turns.
- */
+/** A null recipient addresses the whole job. Held requests await approval, declined ones were refused,
+ * stopped ones hit the handoff loop guard, and steered turns were consumed by a running reply.
+ * Topic and rollover are session boundaries. The latter is hidden and carries a summary forward. */
 export interface Post {
   kind: 'task' | 'message' | 'report' | 'topic' | 'rollover'
   to: string | null
@@ -133,7 +106,6 @@ export interface Post {
 /** What a bot is doing, shown on its avatar. */
 export type Presence = 'idle' | 'thinking' | 'working' | 'waiting' | 'stuck' | 'done'
 
-/** A job as its view shows it: the bots on it (with their own threads) and its notes. */
 export interface JobDetail {
   job: Job
   /** The owner first, then the others in the order they joined. `threadId` is the bot's own thread on the job (none for the primary). */
@@ -151,37 +123,26 @@ export interface Session {
   systemPrompt: string | null
   rootId: string
   forkedFromSessionId: string | null
-  /**
-   * What the chat's last message was read as: operate the computer (do), or show each step for the
-   * user to do (teach). Decided from each message; a follow-up like "next" keeps it.
-   */
+  /** The last inferred mode carries over to follow-ups such as “next”. */
   computerMode: ComputerMode
   /** When the chat was pinned to the top of the sidebar; null when it isn't. */
   pinnedAt: number | null
   createdAt: number
   updatedAt: number
-  /** The bot whose conversation this is. */
   botId: string | null
   /** The job a thread belongs to; null for a bot's own conversation. */
   jobId: string | null
-  /**
-   * primary: the primary bot's conversation, which never branches, forks or ends (its turns live
-   * in job threads). shared: a job's thread, which the user, the primary and every bot on the job
-   * write in (bots' posts). worker: one bot's own thread on a job, its own agent session,
-   * which the user can open and write in too.
-   */
+  /** Primary aggregates turns across jobs. Shared contains job posts. Worker holds one bot’s agent session. */
   kind: SessionKind
 }
 
 export type SessionKind = 'primary' | 'shared' | 'worker'
 
-/** Where a thread stands, as the sidebar sorts it: what runs in it, how its last reply ended, what the user hasn't seen. */
 export interface ThreadState {
   /** When the user last opened it; null for one never opened. */
   readAt: number | null
   /** When a reply last ended in it or a bot reported back in it; null for neither (the user's own messages never count). */
   activityAt: number | null
-  /** A reply is streaming in it now. */
   streaming: boolean
   /** How its latest reply (not a post) ended, or that it still runs; null with none. */
   lastReply: MessageStatus | null
@@ -189,7 +150,6 @@ export interface ThreadState {
   limitPaused: boolean
 }
 
-/** A thread in the list: the session and where it stands. */
 export interface ListedSession extends Session {
   state: ThreadState
 }
@@ -198,10 +158,7 @@ export interface ListedSession extends Session {
 export interface Bot {
   id: string
   name: string
-  /**
-   * 'mascot' is Tomo's fox; null shows the name's initial; 'tint:<name>' the initial on one of
-   * AVATAR_TINTS; 'image:<data URL>' a picture (a small PNG, JPEG or WebP).
-   */
+  /** Avatar formats are mascot, null for initials, tint:<name>, or image:<data URL>. */
   avatar: string | null
   instructions: string | null
   model: string | null
@@ -212,10 +169,7 @@ export interface Bot {
   rules: Rules
   playbook: string | null
   isPrimary: boolean
-  /**
-   * Primary only: the user's words letting it approve for them everywhere, on every job and thread,
-   * new ones included. Null when it doesn't (a job can still have its own, Job.approvesForUser).
-   */
+  /** Primary only. Global approval instructions apply to new jobs too. A job can also grant its own scope. */
   approvesForUser: string | null
   createdAt: number
   updatedAt: number
@@ -233,14 +187,12 @@ export interface BotPatch {
 
 export type JobStatus = 'open' | 'done'
 
-/** What a job's replies used, summed. */
 export interface JobUsage {
   cost: number
   tokens: number
   replies: number
 }
 
-/** One piece of work: what the user switches between (jobs replace chats). */
 export interface Job {
   id: string
   title: string
@@ -249,10 +201,7 @@ export interface Job {
   parentJobId: string | null
   /** One line on where the job stands, kept fresh after replies. */
   summary: string | null
-  /**
-   * The user's own words letting Tomo approve for them on this job: its threads' approvals go to
-   * Tomo, which approves what those words cover and leaves the rest to the user. Null: the user approves.
-   */
+  /** Tomo may approve only what these instructions cover. Other approvals go to the user. */
   approvesForUser: string | null
   usage: JobUsage | null
   createdAt: number
@@ -261,26 +210,13 @@ export interface Job {
   threadId: string | null
 }
 
-
-/** What a profile or playbook record is about. */
 export type MemoryRecordType = 'preference' | 'person' | 'project' | 'procedure'
-/** What a bot on a job notes down: decisions, the state of things, what's left, files touched, progress. */
 export type JobNoteKind = 'decision' | 'state' | 'left' | 'files' | 'progress'
-/**
- * Whose a record is: the user's profile (every bot sees it), one bot's playbook, one job's notes,
- * or the archive of finished jobs and old conversations (searched with `recall`, never in a prompt).
- */
+/** Profile is shared across bots. Archive records are available through recall only. */
 export type MemoryScope = 'profile' | 'bot' | 'job' | 'archive'
-/**
- * Who wrote a version: the per-message extractor, the daily reconciler, the user in Settings, a bot
- * (job notes; computer use's `remember`), or the archiver when a job ends.
- */
 export type MemoryWriter = 'extractor' | 'reconciler' | 'user' | 'bot' | 'archiver'
 
-/**
- * One thing memory knows, with a stable id: an update is a new version of the same record, and a
- * restore brings an old version back under the same id. `body` is the current version.
- */
+/** Current record version. Edits and restores keep the same record id. */
 export interface MemoryRecord {
   id: number
   /** A MemoryRecordType for the profile and playbooks; a JobNoteKind for job notes; 'job' or 'conversation' in the archive. */
@@ -297,10 +233,8 @@ export interface MemoryRecord {
   links: Array<{ id: number; title: string }>
   /** How many versions it has had, this one included. */
   versions: number
-  /** Who wrote the current version. */
   writer: MemoryWriter
   createdAt: number
-  /** When the current version was written. */
   updatedAt: number
 }
 
@@ -320,12 +254,10 @@ export interface MemoryVersion {
   createdAt: number
 }
 
-/** One change to memory. Every change is kept, so earlier versions can be restored. */
 export interface MemoryRevision {
   rev: number
   kind: 'learned' | 'edited' | 'restored' | 'cleared' | 'purged' | 'noted' | 'archived' | 'reconciled'
   writer: MemoryWriter
-  /** The chat a learned fact came from. */
   sessionId: string | null
   note: string | null
   createdAt: number
@@ -336,7 +268,6 @@ export interface MemoryRevision {
 /** What happened to the last message memory looked at, so Settings can show it. Not saved. */
 export interface MemoryRun {
   at: number
-  /** The start of the message. */
   message: string
   /** The memory model; null when the message was skipped before reaching it. */
   model: string | null
@@ -354,19 +285,16 @@ export interface ReconcilerRun {
   id: number
   startedAt: number
   finishedAt: number | null
-  /** idle: the daily run; manual: Run now in Settings. */
   trigger: 'idle' | 'manual'
   outcome: 'running' | 'changed' | 'nothing' | 'unreadable' | 'error'
   /** The revision it wrote; null when it changed nothing. */
   rev: number | null
   model: string | null
-  /** How many finished jobs it read. */
   jobs: number
   /** What each change it made does, in a few words (never the text itself). */
   changes: string[]
   /** Changes the model proposed that were left out: not tied to a job it read, or not grounded in one. */
   dropped: number
-  /** The error, or why the reply couldn't be read. */
   detail: string | null
 }
 
@@ -379,7 +307,6 @@ export interface Playbook {
 }
 
 export interface MemoryView {
-  /** The profile now. */
   records: MemoryRecord[]
   revisions: MemoryRevision[]
   lastRun: MemoryRun | null
@@ -389,7 +316,6 @@ export interface MemoryView {
   playbooks: Playbook[]
 }
 
-/** Per-chat settings a chat can change from its composer. */
 export interface SessionPatch {
   model?: string | null
   systemPrompt?: string | null
@@ -410,18 +336,15 @@ export interface SessionView {
   path: PathNode[]
 }
 
-/** How hard the model reasons before it answers; higher is slower and costs more. */
 export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 export interface Settings {
   defaultModel: string
   systemPrompt: string
   effort: Effort
-  /** Replies run on a ChatGPT sign-in (the user's plan), or on an OpenAI API key. */
   auth: 'login' | 'apiKey'
   /** Who transcribes voice input: OpenAI, on the sign-in above (or a saved API key), or ElevenLabs Scribe. */
   sttProvider: 'openai' | 'elevenlabs'
-  /** The chosen provider's speech model. */
   sttModel: string
   sttLanguage: string
   artifactsEnabled: boolean
@@ -429,12 +352,8 @@ export interface Settings {
   titleModel: string
   /** Picks facts about the user out of their messages; '' turns memory off (nothing learned or sent). */
   memoryModel: string
-  /** Keeps the window above other apps on the same desktop. */
   alwaysOnTop: boolean
-  /**
-   * Other devices (Settings › Devices): Tomo serves itself on 127.0.0.1:`remotePort`, and each way
-   * of reaching it that is on carries it to the user's phone or other computers (main/providers).
-   */
+  /** Providers forward remote access to the local server on this port. */
   remotePort: number
   /** Tailscale Serve: https://<machine>.<tailnet>.ts.net:8443/, on the user's tailnet only. */
   remoteTailscale: boolean
@@ -446,7 +365,6 @@ export interface Settings {
   remoteUrls: string[]
 }
 
-/** Who is signed in with ChatGPT. */
 export interface ChatGptAccount {
   email: string | null
   /** The ChatGPT plan (plus, pro, …), when the sign-in says. */
@@ -456,7 +374,6 @@ export interface ChatGptAccount {
 export interface SettingsView {
   settings: Settings
   hasOpenAIKey: boolean
-  /** The ChatGPT sign-in, or null when signed out. */
   chatgpt: ChatGptAccount | null
   hasElevenLabsKey: boolean
   configPath: string
@@ -481,56 +398,37 @@ export type StreamEvent =
       /** How many lines the reply has stored: a window that has them all needs not ask for more. */
       lines?: number
     }
-  /** A new chat's generated title, replacing the one taken from its first message. */
   | { type: 'title'; sessionId: string; title: string }
-  /** Memory changed after a message (learned in the background, so this can arrive any time). */
   | { type: 'memory'; sessionId: string; added: string[]; removed: string[] }
   /** The reply's model call failed and is being retried (`attempt` from 1), or went through again (0). */
   | { type: 'retrying'; messageId: string; attempt: number }
   /** A file the assistant added to its reply mid-run (a screenshot it saved for the user). */
   | { type: 'attachment'; messageId: string; attachment: Attachment }
-  /** What computer use waits on the user for (an approval, a Show-me step); null once nothing. */
   | { type: 'computer'; waiting: ComputerWait }
   /** The computer tool a reply is running now, live (null once it ends); never saved. */
   | { type: 'computerDoing'; messageId: string; doing: ComputerDoing | null }
-  /** The mode a running computer reply works in: decided from the message, or switched by the user. */
   | { type: 'computerMode'; messageId: string; mode: ComputerMode }
-  /** Jobs changed (a new one, a title, a summary, a status): reload the list. */
   | { type: 'jobs' }
-  /** Bots changed outside Settings (the primary made or changed one): reload them. */
   | { type: 'bots' }
-  /** Schedules changed: one was made, ran, ended or was cancelled. */
   | { type: 'schedules' }
-  /** Skills changed: one was saved, edited, deleted or used. */
   | { type: 'skills' }
   /** What bots ask the user and wait on (choice and secret cards) changed: the whole list. */
   | { type: 'asks'; asks: Ask[] }
-  /** A secret was saved or deleted: reload the list (never values). */
   | { type: 'secrets' }
-  /** Tomo changed a setting kept in the window (agent/appSettings.ts): apply it. */
   | { type: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 'compact' | 'default' | 'large' }
-  /** Tomo changed a saved setting or an MCP server: read them again. */
   | { type: 'settings' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
   | { type: 'thread'; sessionId: string }
-  /** What every bot is doing now. */
   | { type: 'presence'; presence: Record<string, Presence> }
   /** Point: the user is marking part of the screen (active), or finished; a finished mark brings its image and note for the next message. */
   | { type: 'point'; active: boolean; attachments: Attachment[]; error?: string }
-  /** The list of threads changed (one read, renamed, pinned): the sidebar reloads it. */
   | { type: 'sessions' }
-  /** Remote access changed: a device paired, connected or went (Settings › Remote access on the computer). */
   | { type: 'remote' }
-  /**
-   * The page over remote access couldn't be caught up after a drop (Tomo restarted, or the page was
-   * gone too long): it reloads what it shows. Made by the page's own bridge (lib/web.ts), never sent.
-   */
+  /** Local bridge event when a restart or replay gap requires a reload. */
   | { type: 'resync' }
 
-/** A way of reaching Tomo from another device (main/providers). */
 export type ProviderId = 'tailscale' | 'cloudflare' | 'lan' | 'custom'
 
-/** An address a provider offers Tomo at. */
 export interface ProviderLink {
   url: string
   /** How a person tells it apart in the QR picker: "Tailscale", "Wi-Fi 192.168.1.20", "tomo.example.com". */
@@ -542,16 +440,11 @@ export interface ProviderLink {
   reaches?: boolean | null
 }
 
-/** Where a provider stands, in Settings › Devices. */
 export interface ProviderStatus {
   id: ProviderId
   on: boolean
-  /**
-   * off; starting (on its way); ready (has an address); action (needs the user: HTTPS to turn on,
-   * another app on its port); unavailable (its tool isn't installed or connected); error.
-   */
+  /** Action requires user intervention. Unavailable means the provider is missing or disconnected. */
   state: 'off' | 'starting' | 'ready' | 'action' | 'unavailable' | 'error'
-  /** What it says about itself now, in a sentence. */
   note: string
   links: ProviderLink[]
   /** A page the user opens to get it going (Tailscale's HTTPS switch, cloudflared's download). */
@@ -563,7 +456,6 @@ export interface ProviderStatus {
   retry?: string
 }
 
-/** A page connected over remote access now. */
 export interface RemoteDevice {
   /** As a person names it: "Safari on iPhone". */
   device: string
@@ -573,7 +465,6 @@ export interface RemoteDevice {
   via: string
 }
 
-/** Settings › Devices: Tomo on the user's other devices, and how they reach it. */
 export interface RemoteStatus {
   /** Some way of reaching it is on, so the server runs. */
   on: boolean
@@ -585,9 +476,7 @@ export interface RemoteStatus {
   code: string
   local: string
   providers: ProviderStatus[]
-  /** The last device that paired since Tomo started, and when. */
   paired?: { device: string; at: string }
-  /** The pages connected now. */
   devices: RemoteDevice[]
 }
 
@@ -606,11 +495,7 @@ export interface NewAttachmentInput {
 
 /** App update status. `manual` is true on macOS, where the new DMG is opened instead of installed in place. */
 export interface UpdateState {
-  /**
-   * idle: nothing newer as of the last check. checking: a check the user asked for. available:
-   * `next` can be downloaded. downloading: `percent` done. downloaded: installs on restart (or the
-   * next quit). installing: quitting to install.
-   */
+  /** Downloaded updates install on restart or quit. Installing means the app is quitting to update. */
   status: 'unsupported' | 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'installing'
   current: string
   next: string | null
@@ -623,7 +508,6 @@ export interface UpdateState {
   checkedAt: number | null
 }
 
-/** A saved log (Export log): where it went, and what is in it. */
 export interface LogExport {
   path: string
   /** Attachments listed in it but left out: too big, or their file was gone. */
@@ -632,11 +516,9 @@ export interface LogExport {
   attachments: number
 }
 
-/** Everything the renderer can call on `window.api`. */
 export interface Api {
   sessions: {
     list(): Promise<ListedSession[]>
-    /** The user opened a thread (or saw a reply end in it): it isn't unread any more. */
     markRead(id: string): Promise<void>
     create(): Promise<SessionView>
     get(id: string): Promise<SessionView>
@@ -644,11 +526,7 @@ export interface Api {
     remove(id: string): Promise<void>
     update(id: string, patch: SessionPatch): Promise<void>
     fork(sessionId: string, messageId: string): Promise<SessionView>
-    /**
-     * Export log: asks where to save, then writes the thread's job (every thread on it, the
-     * primary's turns about it, each reply's tool calls, the agent runtime's transcripts, the files sent)
-     * as a zip. Null when the user cancels.
-     */
+    /** Exports all job threads, related primary turns, transcripts and attachments. Null on cancellation. */
     exportLog(id: string): Promise<LogExport | null>
   }
   bots: {
@@ -658,9 +536,7 @@ export interface Api {
     create(patch: BotPatch): Promise<Bot[]>
     /** Deletes a worker (never the primary); its threads stay, readable. */
     remove(id: string): Promise<Bot[]>
-    /** Makes a bot the primary, the one that hears everything said without picking a job. */
     setPrimary(id: string): Promise<Bot[]>
-    /** Approvals everywhere go to the user again: the primary stops answering them for the user. */
     stopApproving(): Promise<Bot[]>
     /** Tomo approves for the user everywhere, by these words (null: off). */
     approve(words: string | null): Promise<Bot[]>
@@ -670,28 +546,22 @@ export interface Api {
     list(): Promise<Job[]>
     /** The primary bot's conversation: its turns from every job thread, oldest first. */
     primary(): Promise<SessionView>
-    /** A message to the primary bot, in its own conversation; returns the primary view. */
     send(input: { text: string; attachmentIds: string[] }): Promise<SessionView>
-    /** New topic: a divider in the primary's conversation, after which its next reply starts afresh. */
     newTopic(): Promise<SessionView>
     setStatus(id: string, status: JobStatus): Promise<void>
-    /** The bots on a job, their threads, and its notes. */
     detail(id: string): Promise<JobDetail>
     remove(id: string): Promise<void>
-    /** Approvals on the job go to the user again, not Tomo. */
     stopApproving(id: string): Promise<void>
     /** Tomo approves for the user on this job, by these words (null: off). */
     approve(id: string, words: string | null): Promise<void>
     /** Finishes these jobs (those still open) in one go: how many it finished. */
     settle(ids: string[]): Promise<number>
   }
-  /** Bots' schedules (their own future work): listed, and cancelled by the user. */
   schedules: {
     /** The active ones, soonest first (every one, ended ones after, with `all`); a job's only when given. */
     list(filter?: { jobId?: string; all?: boolean }): Promise<Schedule[]>
     cancel(id: string): Promise<Schedule | null>
   }
-  /** Skills the user recorded (shared/skills.ts): drafted from a chat, reviewed, saved. */
   skills: {
     list(): Promise<Skill[]>
     /** A draft from what came after `fromMessageId` in the chat (null: all of it); nothing is saved. */
@@ -699,7 +569,6 @@ export interface Api {
     save(draft: SkillDraft): Promise<Skill>
     remove(id: string): Promise<void>
   }
-  /** Cards bots wait on (shared/asks.ts), and the secrets typed into them. */
   asks: {
     list(): Promise<Ask[]>
     /** False when the card no longer waits. */
@@ -745,7 +614,6 @@ export interface Api {
   /** The user's MCP servers (Settings › Connections). Env and header values never come back, only their keys. */
   mcp: {
     list(): Promise<McpServerView[]>
-    /** Adds a server; returns every server and the new one's id. */
     create(input: McpServerInput): Promise<{ servers: McpServerView[]; id: string }>
     update(id: string, input: McpServerInput): Promise<McpServerView[]>
     remove(id: string): Promise<McpServerView[]>
@@ -753,7 +621,6 @@ export interface Api {
     import(text: string): Promise<McpImportResult>
     /** Connects to a saved server as a reply would (no model call), and keeps how it went and its tools. */
     test(id: string): Promise<{ servers: McpServerView[]; check: McpCheck }>
-    /** Turns one bot's use of a server on or off. */
     setBot(id: string, botId: string, on: boolean): Promise<McpServerView[]>
     openFile(): Promise<void>
   }
@@ -765,7 +632,6 @@ export interface Api {
   chatgpt: {
     /** Opens ChatGPT's sign-in page in the browser and resolves once the user has signed in there. */
     signIn(): Promise<SettingsView>
-    /** Stops waiting for a sign-in. */
     cancel(): Promise<void>
     signOut(): Promise<SettingsView>
   }
@@ -780,19 +646,14 @@ export interface Api {
   }
   browser: BrowserApi
   computer: {
-    /** False on Linux, where there is no computer use. */
     supported(): Promise<boolean>
-    /** What computer use waits on right now, for a window that just loaded. */
     waiting(): Promise<ComputerWait>
     approve(id: string, approved: boolean): Promise<void>
-    /** Ends the Show-me step `id` as done. */
     teachDone(id: string): Promise<void>
-    /** Switches a running computer reply between doing it and showing how, for the rest of it. */
     setMode(sessionId: string, messageId: string, mode: ComputerMode): Promise<void>
     /** Starts Point (the user marks a spot or box on screen for the next message), or cancels the one under way. True once it is on. */
     point(): Promise<boolean>
   }
-  /** Account usage: the plan's windows or an API key's dollars, and replies paused at a limit (shared/usage.ts). */
   usage: {
     get(): Promise<UsageView>
     /** Keeps a reply paused at a limit from continuing by itself. */
@@ -810,21 +671,18 @@ export interface Api {
     install(): Promise<UpdateState>
     onEvent(listener: (state: UpdateState) => void): () => void
   }
-  /** Remote access (main/remote.ts): Tomo from another device on the user's tailnet. */
   remote: {
     /** True in a browser over remote access, false in Tomo's own window. */
     readonly here: boolean
     status(): Promise<RemoteStatus>
     /** A new pairing code: every paired device is signed out. */
     newCode(): Promise<RemoteStatus>
-    /** Gets a way of reaching Tomo going again: Tailscale's serve, a new tunnel, another look. */
     retry(provider: ProviderId): Promise<RemoteStatus>
     /** Over remote access: the connection to the computer, as it changes (the window is always online). */
     onConnection(listener: (state: Connection) => void): () => void
   }
 }
 
-/** What the element picker reports about the element under the pointer. */
 export interface ElementInfo {
   selector: string
   tag: string
@@ -833,7 +691,6 @@ export interface ElementInfo {
   rect: { x: number; y: number; width: number; height: number }
 }
 
-/** Main → renderer events for the built-in browser. */
 /** The reply driving the browser, and its thread: the browser shows in that thread's panel. */
 export interface BrowserOwner {
   sessionId: string
@@ -847,14 +704,12 @@ export type BrowserEvent =
   /** A reply drives the browser (or, inactive, has handed it back); `by` is that reply, null for none. */
   | { type: 'control'; active: boolean; label: string; by: BrowserOwner | null }
   | { type: 'frame'; data: string }
-  /** The assistant starts or stops recording the panel; the panel answers with recordReply. */
   | { type: 'record'; on: boolean }
 
 /** The panel's answer to a `record` event: started, or the finished video of an assistant recording. */
 export type RecordReply = { ok: true; data?: ArrayBuffer; seconds?: number } | { ok: false; error: string }
 
 export interface BrowserApi {
-  /** Registers the panel's <webview> so the main process (and the agent) can drive it. */
   attach(webContentsId: number): Promise<void>
   /** Saves a screenshot of the page (or a region, in page CSS pixels) as a pending attachment. */
   screenshot(rect?: { x: number; y: number; width: number; height: number }): Promise<Attachment>
@@ -864,7 +719,6 @@ export interface BrowserApi {
   screencast(on: boolean): Promise<void>
   /** Tells the browser whether its panel can be seen: off show, the assistant's cursor doesn't wait to glide. */
   shown(on: boolean): Promise<void>
-  /** Writes a finished recording to disk and returns its path. */
   saveRecording(data: ArrayBuffer): Promise<string>
   /** Answers a `record` event. With a finished video, saves it and returns its path. */
   recordReply(reply: RecordReply): Promise<string | null>

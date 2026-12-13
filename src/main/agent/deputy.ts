@@ -1,27 +1,17 @@
-// Tomo approving for the user. When the user says so in their chat with Tomo ("you can approve
-// things for me on that job", or "approve things for me" for everything), Tomo marks the job, or
-// itself for every job and thread, new ones included (the team tool approve_for_user, which keeps
-// their exact words), and from then on the approvals its threads ask for come to Tomo before the user's
-// card: one short call to the primary's model (judge.ts's judgeModel), hidden from the chat, which
-// approves what the user's words and the job's task clearly cover. Anything else, anything it is
-// unsure of, a failed call, and every rule the user keeps for themselves (locked: irreversible
-// actions) still go to the user's card. Pure, apart from what services/Chat.ts gives it.
+// Delegation requires the user’s own words. Locked rules, ambiguous requests and failures go to the user.
 import { RULE_ITEMS } from '@shared/rules'
 import type { ApprovalKind } from '../computer/interaction'
 import { jsonObjectIn } from './stuck'
 
 export interface DeputyContext {
-  /** The primary bot: the one approving. */
   name: string
   /** The user's words that let it approve on this job. */
   words: string
   job: { title: string; summary: string | null }
-  /** The bot asking, and what its reply is working on (the turn it answers). */
   bot: string
   task: string
 }
 
-/** Whether Tomo may answer an approval of this kind at all: never a locked rule's (irreversible actions). */
 export const deputyMayAnswer = (kind: ApprovalKind) => kind === 'team' || kind === 'mcp' || !RULE_ITEMS.get(kind)?.locked
 
 const WORDS_CHARS = 1500
@@ -46,7 +36,6 @@ export const deputyPrompt = (c: DeputyContext, request: { title: string; detail:
   ].join('\n\n')
 }
 
-/** The deputy's answer, or null when it isn't the JSON asked for (then the user decides). */
 export const parseDeputy = (reply: string): { approve: boolean; why: string } | null => {
   const raw = jsonObjectIn(reply)
   if (typeof raw?.approve !== 'boolean') return null

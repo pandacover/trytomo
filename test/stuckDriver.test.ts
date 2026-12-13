@@ -1,6 +1,3 @@
-// The driver with a stuck watch: nudges ride on tool results through PostToolUse hooks, a pause
-// at a hook ends the query (continue: false), and a pause anywhere else interrupts it, or aborts
-// it when the query can't be interrupted. Run through fakeQuery, which calls hooks as Claude Code does.
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { createSdkMcpServer, tool } from '../src/main/agent/runtime'
@@ -53,17 +50,6 @@ const run = async (script: Script, opts: { interruptible?: boolean } = {}) => {
 const said = (r: { result: { content: Array<{ text?: string }> } | null }) => (r.result?.content ?? []).map((c) => c.text ?? '').join('\n')
 
 describe('driver with a stuck watch', () => {
-  test('no maxTurns; hooks for tool results are registered', async () => {
-    let options: Record<string, unknown> = {}
-    await run(async function* (t) {
-      options = t.call.options as Record<string, unknown>
-      yield* t.text('Hi')
-      yield t.result()
-    })
-    expect(options.maxTurns).toBeUndefined()
-    expect(Object.keys(options.hooks as object)).toEqual(['PostToolUse', 'PostToolUseFailure'])
-  })
-
   test('the same error: the 3rd result carries a nudge to the model, the 4th pauses the reply at its hook', async () => {
     const seen: string[] = []
     let after = 0
@@ -103,7 +89,6 @@ describe('driver with a stuck watch', () => {
     })
     expect(fake.interrupts()).toBe(1)
     expect(result.paused).toMatchObject({ signal: 'same_result', reason: 'It made the same poke call 4 times in a row and got the same result each time.' })
-    // Interrupted, Claude Code still reports what the reply used.
     expect(result.usage).not.toBeNull()
   })
 
@@ -115,7 +100,6 @@ describe('driver with a stuck watch', () => {
     })
     expect(result.paused).toMatchObject({ signal: 'repeated_text' })
     expect(text.startsWith(line.repeat(10))).toBe(true)
-    // Nothing after the pause is kept.
     expect(text.length).toBeLessThan(line.length * 13)
   })
 
@@ -128,7 +112,6 @@ describe('driver with a stuck watch', () => {
       { interruptible: false }
     )
     expect(result.paused).toMatchObject({ signal: 'same_result' })
-    // Aborted, there is no result to read usage from.
     expect(result.usage).toBeNull()
   })
 

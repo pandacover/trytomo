@@ -1,5 +1,6 @@
+import { writeAtomic } from '../atomic'
 import { cleanUrl } from '@shared/devices'
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
 import { DEFAULT_MODEL, SMALL_MODEL, isOpenAIModel } from '@shared/models'
 import type { Effort, Settings, SettingsPatch, SettingsView } from '@shared/types'
@@ -90,12 +91,6 @@ export type KeyName = 'openai' | 'elevenlabs'
 const KEY_NAMES: readonly KeyName[] = ['openai', 'elevenlabs']
 const ENV_KEYS: Record<KeyName, string> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY' }
 const LABELS: Record<KeyName, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' }
-
-/** Writes a file whole or not at all: a crash mid-write leaves the old one. */
-export const writeAtomic = (file: string, data: string) => {
-  writeFileSync(`${file}.tmp`, data, 'utf8')
-  renameSync(`${file}.tmp`, file)
-}
 
 const configText = (settings: Settings) => JSON.stringify(settings, null, 2) + '\n'
 

@@ -82,19 +82,11 @@ describe('transcribeWithOpenAI', () => {
   })
 })
 
-describe('voice settings', () => {
-  test('a Scribe model kept from before moves to OpenAI by default', () => {
-    const s = normalizeSettings({ sttModel: 'scribe_v2' })
-    expect(s.sttProvider).toBe('openai')
-    expect(s.sttModel).toBe('gpt-4o-transcribe')
-  })
-  test('ElevenLabs, when picked, keeps a Scribe model and replaces any other', () => {
-    expect(normalizeSettings({ sttProvider: 'elevenlabs', sttModel: 'scribe_v1' }).sttModel).toBe('scribe_v1')
-    expect(normalizeSettings({ sttProvider: 'elevenlabs', sttModel: 'gpt-4o-transcribe' }).sttModel).toBe('scribe_v2')
-  })
-  test('an OpenAI model the user set is kept', () => {
-    expect(normalizeSettings({ sttModel: 'gpt-4o-mini-transcribe' }).sttModel).toBe('gpt-4o-mini-transcribe')
-  })
+test('voice model defaults follow the provider, including legacy Scribe settings', () => {
+  expect(normalizeSettings({ sttModel: 'scribe_v2' })).toMatchObject({ sttProvider: 'openai', sttModel: 'gpt-4o-transcribe' })
+  expect(normalizeSettings({ sttProvider: 'elevenlabs', sttModel: 'gpt-4o-transcribe' }).sttModel).toBe('scribe_v2')
+  expect(normalizeSettings({ sttProvider: 'elevenlabs', sttModel: 'scribe_v1' }).sttModel).toBe('scribe_v1')
+  expect(normalizeSettings({ sttModel: 'gpt-4o-mini-transcribe' }).sttModel).toBe('gpt-4o-mini-transcribe')
 })
 
 describe('a ChatGPT sign-in that cannot give a token', () => {

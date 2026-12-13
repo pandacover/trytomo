@@ -1,70 +1,47 @@
-// Surviving a bad network and a crash: a quiet stream is dropped, uploads are retried with time
-// limits, tool results are saved as each call ends and actions are marked before they start (so a
-// crash never tells the model an action that ran didn't), and a user's MCP server that exits is
-// started again.
 import { describe, expect, test } from 'bun:test'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { RequestFailed, requestWithRetry } from '../src/main/http'
-import { sseEvents } from '../src/main/agent/runtime/client'
+import { sseEvents, streamResponse } from '../src/main/agent/runtime/client'
 import { INTERRUPTED_RUNNING, inputOf, readEntries, type Entry } from '../src/main/agent/runtime/sessions'
-import { createSdkMcpServer, query, sessionFile, tool, type FetchFn, type Options, type SDKMessage, type SDKUserMessage } from '../src/main/agent/runtime'
+import { createSdkMcpServer, query, sessionFile, tool } from '../src/main/agent/runtime'
+import { ask, call, calls, fakeApi, opts, run, text, toolResults } from './fakeResponses'
 import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-network-')
 
 const enc = new TextEncoder()
-const USAGE = { input_tokens: 10, input_tokens_details: { cached_tokens: 0 }, output_tokens: 5, output_tokens_details: { reasoning_tokens: 0 } }
-const sse = (events: Array<Record<string, unknown>>) =>
-  new Response(events.map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } })
-const text = (t: string) => {
-  const m = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: t, annotations: [] }] }
-  return sse([
-    { type: 'response.created', response: { id: 'resp_1', status: 'in_progress', output: [] } },
-    { type: 'response.output_item.done', output_index: 0, item: m },
-    { type: 'response.completed', response: { id: 'resp_1', status: 'completed', output: [m], usage: USAGE } }
-  ])
-}
-const calls = (list: Array<{ name: string; args?: Record<string, unknown>; id: string }>) => {
-  const items = list.map((c) => ({ type: 'function_call', id: `fc_${c.id}`, call_id: c.id, name: c.name, arguments: JSON.stringify(c.args ?? {}), status: 'completed' }))
-  return sse([
-    { type: 'response.created', response: { id: 'resp_c', status: 'in_progress', output: [] } },
-    { type: 'response.completed', response: { id: 'resp_c', status: 'completed', output: items, usage: USAGE } }
-  ])
-}
-const api = (respond: (body: Record<string, any>, n: number) => Response | Promise<Response>) => {
-  const bodies: Array<Record<string, any>> = []
-  const fetch: FetchFn = async (_url, init) => {
-    const body = JSON.parse(String(init?.body))
-    bodies.push(body)
-    return respond(body, bodies.length)
-  }
-  return { fetch, bodies }
-}
-const ask = (content: string): AsyncIterable<SDKUserMessage> =>
-  (async function* () {
-    yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
-  })()
-const opts = (fetch: FetchFn, more: Partial<Options> = {}): Options => ({
-  credentials: { kind: 'apiKey', key: 'sk-test' },
-  baseURL: 'http://fake.test/v1',
-  fetch,
-  persistSession: false,
-  ...more
-})
-const collect = async (q: AsyncIterable<SDKMessage>) => {
-  const out: SDKMessage[] = []
-  for await (const m of q) out.push(m)
-  return out
-}
-const toolResults = (msgs: SDKMessage[]) =>
-  msgs.flatMap((m) => (m.type === 'user' && Array.isArray(m.message.content) ? m.message.content : [])).filter((b) => b.type === 'tool_result') as Array<{
-    is_error?: boolean
-    content: unknown
-  }>
+describe('streaming responses', () => {
+  test('fragmented UTF-8, CRLF and multiple data lines, with comments and a malformed event', async () => {
+    const bytes = enc.encode(':ping\r\ndata: invalid\r\n\r\ndata: null\n\ndata: {}\n\ndata: {"type":"delta",\r\ndata: "text":"夏🌷"}\r\n\r\ndata: {"type":"next"}\n\n')
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (const byte of bytes) c.enqueue(Uint8Array.of(byte))
+        c.close()
+      }
+    })
+    expect(await Array.fromAsync(sseEvents(body, new AbortController().signal))).toEqual([{ type: 'delta', text: '夏🌷' }, { type: 'next' }])
+  })
 
-describe('a stream that goes quiet', () => {
+  test('a terminal event completes immediately even if the connection stays open', async () => {
+    let cancelled = false
+    const body = new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(enc.encode('data: {"type":"response.completed"}\n\n')) },
+      cancel() { cancelled = true }
+    })
+    const events = streamResponse({}, {
+      credentials: { kind: 'apiKey', key: 'test' }, signal: new AbortController().signal, idleTimeoutMs: 50, fetch: async () => new Response(body)
+    })
+    expect(await Array.fromAsync(events)).toEqual([{ type: 'response.completed' }])
+    expect(cancelled).toBe(true)
+  })
+
+  test('an already cancelled stream never waits for a byte', async () => {
+    const stream = sseEvents(new ReadableStream(), AbortSignal.abort(), 50)
+    await expect(stream.next()).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
   test('is cut after the idle time and throws a retryable error', async () => {
     const body = new ReadableStream<Uint8Array>({
       start(c) {
@@ -115,25 +92,51 @@ describe('tool calls across a crash', () => {
     ])
   })
 
+  test('an interrupting denial stops the rest of an action batch before journaling it', async () => {
+    const dir = tempDir()
+    const server = createSdkMcpServer({ name: 'act', tools: [tool('send', 'Sends', {}, async () => ({ content: [] }))] })
+    const a = fakeApi(calls(['a', 'b'].map((id) => ({ name: 'mcp__act__send', id }))))
+    let asks = 0
+    const options = opts(a.fetch, {
+      persistSession: true, sessionsDir: dir, sessionId: 'batch', mcpServers: { act: server },
+      canUseTool: async () => {
+        asks++
+        return { behavior: 'deny', message: 'Stopped', interrupt: true }
+      }
+    })
+    await run('send both', options)
+    expect(asks).toBe(1)
+    expect(readEntries(sessionFile(dir, 'batch')).some((e) => e.running)).toBe(false)
+  })
+
+  test('a completed final call does not hide an earlier missing result', () => {
+    const entry: Entry = { uuid: 'a', parentUuid: null, kind: 'assistant', items: [], cost: 0, at: '' }
+    const calls = ['first', 'last'].map((call_id) => ({ type: 'function_call', call_id }))
+    const result = { type: 'function_call_output', call_id: 'last', output: 'ok' }
+    expect(inputOf([
+      { ...entry, items: calls },
+      { ...entry, uuid: 'b', parentUuid: 'a', kind: 'tools', running: ['first'], items: [result] }
+    ])).toEqual([...calls, { type: 'function_call_output', call_id: 'first', output: INTERRUPTED_RUNNING }, result])
+  })
+
   test('each result is saved as its call ends, so a crash mid-batch keeps the finished ones', async () => {
     const live = tempDir()
     const after = tempDir()
-    let started = () => {}
-    let release = () => {}
-    const second = new Promise<void>((r) => (started = r))
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
     const server = createSdkMcpServer({
       name: 'act',
       tools: [
         tool('send', 'Sends', { to: z.string() }, async ({ to }) => {
           if (to === 'b') {
-            started()
-            await new Promise<void>((r) => (release = r))
+            started.resolve()
+            await release.promise
           }
           return { content: [{ type: 'text', text: `sent to ${to}` }] }
         })
       ]
     })
-    const first = api(() =>
+    const first = fakeApi(
       calls([
         { name: 'mcp__act__send', args: { to: 'a' }, id: 'call_a' },
         { name: 'mcp__act__send', args: { to: 'b' }, id: 'call_b' }
@@ -144,21 +147,20 @@ describe('tool calls across a crash', () => {
     const reading = (async () => {
       for await (const m of q) if (m.type === 'system' && m.subtype === 'init') sessionId = m.session_id
     })().catch(() => undefined)
-    await second
-    await Bun.sleep(20)
+    await started.promise
     // The crash: the next run has only what is on disk now.
     mkdirSync(after, { recursive: true })
     copyFileSync(sessionFile(live, sessionId), sessionFile(after, sessionId))
     q.close()
-    release()
+    release.resolve()
     await reading
 
     const onDisk = readEntries(sessionFile(after, sessionId))
     expect(onDisk.filter((e) => e.running).flatMap((e) => e.running)).toEqual(['call_a', 'call_b'])
 
-    const next = api(() => text('Checked.'))
-    await collect(query({ prompt: ask('go on'), options: opts(next.fetch, { persistSession: true, sessionsDir: after, resume: sessionId }) }))
-    const outputs = Object.fromEntries((next.bodies[0]!.input as any[]).filter((i) => i.type === 'function_call_output').map((i) => [i.call_id, i.output]))
+    const next = fakeApi(text('Checked.'))
+    await run('go on', opts(next.fetch, { persistSession: true, sessionsDir: after, resume: sessionId }))
+    const outputs = Object.fromEntries((next.requests[0]!.body.input as any[]).filter((i) => i.type === 'function_call_output').map((i) => [i.call_id, i.output]))
     expect(outputs).toEqual({ call_a: 'sent to a', call_b: INTERRUPTED_RUNNING })
   })
 
@@ -168,13 +170,12 @@ describe('tool calls across a crash', () => {
       name: 'srv',
       tools: [tool('look', 'Reads', {}, async () => ({ content: [{ type: 'text', text: 'seen' }] }), { annotations: { readOnlyHint: true } })]
     })
-    const a = api((body) => ((body.input as any[]).some((i) => i.type === 'function_call_output') ? text('Done.') : calls([{ name: 'mcp__srv__look', id: 'c1' }, { name: 'mcp__srv__look', id: 'c2' }])))
-    const msgs = await collect(query({ prompt: ask('look'), options: opts(a.fetch, { persistSession: true, sessionsDir: dir, mcpServers: { srv: server } }) }))
-    const sid = (msgs.find((m) => m.type === 'system' && m.subtype === 'init') as { session_id: string }).session_id
-    const entries = readEntries(sessionFile(dir, sid))
+    const a = fakeApi(calls(['c1', 'c2'].map((id) => ({ name: 'mcp__srv__look', id }))), text('Done.'))
+    const msgs = await run('look', opts(a.fetch, { persistSession: true, sessionsDir: dir, sessionId: 'look', mcpServers: { srv: server } }))
+    const entries = readEntries(sessionFile(dir, 'look'))
     expect(entries.some((e) => e.running)).toBe(false)
     expect(entries.filter((e) => e.kind === 'tools').flatMap((e) => e.items.map((i) => i.call_id)).sort()).toEqual(['c1', 'c2'])
-    expect(toolResults(msgs).every((r) => !r.is_error)).toBe(true)
+    expect(toolResults(msgs).map((r) => r.is_error ?? false)).toEqual([false, false])
   })
 })
 
@@ -183,20 +184,13 @@ describe("a user's MCP server that exits", () => {
     const dir = tempDir()
     const starts = join(dir, 'starts')
     writeFileSync(starts, '')
-    let n = 0
-    const a = api(async () => {
-      n++
-      if (n === 2) await Bun.sleep(300)
-      return n <= 2 ? calls([{ name: 'mcp__flaky__ping', id: `p${n}` }]) : text('Done.')
-    })
-    const msgs = await collect(
-      query({
-        prompt: ask('ping twice'),
-        options: opts(a.fetch, {
-          mcpServers: { flaky: { type: 'stdio', command: process.execPath, args: [resolve(import.meta.dir, './fault-mcp-server.ts')], env: { FAULT_MCP_STARTS: starts } } }
-        })
-      })
-    )
+    const a = fakeApi(call('mcp__flaky__ping', {}), async () => {
+      await Bun.sleep(300)
+      return call('mcp__flaky__ping', {})
+    }, text('Done.'))
+    const msgs = await run('ping twice', opts(a.fetch, {
+      mcpServers: { flaky: { type: 'stdio', command: process.execPath, args: [resolve(import.meta.dir, './fault-mcp-server.ts')], env: { FAULT_MCP_STARTS: starts } } }
+    }))
     const results = toolResults(msgs)
     expect(results).toHaveLength(2)
     expect(results.every((r) => !r.is_error)).toBe(true)

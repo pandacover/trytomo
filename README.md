@@ -35,6 +35,7 @@ If your shell sets `ELECTRON_RUN_AS_NODE=1`, unset it first. Otherwise Electron 
 | `bun run preview` | Runs the production bundle. |
 | `bun run typecheck` | Runs `tsc` and `svelte-check`. |
 | `bun test` | Runs the unit and integration tests. |
+| `bun scripts/bench.ts` | Measures local database, device status, stream parsing and renderer store latency on synthetic data. |
 
 ## Computer use
 

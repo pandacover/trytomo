@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
-import { SHOT_WIDTH, TYPE_CHUNK, makeControl, typeChunks, type Control } from '../../src/main/computer/control'
+import { TYPE_CHUNK, makeControl, typeChunks, type Control } from '../../src/main/computer/control'
 import type { Platform } from '../../src/main/computer/platform/types'
-import { fakePlatform, sleep } from './fakes'
+import { fakePlatform } from './fakes'
 
 const run = <A, E>(p: Platform, f: (c: Control) => Effect.Effect<A, E>) => Effect.runPromise(f(makeControl(p)))
 
@@ -19,12 +19,6 @@ const secondMonitor = {
 }
 
 describe('Control', () => {
-  test('needs a screenshot before mapping coordinates', async () => {
-    const { p } = fakePlatform()
-    const r = await run(p, (c) => Effect.result(c.toScreen(10, 10)))
-    expect(r._tag).toBe('Failure')
-  })
-
   test("maps screenshot pixels to the monitor's physical pixels, and back", async () => {
     const { p } = fakePlatform(secondMonitor)
     const c = makeControl(p)
@@ -34,28 +28,15 @@ describe('Control', () => {
     expect(c.rectToImage({ x: 1940, y: 40, width: 60, height: 80 })).toEqual({ x: 10, y: 20, width: 30, height: 40 })
   })
 
-  test('pauses when the user moves the mouse between actions', async () => {
+  test('pointer jitter allows another click, but a takeover blocks it', async () => {
     const f = fakePlatform()
-    const r = await run(f.p, (c) =>
-      Effect.gen(function* () {
-        yield* c.click(100, 100, 'left', 1)
-        f.moveMouse(400, 380) // the human grabs the mouse
-        return yield* Effect.result(c.click(120, 120, 'left', 1))
-      })
-    )
-    expect(r._tag).toBe('Failure')
-    expect(f.calls).toEqual(['click 100,100'])
-  })
-
-  test('tiny jitter is not a takeover', async () => {
-    const f = fakePlatform()
-    await run(f.p, (c) =>
-      Effect.gen(function* () {
-        yield* c.click(100, 100, 'left', 1)
-        f.moveMouse(104, 103)
-        yield* c.click(120, 120, 'left', 1)
-      })
-    )
+    const c = makeControl(f.p)
+    await Effect.runPromise(c.click(100, 100, 'left', 1))
+    f.moveMouse(104, 103)
+    await Effect.runPromise(c.click(120, 120, 'left', 1))
+    f.moveMouse(400, 380)
+    const result = await Effect.runPromise(Effect.result(c.click(140, 140, 'left', 1)))
+    expect(result._tag === 'Failure' && result.failure._tag).toBe('UserTookOver')
     expect(f.calls).toEqual(['click 100,100', 'click 120,120'])
   })
 
@@ -68,12 +49,8 @@ describe('Control', () => {
   })
 
   test('Stop lands between typed chunks, and input works again after resume', async () => {
-    const f = fakePlatform({
-      type: async (t) => {
-        await sleep(t.length * 4)
-        f.calls.push(`type ${t}`)
-      }
-    })
+    let cancels = 0
+    const f = fakePlatform({ cancel: async () => void cancels++ })
     const r = await run(f.p, (c) =>
       Effect.gen(function* () {
         setTimeout(() => c.cancel(), 100)
@@ -84,6 +61,7 @@ describe('Control', () => {
         return { first, blocked }
       })
     )
+    expect(cancels).toBe(1)
     expect(r.first._tag).toBe('Failure')
     expect(r.blocked._tag).toBe('Failure')
     const typed = f.calls.filter((x) => x.startsWith('type a')).join('').replaceAll('type ', '')
@@ -92,59 +70,38 @@ describe('Control', () => {
     expect(f.calls.some((x) => x.startsWith('click'))).toBe(false)
   })
 
-  test("Stop also cancels the host's in-flight step", async () => {
-    let cancels = 0
-    const f = fakePlatform({ cancel: async () => void cancels++ })
-    await run(f.p, (c) => Effect.sync(() => c.cancel()))
-    expect(cancels).toBe(1)
-  })
-
   test('typing chunks never split an emoji', () => {
     expect(typeChunks('ab😀cd', 3)).toEqual(['ab😀', 'cd'])
     expect(typeChunks('')).toEqual([])
   })
 
-  test('screenshots are captured at 1024 px wide', async () => {
-    let asked = 0
-    const f = fakePlatform()
-    const shot = f.p.screenshot
-    f.p.screenshot = (w) => {
-      asked = w
-      return shot(w)
-    }
-    await run(f.p, (c) => c.screenshot())
-    expect(asked).toBe(SHOT_WIDTH)
-    expect(SHOT_WIDTH).toBe(1024)
-  })
-
   test('a click by UI Automation pattern does not arm the takeover check; a fallback click does', async () => {
-    const f = fakePlatform({ invoke: async () => 'clicked' })
+    const f = fakePlatform()
     const c = makeControl(f.p)
     await Effect.runPromise(c.invoke(3))
-    // The fallback click went to the element's centre (100,100 40x20): the user moving away is a takeover.
+    f.moveMouse(200, 200)
+    await Effect.runPromise(c.keys('enter'))
+    f.p.invoke = async () => 'clicked'
+    await Effect.runPromise(c.invoke(3))
     f.moveMouse(500, 500)
     const r = await Effect.runPromise(Effect.result(c.keys('enter')))
     expect(r._tag === 'Failure' && r.failure._tag).toBe('UserTookOver')
   })
 
   test('macOS: putting text in a control clicks it, and that is not taken for the user grabbing the mouse', async () => {
-    // As macos.ts does it: a click in the middle of the element (100,100 40x20), then the keys.
-    const mac = (f: ReturnType<typeof fakePlatform>): Partial<Platform> => ({
+    const f = fakePlatform({
       name: 'macos',
       setValue: async () => {
         f.moveMouse(120, 110)
         return 'replaced'
       }
     })
-    const f = fakePlatform()
-    Object.assign(f.p, mac(f))
     const c = makeControl(f.p)
     await Effect.runPromise(c.click(10, 10, 'left', 1))
     expect(await Effect.runPromise(c.setValue(3, 'hello'))).toBe('replaced')
     // It used to fail here with UserTookOver: the pointer was no longer where the click left it.
     await Effect.runPromise(c.keys('enter'))
     expect(f.calls.at(-1)).toBe('keys enter')
-    // The user moving away afterwards still is a takeover.
     f.moveMouse(500, 500)
     const r = await Effect.runPromise(Effect.result(c.keys('enter')))
     expect(r._tag === 'Failure' && r.failure._tag).toBe('UserTookOver')

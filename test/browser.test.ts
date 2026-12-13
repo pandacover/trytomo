@@ -1,5 +1,3 @@
-// The built-in browser's service (src/main/services/Browser.ts) against a stand-in for the panel's
-// <webview>: key names, where a click by x and y lands on a scaled display, and screencast frames.
 import { afterAll, describe, expect, test } from 'bun:test'
 import { Effect, ManagedRuntime } from 'effect'
 import type { BrowserEvent } from '../src/shared/types'

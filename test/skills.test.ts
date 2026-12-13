@@ -1,15 +1,10 @@
-// Skills (shared/skills.ts, services/skillsDb.ts, agent/skills.ts): matching a task to recorded
-// skills, what chat.db keeps, the recording transcript the draft is made from, reading the draft
-// back, and the bots' find_skill / use_skill tools.
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { cleanDraft, matchSkills, type Skill } from '../src/shared/skills'
 import { stepLine } from '../src/shared/steps'
 import { makeDb } from '../src/main/services/Db'
-import { parseDraft, recordingTranscript, skillsHint, skillsModule } from '../src/main/agent/skills'
-import { inProcess } from '../src/main/agent/module'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { parseDraft, recordingTranscript, skillsModule } from '../src/main/agent/skills'
+import { connectTools } from './toolKit'
 import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-skills-')
@@ -108,38 +103,15 @@ describe('drafting', () => {
     expect(parseDraft('no json', { botId: null, sourceSessionId: null })).toBeNull()
     expect(parseDraft('{"name": 3}', { botId: null, sourceSessionId: null })).toBeNull()
   })
-  test('the turn hint lists what fits, or nothing', () => {
-    expect(skillsHint([])).toBe('')
-    expect(skillsHint([skill('Book a meeting room', 'rooms')])).toContain('- Book a meeting room: rooms')
-  })
 })
 
-describe('the bots’ tools', () => {
-  const tools = async (skills: Skill[]) => {
-    const used: string[] = []
-    const steps: string[] = []
-    const mod = skillsModule({ list: async () => skills, used: async (id) => void used.push(id) })({
-      sessionId: 's',
-      messageId: 'm',
-      step: async (s) => void steps.push(s.label),
-      attach: async () => {},
-      signal: new AbortController().signal
-    })
-    const [a, b] = InMemoryTransport.createLinkedPair()
-    await inProcess(mod).connect(a)
-    const client = new Client({ name: 'test', version: '0' })
-    await client.connect(b)
-    const call = async (name: string, args: Record<string, unknown>) =>
-      (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean }
-    return { call, used, steps }
-  }
-  test('find_skill matches words; use_skill returns the steps and counts the use', async () => {
-    const t = await tools([skill('Book a meeting room', 'Reserving a room in the calendar', { steps: '1. Open the calendar' })])
-    expect((await t.call('find_skill', { query: 'book a room' })).content[0]!.text).toContain('Book a meeting room')
-    const used = await t.call('use_skill', { name: 'book a meeting room' })
-    expect(used.content[0]!.text).toContain('1. Open the calendar')
-    expect(t.used).toEqual(['Book a meeting room'])
-    expect(t.steps).toEqual(['Following the skill “Book a meeting room”'])
-    expect((await t.call('use_skill', { name: 'Nope' })).isError).toBe(true)
-  })
+test('find_skill matches words and use_skill counts successful uses', async () => {
+  const used: string[] = []
+  const meeting = skill('Book a meeting room', 'Reserving a room in the calendar', { steps: '1. Open the calendar' })
+  await using t = await connectTools(skillsModule({ list: async () => [meeting], used: async (id) => void used.push(id) }))
+  expect((await t.call('find_skill', { query: 'book a room' })).text).toContain('Book a meeting room')
+  expect((await t.call('use_skill', { name: 'book a meeting room' })).text).toContain('1. Open the calendar')
+  expect(used).toEqual(['Book a meeting room'])
+  expect(t.steps.map((s) => s.label)).toEqual(['Following the skill “Book a meeting room”'])
+  expect((await t.call('use_skill', { name: 'Nope' })).isError).toBe(true)
 })

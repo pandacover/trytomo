@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { inflateRawSync } from 'node:zlib'
 import { makeDb } from '../src/main/services/Db'
@@ -14,7 +14,6 @@ afterEach(() => {
 })
 const { tempDir: temp } = useTempDirs('tomo-log-')
 
-/** Reads a zip back: every entry's name and bytes, checking each one's CRC. */
 const unzip = (file: string): Map<string, Buffer> => {
   const buf = readFileSync(file)
   const end = buf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]))
@@ -41,11 +40,7 @@ const unzip = (file: string): Map<string, Buffer> => {
 
 const line = (e: object) => JSON.stringify(e)
 
-/**
- * A Claude Code session as it writes them: a prompt; a call that worked; two in parallel (their
- * results both hang off the first), one failing; an api-request-blob repeating a result (to be
- * ignored); then Continue's prompt, an API error, and a call after it.
- */
+// Legacy sessions may fork parallel results and duplicate them in request blobs.
 const sessionFile = (session: string) =>
   [
     line({ type: 'custom-title', customTitle: 'Tomo' }),
@@ -106,7 +101,17 @@ describe('zip', () => {
     expect(got.get('attachments/ünï.png')!.equals(png)).toBe(true)
     expect(got.get('empty.txt')!.length).toBe(0)
     expect(readFileSync(file).length).toBeLessThan(text.length)
-    expect(existsSync(`${file}.part`)).toBe(false)
+    expect(readdirSync(dir).filter((f) => f.endsWith('.part'))).toEqual([])
+  })
+
+  test('concurrent exports to the same path leave one complete archive', async () => {
+    const dir = temp()
+    const file = join(dir, 'x.zip')
+    await Promise.all(['one', 'two'].map((name) => writeZip(file, [{ name, data: Buffer.from(name) }])))
+    const got = unzip(file)
+    expect(got.size).toBe(1)
+    for (const [name, data] of got) expect(data.toString()).toBe(name)
+    expect(readdirSync(dir)).toEqual(['x.zip'])
   })
 
   test('a failure leaves no file behind', async () => {
@@ -118,7 +123,7 @@ describe('zip', () => {
     })()
     await expect(writeZip(file, entries)).rejects.toThrow('boom')
     expect(existsSync(file)).toBe(false)
-    expect(existsSync(`${file}.part`)).toBe(false)
+    expect(readdirSync(dir).filter((f) => f.endsWith('.part'))).toEqual([])
   })
 })
 

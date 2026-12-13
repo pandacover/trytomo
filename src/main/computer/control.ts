@@ -3,35 +3,26 @@ import type { FileHit, FocusedControl, Modifier, Platform, ScreenRect, Screensho
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string }> {}
 
-/** Raised when the physical mouse moved since computer use last placed it. */
 export class UserTookOver extends Data.TaggedError('UserTookOver')<{}> {}
 
-/** Raised by an input action once the user has stopped the reply. */
 export class Stopped extends Data.TaggedError('Stopped')<{}> {}
 
 type Ctl<A> = Effect.Effect<A, ControlError>
 type Act<A> = Effect.Effect<A, ControlError | UserTookOver | Stopped>
 
 const TAKEOVER_PX = 28
-/**
- * After the user answers an approval or a Show-me step, their hand is still on the mouse: input
- * this soon after doesn't arm the takeover check, so the pointer drifting on from the click that
- * answered isn't read as taking over. The first input after it arms the check again.
- */
+/** Ignore pointer drift immediately after the user clicks an approval or finishes a lesson step. */
 export const ANSWER_GRACE_MS = 2000
 /** Screenshots are scaled to this width: ~35% fewer image tokens than 1280, and clicks go by element id. */
 export const SHOT_WIDTH = 1024
 /** A zoomed region fits in this box, at most at the screen's own pixel density (never enlarged). */
 export const ZOOM_WIDTH = 1024
 export const ZOOM_HEIGHT = 768
-/** A zoom region smaller than this (screenshot pixels) is refused: there would be nothing to read. */
 const ZOOM_MIN = 8
 /** Typed text goes to the host in chunks this long (~4 ms a character), so Stop lands within ~100 ms. */
 export const TYPE_CHUNK = 16
-/** Element names kept for step labels, across the last few control lists. */
 const MAX_NAMES = 2000
 
-/** Completes when `signal` aborts (at once if it already has). */
 export const whenAborted = (signal: AbortSignal): Effect.Effect<void> =>
   signal.aborted
     ? Effect.void
@@ -41,7 +32,6 @@ export const whenAborted = (signal: AbortSignal): Effect.Effect<void> =>
         return Effect.sync(() => signal.removeEventListener('abort', on))
       })
 
-/** The middle of a rect, in whole pixels. */
 export const centre = (r: ScreenRect) => ({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) })
 
 /** Split text for typing without breaking a surrogate pair. */
@@ -52,15 +42,10 @@ export const typeChunks = (text: string, size = TYPE_CHUNK): string[] => {
   return out
 }
 
-/**
- * Safe, Effect-shaped access to the computer, plus the bookkeeping the tools need: mapping between
- * screenshot pixels and screen space, giving focus back to the user's app before input, noticing
- * when the user grabs the mouse, and the Stop gate.
- */
+/** Shared input checks and coordinate mapping for a platform. */
 export const makeControl = (p: Platform) => {
   let shot: Pick<Screenshot, 'imageWidth' | 'imageHeight' | 'screen' | 'window'> | null = null
   let leftAt: { x: number; y: number } | null = null
-  /** Until when input doesn't arm the takeover check (ANSWER_GRACE_MS after the user answered). */
   let graceUntil = 0
   const leave = (at: { x: number; y: number }) => {
     leftAt = Date.now() < graceUntil ? null : at
@@ -72,7 +57,6 @@ export const makeControl = (p: Platform) => {
 
   const checkpoint: Effect.Effect<void, Stopped> = Effect.suspend(() => (gate.signal.aborted ? Effect.fail(new Stopped()) : Effect.void))
 
-  /** Completes as soon as `cancel` is called (at once if it already was). */
   const whenStopped: Effect.Effect<void> = Effect.suspend(() => whenAborted(gate.signal))
 
   const lift = <A>(f: () => Promise<A>): Ctl<A> =>
@@ -81,7 +65,6 @@ export const makeControl = (p: Platform) => {
       catch: (e) => new ControlError({ message: e instanceof Error ? e.message : String(e) })
     })
 
-  /** Before any input: hand focus back, refuse elevated targets, detect takeover. */
   const preflight: Act<void> = Effect.gen(function* () {
     yield* checkpoint
     const fg = yield* lift(() => p.restoreFocus())
@@ -122,23 +105,16 @@ export const makeControl = (p: Platform) => {
 
   return {
     platform: p.name,
-    /** Whether the platform can read controls (ui_elements). */
     controls: p.controls !== false,
     remember: (): Ctl<WindowInfo> => lift(() => p.remember()),
-    /** Whether ui_elements can read a window other than the active one. */
     otherWindows: p.otherWindows === true,
     /** A full screenshot; it becomes the frame pixel coordinates are read in. */
     screenshot: (): Ctl<Screenshot> =>
       lift(() => p.screenshot(SHOT_WIDTH)).pipe(
         Effect.tap((s) => Effect.sync(() => void (shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window })))
       ),
-    /** The active window as of the last full screenshot, if there is one. */
     lastWindow: (): WindowInfo | null => shot?.window ?? null,
-    /**
-     * A closer look at `area` of the last screenshot (its pixels), captured at up to the screen's
-     * own resolution. It does not become the frame: coordinates stay in the full screenshot. `area`
-     * is clipped to that screenshot; `scale` is zoom pixels per screenshot pixel.
-     */
+    /** Clip to the last full screenshot and return zoom pixels per screenshot pixel. Zoom never replaces the frame. */
     zoom: (area: ScreenRect): Ctl<{ shot: Screenshot; area: ScreenRect; scale: number }> =>
       needShot.pipe(
         Effect.flatMap((s) => {
@@ -160,7 +136,6 @@ export const makeControl = (p: Platform) => {
     /** The control with keyboard focus, or null where that can't be read (never fails). */
     focused: (): Effect.Effect<FocusedControl | null> =>
       p.focused ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null),
-    /** Map a point in the last screenshot's pixel space to screen space. */
     toScreen: (x: number, y: number): Ctl<{ x: number; y: number }> => needShot.pipe(Effect.map((s) => toScreenPoint(s, x, y))),
     rectToScreen: (r: ScreenRect): Ctl<ScreenRect> =>
       needShot.pipe(
@@ -212,7 +187,6 @@ export const makeControl = (p: Platform) => {
           })
         )
       ),
-    /** The accessible name of an element from the last ui_elements, for readable step labels. */
     elementName: (id: number): string | undefined => names.get(id),
     invoke: (id: number): Act<string> =>
       Effect.gen(function* () {
@@ -252,9 +226,7 @@ export const makeControl = (p: Platform) => {
     search: (q: SearchQuery): Ctl<ReadonlyArray<FileHit>> => lift(() => p.search(q)),
     open: (target: string): Ctl<void> => lift(() => p.open(target)),
     reveal: (path: string): Ctl<void> => lift(() => p.reveal(path)),
-    /** If a Tomo window has focus, hand it back to the app the user was in. */
     restoreFocus: (): Ctl<WindowInfo> => lift(() => p.restoreFocus()),
-    /** Forget where we left the cursor (a new user turn, or the user just acted). */
     resetTakeover: () => {
       leftAt = null
     },
@@ -263,7 +235,6 @@ export const makeControl = (p: Platform) => {
       leftAt = null
       graceUntil = Date.now() + ANSWER_GRACE_MS
     },
-    /** While the user points at the screen (Point), every action stops as a takeover. */
     hold: (on: boolean) => {
       held = on
     },
@@ -271,16 +242,12 @@ export const makeControl = (p: Platform) => {
     forgetShot: () => {
       shot = null
     },
-    /**
-     * Stop: every input action checks this between its steps (focus, each typed chunk, the
-     * click) and fails with `Stopped`. Stays on until `resume`.
-     */
+    /** Stop between input steps, including individual typing chunks, until resume. */
     cancel: () => {
       gate.abort()
       // Also abort the host's in-flight step (a long type, a drag, a slow UI tree read).
       void p.cancel?.().catch(() => undefined)
     },
-    /** A new turn: input is allowed again. */
     resume: () => {
       if (gate.signal.aborted) gate = new AbortController()
     },

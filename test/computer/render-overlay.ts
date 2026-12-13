@@ -1,8 +1,5 @@
-// Renders the computer-use overlay headless and saves PNGs: the acting frame, and a Show-me
-// spotlight with its callout, in light and dark, plus a long lesson, tall and full-screen targets,
-// and a dragged callout. The window is never shown.
+// Capture the overlay in a hidden Electron window.
 //   bun run build && bun test/computer/render-overlay.ts [outDir]
-// Under Bun it bundles itself for Electron and runs it; under Electron it renders.
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -36,7 +33,6 @@ const renderInElectron = async (outDir: string) => {
     writeFileSync(join(outDir, `${name}.png`), png)
   }
   const d = screen.getPrimaryDisplay()
-  // A control in input space (physical pixels on Windows), a third of the way across.
   const s = process.platform === 'win32' ? d.scaleFactor : 1
   const rect = { x: Math.round((d.bounds.x + d.bounds.width / 3) * s), y: Math.round((d.bounds.y + 180) * s), width: Math.round(160 * s), height: Math.round(36 * s) }
   for (const theme of ['light', 'dark'] as const) {
@@ -47,7 +43,6 @@ const renderInElectron = async (outDir: string) => {
     await shoot(`teach-${theme}`, true)
   }
   await shoot('teach-transparent', false)
-  // The notch (no chat window has focus here): working, and waiting on the user with a step up.
   overlay.show(true, null, { text: 'Working · Click · “Display”', waiting: false })
   await shoot('notch-working', true)
   overlay.show(false, { rect, instruction: 'Click Display to open the screen settings.', step: 2, total: 4 }, { text: 'Your turn · Step 2 of 4 · Click Display to open the screen settings.', waiting: true })
@@ -74,7 +69,6 @@ const renderInElectron = async (outDir: string) => {
   await shoot('notch-approval-camera', true)
   const armedNow = await overlay.window!.webContents.executeJavaScript(`document.querySelector('.approve')?.disabled === false`)
   console.log(`[overlay] notch Approve armed after the beat: ${armedNow}`)
-  // Around a MacBook's camera housing, as main sends it on such a screen.
   overlay.window!.webContents.send('computer-overlay:state', { acting: false, teach: null, notch: { text: 'Working · Click', waiting: false, camera: { width: 200, height: 37 } } })
   await shoot('notch-camera', true)
   const gap = await overlay.window!.webContents.executeJavaScript(
@@ -111,14 +105,12 @@ const renderInElectron = async (outDir: string) => {
   teach({ ...rect, x: Math.round((d.bounds.x + 60) * s) }, 2, 3)
   await shoot('teach-pinned-kept', true)
   const kept = await box()
-  // The next target right under the pinned callout.
   teach({ x: Math.round((pinned.x + 20) * s + d.bounds.x * s), y: Math.round((pinned.y + 20) * s + d.bounds.y * s), width: Math.round(120 * s), height: Math.round(32 * s) }, 3, 3, 'Click Apply.')
   await shoot('teach-pinned-covered', true)
   const moved = await box()
   console.log(`[overlay] pinned at ${pinned.x},${pinned.y} (${pinned.pinned}); next target elsewhere: ${kept.x},${kept.y} (${kept.pinned}); next target under it: ${moved.x},${moved.y} (${moved.pinned})`)
   overlay.show(false, null, null)
-  // Point mode, as main drives it, with synthetic pointer events in the hidden page: a hovered
-  // control (main's answer sent by hand), then a box being dragged.
+  // Simulate a hover and drag in the hidden page.
   const fire = (type: string, x: number, y: number, buttons = 0) =>
     wc.executeJavaScript(
       `document.querySelector('[data-point]').dispatchEvent(new PointerEvent(${JSON.stringify(type)}, { clientX: ${x}, clientY: ${y}, button: 0, buttons: ${buttons}, pointerId: 1, bubbles: true }))`

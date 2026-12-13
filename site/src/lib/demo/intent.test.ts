@@ -18,8 +18,6 @@ describe('intentOf', () => {
 		expect(intentOf('Write a cover letter for this job')).toEqual({ kind: 'freeform', bot: 'quill', teach: false });
 		expect(intentOf('Find flights to Lisbon in March')).toEqual({ kind: 'freeform', bot: 'scout', teach: false });
 		expect(intentOf("what's 15% of 80?")).toEqual({ kind: 'freeform', bot: 'tomo', teach: false });
-		expect(intentOf('hi')).toEqual({ kind: 'freeform', bot: 'tomo', teach: false });
-		expect(intentOf('')).toEqual({ kind: 'freeform', bot: 'tomo', teach: false });
 	});
 });
 

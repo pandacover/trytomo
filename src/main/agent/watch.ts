@@ -1,21 +1,10 @@
-// Watches one reply for being stuck, so a reply can run as long as it makes progress instead of
-// stopping at a fixed number of steps. The driver tells it each model call, tool call and result,
-// and the text as it streams; it answers with what to do: a nudge for the model (sent with the
-// next tool result) or a pause. A pause keeps all the work; Continue resumes the reply.
-//
-// Counted signals come from stuck.ts. Past them, checkpoints: after 30 model calls (then on
-// stuck.ts's schedule) a judge reads what the reply has done lately, writes a progress note, and
-// says whether it is progressing, unclear (nudge) or stuck (pause, at 90% confidence).
-//
-// Swappable: the judge (the primary bot, with a small model to fall back on: judge.ts), where
-// notes go (the job's notes: stuckStore.ts), and where pauses are recorded.
+// The driver feeds each reply to the loop detector and progress judge. Nudges ride on tool results.
+// A pause preserves work so the user can continue.
 import { CHECKPOINTS, type CheckpointSchedule, type Finding, type Judgement, type Signal, THRESHOLDS, type Thresholds, decide, makeDetector, stableJson } from './stuck'
 
-/** Whether the work is getting closer to done, as a progress note says. */
 export type Closer = 'closer' | 'same' | 'further'
 
 export interface ProgressNote {
-  /** The chat (Tomo session) and the reply the note is about. */
   sessionId: string
   messageId: string
   /** Model calls the reply had made when the note was written. */
@@ -28,7 +17,6 @@ export interface ProgressNote {
   createdAt: number
 }
 
-/** Where progress notes are kept: the notes of the reply's job. */
 export interface ProgressNotes {
   add(note: ProgressNote): void
   /** The chat's latest notes, oldest first. */
@@ -36,7 +24,6 @@ export interface ProgressNotes {
 }
 
 export interface JudgeInput {
-  /** What the user asked for, as the reply got it. */
   task: string
   step: number
   /** The reply's recent steps, a line each, oldest first. */
@@ -51,7 +38,6 @@ export interface JudgeReply extends Judgement {
   closer: Closer
 }
 
-/** Reads a checkpoint and judges it: the primary bot, or a small model (judge.ts). */
 export interface ProgressJudge {
   judge(input: JudgeInput, signal: AbortSignal): Promise<JudgeReply | null>
 }
@@ -60,7 +46,6 @@ export interface Pause {
   signal: Signal
   /** For the user, in plain words: what was noticed. */
   reason: string
-  /** The model call the reply was on. */
   step: number
 }
 
@@ -78,7 +63,6 @@ export interface WatchDeps {
   now?: () => number
 }
 
-/** What the reply being watched is. */
 export interface WatchTarget {
   sessionId: string
   messageId: string
@@ -99,20 +83,17 @@ export interface HookAnswer {
 export interface Watch {
   /** A model call: one per assistant message id. */
   step(id: string): void
-  /** A tool call the model made (from its assistant message). */
   call(id: string, name: string, input: unknown): void
   /** A tool's result from a hook, which can answer with a nudge or stop the reply. */
   hook(id: string, name: string, input: unknown, output: unknown, isError: boolean): HookAnswer
   /** A tool's result from the message stream; ignored when its hook already reported it. */
   result(id: string, output: unknown, isError: boolean): void
   text(delta: string): void
-  /** The pause, once there is one. */
   readonly paused: Pause | null
   /** The reply ended: a judge still reading is cancelled. */
   end(): void
 }
 
-/** Recent steps kept for the judge. */
 const TRAIL = 40
 const clip = (s: string, n: number) => {
   const t = s.replace(/\s+/g, ' ').trim()

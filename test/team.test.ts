@@ -1,10 +1,6 @@
-// Workers (services/Team.ts, agent/team.ts): the team tools, run end to end against a fake Claude
-// Code that plays every bot from a script, how what bots say is delivered (reports as turns in the
-// primary's conversation, held while a reply runs, caught up at startup), plus the pure parts
-// (bouncing, presence).
 import { describe, expect, setDefaultTimeout, test } from 'bun:test'
 import { Effect, Layer, ManagedRuntime } from 'effect'
-import type { Bot, BotPatch, Message } from '../src/shared/types'
+import type { Bot, Message } from '../src/shared/types'
 import { Attachments } from '../src/main/services/Attachments'
 import { Chat, unanswered } from '../src/main/services/Chat'
 import { WRITING_GUIDELINES } from '../src/main/guidelines'
@@ -13,57 +9,20 @@ import { Jobs } from '../src/main/services/Jobs'
 import { DONE_MS, Team, presenceOf, reportText } from '../src/main/services/Team'
 import { bouncing } from '../src/main/agent/stuck'
 import { ComputerUse } from '../src/main/computer'
-import type { Call, Script } from './fakeQuery'
+import type { Script } from './fakeQuery'
 import { makeTestApp, useTempDirs } from './kit'
+import { asked, botOf, isAsk, promptText, systemOf, teamActions, toolText as say, useGates } from './teamKit'
 
 setDefaultTimeout(30_000)
 
-const { tempDir } = useTempDirs('chat-v2-team-')
+const { tempDir, runtimes } = useTempDirs('chat-v2-team-')
 
-const isAsk = (c: Call) => c.options.persistSession === false
-const systemOf = (c: Call) => (c.options.systemPrompt as { prompt: string }).prompt
-/** Who a reply runs as: a worker's section names it; the primary's says it leads. */
-const botOf = (c: Call) => /You are (\w+), one of the user's bots/.exec(systemOf(c))?.[1] ?? 'Tomo'
-/** What the reply answers: the last block, a bot's message unwrapped. */
-const asked = (c: Call) => {
-  const last = c.prompt.at(-1)?.text ?? ''
-  return /<from_bot [^>]*>\n([\s\S]*)\n<\/from_bot>/.exec(last)?.[1] ?? last
-}
-const promptOf = (c: Call) => c.prompt.map((b) => b.text ?? '').join('\n---\n')
+const gate = useGates()
 
-/** Gates a script can wait on (`gate <name>`), opened by the test. */
-const gates = new Map<string, { promise: Promise<void>; open: () => void }>()
-const gate = (name: string) => {
-  let g = gates.get(name)
-  if (!g) {
-    let open = () => {}
-    const promise = new Promise<void>((r) => (open = r))
-    gates.set(name, (g = { promise, open }))
-  }
-  return g
-}
-
-/**
- * Every bot, scripted. A message is read line by line:
- *   start <Bot> | <task>      start_job
- *   ask <Bot> | <text>        message
- *   tell <job> [to <Bot>] | <text>  message to that job (by id or title), everyone on it when no bot
- *   try wait                  calls the wait tool there used to be
- *   open job                  start_job, from wherever it runs
- *   list                      list_jobs
- *   create {json} / edit {json}  create_bot / edit_bot with that input
- *   approve {json}            approve_for_user with that input
- *   gate <name>               waits until the test opens it
- *   slow <name>               the same, said as work
- *   hold-<name>               anywhere in a report Tomo answers: its reply waits on that gate
- * Builder answers "Do the thing" with "No, you do it."; a worker told that asks Builder again.
- * Each reply ends saying what its tools said.
- */
 const script: Script = async function* (t) {
   if (isAsk(t.call)) {
-    // Tomo answering an approval for the user (agent/deputy.ts): yes, unless the request says deny-me.
     if (systemOf(t.call).includes('you may approve, on their behalf')) {
-      const deny = /<request>[\s\S]*deny-me[\s\S]*<\/request>/.test(promptOf(t.call))
+      const deny = /<request>[\s\S]*deny-me[\s\S]*<\/request>/.test(promptText(t.call))
       yield* t.text(JSON.stringify({ approve: !deny, why: deny ? 'You never said I could pass this on.' : 'You let me approve this job.' }))
     } else yield* t.text('Named')
     yield t.result()
@@ -71,7 +30,6 @@ const script: Script = async function* (t) {
   }
   const who = botOf(t.call)
   const said = asked(t.call)
-  // A worker whose request Claude's API keeps failing.
   if (who !== 'Tomo' && said.trim() === 'fail 500') {
     yield* t.text('Looking into it.\n')
     yield* t.apiError('server_error', 'API Error: 500 {"type":"error","error":{"type":"api_error","message":"Internal server error"}}')
@@ -83,9 +41,6 @@ const script: Script = async function* (t) {
     return
   }
   const out: string[] = []
-  const say = (r: { permission: { behavior: string; message?: string }; result: { content: Array<{ text?: string }> } | null }) =>
-    r.permission.behavior === 'deny' ? `denied: ${r.permission.message}` : (r.result?.content ?? []).map((c) => c.text ?? '').join('')
-  // Tomo answering a bot (a report in its conversation) holds on what the report names.
   const hold = who === 'Tomo' && /^<from_bot /.test(t.call.prompt.at(-1)?.text ?? '') ? /\bhold-(\w+)/.exec(said)?.[1] : undefined
   if (hold) {
     yield* t.text('Tomo is on it.\n')
@@ -116,42 +71,28 @@ const script: Script = async function* (t) {
   yield t.result()
 }
 
-/** A fresh data folder; or `dir` as an earlier run left it (the app started again). */
 const setup = (dir?: string) => {
   const app = makeTestApp({ dir: dir ?? tempDir(), script, config: dir ? null : { titleModel: '', memoryModel: '', systemPrompt: 'Be a fox.' } })
   dir = app.dir
   const { events, fake } = app
   const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, app.providers))
+  runtimes.push(runtime)
   const run = <A, E>(eff: Effect.Effect<A, E, Jobs | Chat | Db | Team | ComputerUse | Attachments>) => runtime.runPromise(eff)
-  const d = <A>(f: (d: Parameters<Parameters<Db['Service']['use']>[0]>[0]) => A) => run(Db.use((db) => db.use(f)))
-  const until = async (ok: () => boolean | Promise<boolean>, what: string, ms = 5000) => {
-    const t0 = Date.now()
-    while (!(await ok())) {
-      if (Date.now() - t0 > ms) throw new Error(`timed out: ${what}`)
-      await new Promise((r) => setTimeout(r, 5))
-    }
-  }
-  const addBot = async (patch: BotPatch) => (await run(Team.use((t) => t.createBot(patch)))).find((b) => b.name === patch.name)!
-  const send = (text: string) => run(Jobs.use((j) => j.send({ text, attachmentIds: [] })))
-  /** Every post in a job's shared thread. */
+  const actions = teamActions(run, fake.calls)
+  const { d, replies } = actions
   const posts = (title: string) =>
     d((x) => {
       const job = x.listJobs().find((j) => j.title === title)
       return job?.threadId ? x.activePath(x.getSession(job.threadId)!).map((n) => n.message).filter((m) => m.post) : []
     })
-  const replies = () => fake.calls.filter((c) => !isAsk(c))
-  const idle = () => d((x) => [x.primarySession(), ...x.listSessions()].every((s) => x.streamingIds(s.id).length === 0))
-  /** The primary's conversation. */
   const conversation = async () => (await run(Jobs.use((j) => j.primary))).path
-  /** Tomo's replies in its own conversation (to reports and messages). */
   const tomoAnswers = () => replies().filter((c) => botOf(c) === 'Tomo' && /<from_bot /.test(c.prompt.at(-1)?.text ?? ''))
-  return { dir, runtime, run, d, until, addBot, send, posts, replies, events, idle, conversation, tomoAnswers }
+  return { ...actions, dir, runtime, run, posts, events, conversation, tomoAnswers }
 }
 
 type T = ReturnType<typeof setup>
 const name = (bots: Bot[], id: string | null) => bots.find((b) => b.id === id)?.name
 const postsAre = (bots: Bot[], ps: Message[]) => ps.map((p) => [p.post!.kind, name(bots, p.authorBotId), name(bots, p.post!.to), p.post!.state])
-/** The primary's conversation as [role, who, kind, first line] rows. */
 const shape = async (t: T) => {
   const bots = await t.d((x) => x.listBots())
   return (await t.conversation()).map((n) => [n.message.role, name(bots, n.message.authorBotId) ?? 'user', n.message.post?.kind ?? null, n.message.content.split('\n').at(-1)!])
@@ -164,7 +105,6 @@ describe('the team tools', () => {
     await t.until(t.idle, 'first reply')
     expect(Object.keys(t.replies()[0]!.options.mcpServers ?? {})).toContain('team')
     expect(systemOf(t.replies()[0]!)).toContain('You have no other bots yet: hand work to yourself.')
-    // A job's thread, with Tomo the only bot: nobody to talk to there.
     const { thread } = await t.d((x) => x.createJob({ title: 'Solo', botId: 'tomo' }))
     const sayInJob = async (text: string) => {
       const parentId = await t.d((x) => x.activePath(x.getSession(thread.id)!).at(-1)?.message.id ?? thread.rootId)
@@ -182,7 +122,6 @@ describe('the team tools', () => {
     expect(Object.keys(third.options.mcpServers ?? {})).toContain('team')
     expect(systemOf(third)).toContain('You lead a team of bots')
     expect(systemOf(third)).toContain('- Scout: Finds things out on the web. (tools: none beyond memory and notes)')
-    // Nobody waits: the tool is gone, and the instructions say the answer comes as a turn.
     expect(systemOf(third)).toContain('select:mcp__team__start_job,mcp__team__message,mcp__team__list_jobs,mcp__team__create_bot,mcp__team__edit_bot"')
     expect(systemOf(third)).not.toMatch(/\bwait\(/)
     expect(systemOf(third)).toContain("don't track it or wait for it")
@@ -190,11 +129,9 @@ describe('the team tools', () => {
     const said = (await t.conversation()).at(-1)!.message.content
     expect(said).toMatch(/Tomo done: .*wait/i)
     expect(said).toContain('not found')
-    // With a worker, the job's thread has them too.
     await sayInJob('together now')
     await t.until(t.idle, 'the second reply in the job')
     expect(Object.keys(t.replies()[3]!.options.mcpServers ?? {})).toContain('team')
-    await t.runtime.dispose()
   })
 
   test("start_job opens a job for a worker; its report arrives in the primary's conversation as a turn, which Tomo answers", async () => {
@@ -205,15 +142,12 @@ describe('the team tools', () => {
     await t.until(t.idle, 'all replies')
     const bots = await t.d((x) => x.listBots())
     const job = (await t.d((x) => x.listJobs())).find((j) => j.title === 'Find the cheapest flight')!
-    // Owned by the bot doing it; the primary answers on its shared thread.
     expect(job.ownerBotId).toBe(scout.id)
     expect((await t.d((x) => x.getSession(job.threadId!)))!.botId).toBe('tomo')
-    // The shared thread keeps the record: the task and the report.
     expect(postsAre(bots, await t.posts(job.title))).toEqual([
       ['task', 'Tomo', 'Scout', null],
       ['report', 'Scout', 'Tomo', null]
     ])
-    // The worker's own thread: its own session, the task as a turn from Tomo.
     const detail = await t.run(Team.use((x) => x.detail(job.id)))
     expect(detail.bots.map((b) => [name(bots, b.botId), !!b.threadId])).toEqual([
       ['Scout', true],
@@ -232,10 +166,8 @@ describe('the team tools', () => {
     expect(systemOf(scoutCall)).toContain('end your reply there: its answer arrives as your next turn')
     expect(systemOf(scoutCall)).not.toMatch(/\bwait\(/)
     expect(systemOf(scoutCall)).not.toContain("this conversation is one job's thread")
-    // A worker writes by the same rules (unslop) as Tomo: its reply is the report Tomo passes on.
     expect(systemOf(scoutCall)).toContain(WRITING_GUIDELINES)
 
-    // In the primary's conversation: the report once, as a turn from Scout about the job, then Tomo's answer.
     const primaryId = (await t.d((x) => x.primarySession())).id
     const conversation = await t.conversation()
     expect(await shape(t)).toEqual([
@@ -246,22 +178,20 @@ describe('the team tools', () => {
     ])
     const [turn, answer] = conversation.slice(2)
     expect(turn!.message).toMatchObject({ sessionId: primaryId, authorBotId: scout.id, post: { kind: 'report', to: 'tomo', state: null } })
+    expect(turn!.message.attachments).toEqual([])
     expect(turn!.jobId).toBe(job.id)
     expect(answer!.jobId).toBe(job.id)
     expect(answer!.message.sessionId).toBe(primaryId)
-    // Tomo was told who reported, about which job, and how to answer it.
     const tomo = t.tomoAnswers()[0]!
+    expect(tomo.prompt.some((b) => b.type === 'image')).toBe(false)
     expect(tomo.prompt.at(-1)!.text).toBe(`<from_bot name="Scout" kind="report" job="Find the cheapest flight" job_id="${job.id}">\nScout done: Find the cheapest flight\n</from_bot>`)
     expect(Object.keys(tomo.options.mcpServers ?? {})).toContain('team')
     expect(systemOf(tomo)).toContain('it arrives in your conversation with the user as a turn of its own')
-    // The user's message made no job of its own: the only job is the one handed off.
     expect((await t.d((x) => x.listJobs())).map((j) => j.title)).toEqual(['Find the cheapest flight'])
     expect(conversation.every((n) => n.message.sessionId === primaryId)).toBe(true)
     expect(t.events.some((e) => e.type === 'thread' && e.sessionId === primaryId)).toBe(true)
-    // Scout is done; Tomo idle.
     const presence = await t.run(Team.use((x) => x.presence))
     expect(presence).toEqual({ tomo: 'idle', [scout.id]: 'done' })
-    await t.runtime.dispose()
   })
 
   test('list_jobs shows the jobs and their bots', async () => {
@@ -270,11 +200,9 @@ describe('the team tools', () => {
     await t.send('start Scout | Check the weather\nlist')
     await t.until(async () => t.tomoAnswers().length === 1, "Tomo's answer to the report")
     await t.until(t.idle, 'replies', 8000)
-    // Tomo's first reply, in its chat: the hand-off and the list.
     const said = (await t.conversation()).find((n) => n.message.role === 'assistant' && !n.message.post)!.message.content
     expect(said).toContain("You don't need to wait or check on it")
     expect(said).toMatch(/Open jobs:\n- Check the weather \[id [^\]]+\] · owner Scout · bots: Scout \(\w+\), Tomo \(\w+\)/)
-    await t.runtime.dispose()
   })
 
   test('a report arriving while Tomo is mid-reply waits, and is answered after', async () => {
@@ -284,7 +212,7 @@ describe('the team tools', () => {
     await t.send('start Scout | hold-tomo1\nstart Builder | slow b1')
     // Scout reports at once; Tomo's answer to it runs until the test lets it go.
     await t.until(async () => t.tomoAnswers().length === 1, "Tomo starts answering Scout's report")
-    gate('b1').open()
+    gate('b1').resolve()
     await t.until(async () => (await t.posts('slow b1')).some((p) => p.post?.kind === 'report'), "Builder's report")
     await new Promise((r) => setTimeout(r, 100))
     // Builder's report is in Tomo's conversation, held: no reply for it yet.
@@ -294,7 +222,7 @@ describe('the team tools', () => {
     expect(rows.at(-2)).toEqual(['assistant', 'Tomo', null, 'Tomo is on it.'])
     const primary = await t.d((x) => x.primarySession())
     expect(await t.d((x) => unanswered(x.activePath(primary)))).toBe(true)
-    gate('tomo1').open()
+    gate('tomo1').resolve()
     await t.until(async () => t.tomoAnswers().length === 2, 'Tomo answers the held report once its reply ends')
     await t.until(t.idle, 'replies')
     rows = await shape(t)
@@ -304,14 +232,12 @@ describe('the team tools', () => {
       ['user', 'Builder', 'report', 'Builder done: b1 finished'],
       ['assistant', 'Tomo', null, 'Tomo done: Builder is on it. / Builder done: b1 finished']
     ])
-    await t.runtime.dispose()
   })
 
   test("a user message while Tomo is mid-reply is queued, not refused; two queued are answered by one reply", async () => {
     const t = setup()
     await t.send('slow q1')
     await t.until(async () => t.replies().length === 1, 'the first reply runs')
-    // Two more while it runs: neither is refused, neither starts a reply.
     await t.send('First follow-up')
     const view = await t.send('Second follow-up')
     expect(view.session.kind).toBe('primary')
@@ -325,14 +251,13 @@ describe('the team tools', () => {
       ['user', 'complete', 'First follow-up'],
       ['user', 'complete', 'Second follow-up']
     ])
-    // Both show in the primary's conversation, waiting.
     expect((await t.conversation()).map((n) => n.message.content.trim())).toEqual(['slow q1', 'Tomo is on it.', 'First follow-up', 'Second follow-up'])
-    gate('q1').open()
+    gate('q1').resolve()
     await t.until(async () => t.replies().length === 2, 'the queued messages are answered')
     await t.until(t.idle, 'replies')
     expect(t.replies()).toHaveLength(2)
     const answer = t.replies()[1]!
-    expect(promptOf(answer)).toContain('<user>\nFirst follow-up\n</user>')
+    expect(promptText(answer)).toContain('<user>\nFirst follow-up\n</user>')
     expect(answer.prompt.at(-1)!.text).toBe('Second follow-up')
     path = await t.d((x) => x.activePath(thread).map((n) => n.message))
     expect(path.map((m) => [m.role, m.content.split('\n').at(-1)])).toEqual([
@@ -350,7 +275,6 @@ describe('the team tools', () => {
       'Tomo done: Second follow-up'
     ])
     expect(await t.d((x) => x.listJobs())).toEqual([])
-    await t.runtime.dispose()
   })
 
   test("held turns are answered at startup, and a worker gets only the posts it didn't", async () => {
@@ -375,7 +299,6 @@ describe('the team tools', () => {
     expect(await t.run(Team.use((x) => x.resume))).toBe(2)
     await t.until(async () => t.tomoAnswers().length === 1, "Scout's second report reaches Tomo")
     await t.until(t.idle, 'replies')
-    // Scout answered the post it never got, and only that: its task wasn't handed over again.
     const scoutCalls = t.replies().filter((c) => botOf(c) === 'Scout')
     expect(scoutCalls.map((c) => asked(c))).toEqual(['Also the scenic way'])
     const bots = await t.d((x) => x.listBots())
@@ -385,13 +308,10 @@ describe('the team tools', () => {
       ['user', 'Tomo', 'Also the scenic way'],
       ['assistant', 'Scout', 'Scout done: Also the scenic way']
     ])
-    // The held message got its answer in Tomo's conversation.
     const tomoCalls = t.replies().filter((c) => botOf(c) === 'Tomo' && c.prompt.at(-1)?.text === 'Held over the restart')
     expect(tomoCalls).toHaveLength(1)
     expect((await t.conversation()).map((n) => n.message.content.split('\n').at(-1))).toContain('Tomo done: Held over the restart')
-    // A second start finds nothing left to do.
     expect(await t.run(Team.use((x) => x.resume))).toBe(0)
-    await t.runtime.dispose()
   })
 
   test("workers can't open jobs, and post only in their own", async () => {
@@ -404,7 +324,6 @@ describe('the team tools', () => {
     const report = (await t.posts('open job')).at(-1)!
     expect(report.content).toContain('Error: Only Tomo, the primary bot, opens jobs')
     expect((await t.d((x) => x.listJobs())).map((j) => j.title)).toEqual(['open job'])
-    await t.runtime.dispose()
   })
 
   test('a worker asking a worker with more access is held for the user, then passed on; it reports once the answer is in', async () => {
@@ -418,13 +337,11 @@ describe('the team tools', () => {
     expect(card.kind === 'approval' && card.title).toBe('Scout asks Builder to do what Scout can’t')
     expect(card.kind === 'approval' && card.detail).toContain('Write the notes file')
     expect(card.kind === 'approval' && card.detail).toContain('Builder may ')
-    // It shows in Scout's reply, in Scout's own thread; Scout is waiting for the user.
     const scoutThread = await t.d((x) => x.workerThread(x.listJobs().find((j) => j.title.startsWith('ask Builder'))!.id, scout.id)!)
     expect(card.sessionId).toBe(scoutThread.id)
     expect((await t.run(Team.use((x) => x.presence)))[scout.id]).toBe('waiting')
     const jobTitle = await t.d((x) => x.listJobs().find((j) => j.ownerBotId === scout.id)!.title)
     expect(postsAre(await t.d((x) => x.listBots()), await t.posts(jobTitle)).at(-1)).toEqual(['message', 'Scout', 'Builder', 'held'])
-    // Nothing reached Builder yet.
     expect(await t.d((x) => x.workerThread(x.listJobs().find((j) => j.title === jobTitle)!.id, builder.id))).toBeUndefined()
 
     await t.run(ComputerUse.use((c) => c.approve(card.id, true)))
@@ -445,9 +362,7 @@ describe('the team tools', () => {
     expect(scoutCalls[1]!.prompt.at(-1)!.text).toBe('<from_bot name="Builder" kind="report">\nBuilder done: Write the notes file\n</from_bot>')
     // Builder ran under its own rules, in its own thread, once.
     expect(t.replies().filter((c) => botOf(c) === 'Builder')).toHaveLength(1)
-    // Tomo heard one report, Scout's final one.
     expect(t.tomoAnswers()).toHaveLength(1)
-    await t.runtime.dispose()
   })
 
   test('told in the user’s own words, Tomo approves for them on a job; what it won’t approve still asks them', async () => {
@@ -462,7 +377,6 @@ describe('the team tools', () => {
     })()
     expect(job.approvesForUser).toBeNull()
 
-    // Words the user never wrote don't turn it on; theirs, quoted, do.
     // A JSON escape: the words reach the tool, but the message never has them as written.
     const bs = String.fromCharCode(92)
     await t.send(`Approve stuff for me on that job, please
@@ -477,28 +391,23 @@ approve {"thread":"${job.id}","user_words":"approve stuff for me on that job"}`)
     await t.until(async () => (await t.conversation()).at(-1)!.message.content.includes('You now approve for the user'), "Tomo's reply")
     expect((await t.conversation()).at(-1)!.message.content).toContain('Tomo approves for you on')
 
-    // Scout asks Builder for more than it may do: Tomo approves it, no card, and Scout's reply says so.
-    gate('first').open()
+    gate('first').resolve()
     await t.until(async () => !!(await t.d((x) => x.workerThread(job.id, builder.id))), "Builder's thread")
     expect(await waiting()).toBeNull()
 
-    // What Tomo won't approve goes to the user's card, with its reason.
-    gate('second').open()
+    gate('second').resolve()
     await t.until(async () => (await waiting())?.kind === 'approval', 'the card')
     const card = (await waiting())!
     expect(card.kind === 'approval' && card.detail).toContain('Tomo left this one to you: You never said I could pass this on.')
     await t.run(ComputerUse.use((c) => c.approve(card.id, true)))
     await t.until(t.idle, 'replies')
-    // Scout's reply says Tomo approved the first for the user, and why; the second was the user's.
     const scoutThread = (await t.d((x) => x.workerThread(job.id, scout.id)))!
     const said = (await t.d((x) => x.activePath(x.getSession(scoutThread.id)!).map((n) => n.message.content))).join(' ')
     expect(said.match(/Tomo approved for you/g)).toHaveLength(1)
     expect(said).toContain('You let me approve this job.')
 
-    // The user takes it back.
     await t.d((x) => x.setJobApprover(job.id, null))
     expect((await t.d((x) => x.getJob(job.id)))!.approvesForUser).toBeNull()
-    await t.runtime.dispose()
   })
 
   test('told to approve for them in general, Tomo approves on every new job too, until they take it back', async () => {
@@ -508,14 +417,12 @@ approve {"thread":"${job.id}","user_words":"approve stuff for me on that job"}`)
     const waiting = () => t.run(ComputerUse.use((c) => Effect.sync(c.waiting)))
     const primary = () => t.d((x) => x.primaryBot())
 
-    // Said in Tomo's own chat, on no job: it holds everywhere.
     await t.send(`Approve things for me from now on
 approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     await t.until(async () => (await primary()).approvesForUser !== null, 'the grant')
     expect((await primary()).approvesForUser).toBe('approve things for me from now on')
     expect(await t.d((x) => x.listJobs())).toHaveLength(0)
 
-    // Two new jobs, each asking Builder for more than Scout may do: no card on either.
     for (const task of ['ask Builder | Write the notes file', 'ask Builder | Write the plan file']) {
       await t.send(`start Scout | ${task}`)
       await t.until(async () => (await t.posts(task)).some((p) => p.post?.kind === 'report'), `the report on “${task}”`)
@@ -528,7 +435,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     }
     await t.until(t.idle, 'replies')
 
-    // Taken back: the next new job asks the user again.
     await t.send('Ask me again\napprove {"everywhere":true,"on":false}')
     await t.until(async () => (await primary()).approvesForUser === null, 'taken back')
     await t.send('start Scout | ask Builder | Write the last file')
@@ -536,7 +442,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     const card = (await waiting())!
     await t.run(ComputerUse.use((c) => c.approve(card.id, true)))
     await t.until(t.idle, 'replies')
-    await t.runtime.dispose()
   })
 
   test('only the primary keeps the standing approval: words said to one primary do not pass to the next', async () => {
@@ -548,7 +453,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     await t.d((x) => x.setPrimary(scout.id))
     expect((await t.d((x) => x.primaryBot())).approvesForUser).toBeNull()
     expect((await t.d((x) => x.listBots())).every((b) => b.approvesForUser === null)).toBe(true)
-    await t.runtime.dispose()
   })
 
   test('denied, the request never reaches the other worker', async () => {
@@ -570,7 +474,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     ])
     expect(ps.at(-1)!.content).toContain("Error: The user didn't approve passing this on to Builder")
     expect(await t.d((x) => x.workerThread(x.listJobs().find((j) => j.title === 'ask Builder | Click buy')!.id, builder.id))).toBeUndefined()
-    await t.runtime.dispose()
   })
 
   test('the primary delegates freely, even to a worker with more access; a worker with less asks no one', async () => {
@@ -580,7 +483,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     await t.until(async () => (await t.posts('Write the report')).some((p) => p.post?.kind === 'report'), 'the report')
     expect(await t.run(ComputerUse.use((c) => Effect.sync(c.waiting)))).toBeNull()
     await t.until(t.idle, 'replies')
-    await t.runtime.dispose()
   })
 
   test('workers run in parallel, each in its own session', async () => {
@@ -596,14 +498,13 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     expect(presence[builder.id]).toBe('thinking')
     const sessions = t.replies().filter((c) => botOf(c) !== 'Tomo').map((c) => c.session)
     expect(new Set(sessions).size).toBe(2)
-    gate('a').open()
-    gate('b').open()
+    gate('a').resolve()
+    gate('b').resolve()
     await t.until(async () => (await t.posts('slow a')).length === 2 && (await t.posts('slow b')).length === 2, 'both reports')
     await t.until(async () => t.tomoAnswers().length === 2, 'Tomo answers both')
     await t.until(t.idle, 'replies')
     const conversation = (await t.conversation()).map((n) => n.message)
     expect(conversation.filter((m) => m.post?.kind === 'report').map((m) => m.content.split('\n').at(-1)).sort()).toEqual(['Builder done: b finished', 'Scout done: a finished'])
-    await t.runtime.dispose()
   })
 
   test("a job Tomo hands itself runs in its own thread; a worker's answer comes back there, and Tomo's report to its chat", async () => {
@@ -637,22 +538,18 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
       ['report', 'Tomo', 'Tomo', null]
     ])
     expect((await t.d((x) => x.workerThread(map.id, scout.id)))?.kind).toBe('worker')
-    // From its own thread it opens no jobs.
     expect((await t.posts('open job')).at(-1)!.content).toContain("Error: You're working on a job in its own thread")
     expect(jobs.map((j) => j.title).sort()).toEqual(['ask Scout | Check the map', 'open job'])
-    // Tomo's chat: the hand-off, then its two reports as turns from itself, each answered once.
     const rows = (await shape(t)).filter((r) => r[1] === 'Tomo' && r[2] === 'report')
     expect(rows.map((r) => r[3]).sort()).toEqual([
       "Tomo done: Error: You're working on a job in its own thread: do the work here, or ask one of your bots on this job with message. If it needs a job of its own, say so in your report.",
       'Tomo done: Scout done: Check the map'
     ])
     expect((await t.conversation()).filter((n) => n.message.role === 'assistant' && !n.message.post)).toHaveLength(3)
-    await t.runtime.dispose()
   })
 
   test("Tomo's message to a job it handed itself steers its own thread mid-reply, once, and restarts it when done", async () => {
     const t = setup()
-    // A worker on the team, so the job's threads get the team tools.
     await t.addBot({ name: 'Scout' })
     await t.send('start yourself | slow s1 ; list')
     const ownThread = async () => {
@@ -662,7 +559,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     const ownCalls = () => t.replies().filter((c) => systemOf(c).includes('working on a task you handed yourself'))
     await t.until(async () => ownCalls().length === 1 && !!(await ownThread()), 'its own thread runs')
     const job = (await t.d((x) => x.listJobs()))[0]!
-    // Mid-reply (waiting on s1): a correction from Tomo's chat, to everyone on the job.
     await t.send(`tell ${job.id} | Use the blue map`)
     const chatReply = async () => {
       const last = (await t.conversation()).at(-1)!.message
@@ -672,7 +568,7 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     const told = (await chatReply())!
     expect(told).toContain(`Posted to everyone on the job in “${job.title}”.`)
     expect(told).toContain('Your own thread on the job is mid-reply: it gets this with the result of its next tool call')
-    gate('s1').open()
+    gate('s1').resolve()
     await t.until(async () => (await t.posts(job.title)).some((p) => p.post?.kind === 'report'), "the own thread's report")
     await t.until(t.idle, 'replies')
     // The running reply took the correction in with its next tool result, and nothing answers it again.
@@ -687,13 +583,11 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     expect(path[1]!.content).toContain('While you were working, this came for you in this thread.')
     expect(path[1]!.content).toContain('<from_bot name="Tomo" kind="message">\nUse the blue map\n</from_bot>')
     expect(await t.d((x) => unanswered(x.activePath(own)))).toBe(false)
-    // Done now: another message starts it again, in the same thread.
     await t.send(`tell ${job.id} to Tomo | Now check the red one`)
     await t.until(async () => ownCalls().length === 2, 'the own thread starts again')
     await t.until(t.idle, 'replies')
     expect(asked(ownCalls()[1]!)).toBe('Now check the red one')
     expect((await t.d((x) => x.activePath(own))).at(-1)!.message.content).toBe('Tomo done: Now check the red one')
-    await t.runtime.dispose()
   })
 
   test("a worker's reply failing on OpenAI's API reports why, and how to pick it up again", async () => {
@@ -707,7 +601,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     expect(report).toContain('To pick it up, message Scout asking it to carry on: it continues from where it stopped.')
     expect(report).toContain('So far:\nLooking into it.')
     expect(report).not.toContain('{"type"')
-    await t.runtime.dispose()
   })
 
   test('a message that would reach no one says so instead of posting', async () => {
@@ -717,7 +610,6 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
     await t.until(t.idle, 'the reply')
     expect((await t.conversation()).at(-1)!.message.content).toContain('No one else is on “Solo”, so a message to everyone would reach no one.')
     expect(await t.posts('Solo')).toEqual([])
-    await t.runtime.dispose()
   })
 
   test('a request bouncing between two bots is stopped, and the user told in the primary’s conversation', async () => {
@@ -740,14 +632,12 @@ approve {"everywhere":true,"user_words":"approve things for me from now on"}`)
       ['report', 'Builder', 'Scout', 'stopped'],
       ['report', 'Tomo', 'Tomo', null]
     ])
-    // Builder answered three times; its third answer went no further.
     expect(t.replies().filter((c) => botOf(c) === 'Builder')).toHaveLength(3)
     expect(t.replies().filter((c) => botOf(c) === 'Scout')).toHaveLength(3)
     // The user sees the notice in Tomo's conversation, as a card; Tomo doesn't answer its own notice.
     const conversation = (await t.conversation()).map((n) => n.message)
     expect(conversation.some((m) => m.authorBotId === 'tomo' && m.post?.kind === 'report' && m.content.includes('Builder and Scout kept passing the same request back and forth'))).toBe(true)
     expect(t.tomoAnswers()).toHaveLength(0)
-    await t.runtime.dispose()
   })
 })
 
@@ -757,48 +647,29 @@ describe('what a worker makes goes with its report', () => {
     const scout = await t.addBot({ name: 'Scout', modules: ['browser'] })
     await t.send('start Scout | slow shot')
     // While Scout works, its reply saves a screenshot (what browser_screenshot with save does).
-    const job = await (async () => {
-      await t.until(async () => (await t.d((x) => x.listJobs())).length === 1, 'the job')
-      return (await t.d((x) => x.listJobs()))[0]!
-    })()
-    const thread = await (async () => {
-      await t.until(async () => !!(await t.d((x) => x.workerThread(job.id, scout.id))), "Scout's thread")
-      return (await t.d((x) => x.workerThread(job.id, scout.id)))!
-    })()
+    await t.until(async () => (await t.d((x) => x.listJobs())).length === 1, 'the job')
+    const job = (await t.d((x) => x.listJobs()))[0]!
+    await t.until(async () => !!(await t.d((x) => x.workerThread(job.id, scout.id))), "Scout's thread")
+    const thread = (await t.d((x) => x.workerThread(job.id, scout.id)))!
     await t.until(async () => (await t.d((x) => x.streamingIds(thread.id))).length === 1, "Scout's reply")
     const replyId = (await t.d((x) => x.streamingIds(thread.id)))[0]!
     const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
     const shot = await t.run(Attachments.use((a) => a.add({ name: 'screenshot-120000.png', mime: 'image/png', data: png.buffer })))
     await t.d((x) => x.bindAttachments([shot.id], replyId))
-    gate('shot').open()
+    gate('shot').resolve()
     await t.until(async () => t.tomoAnswers().length === 1, "Tomo's answer to the report")
     await t.until(t.idle, 'all replies')
 
     const filesOf = (id: string) => t.d((x) => (x.storedAttachmentsFor([id]).get(id) ?? []).map((a) => [a.name, a.path]))
     const original = await filesOf(replyId)
     expect(original.map(([n]) => n)).toEqual(['screenshot-120000.png'])
-    // The report in the job's shared thread and the turn in Tomo's conversation carry the same file.
     const report = (await t.posts(job.title)).find((p) => p.post?.kind === 'report')!
     expect(await filesOf(report.id)).toEqual(original)
     const turn = (await t.conversation()).find((n) => n.message.post?.kind === 'report')!.message
     expect(turn.attachments.map((a) => a.name)).toEqual(['screenshot-120000.png'])
     expect(await filesOf(turn.id)).toEqual(original)
-    // Tomo's reply to the report was given the image with it.
     const answer = t.tomoAnswers()[0]!
     expect(answer.prompt.some((b) => b.type === 'image')).toBe(true)
-    await t.runtime.dispose()
-  })
-
-  test('a report with nothing attached carries nothing', async () => {
-    const t = setup()
-    await t.addBot({ name: 'Scout' })
-    await t.send('start Scout | Find a flight')
-    await t.until(async () => t.tomoAnswers().length === 1, "Tomo's answer to the report")
-    await t.until(t.idle, 'all replies')
-    const turn = (await t.conversation()).find((n) => n.message.post?.kind === 'report')!.message
-    expect(turn.attachments).toEqual([])
-    expect(t.tomoAnswers()[0]!.prompt.some((b) => b.type === 'image')).toBe(false)
-    await t.runtime.dispose()
   })
 })
 
@@ -827,7 +698,6 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
       'Instructions: Finds things out on the web.',
       'Cites sources.'
     ])
-    // Nothing made while the card waits.
     expect((await t.d((x) => x.listBots())).map((b) => b.name)).toEqual(['Tomo'])
     await t.run(ComputerUse.use((x) => x.approve(c.id, true)))
     await t.until(t.idle, 'the reply')
@@ -836,11 +706,9 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
     expect(t.events.some((e) => e.type === 'bots')).toBe(true)
     expect(await lastSaid(t)).toContain('Made the bot Scout')
     expect(await lastSaid(t)).toContain('::step {"tool":"team_bot","label":"Made the bot Scout"')
-    // The next reply's roster has it.
     await t.send('hello')
     await t.until(t.idle, 'the next reply')
     expect(systemOf(t.replies().at(-1)!)).toContain('- Scout: Finds things out on the web. (tools: Browser)')
-    await t.runtime.dispose()
   })
 
   test('denied, nothing is made; a bad input or a taken name never reaches the card', async () => {
@@ -864,7 +732,6 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
     expect(said).toContain('There is no bot called “Nobody”')
     expect(said).toContain('Nothing to change')
     expect(await waiting(t)).toBeNull()
-    await t.runtime.dispose()
   })
 
   test('edit_bot shows before and after, merges rules, and changes only what it was given', async () => {
@@ -877,10 +744,8 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
     await t.run(ComputerUse.use((x) => x.approve(c.id, true)))
     await t.until(t.idle, 'the reply')
     const after = (await t.d((x) => x.getBot(builder.id)))!
-    // A locked rule never becomes allow; the rule it had stays.
     expect(after).toMatchObject({ name: 'Maker', instructions: 'Builds things.', modules: ['computer', 'browser'], rules: { 'files.write': 'allow', 'shell.run': 'block', 'shell.irreversible': 'ask' } })
     expect(await lastSaid(t)).toContain('Changed Maker')
-    await t.runtime.dispose()
   })
 
   test("workers, and Tomo on a job's thread, don't get the bot tools", async () => {
@@ -893,7 +758,6 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
     expect(systemOf(scoutCall)).not.toContain('create_bot')
     expect((await t.d((x) => x.listBots())).map((b) => b.name)).toEqual(['Tomo', 'Scout'])
     expect(await waiting(t)).toBeNull()
-    await t.runtime.dispose()
   })
 })
 
@@ -904,11 +768,8 @@ describe('the pure parts', () => {
     expect(bouncing([ab, ba, ab, ba, ab])).toBe(false)
     expect(bouncing([ab, ba, ab, ba, ab, ba])).toBe(true)
     expect(bouncing([ab, ba, ab, ba, ab, { ...ba, text: '  no, YOU do it. ' }])).toBe(true)
-    // Something changed: not a bounce.
     expect(bouncing([ab, ba, ab, { ...ba, text: 'Done half of it.' }, ab, ba])).toBe(false)
-    // A third bot in between.
     expect(bouncing([ab, ba, ab, { from: 'c', to: 'a', text: 'No, you do it.' }, ab, ba])).toBe(false)
-    // Not addressed to each other.
     expect(bouncing([ab, { ...ba, to: null }, ab, { ...ba, to: null }, ab, { ...ba, to: null }])).toBe(false)
   })
 

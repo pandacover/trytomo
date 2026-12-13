@@ -1,6 +1,3 @@
-// In-process MCP servers for the app's own tool sets (the browser, computer use, memory…): each
-// is an MCP server that the runtime (query.ts) connects to in memory. `searchHint` is extra words
-// that ToolSearch matches a tool by (toolsearch.ts), beyond its name and description.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/types.js'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
@@ -24,7 +21,6 @@ export interface SdkTool<S extends z.ZodRawShape = z.ZodRawShape> {
   extras?: ToolExtras
 }
 
-/** The key a tool's search hint is kept under in its `_meta`. */
 export const SEARCH_HINT = 'tomo/searchHint'
 
 export const tool = <S extends z.ZodRawShape>(
@@ -35,13 +31,7 @@ export const tool = <S extends z.ZodRawShape>(
   extras?: ToolExtras
 ): SdkTool<S> => ({ name, description, shape, handler, ...(extras ? { extras } : {}) })
 
-/**
- * A JSON Schema validator that makes its Ajv instance only when something is validated. MCP clients
- * and servers each make one up front otherwise: with every reply connecting a client and a server
- * per tool set, that was eight Ajv instances (and their meta-schemas compiled) per message, for
- * validation that the app's own tools never ask for. Kept per client and server, as before, so
- * what one compiles goes when it does.
- */
+// Build Ajv lazily. Each reply creates several MCP clients and servers that rarely validate a schema.
 export const lazyValidator = (): jsonSchemaValidator => {
   let ajv: AjvJsonSchemaValidator | null = null
   return { getValidator: <T>(schema: JsonSchemaType) => (ajv ??= new AjvJsonSchemaValidator()).getValidator<T>(schema) }

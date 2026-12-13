@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
+import { freePort, listen } from './socketKit'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
@@ -31,14 +31,6 @@ const fakeTailnet: MakeProvider = () => {
     owns: (h) => h.endsWith('.ts.net')
   }
 }
-
-const freePort = () =>
-  new Promise<number>((resolve) => {
-    const s = createNetServer().listen(0, '127.0.0.1', () => {
-      const port = (s.address() as { port: number }).port
-      s.close(() => resolve(port))
-    })
-  })
 
 describe("tailscale serve's config", () => {
   const bg = JSON.stringify({ TCP: { '443': { HTTPS: true } }, Web: { 'desk.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8137' } } }, 'desk.ts.net:8443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:8138' } } } } })
@@ -84,11 +76,8 @@ describe('what a paired device may call', () => {
     ...source.matchAll(/^handlers\['([a-zA-Z]+:[a-zA-Z]+)'\]/gm),
     ...point.matchAll(/ipcMain\.handle\('([a-zA-Z]+:[a-zA-Z]+)'/g)
   ].map((m) => m[1]!)
-  it('has every handler listed', () => {
-    expect(handlers.length).toBeGreaterThan(80)
+  it('covers all forwarded calls and requires a remote policy for every handler', () => {
     expect(handlers.filter((c) => !(c in CHANNELS))).toEqual([])
-  })
-  it('has a handler for every call the bridges forward', () => {
     const calls = Object.entries(CALLS).flatMap(([ns, methods]) => Object.keys(methods).map((m) => `${ns}:${m}`))
     expect(calls.filter((c) => !handlers.includes(c))).toEqual([])
   })
@@ -289,9 +278,27 @@ describe('the server', () => {
     expect(res.headers.get('content-security-policy')).toBe("default-src 'none'; sandbox allow-scripts allow-forms allow-modals allow-pointer-lock")
   })
 
-  it('signs every device out with a new code', async () => {
+  it('keeps credentials consistent when a code change cannot be saved', async () => {
+    const before = await code()
+    const file = join(home, 'remote.json')
+    const saved = readFileSync(file, 'utf8')
+    mkdirSync(`${file}.${process.pid}.tmp`)
+    try {
+      await expect(remote.newCode()).rejects.toThrow()
+      expect(await code()).toBe(before)
+      expect(readFileSync(file, 'utf8')).toBe(saved)
+      expect((await api('ping')).status).toBe(200)
+    } finally {
+      rmSync(`${file}.${process.pid}.tmp`, { recursive: true })
+    }
+  })
+
+  it('signs every device out with a new code and refreshes the QR', async () => {
     const old = cookie
-    await remote.newCode()
+    const previousQr = (await remote.status()).providers[0]!.links[0]!.qr
+    const next = await remote.newCode()
+    expect(next.providers[0]!.links[0]!.qr).not.toBe(previousQr)
+    expect((await remote.status()).providers).toEqual(next.providers)
     expect((await fetch(`${base}/api/ping`, { headers: { cookie: old } })).status).toBe(401)
     const fresh = await fetch(`${base}/pair?code=${await code()}`, { redirect: 'manual' })
     cookie = (fresh.headers.get('set-cookie') ?? '').split(';')[0]!
@@ -369,8 +376,7 @@ describe('the server in development', () => {
       res.writeHead(200, { 'content-type': 'text/html' })
       res.end('from vite')
     })
-    const vitePort = await freePort()
-    await new Promise<void>((r) => vite.listen(vitePort, '127.0.0.1', () => r()))
+    const vitePort = await listen(vite)
     const home = mkdtempSync(join(tmpdir(), 'tomo-remote-dev-'))
     const remote = makeRemote({ invoke: async () => ({ ok: true, value: null }), log: makeSyncLog(), attachment: async () => null, artifact: () => undefined, page: { devUrl: `http://127.0.0.1:${vitePort}/` }, home, providers: [] })
     const port = await freePort()

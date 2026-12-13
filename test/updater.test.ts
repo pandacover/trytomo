@@ -1,6 +1,3 @@
-// The update state machine (src/main/updateMachine.ts) driven by a stand-in for electron-updater:
-// idle → checking → available → downloading (n%) → downloaded → installing, and the ways back
-// when a check or a download fails.
 import { describe, expect, test } from 'bun:test'
 import { EventEmitter } from 'node:events'
 import type { UpdateState } from '../src/shared/types'

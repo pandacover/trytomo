@@ -1,8 +1,6 @@
-// What bots ask the user and wait on (shared/asks.ts): the choice and secret cards of agent/ask.ts.
-// Each waits in the reply that asked, any number at once (one per reply), and goes when the user
-// answers, the reply stops, or a message typed in its thread answers a choice instead. The window
-// hears the list on each change ({type:'asks'}); a secret's value comes only through `answer`, and
-// is never broadcast, logged or saved anywhere but the encrypted vault file here.
+// Ask cards live until answered or cancelled. Keep secrets in the encrypted vault
+// and never send their values in broadcasts or logs.
+import { writeAtomic } from '../atomic'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context, Effect, Layer } from 'effect'
@@ -14,16 +12,12 @@ import type { RunContext } from '../agent/module'
 import { AppPaths } from './AppPaths'
 import { Broadcaster, Chat } from './Chat'
 import { Db } from './Db'
-import { type SecretCipher, writeAtomic } from './SettingsStore'
+import type { SecretCipher } from './SettingsStore'
 
 /** A secret's longest value: long enough for a private key, short of pasting a file by mistake. */
 const MAX_SECRET = 16_000
 
-/**
- * Whether a message is a secret pasted into the composer rather than words: one unbroken run of 6
- * or more characters with a digit or a symbol in it (or 16 or more of anything), so "nevermind" or
- * "Cancel" stay replies, and not a link, a path or an email address, which people paste to say something.
- */
+/** Catch pasted tokens without intercepting ordinary replies, links, paths or email addresses. */
 export const looksSecret = (s: string) =>
   /^\S{6,}$/.test(s) &&
   s.length <= MAX_SECRET &&
@@ -45,10 +39,7 @@ export class Asks extends Context.Service<
     readonly list: () => Ask[]
     /** Answers the card `id`; false when it no longer waits. */
     readonly answer: (id: string, answer: AskAnswer) => Effect.Effect<boolean, InvalidInput>
-    /**
-     * A message typed in a thread while a choice waits there answers it, in the user's own words,
-     * instead of starting a turn. False when no choice waits in that thread.
-     */
+    /** Return true when a card consumes the message instead of starting a turn. */
     readonly answerBySaying: (sessionId: string, text: string) => boolean
     readonly secrets: () => SecretInfo[]
     readonly removeSecret: (name: string) => Effect.Effect<void>
@@ -64,7 +55,6 @@ export class Asks extends Context.Service<
         const broadcaster = yield* Broadcaster
         const file = join(paths.root, 'bot-secrets.json')
 
-        // The vault: name → label and encrypted value. Read once; written whole on each change.
         const read = (): Record<string, StoredSecret> => {
           try {
             if (!existsSync(file)) return {}
@@ -74,10 +64,13 @@ export class Asks extends Context.Service<
             return {}
           }
         }
-        const stored = read()
+        let stored = read()
         /** Decrypted on first use, then kept in memory for the session. */
         const plain = new Map<string, string>()
-        const save = () => writeAtomic(file, JSON.stringify(stored, null, 2) + '\n')
+        const save = (next: typeof stored) => {
+          writeAtomic(file, JSON.stringify(next, null, 2) + '\n')
+          stored = next
+        }
         const valueOf = (name: string) => {
           if (plain.has(name)) return plain.get(name)!
           const s = stored[name]
@@ -98,9 +91,11 @@ export class Asks extends Context.Service<
             const s = stored[name]
             if (!s) return
             s.usedAt = Date.now()
-            // Several in a row (a form) write once.
             clearTimeout(usedTimer)
-            usedTimer = setTimeout(save, 500)
+            usedTimer = setTimeout(() => {
+              // A failed last-used timestamp must not crash the app.
+              try { save(stored) } catch {}
+            }, 500)
           }
         })
 
@@ -148,11 +143,9 @@ export class Asks extends Context.Service<
           })
         ])
 
-        /** Saves the secret a card asked for and lets the bot go on; the bot hears only that it was saved. */
         const keep = (w: { ask: Extract<Ask, { kind: 'secret' }> }, value: string) => {
-          stored[w.ask.name] = { label: w.ask.label, value: cipher.encrypt(value), createdAt: Date.now(), usedAt: null }
+          save({ ...stored, [w.ask.name]: { label: w.ask.label, value: cipher.encrypt(value), createdAt: Date.now(), usedAt: null } })
           plain.set(w.ask.name, value)
-          save()
           broadcaster.send({ type: 'secrets' })
           return settle(w.ask.id, { kind: 'secret', value: '' })
         }
@@ -181,13 +174,8 @@ export class Asks extends Context.Service<
             return settle(id, { kind: 'declined' })
           })
 
-        /**
-         * A message typed where a card waits. A choice in this thread takes it as the answer in the
-         * user's words. A secret card shows above the composer wherever the user is (a job's thread
-         * asks while they talk to Tomo), so a message that looks like a secret pasted into the wrong
-         * box goes to the oldest secret card waiting anywhere, saved privately, never posted. Other
-         * words answer a secret card only in its own thread.
-         */
+        // Secret cards can appear across chats. Prefer a local card, then the oldest waiting secret card.
+        // Ordinary replies can answer only a card in their own thread.
         const answerBySaying = (sessionId: string, text: string) => {
           const said = text.trim()
           const all = [...waiting.values()].sort((a, b) => a.ask.createdAt - b.ask.createdAt)
@@ -209,9 +197,10 @@ export class Asks extends Context.Service<
           removeSecret: (name) =>
             Effect.sync(() => {
               if (!stored[name]) return
-              delete stored[name]
+              const next = { ...stored }
+              delete next[name]
+              save(next)
               plain.delete(name)
-              save()
               broadcaster.send({ type: 'secrets' })
             })
         })

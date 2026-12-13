@@ -6,10 +6,7 @@ const log = (line: string) => console.log(`[fake-computer] ${line}`)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const win = { title: 'Notepad', process: 'notepad' }
 let cursor = { x: 0, y: 0 }
-/**
- * Set from the test through app.evaluate (this runs in the app's main process): where the user's
- * pointer is, whether they pressed the button, and where element 4 is now.
- */
+// The test moves the pointer and element 4 through app.evaluate.
 const g = globalThis as { e2eUserCursor?: { x: number; y: number } | null; e2ePressed?: boolean; e2eRect?: { x: number; y: number; width: number; height: number } }
 
 // Point: a "Save" button at 400,300 (120x36 DIPs) on the primary display, which pointAt finds and

@@ -68,11 +68,8 @@ export const MIGRATIONS: string[] = [
   create index attachments_message on attachments(message_id);`,
   // Set when a reply stopped mid-line: its last line is partial and a continuation must join it.
   `alter table messages add column tail_partial integer not null default 0;`,
-  // Per-chat switch that gives the model browser tools.
   `alter table sessions add column browser_enabled integer not null default 0;`,
-  // Token and credit totals per reply, as JSON.
   `alter table messages add column usage text;`,
-  // Tempo/beat analysis of audio uploads, as JSON.
   `alter table attachments add column analysis text;`,
   // Hand edits to a mood board, per version (the message that wrote it) and board identifier.
   `create table boards (
@@ -84,9 +81,7 @@ export const MIGRATIONS: string[] = [
   );`,
   // Pinned chats sit above the rest of the sidebar, in the order they were pinned.
   `alter table sessions add column pinned_at integer;`,
-  // Memory: facts about the user, versioned without git. Every change is a revision; a fact
-  // lives from the revision that added it until the one that removed it, so any earlier
-  // profile can be read back (and restored as a new revision). Rows are never rewritten.
+  // A fact is visible between the revision that added it and the one that closed it.
   `create table memory_revisions (
     rev integer primary key autoincrement,
     kind text not null,
@@ -104,28 +99,22 @@ export const MIGRATIONS: string[] = [
   create index memory_facts_added on memory_facts(added_rev);
   create index memory_facts_removed on memory_facts(removed_rev);
   alter table sessions add column memory_rev integer;`,
-  // Per-chat switch that lets the model see the screen and use the mouse and keyboard.
   `alter table sessions add column computer_enabled integer not null default 0;`,
-  // A reply's lines while it streams, a row each, folded into messages.content when it stops.
-  // Appending to content itself rewrote the whole reply (and its overflow pages) on every line.
+  // Buffer streamed lines separately to avoid rewriting the entire reply per line.
   `create table message_lines (
     message_id text not null references messages(id) on delete cascade,
     idx integer not null,
     text text not null,
     primary key (message_id, idx)
   ) without rowid;`,
-  // Mood boards are gone: they drew their sketches with image models, which the chat models have none of.
   `drop table boards;`,
-  // Where each reply is in the agent's sessions (see agent/history.ts): the session it wrote to,
-  // the last entry it wrote there, and the agent runtime's running total for the session after it.
+  // Track the last agent checkpoint for session resumption and branching.
   `alter table messages add column agent_session text;
   alter table messages add column agent_uuid text;
   alter table messages add column agent_cost real;
   create index messages_agent_session on messages(agent_session);`,
-  // What a computer chat's last message was read as: 'do' (operate the computer) or 'teach' (show me how).
   `alter table sessions add column computer_mode text not null default 'do';`,
-  // Long-running replies (agent/watch.ts): the progress notes written at checkpoints, per chat,
-  // and every pause for being stuck, with whether the user resumed it, to tune the thresholds by.
+  // Store checkpoint progress and pause history across restarts.
   `create table progress_notes (
     id integer primary key autoincrement,
     session_id text not null references sessions(id) on delete cascade,
@@ -150,13 +139,8 @@ export const MIGRATIONS: string[] = [
     resumed_at integer
   );
   create index stuck_pauses_message on stuck_pauses(message_id);`,
-  // Memory records replace memory_facts: stable ids, versions with sources, purge, full-text search.
   MEMORY_RECORDS_MIGRATION,
-  // Usage (src/main/usage): each run of a reply with its API-equivalent cost and when it ran, and
-  // readings of the plan's usage windows, from which a chat's (later, a job's) share is estimated;
-  // and replies paused at a limit, which continue by themselves at resume_at. Runs keep no link to
-  // their chat, so deleting it leaves the dollars spent in the totals. Earlier replies' costs are
-  // carried over, timed when they started.
+  // Usage totals must survive chat deletion, so usage_runs deliberately has no session foreign key.
   `create table usage_runs (
     id integer primary key autoincrement,
     session_id text not null,
@@ -190,36 +174,27 @@ export const MIGRATIONS: string[] = [
       from messages where role = 'assistant' and usage is not null and json_valid(usage);`,
   // Bots and jobs (see jobsDb.ts): every chat becomes a finished job owned by the primary bot.
   BOTS_AND_JOBS_MIGRATION,
-  // The daily reconciler's runs and the jobs it has read (see reconcilerDb.ts).
   RECONCILER_MIGRATION,
   // Rules (agent/rules.ts): the computer and browser switches of each chat become the primary bot's modules.
   BOT_MODULES_MIGRATION,
-  // Checkpoints' progress notes become job notes (stuckStore.ts): progress_notes moves into them and goes.
   PROGRESS_NOTES_MIGRATION,
   // Workers (services/Team.ts): bots' posts in a job's shared thread, and each bot's own threads.
   WORKERS_MIGRATION,
-  // Unread threads in the sidebar: when the user last opened each thread, and when a reply last
-  // ended or a bot reported back in it. Every thread there already starts as read.
+  // Existing threads start read.
   `alter table sessions add column read_at integer;
   alter table sessions add column activity_at integer;
   update sessions set read_at = cast(strftime('%s', 'now') as integer) * 1000;`,
-  // Videos: their length and size (JSON), and the transcript once one was made (kept, as it costs a
-  // call to make). And the user's words letting Tomo approve for them on a job (Chat.ts's deputy).
+  // Reuse paid video transcripts across attachment copies.
   `alter table attachments add column video text;
   alter table attachments add column transcript text;
   alter table jobs add column approves_for_user text;`,
-  // Schedules (services/Scheduler.ts): bots' own future work, and a row per run.
   SCHEDULES_MIGRATION,
-  // The user's words letting Tomo approve for them everywhere, on every job and thread, new ones
-  // included (on the primary bot; a job's own words, above, still count for that job).
+  // Standing approval follows the primary bot. Job-specific approval takes precedence.
   `alter table bots add column approves_for_user text;`,
-  // Skills (services/skillsDb.ts): ways of doing a task, recorded from a chat and saved by the user.
   SKILLS_MIGRATION,
   // Watches (main/watching.ts): schedules whose runs are checks the app makes, waking a bot only on a change.
   WATCHES_MIGRATION,
-  // Replies still streaming (asked per thread by listSessions and the reconciler's tick) and files by
-  // path, found without reading every row. And the job a bot's turn in the primary's conversation is
-  // about, kept as it is delivered (jobsDb.jobOfTurn), so it isn't searched for each time it is shown.
+  // Avoid scanning all messages on every sidebar refresh or reconciler tick.
   `create index if not exists messages_streaming on messages(session_id) where status = 'streaming';
   create index if not exists attachments_path on attachments(path);
   alter table messages add column about_job_id text;`
@@ -243,7 +218,6 @@ interface SessionRow {
   activity_at: number | null
 }
 
-/** A session row with where its thread stands (listSessions). */
 interface ListedRow extends SessionRow {
   streaming: number
   last_reply: string | null
@@ -288,7 +262,6 @@ export interface StoredAttachment extends Attachment {
 
 /** A message as an exported log has it (logExport.ts): where it ran in the agent runtime, and its files on disk. */
 export interface LoggedMessage extends Message {
-  /** The agent session the reply ran in, and the last entry it wrote there. */
   agentSession: string | null
   agentUuid: string | null
   /** The conversation the user sent it to, when that isn't this thread (the primary's). */
@@ -326,10 +299,7 @@ const toListed = (r: ListedRow): ListedSession => ({
 /** How a reply ending makes its thread unread: an interrupted one (the app quit) doesn't. */
 const ENDED: ReadonlySet<MessageStatus> = new Set(['complete', 'stopped', 'paused', 'error'])
 
-/**
- * Sets a thread's news time (bind: now). Always after its last read, even within the same
- * millisecond, so news that comes after the user opened the thread is never taken as seen.
- */
+/** News must sort after the last read, including within the same millisecond. */
 const NEWS_AT = 'activity_at = max(?, coalesce(read_at, 0) + 1)'
 
 const toAttachment = (r: AttachmentRow): StoredAttachment => ({
@@ -357,42 +327,17 @@ const postOf = (r: MessageRow): Post | null => {
   return kind ? { kind, to: r.post_to, state: POST_STATES.find((s) => s === r.post_state) ?? null } : null
 }
 
-/** How long a write waits for another process's lock on chat.db before it fails. */
 export const BUSY_TIMEOUT_MS = 3000
 
 export const makeDb = (file: string) => {
   const db = new DatabaseSync(file)
-  // A failed statement may already have ended the transaction (SQLite rolls back on some errors):
-  // rolling back again would throw and hide the first error. Never leave one open either, or every
-  // later `transaction` would join it and nothing would be committed again.
+  // SQLite can roll back automatically. Preserve the original error if rollback fails.
   const rollback = () => {
     if (!db.isTransaction) return
     try {
       db.exec('rollback')
     } catch {}
   }
-  // secure_delete zeroes what is deleted, so memory purged (memoryStore.purgeRecord) leaves no copy in the file.
-  db.exec('pragma journal_mode = wal; pragma foreign_keys = on; pragma synchronous = normal; pragma secure_delete = on;')
-  // Another process on the same file (a second copy of the app, a test helper) makes a write wait at
-  // most this long for its lock, rather than failing at once. Writes take the lock as they begin
-  // (`begin immediate`), so two writers queue instead of each holding a read lock and waiting on the
-  // other to upgrade, the one wait busy_timeout can't end.
-  db.exec(`pragma busy_timeout = ${BUSY_TIMEOUT_MS}`)
-  const version = (db.prepare('pragma user_version').get() as { user_version: number }).user_version
-  MIGRATIONS.slice(version).forEach((sql, i) => {
-    db.exec('begin immediate')
-    try {
-      db.exec(sql)
-      db.exec(`pragma user_version = ${version + i + 1}`)
-      db.exec('commit')
-    } catch (e) {
-      rollback()
-      throw e
-    }
-  })
-
-  // Statements are compiled once and reused: loading a chat runs a few per message, and a
-  // streaming reply one per line.
   const statements = new Map<string, StatementSync>()
   const prepare = (sql: string) => {
     let statement = statements.get(sql)
@@ -401,12 +346,7 @@ export const makeDb = (file: string) => {
   }
   const all = <T>(sql: string, ...params: SQLInputValue[]) => prepare(sql).all(...params) as unknown as T[]
   const one = <T>(sql: string, ...params: SQLInputValue[]) => prepare(sql).get(...params) as unknown as T | undefined
-  /**
-   * The visible conversation's ids by chat, kept from one read to the next: a send reads them
-   * several times, and walking a long chat each time made every message slower than the one
-   * before. A message added keeps them up to date (insertMessage); any other write that can
-   * change the visible conversation, and a rolled-back transaction, forgets them all.
-   */
+  /** insertMessage updates the cached branch in place. Other path changes and rollbacks invalidate it. */
   const pathCache = new Map<string, { rootId: string; ids: string[] }>()
   const MOVES_PATH = /active_child_id|parent_id|delete\s+from\s+(messages|sessions)/i
   const unmatchedTurns = new Set<string>()
@@ -428,20 +368,41 @@ export const makeDb = (file: string) => {
     } catch (e) {
       rollback()
       pathCache.clear()
+      unmatchedTurns.clear()
       throw e
     }
   }
 
+  try {
+    // Wait for other writers, including during initialization. Zero deleted data on purge.
+    db.exec(`pragma busy_timeout = ${BUSY_TIMEOUT_MS}; pragma journal_mode = wal; pragma foreign_keys = on;
+             pragma synchronous = normal; pragma secure_delete = on;`)
+    const version = () => one<{ user_version: number }>('pragma user_version')!.user_version
+    if (version() < MIGRATIONS.length) {
+      // Read the version again under the write lock in case another process just upgraded.
+      transaction(() => {
+        const start = version()
+        if (start >= MIGRATIONS.length) return
+        for (const sql of MIGRATIONS.slice(start)) db.exec(sql)
+        db.exec(`pragma user_version = ${MIGRATIONS.length}`)
+      })
+    }
+  } catch (e) {
+    db.close()
+    throw e
+  }
+
+  // Transcripts can be large. Only transcriptOf needs to read them into JavaScript.
+  const attachmentColumns = 'a.id, a.message_id, a.name, a.mime, a.size, a.kind, a.path, a.created_at, a.analysis, a.video'
   const attachmentsFor = (messageIds: readonly string[]): Map<string, StoredAttachment[]> => {
     if (messageIds.length === 0) return new Map()
     const rows = all<AttachmentRow>(
-      'select * from attachments where message_id in (select value from json_each(?)) order by created_at',
+      `select ${attachmentColumns} from attachments a where message_id in (select value from json_each(?)) order by created_at`,
       JSON.stringify(messageIds)
     )
     return groupBy(rows, (r) => r.message_id!, toAttachment)
   }
 
-  /** Lines streamed into message_lines and not yet folded into content, by message. */
   const pendingLines = (ids: string[]): Map<string, string[]> => {
     if (ids.length === 0) return new Map()
     const rows = all<{ message_id: string; text: string }>(
@@ -451,7 +412,6 @@ export const makeDb = (file: string) => {
     return groupBy(rows, (r) => r.message_id, (r) => r.text)
   }
 
-  /** A reply's text: what is folded into the row, then the lines streamed since. */
   const joinLines = (r: { content: string; line_count: number }, lines: string[] | undefined) => {
     if (!lines?.length) return r.content
     // Lines in the row already (a continued reply); with none, its content is empty.
@@ -459,7 +419,6 @@ export const makeDb = (file: string) => {
     return (folded > 0 ? [r.content, ...lines] : lines).join('\n')
   }
 
-  /** Moves a reply's streamed lines into its content, once it stops streaming. */
   const foldLines = (messageId: string) => {
     const lines = pendingLines([messageId]).get(messageId)
     if (!lines) return
@@ -469,7 +428,7 @@ export const makeDb = (file: string) => {
   }
 
   const toMessages = (rows: MessageRow[], atts = attachmentsFor(rows.map((r) => r.id))): Message[] => {
-    const lines = pendingLines(rows.filter((r) => r.role === 'assistant').map((r) => r.id))
+    const lines = pendingLines(rows.filter((r) => r.line_count > 0 && r.role === 'assistant').map((r) => r.id))
     return rows.map((r) => ({
       id: r.id,
       sessionId: r.session_id,
@@ -518,18 +477,21 @@ export const makeDb = (file: string) => {
       m.post?.to ?? null,
       m.post?.state ?? null
     )
-    prepare('update messages set active_child_id = ? where id = ?').run(id, m.parentId)
-    // The new message is now its parent's shown reply: when the parent is in the visible
-    // conversation, that conversation now ends at the new message.
+    const parent = prepare('update messages set active_child_id = ? where id = ? and session_id = ?').run(id, m.parentId, m.sessionId)
+    if (!parent.changes) throw new Error('Message parent not found in this session')
+    // A visible parent now ends in this child. Edits off the active branch leave it intact.
     const cached = pathCache.get(m.sessionId)
-    if (cached && m.parentId) {
-      const at = m.parentId === cached.rootId ? 0 : cached.ids.indexOf(m.parentId) + 1
-      if (at > 0 || m.parentId === cached.rootId) cached.ids = [...cached.ids.slice(0, at), id]
+    if (cached) {
+      const at = m.parentId === cached.rootId ? 0 : cached.ids.lastIndexOf(m.parentId) + 1
+      if (at || m.parentId === cached.rootId) {
+        cached.ids.length = at
+        cached.ids.push(id)
+      }
     }
     run('update sessions set updated_at = ? where id = ?', now, m.sessionId)
-    // A bot reporting back is news in the thread until the user opens it.
     if (m.post?.kind === 'report') run(`update sessions set ${NEWS_AT} where id = ?`, now, m.sessionId)
-    return getMessage(id)!
+    // Only the author trigger can have changed a fresh message. It has no files or lines yet.
+    return toMessages([one<MessageRow>('select * from messages where id = ?', id)!], new Map())[0]!
   }
 
   const createSession = (input: {
@@ -564,18 +526,20 @@ export const makeDb = (file: string) => {
       return getSession(id)!
     })
 
-  /**
-   * The ids of the visible conversation, root excluded: `active_child_id` followed from the root,
-   * in one recursive query over the primary key. Reading the chat's whole tree to walk it here
-   * cost a row per message of the chat (every branch included) each time a message was sent.
-   * Stops where the walk leaves the session or comes back to a message it has passed.
-   */
-  const activeIds = (session: Session): string[] => {
+  let dataVersion: number | undefined
+  /** Follow active children from the root, stopping at cycles and session boundaries. */
+  const activeIds = (session: Session): readonly string[] => {
+    // Only commits from other connections change this value. Local writes maintain the cache.
+    const version = one<{ data_version: number }>('pragma data_version')!.data_version
+    if (version !== dataVersion) {
+      pathCache.clear()
+      dataVersion = version
+    }
     const cached = pathCache.get(session.id)
-    if (cached && cached.rootId === session.rootId) return cached.ids.slice()
+    if (cached && cached.rootId === session.rootId) return cached.ids
     const ids = walkActive(session)
     pathCache.set(session.id, { rootId: session.rootId, ids })
-    return ids.slice()
+    return ids
   }
 
   const walkActive = (session: Session): string[] => {
@@ -603,11 +567,10 @@ export const makeDb = (file: string) => {
     return ids
   }
 
-  /** The newest message of the visible conversation, or the root when it is empty. */
   const activeLeaf = (session: Session): string => activeIds(session).at(-1) ?? session.rootId
 
   /** Path nodes for `ids` (consecutive messages of the visible conversation), with their siblings. */
-  const pathNodes = (session: Session, ids: string[]): PathNode[] => {
+  const pathNodes = (session: Session, ids: readonly string[]): PathNode[] => {
     if (ids.length === 0) return []
     const rows = new Map(
       all<MessageRow>('select * from messages where id in (select value from json_each(?))', JSON.stringify(ids)).map((r) => [r.id, r])
@@ -616,7 +579,8 @@ export const makeDb = (file: string) => {
     const parents = [...new Set(messages.flatMap((m) => (m.parentId ? [m.parentId] : [])))]
     const children = groupBy(
       all<{ id: string; parent_id: string }>(
-        'select id, parent_id from messages where parent_id in (select value from json_each(?)) and session_id = ? order by seq',
+        // Without the parent index SQLite scans the whole session even for a two-message tail.
+        'select id, parent_id from messages indexed by messages_parent where parent_id in (select value from json_each(?)) and session_id = ? order by seq',
         JSON.stringify(parents),
         session.id
       ),
@@ -629,29 +593,13 @@ export const makeDb = (file: string) => {
     })
   }
 
-  /** The visible conversation: follow `active_child_id` from the root, skipping the root itself. */
   const activePath = (session: Session): PathNode[] => pathNodes(session, activeIds(session))
 
-  /** The last `count` messages of the visible conversation (all of it when shorter). */
-  const activeTail = (session: Session, count: number): PathNode[] => pathNodes(session, activeIds(session).slice(-count))
-
-  /** Root-to-node ancestry of a message (including the node, excluding the root), in one recursive query. */
-  const lineage = (messageId: string): Message[] => {
-    const rows = all<MessageRow & { n: number }>(
-      `with recursive up(id, parent_id, role, n) as (
-         select id, parent_id, role, 0 from messages where id = ?
-         union all
-         select m.id, m.parent_id, m.role, u.n + 1 from up u join messages m on m.id = u.parent_id
-         where u.role != 'root' and u.n < 1000000
-       )
-       select m.*, u.n from up u join messages m on m.id = u.id where u.role != 'root' order by u.n desc`,
-      messageId
-    )
-    return toMessages(rows)
-  }
+  const activeTail = (session: Session, count: number): PathNode[] => count > 0 ? pathNodes(session, activeIds(session).slice(-count)) : []
 
   /** The last `count` messages of `messageId`'s lineage (the node included, the root not), root first. */
   const recentLineage = (messageId: string, count: number): Message[] => {
+    if (count <= 0) return []
     const rows = all<MessageRow & { n: number }>(
       `with recursive up(id, parent_id, role, n) as (
          select id, parent_id, role, 0 from messages where id = ?
@@ -666,13 +614,9 @@ export const makeDb = (file: string) => {
     return toMessages(rows)
   }
 
-  /**
-   * The end of `messageId`'s lineage (root first), read from the end only as far back as `enough`
-   * needs: 16 messages, then 8 times as many each time, until `enough` says so or the root is
-   * reached. `enough` must hold of a longer end whenever it holds of a shorter one (it looks for
-   * something in it), so the result is the same as reading the whole lineage, then cutting it.
-   * A long chat's whole lineage, every message with its attachments, was read on every turn.
-   */
+  const lineage = (messageId: string) => recentLineage(messageId, 1_000_001)
+
+  /** Read increasingly long suffixes, oldest first. Once `enough` succeeds it must also hold for every longer suffix. */
   const lineageUntil = (messageId: string, enough: (end: readonly Message[]) => boolean): Message[] => {
     for (let count = 16; ; count *= 8) {
       const end = recentLineage(messageId, count)
@@ -680,7 +624,6 @@ export const makeDb = (file: string) => {
     }
   }
 
-  /** Make `messageId` visible: point every ancestor's active child along its lineage. */
   const activate = (messageId: string) => {
     run(
       `with recursive up(id, parent_id) as (
@@ -696,8 +639,8 @@ export const makeDb = (file: string) => {
   /** Another row for attachment `id`, bound to `messageId`: branches and forks keep their files apart. */
   const copyAttachment = (id: string, messageId: string) =>
     run(
-      `insert into attachments (id, message_id, name, mime, size, kind, path, created_at, analysis, video)
-       select ?, ?, name, mime, size, kind, path, created_at, analysis, video from attachments where id = ?`,
+      `insert into attachments (id, message_id, name, mime, size, kind, path, created_at, analysis, video, transcript)
+       select ?, ?, name, mime, size, kind, path, created_at, analysis, video, transcript from attachments where id = ?`,
       randomUUID(),
       messageId,
       id
@@ -765,10 +708,11 @@ export const makeDb = (file: string) => {
       return unreferenced(paths, agentSessions)
     })
 
-  const jobs = makeJobsDb({ all, one, run, transaction, unreferenced, getSession, createSession, forkSession, deleteSession, activePath, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns })
+  const jobs = makeJobsDb({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns })
 
   return {
     ...jobs,
+    transaction,
     /** Threads, each with where it stands; the primary's conversation is primarySession(). */
     listSessions: (): ListedSession[] =>
       all<ListedRow>(
@@ -779,18 +723,13 @@ export const makeDb = (file: string) => {
            exists (select 1 from usage_pauses p where p.session_id = s.id) as limit_paused
          from sessions s where s.kind != 'primary' order by s.updated_at desc`
       ).map(toListed),
-    /** The user opened a thread, or saw a reply end in it. */
     markRead: (id: string) => {
       // Never before news already there, even news from this same millisecond.
       run('update sessions set read_at = max(?, coalesce(activity_at, 0)) where id = ?', Date.now(), id)
     },
-    /**
-     * Deletes chats that never got a message (left over from when "New chat" saved a row
-     * straight away), and jobs left with no thread. Returns how many chats went.
-     */
+    /** Remove empty drafts from older versions and any jobs left without a thread. */
     pruneEmptySessions: (): number =>
       transaction(() => {
-        // The primary's conversation holds no messages of its own (its turns are in job threads).
         const gone = Number(
           run(
             `delete from sessions where kind != 'primary' and not exists (
@@ -811,7 +750,7 @@ export const makeDb = (file: string) => {
         computerMode?: ComputerMode
         pinned?: boolean
       }
-    ) => {
+    ) => transaction(() => {
       // Neither pinning nor unpinning touches updated_at, so the chat keeps its date group.
       if (patch.pinned === true) run('update sessions set pinned_at = coalesce(pinned_at, ?) where id = ?', Date.now(), id)
       if (patch.pinned === false) run('update sessions set pinned_at = null where id = ?', id)
@@ -820,8 +759,7 @@ export const makeDb = (file: string) => {
       if (patch.model !== undefined) run('update sessions set model = ? where id = ?', patch.model, id)
       if (patch.systemPrompt !== undefined)
         run('update sessions set system_prompt = ? where id = ?', patch.systemPrompt, id)
-    },
-    /** Sets the title only while it is still `expected`, so a rename in the meantime wins. */
+    }),
     retitle: (id: string, expected: string, title: string): boolean =>
       Number(run('update sessions set title = ? where id = ? and title = ?', title, id, expected).changes) > 0,
     deleteSession,
@@ -845,36 +783,33 @@ export const makeDb = (file: string) => {
     /** A job's threads: its shared ones first, then the bots' own, each in the order they were made. */
     jobThreads: (jobId: string): Session[] =>
       all<SessionRow>(`select * from sessions where job_id = ? order by kind != 'shared', created_at, rowid`, jobId).map(toSession),
-    /** Every bot's own thread on a job, the latest first. */
     workerThreads: (): Session[] =>
       all<SessionRow>(`select * from sessions where kind = 'worker' and job_id is not null and bot_id is not null order by updated_at desc`).map(toSession),
     streamingIds: (sessionId: string): string[] =>
       all<{ id: string }>(`select id from messages where session_id = ? and status = 'streaming'`, sessionId).map((r) => r.id),
     getMessage,
-    /**
-     * A reply's lines from `fromIndex` on, and its status. A window catching up on a streaming
-     * reply asks this after every reply ends; reading only the lines it lacks, rather than the
-     * whole reply joined and split again, keeps that small however long the reply is.
-     */
+    /** Return only missing lines. A caught-up window should never read the full reply. */
     linesSince: (messageId: string, fromIndex: number): { lines: string[]; status: MessageStatus } | undefined => {
-      const row = one<{ content: string; line_count: number; status: string }>(
-        'select content, line_count, status from messages where id = ?',
+      const row = one<{ line_count: number; status: MessageStatus }>(
+        'select line_count, status from messages where id = ?',
         messageId
       )
       if (!row) return undefined
-      const status = row.status as MessageStatus
+      const { status } = row
       const from = Math.max(0, fromIndex)
       if (row.line_count === 0 || from >= row.line_count) return { lines: [], status }
       const pending = all<{ idx: number; text: string }>(
-        'select idx, text from message_lines where message_id = ? and idx >= ? order by idx',
+        'select idx, text from message_lines where message_id = ? and idx >= ? and idx < ? order by idx',
         messageId,
-        from
+        from,
+        row.line_count
       )
-      // Every line asked for is still in message_lines (the usual case while it streams).
       if (pending.length === row.line_count - from && (pending[0]?.idx ?? from) === from) return { lines: pending.map((l) => l.text), status }
-      // Some are folded into content already: read the reply whole.
-      const streamed = pendingLines([messageId]).get(messageId)
-      return { lines: joinLines(row, streamed).split('\n').slice(from), status }
+      const folded = one<{ content: string }>('select content from messages where id = ?', messageId)
+      if (!folded) return undefined
+      const lines = folded.content.split('\n').slice(from, row.line_count - pending.length)
+      for (const line of pending) lines.push(line.text)
+      return { lines, status }
     },
     insertMessage: (m: NewMessage) => transaction(() => insertMessage(m)),
     activePath,
@@ -892,13 +827,11 @@ export const makeDb = (file: string) => {
         run('insert into message_lines (message_id, idx, text) values (?, ?, ?)', messageId, row.line_count - 1, text)
         return row.line_count - 1
       }),
-    /** How many lines a message has stored. */
     lineCount: (messageId: string): number => one<{ line_count: number }>('select line_count from messages where id = ?', messageId)?.line_count ?? 0,
     setStatus: (messageId: string, status: MessageStatus, error: string | null = null, tailPartial = false) =>
       transaction(() => {
         if (status !== 'streaming') foldLines(messageId)
         run('update messages set status = ?, error = ?, tail_partial = ? where id = ?', status, error, tailPartial ? 1 : 0, messageId)
-        // A reply that ended is news in its thread until the user sees it.
         if (ENDED.has(status))
           run(`update sessions set ${NEWS_AT} where id = (select session_id from messages where id = ? and role = 'assistant')`, Date.now(), messageId)
       }),
@@ -913,12 +846,7 @@ export const makeDb = (file: string) => {
       const row = one<{ agent_session: string | null; agent_uuid: string | null }>('select agent_session, agent_uuid from messages where id = ?', messageId)
       return row?.agent_session ? { session: row.agent_session, uuid: row.agent_uuid } : null
     },
-    /**
-     * A reply starts writing to `session`. Its checkpoint stays only if it was already in that
-     * session (a reply continued in place); in another one it means nothing. Returns the session it
-     * moves off when no message refers to that one any more (a reply that ended before its first
-     * checkpoint, run again elsewhere), so its file can go; else null.
-     */
+    /** Keep checkpoints only for same-session continuations. Return the old session for deletion if now unreferenced. */
     claimAgentSession: (messageId: string, session: string): string | null =>
       transaction(() => {
         const before = one<{ agent_session: string | null }>('select agent_session from messages where id = ?', messageId)?.agent_session ?? null
@@ -936,11 +864,7 @@ export const makeDb = (file: string) => {
     setAgentCost: (messageId: string, cost: number) => {
       run('update messages set agent_cost = ? where id = ?', cost, messageId)
     },
-    /**
-     * The reply that last started writing to a session. Chat forks copy no session, so it is always
-     * its own chat's. A reply that ended before its first checkpoint (stopped, or failed at once)
-     * left nothing to continue from, so it doesn't count: the next turn needn't fork for it.
-     */
+    /** Replies that never reached their first checkpoint do not require the next turn to fork. */
     agentTip: (session: string): string | null =>
       one<{ id: string }>(
         `select id from messages where agent_session = ? and (agent_uuid is not null or status = 'streaming') order by seq desc limit 1`,
@@ -948,10 +872,7 @@ export const makeDb = (file: string) => {
       )?.id ?? null,
     agentCost: (session: string): number =>
       one<{ cost: number | null }>('select max(agent_cost) as cost from messages where agent_session = ?', session)?.cost ?? 0,
-    /**
-     * Before continuing a reply that ended mid-line, takes the partial last line back
-     * out of the row so the continuation can complete it. Returns that line, or null.
-     */
+    /** Remove and return the unfinished last line so Continue can complete it. */
     reopenTail: (messageId: string): string | null =>
       transaction(() => {
         foldLines(messageId)
@@ -965,7 +886,6 @@ export const makeDb = (file: string) => {
         run('update messages set content = ?, line_count = ?, tail_partial = 0 where id = ?', lines.join('\n'), row.line_count - 1, messageId)
         return tail
       }),
-    /** Crash recovery: anything still `streaming` at startup was cut off. */
     markInterrupted: (): number =>
       transaction(() => {
         for (const { message_id } of all<{ message_id: string }>('select distinct message_id from message_lines')) foldLines(message_id)
@@ -990,14 +910,14 @@ export const makeDb = (file: string) => {
       return { ...a, id, messageId: null, createdAt: now, analysis: null, video }
     },
     getAttachment: (id: string): StoredAttachment | undefined => {
-      const row = one<AttachmentRow>('select * from attachments where id = ?', id)
+      const row = one<AttachmentRow>(`select ${attachmentColumns} from attachments a where id = ?`, id)
       return row ? toAttachment(row) : undefined
     },
     /** Pending uploads are bound to a message when it is sent. Edits copy rows so branches stay independent. */
     bindAttachments: (ids: readonly string[], messageId: string) =>
       transaction(() => {
         for (const id of ids) {
-          const a = one<AttachmentRow>('select * from attachments where id = ?', id)
+          const a = one<{ message_id: string | null }>('select message_id from attachments where id = ?', id)
           if (!a) continue
           if (a.message_id === null) {
             run('update attachments set message_id = ? where id = ?', messageId, id)
@@ -1013,7 +933,7 @@ export const makeDb = (file: string) => {
     /** The latest video called `name` sent in a chat (names are matched without case). */
     videoNamed: (sessionId: string, name: string): StoredAttachment | undefined => {
       const row = one<AttachmentRow>(
-        `select a.* from attachments a join messages m on m.id = a.message_id
+        `select ${attachmentColumns} from attachments a join messages m on m.id = a.message_id
           where m.session_id = ? and a.kind = 'video' and lower(a.name) = lower(?) order by a.created_at desc limit 1`,
         sessionId,
         name
@@ -1027,17 +947,15 @@ export const makeDb = (file: string) => {
       run('update attachments set transcript = ? where path = ?', transcript, path)
     },
     /** Removes a pending (unsent) attachment and reports whether its file is now unreferenced. */
-    discardAttachment: (id: string): string | null => {
-      const a = one<AttachmentRow>('select * from attachments where id = ? and message_id is null', id)
-      if (!a) return null
-      run('delete from attachments where id = ?', id)
-      return one('select 1 from attachments where path = ?', a.path) ? null : a.path
-    },
+    discardAttachment: (id: string): string | null =>
+      transaction(() => {
+        const a = one<{ path: string }>('delete from attachments where id = ? and message_id is null returning path', id)
+        return a && !one('select 1 from attachments where path = ?', a.path) ? a.path : null
+      }),
     /** Pending uploads older than the cutoff were abandoned; returns their unreferenced files. */
     pruneOrphanAttachments: (olderThan: number): string[] =>
       transaction(() => {
-        const rows = all<AttachmentRow>('select * from attachments where message_id is null and created_at < ?', olderThan)
-        run('delete from attachments where message_id is null and created_at < ?', olderThan)
+        const rows = all<{ path: string }>('delete from attachments where message_id is null and created_at < ? returning path', olderThan)
         return unreferenced(rows.map((r) => r.path)).files
       }),
     ...memory,
@@ -1052,10 +970,7 @@ export const makeDb = (file: string) => {
 
 export type DbApi = ReturnType<typeof makeDb>
 
-/**
- * Effect façade over the synchronous SQLite repository. `use` turns any thrown
- * error into a typed `DbError`; `require` turns a missing row into `NotFound`.
- */
+/** `use` maps thrown errors to DbError. `require` also maps missing rows to NotFound. */
 export class Db extends Context.Service<
   Db,
   {

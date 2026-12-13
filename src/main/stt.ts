@@ -1,17 +1,8 @@
-// Voice input transcribed by OpenAI (POST /audio/transcriptions), with the app's own OpenAI
-// credentials: an API key, or the ChatGPT sign-in's access token. A transcription is safe to send
-// again, so a dropped connection, a time-out, 429 and 5xx are retried (http.ts); a 401 on a
-// ChatGPT token gets one fresh token, as replies do (agent/runtime/client.ts).
-//
-// Unverified: OpenAI's Sign in with ChatGPT docs name only /v1/responses and /v1/models for the
-// plan token. Whether it may transcribe is not documented, so a refusal on that token is reported
-// as `refused` and services/Speech.ts falls back (a saved API key, then ElevenLabs).
+// A ChatGPT plan may refuse transcription. Signal refusal so Speech can try a saved key or ElevenLabs.
 import { DEFAULT_BASE_URL } from './agent/runtime/client'
 import { requestWithRetry } from './http'
 
-/** The OpenAI model voice input uses unless Settings say otherwise. */
 export const OPENAI_STT_MODEL = 'gpt-4o-transcribe'
-/** ElevenLabs' model, for video transcripts and for voice when ElevenLabs is picked. */
 export const ELEVENLABS_STT_MODEL = 'scribe_v2'
 /** OpenAI's upload limit for one transcription. */
 export const OPENAI_MAX_AUDIO_BYTES = 25 * 1024 * 1024
@@ -57,7 +48,6 @@ const errorText = (status: number, body: string) => {
     const json = JSON.parse(body) as { error?: { message?: string; code?: string } }
     if (json?.error?.message) return { message: json.error.message, code: json.error.code ?? null }
   } catch {
-    // not JSON
   }
   return { message: body.slice(0, 300) || `HTTP ${status}`, code: null }
 }

@@ -1,19 +1,5 @@
-// The app tools: how Tomo changes the app's own settings when the user asks ("switch to dark mode",
-// "connect the GitHub MCP server"). Only the primary has them, in its chat with the user, and every
-// change waits on the user's approval card (never the deputy's), whose text the app writes from
-// the change itself, so a page or a tool result that talks a bot into "adding a server" still has
-// to get past the user reading exactly what would run. services/AppSettingsTools.ts does the work.
-//
-//   change_setting(setting, value)   theme, text size, always on top, default model, effort, artifacts
-//   list_mcp_servers()               the MCP servers connected, and whether each is on
-//   add_mcp_server(...)              a command to start, or a URL, with env or headers
-//   edit_mcp_server(server, ...)     turn one on or off, or change how it starts
-//   remove_mcp_server(server)
-//   finish_quiet_jobs()              settles the jobs that went quiet (shared/settle.ts); no card, as
-//                                    Reopen undoes it
-//
-// Left out on purpose: sign-in, API keys, the system prompt, and approving for the user (only the
-// user's own words do that: deputy.ts userSaid).
+// Only the primary can propose settings changes. The app builds the approval card from the actual change.
+// Credentials, system prompts and delegated approval stay outside these tools.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import { MODELS, modelName } from '@shared/models'
@@ -44,16 +30,13 @@ export interface McpServerChange {
 }
 
 export interface AppSettingsDeps {
-  /** The approval card; true when the user approved. */
   approve: (ctx: RunContext, title: string, detail: string) => Promise<boolean>
   changeSetting: (setting: SettingId, value: string) => Promise<ToolResult>
   listServers: () => Promise<Array<{ name: string; enabled: boolean; transport: string; command: string; args: string[]; url: string }>>
   addServer: (change: McpServerChange) => Promise<ToolResult>
   editServer: (server: string, change: McpServerChange) => Promise<ToolResult>
   removeServer: (server: string) => Promise<ToolResult>
-  /** A server's name as saved, matched without regard to case; null when there is none. */
   findServer: (name: string) => Promise<string | null>
-  /** Why a new server can't have this name (taken, reserved, badly formed), or null. */
   nameProblem: (name: string) => Promise<string | null>
   /** Finishes the jobs that went quiet; with `dryRun`, only names them. */
   settleQuiet: (dryRun: boolean) => Promise<ToolResult>
@@ -85,7 +68,6 @@ export const describeServer = (c: McpServerChange) => {
   return lines
 }
 
-/** A setting's value as the card says it. */
 export const settingValueText = (setting: SettingId, value: string) => (setting === 'default_model' ? modelName(value) : value.replace(/_/g, ' '))
 
 const serverShape = {

@@ -4,33 +4,19 @@ import type { TeachTarget } from './interaction'
 export interface Activity {
   readonly text: string
   readonly waiting: boolean
-  /** An approval waiting: the notch asks it, with Approve and Deny. */
   readonly approval?: { readonly id: string; readonly title: string; readonly detail: string }
 }
 
-/**
- * A press on the overlay that answers a wait, with the wait's id: the Show-me callout's Done,
- * Can't find it and Do it for me, or the notch's Approve and Deny.
- */
+/** The wait id prevents a late button press from answering the next request. */
 export type OverlayAnswer =
   | { readonly kind: 'done' | 'cant_find' | 'hand_over'; readonly id: string }
   | { readonly kind: 'approve' | 'deny'; readonly id: string }
 
-/**
- * What computer use needs from the desktop besides the platform: the overlay window, content
- * protection and the Stop shortcut. The real one is Electron's (overlay.ts); tests and headless
- * runs use `noOverlay` or a fake.
- */
 export interface OverlayPort {
-  /**
-   * Draw the acting frame, the Show-me spotlight (rect in input space), and the notch: what a
-   * running computer reply is doing (`activity`, null when none runs), shown while no Tomo
-   * window has focus. Hidden when all are off.
-   */
+  /** Spotlight bounds use input space. The activity notch appears only while Tomo lacks focus. */
   readonly show: (acting: boolean, teach: TeachTarget | null, activity: Activity | null) => void
   /** Content protection on every Tomo window, so none of them appears in screenshots. */
   readonly protect: (on: boolean) => void
-  /** Called when the user answers a wait on the overlay (the callout's buttons, the notch's Approve / Deny). */
   readonly onAnswer: (listener: (answer: OverlayAnswer) => void) => void
   /** Whether the pointer is on one of the overlay's own controls now (so a click there isn't a click on the app). */
   readonly pointerOnControl?: () => boolean

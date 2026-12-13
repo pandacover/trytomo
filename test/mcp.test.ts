@@ -1,6 +1,3 @@
-// The user's own MCP servers (Settings › Connections): the shared rules, the store in mcp.json
-// (secrets never leave it unencrypted), the tool set a reply gets, the check behind Test, and the
-// driver: config passed to Claude Code, step lines for calls, and a line when a server won't connect.
 import { describe, expect, test } from 'bun:test'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'

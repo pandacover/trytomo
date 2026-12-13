@@ -1,8 +1,3 @@
-// The video tools: how a bot sees and hears a video, which no model takes whole. frames
-// gives stills (evenly spread, over a stretch, or at given moments); transcript gives what is said,
-// with times and speakers, from ElevenLabs Scribe, kept once made. A video is an attachment (by
-// its id, or its name in this chat) or a file on the computer (by its path, under the bot's rule
-// for reading files). services/Videos.ts does the work behind them.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { Step } from '@shared/steps'
@@ -15,7 +10,6 @@ export const DEFAULT_FRAMES = 8
 /** Characters of transcript one call returns; a longer one is read a stretch at a time. */
 export const TRANSCRIPT_CHARS = 60_000
 
-/** A video a tool call names, found. */
 export interface FoundVideo {
   path: string
   name: string
@@ -24,7 +18,6 @@ export interface FoundVideo {
   info: VideoInfo | null
 }
 
-/** A stretch of speech: who said it (Scribe's speaker id, when it told speakers apart), and when. */
 export interface Segment {
   start: number
   end: number
@@ -33,7 +26,6 @@ export interface Segment {
 }
 
 export interface VideoDeps {
-  /** The video `ref` names, or what is wrong. May ask the user's OK to read a file. */
   readonly find: (ctx: RunContext, ref: string, signal: AbortSignal) => Promise<FoundVideo | { error: string }>
   readonly probe: (path: string) => Promise<VideoInfo | null>
   /** Stills near `times`; one within `snap` seconds of a keyframe is taken there (each says its real time). */

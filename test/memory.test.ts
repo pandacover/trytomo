@@ -20,7 +20,6 @@ describe('memory gate', () => {
   test('reads what the user says about themselves, not what they pasted', () => {
     expect(memorySource("I'm a nurse in Lisbon")).toBe("I'm a nurse in Lisbon")
     expect(memorySource('Call me Sam, and keep answers short')).toContain('Call me Sam')
-    // No first person, or only first person inside code and quotes: nothing to read.
     expect(memorySource('What is the capital of Peru?')).toBeNull()
     expect(memorySource('Fix this:\n```js\nconst my = 1 // I am\n```')).toBeNull()
     expect(memorySource('> I live in Paris\nWhat does this line mean?')).toBeNull()
@@ -33,7 +32,6 @@ describe('memory gate', () => {
     expect(memorySource('Show us an example')).toBeNull()
     expect(memorySource('How do I center a div?')).toBeNull()
     expect(memorySource('Should we use Postgres or SQLite here?')).toBeNull()
-    // Said in passing on the way to a question, it still counts.
     expect(memorySource("I'm building a Svelte app; how do I add routing?")).not.toBeNull()
     expect(memorySource('Our team uses Postgres. Can I index a JSON column?')).not.toBeNull()
   })
@@ -81,7 +79,6 @@ describe('memory replies', () => {
       dropped: []
     })
     expect(parseMemoryReply('{"add": ["Their PIN code is 1234."]}', facts, 'my PIN code is 1234')!.change).toBeNull()
-    // "The user …" phrasing is turned into the same style as everything else.
     expect(parseMemoryReply('{"add": ["The user\'s name is Luv", "the user is a software engineer."]}', [], 'I am Luv, a software engineer')!.change!.add).toEqual([
       'Name is Luv.',
       'Is a software engineer.'
@@ -96,7 +93,6 @@ describe('memory replies', () => {
       change: { add: ['Name is Luv.', 'Works as a software engineer.', 'Is considering applying to YC.'], update: [], remove: [] },
       dropped: ['Lives in Lisbon.']
     })
-    // What they're working on, mentioned in passing, is kept when the model returns it.
     expect(parseMemoryReply('{"add": ["Is working on a procedural memory project."]}', [], said)!.change!.add).toEqual([
       'Is working on a procedural memory project.'
     ])
@@ -123,12 +119,10 @@ describe('memory versions', () => {
     const lisbon = db.profile().find((f) => f.body === 'Lives in Lisbon.')!
     const moved = db.changeMemory({ add: [], update: [{ id: lisbon.id, fact: 'Lives in Porto.' }], remove: [] }, { kind: 'learned' })
     expect(moved).toEqual({ rev: 2, added: ['Lives in Porto.'], removed: ['Lives in Lisbon.'] })
-    // An update is a new version of the same record.
     expect(db.getRecord(lisbon.id)).toMatchObject({ body: 'Lives in Porto.', versions: 2, writer: 'extractor' })
     expect(db.clearMemory()!.removed).toEqual(['Lives in Porto.', 'Works as a nurse.'])
     expect(db.profile()).toEqual([])
 
-    // The profile at each version is still there.
     expect(db.profile(1).map((f) => f.body)).toEqual(['Lives in Lisbon.', 'Works as a nurse.'])
     expect(db.profile(2).map((f) => f.body)).toEqual(['Lives in Porto.', 'Works as a nurse.'])
 

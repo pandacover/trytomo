@@ -1,20 +1,5 @@
-// Watches (shared/schedules.ts Watch): checking something outside the app for a change, with no
-// model, so a bot is woken only when what it waits on has changed (services/Scheduler.ts runs the
-// checks on the schedule's interval). Pure apart from the `fetch` it is given.
-//
-// A check reads a few named values: fields of a JSON answer, or what a pattern matches in a page,
-// or, for GitHub, a pull request's state and its checks, or a workflow run's status. "Changed" is a
-// settled change, not any difference: a workflow run wakes its bot once it has completed, a pull
-// request when it is merged, closed, pushed to, or its checks have all finished. Values seen in
-// between are kept, so the wake says what changed since the last one.
-//
-// Fetching is narrow on purpose: http(s) only, no cookies (Node's fetch, not the app's session),
-// a time limit, a size limit, and no redirects when a secret is sent, so a secret goes only to the
-// address the user approved.
-//
-// What a check reads comes from outside: every value is scrubbed of the user's secrets (a page
-// that echoes a header back must not hand a bot its token), and loses its angle brackets, so no
-// value can close the <watched> fence it is shown to a bot in.
+// Poll without model calls. Keep intermediate values until a settled change wakes the bot.
+// Use cookie-free requests, forbid redirects with secrets, and scrub external values before prompt insertion.
 import { Script, createContext } from 'node:vm'
 import type { Watch } from '@shared/schedules'
 import { stableJson } from './agent/stuck'
@@ -32,7 +17,6 @@ export interface CheckDeps {
   withSecrets: (text: string) => { text: string } | { error: string }
   /** Masks the user's saved secrets in text read back (agent/secrets.ts scrubSecrets). */
   scrub?: (text: string) => string
-  /** Where GitHub's API is (tests: a local server). */
   githubApi?: string
 }
 
@@ -40,11 +24,9 @@ export const CHECK_TIMEOUT_MS = 20_000
 /** The longest a bot's pattern may run over a page: a bad one mustn't hang the app. */
 export const MATCH_TIMEOUT_MS = 250
 export const MAX_BODY = 1_000_000
-/** How long a value is kept and shown; longer ones are cut. */
 const VALUE_CHARS = 120
 const GITHUB_API = 'https://api.github.com'
 
-/** A value as kept and shown: one line, no angle brackets (they could close a <watched> fence), cut short. */
 const clip = (s: string) => {
   const line = s
     .replace(/\s+/g, ' ')
@@ -54,7 +36,6 @@ const clip = (s: string) => {
   return line.length > VALUE_CHARS ? `${line.slice(0, VALUE_CHARS - 1)}…` : line
 }
 
-/** A JSON value at a dotted path ("head.sha", "items.0.state"); undefined when it isn't there. */
 export const atPath = (value: unknown, path: string): unknown => {
   let v = value
   for (const key of path.split('.')) {
@@ -64,7 +45,6 @@ export const atPath = (value: unknown, path: string): unknown => {
   return v
 }
 
-/** What `re` matches in `text` (its first group if it has one), with a time limit; null for none. */
 export const matchWithin = (re: RegExp, text: string, ms = MATCH_TIMEOUT_MS): { found: string | null } | { error: string } => {
   try {
     const m = new Script('re.exec(text)').runInContext(createContext({ re, text }), { timeout: ms }) as RegExpExecArray | null
@@ -76,7 +56,6 @@ export const matchWithin = (re: RegExp, text: string, ms = MATCH_TIMEOUT_MS): { 
 
 const shown = (v: unknown) => (v === undefined ? '(missing)' : typeof v === 'string' ? clip(v) : clip(stableJson(v)))
 
-/** Reads a GitHub link or shorthand: a pull request (owner/repo#12, …/pull/12) or a workflow run (…/actions/runs/123). */
 export const parseGithub = (text: string): { kind: 'github_pr'; repo: string; number: number } | { kind: 'github_run'; repo: string; runId: number } | null => {
   const t = text.trim()
   const pr = /^(?:https?:\/\/github\.com\/)?([\w.-]+\/[\w.-]+)(?:#|\/pull\/)(\d+)\/?$/.exec(t)
@@ -88,7 +67,6 @@ export const parseGithub = (text: string): { kind: 'github_pr'; repo: string; nu
 
 export { watchAddress } from '@shared/schedules'
 
-/** Why an address can't be watched, or null. */
 export const urlProblem = (url: string, withSecret: boolean): string | null => {
   let u: URL
   try {
@@ -110,7 +88,6 @@ const HEADER_NAME = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$/
 /** Header names that carry credentials: their values must be saved secrets, not pasted. */
 const CREDENTIAL_HEADER = /auth|token|key|cookie|secret|session|password/i
 
-/** What watch_for_change is given, as far as what it watches goes. */
 export interface WatchSpec {
   fields?: string[] | undefined
   match?: string | undefined
@@ -120,7 +97,6 @@ export interface WatchSpec {
   token?: string | undefined
 }
 
-/** A watch from what a bot asked for, or why it can't be one. */
 export const readWatch = (what: string, spec: WatchSpec): { watch: Watch } | { error: string } => {
   const token = spec.token?.trim()
   if (token !== undefined && token !== '' && !SECRET_NAME.test(token))
@@ -176,7 +152,6 @@ export const readWatch = (what: string, spec: WatchSpec): { watch: Watch } | { e
   }
 }
 
-/** The secrets a watch sends, by name. */
 export const watchSecrets = (w: Watch): string[] => {
   const texts = w.kind === 'url' ? Object.values(w.headers ?? {}) : w.token ? [`{{secret:${w.token}}}`] : []
   return [...new Set(texts.flatMap((t) => [...t.matchAll(/\{\{secret:([a-z0-9][a-z0-9_-]{0,47})\}\}/g)].map((m) => m[1]!)))]
@@ -274,7 +249,6 @@ const githubHeaders = (token?: string): Record<string, string> => ({
   ...(token ? { Authorization: `Bearer {{secret:${token}}}` } : {})
 })
 
-/** What a pull request's checks come to: "3 passed", "1 failed · 2 running". */
 export const checksText = (runs: Array<{ status?: string; conclusion?: string | null }>) => {
   if (runs.length === 0) return { text: 'none', running: 0 }
   let running = 0
@@ -292,7 +266,6 @@ export const checksText = (runs: Array<{ status?: string; conclusion?: string | 
   return { text: parts.join(' · '), running }
 }
 
-/** Reads a watch's values now. */
 export const checkWatch = async (w: Watch, deps: CheckDeps): Promise<CheckResult> => {
   const secret = watchSecrets(w).length > 0
   if (w.kind === 'url') {
@@ -347,7 +320,6 @@ export interface Change {
   to: string
 }
 
-/** What differs between two readings (fields in either). */
 export const changes = (before: Values, after: Values): Change[] =>
   [...new Set([...Object.keys(before), ...Object.keys(after)])]
     .filter((f) => before[f] !== after[f])
@@ -370,14 +342,12 @@ export const shouldWake = (w: Watch, sinceWake: Change[], now: Values): boolean 
   return true
 }
 
-/** Whether there is nothing left to watch for: a run that has completed, a pull request merged or closed. Why, or null. */
 export const finished = (w: Watch, now: Values): string | null => {
   if (w.kind === 'github_run') return now.status === 'completed' ? `The run finished (${now.conclusion}).` : null
   if (w.kind === 'github_pr') return now.state === 'merged' ? 'The pull request was merged.' : now.state === 'closed' ? 'The pull request was closed.' : null
   return null
 }
 
-/** Whether a watch would wake at once, as it is set: it's already as asked (a `when` met, a run done). */
 export const alreadyThere = (w: Watch, now: Values): string | null => {
   const done = finished(w, now)
   if (done) return done

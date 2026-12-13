@@ -1,16 +1,5 @@
-// Videos for models: their length and size, and stills from them. the models can't watch a video, so it
-// looks at frames.
-//
-// Probing runs here, in the main process: Mediabunny reads the container's headers (MP4, MOV, WebM,
-// MKV and more) in a few milliseconds, without decoding anything or opening a window.
-//
-// Frames come from a worker page (renderer/src/video/worker.ts) in a hidden WebContentsView, which
-// decodes with WebCodecs in software and never touches the GPU process (see there for why). It
-// reads the file through `video:read`, a byte range at a time, so a 1 GB video costs only the
-// packets each frame needs. Each call gets a fresh view, closed the moment it is done, one call at
-// a time: starting one costs about 200 ms, and a view kept for reuse slowed down after a few heavy
-// videos (HEVC went from 0.6 s to 16 s for 16 frames, waiting, not working), while its memory
-// stayed held. A view isn't a window, so it never keeps the app open.
+// Probe headers in main. Decode byte ranges in a fresh, hidden worker for each request.
+// Reusing a worker retained memory and slowed later HEVC decodes.
 import { open, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 import { WebContentsView, app, ipcMain } from 'electron'
@@ -18,7 +7,6 @@ import type { VideoInfo } from '@shared/types'
 import type { GrabRequest, GrabResult } from '@shared/video'
 import { TimedOut, within } from './bounded'
 
-/** The longest edge a frame goes to a model at (the models scale larger images down to about this). */
 export const FRAME_EDGE = 1024
 /** Codecs WebCodecs decodes here (HEVC only where the OS has a decoder). */
 const DECODABLE = new Set(['avc', 'hevc', 'vp8', 'vp9', 'av1'])
@@ -27,18 +15,15 @@ const BUDGET_MS = 20_000
 /** Past this the worker is taken to be stuck, and closed. */
 const HARD_MS = 35_000
 const PROBE_MS = 10_000
-/** Opening the worker page normally takes about 200 ms. */
 const START_MS = 15_000
 /** The most one read may ask for (the reader asks for far less). */
 const MAX_READ = 32 * 1024 * 1024
 
-/** `p`, or a failure saying `what` after `ms`. */
 const timeout = <A>(p: Promise<A>, ms: number, what: string, onTimeout?: () => void) =>
   within(p, ms, what, onTimeout).catch((e: unknown) => {
     throw e instanceof TimedOut ? new Error(what) : e
   })
 
-/** The video's length and picture size (as shown, turned by its rotation), or null when it can't be decoded here. */
 export const probeVideo = async (path: string): Promise<VideoInfo | null> => {
   // Loaded the first time a video is read, not with the app.
   const { ALL_FORMATS, FilePathSource, Input } = await import('mediabunny')
@@ -112,9 +97,7 @@ const worker = async () => {
 }
 
 export interface Frame {
-  /** Seconds into the video. */
   time: number
-  /** JPEG, base64. */
   data: string
 }
 

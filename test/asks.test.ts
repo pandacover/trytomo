@@ -1,33 +1,16 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import type { Step } from '../src/shared/steps'
 import { secretNameOf } from '../src/shared/asks'
 import { browserModule } from '../src/main/agent/browser'
 import { askModule, choiceAnswerText, type AskRequest } from '../src/main/agent/ask'
-import { inProcess, type ToolModule } from '../src/main/agent/module'
 import { scrubSecrets, setSecretVault, shownText, withSecrets } from '../src/main/agent/secrets'
 import type { BrowserApi } from '../src/main/services/Browser'
+import { connectTools } from './toolKit'
 
 const TOKEN = 'ghp_' + 'a1'.repeat(30)
 const vault = (values: Record<string, string>, used: string[] = []) =>
   setSecretVault({ get: (n) => values[n] ?? null, values: () => Object.values(values), used: (n) => void used.push(n) })
 afterEach(() => setSecretVault(null))
-
-const connect = async (make: (ctx: Parameters<ReturnType<typeof browserModule>>[0]) => ToolModule) => {
-  const steps: Step[] = []
-  const module = make({ sessionId: 's', messageId: 'm', signal: new AbortController().signal, step: async (s) => void steps.push(s), attach: async () => {} })
-  const [a, b] = InMemoryTransport.createLinkedPair()
-  await inProcess(module).connect(b)
-  const client = new Client({ name: 'test', version: '1' })
-  await client.connect(a)
-  const call = async (name: string, args: object) => {
-    const out = (await client.callTool({ name, arguments: args as Record<string, unknown> })) as { content: Array<{ text?: string }>; isError?: boolean }
-    return { text: out.content.map((c) => c.text ?? '').join(''), isError: out.isError === true, step: steps.at(-1) }
-  }
-  return { call }
-}
 
 describe('secrets in tool calls', () => {
   test('a placeholder becomes the value; a missing one is an error naming it', () => {
@@ -59,13 +42,13 @@ describe('secrets in tool calls', () => {
       status: () => Effect.void,
       release: Effect.void
     } as unknown as BrowserApi
-    const { call } = await connect((ctx) => browserModule(browser)(ctx))
-    const r = await call('type', { ref: 'e1', text: '{{secret:github-token}}' })
+    await using tools = await connectTools(browserModule(browser))
+    const r = await tools.call('type', { ref: 'e1', text: '{{secret:github-token}}' })
     expect(typed).toEqual([TOKEN])
     expect(JSON.stringify(r.step)).not.toContain(TOKEN.slice(0, 10))
     expect(r.step?.label).toContain('«github-token»')
     expect(r.text).not.toContain(TOKEN.slice(0, 10))
-    const bad = await call('type', { ref: 'e1', text: '{{secret:unknown}}' })
+    const bad = await tools.call('type', { ref: 'e1', text: '{{secret:unknown}}' })
     expect(bad.isError).toBe(true)
     expect(typed).toHaveLength(1)
   })
@@ -74,10 +57,8 @@ describe('secrets in tool calls', () => {
 describe('ask tools', () => {
   test('ask_user cleans the options, waits for the answer, and tells the model what was picked', async () => {
     const asked: AskRequest[] = []
-    const { call } = await connect((ctx) =>
-      askModule({ ask: async (_c, r) => (asked.push(r), { kind: 'chose', labels: ['B'], note: 'quickly' }), secrets: () => [] })(ctx)
-    )
-    const r = await call('ask_user', { question: '  Which?  ', options: [{ label: 'A' }, { label: ' B ', detail: 'the second' }, { label: 'a' }] })
+    await using tools = await connectTools(askModule({ ask: async (_c, r) => (asked.push(r), { kind: 'chose', labels: ['B'], note: 'quickly' }), secrets: () => [] }))
+    const r = await tools.call('ask_user', { question: '  Which?  ', options: [{ label: 'A' }, { label: ' B ', detail: 'the second' }, { label: 'a' }] })
     expect(asked[0]).toEqual({ kind: 'choice', question: 'Which?', options: [{ label: 'A' }, { label: 'B', detail: 'the second' }], multiple: false })
     expect(r.text).toBe('The user chose: B. They added: quickly')
     expect(r.step).toMatchObject({ tool: 'ask', ok: true, detail: 'B' })
@@ -85,15 +66,13 @@ describe('ask tools', () => {
 
   test('request_secret answers with the placeholder, never a value; a decline says so', async () => {
     let answer: 'secret' | 'declined' = 'secret'
-    const { call } = await connect((ctx) =>
-      askModule({ ask: async () => (answer === 'secret' ? { kind: 'secret', value: '' } : { kind: 'declined' }), secrets: () => [{ name: 'x', label: 'X' }] })(ctx)
-    )
-    const r = await call('request_secret', { label: 'GitHub token', reason: 'For the PR' })
+    await using tools = await connectTools(askModule({ ask: async () => (answer === 'secret' ? { kind: 'secret', value: '' } : { kind: 'declined' }), secrets: () => [{ name: 'x', label: 'X' }] }))
+    const r = await tools.call('request_secret', { label: 'GitHub token', reason: 'For the PR' })
     expect(r.text).toContain('{{secret:github-token}}')
     answer = 'declined'
-    expect((await call('request_secret', { label: 'PIN', reason: 'x' })).text).toContain('declined')
-    expect((await call('request_secret', { label: 'PIN', reason: 'x', name: 'Bad Name!' })).isError).toBe(true)
-    expect((await call('list_secrets', {})).text).toContain('{{secret:x}}: X')
+    expect((await tools.call('request_secret', { label: 'PIN', reason: 'x' })).text).toContain('declined')
+    expect((await tools.call('request_secret', { label: 'PIN', reason: 'x', name: 'Bad Name!' })).isError).toBe(true)
+    expect((await tools.call('list_secrets', {})).text).toContain('{{secret:x}}: X')
   })
 
   test('names from labels, and what each answer tells the model', () => {

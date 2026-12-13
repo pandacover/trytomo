@@ -1,5 +1,3 @@
-// Set-up the *.test.ts files share: temp data folders that go after each test, and the app's
-// services over a fake model (the layer graph main/index.ts builds, minus Electron).
 import { afterEach } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,10 +16,7 @@ import { Agent, type AgentDeps } from '../src/main/agent/driver'
 import { ComputerUse, noOverlay, type OverlayPort, type Platform } from '../src/main/computer'
 import { type Script, fakeQuery } from './fakeQuery'
 
-/**
- * `tempDir()` makes a folder under the OS temp folder; after each test, `runtimes` are disposed and
- * the folders removed (best effort: on Windows, Bun keeps a SQLite file locked after close()).
- */
+// Dispose runtimes before cleanup. On Windows, Bun may keep SQLite files locked after close.
 export const useTempDirs = (prefix: string) => {
   const dirs: string[] = []
   const runtimes: Array<{ dispose: () => Promise<void> }> = []
@@ -41,12 +36,7 @@ export const useTempDirs = (prefix: string) => {
   return { tempDir, dirs, runtimes }
 }
 
-/**
- * The app's services on `dir` over a fake model playing `script`: `providers` (the database,
- * settings, paths, the agent, attachments, computer use and `extra`), and Chat, Jobs and Team on
- * them, with every event windows would get in `events` (and passed to `onEvent`). `config` is
- * written to config.json first (null leaves the folder as it is). No browser, unless `browser`.
- */
+// Use the production service graph with a scripted model. Passing config: null preserves existing settings.
 export const makeTestApp = <X = never, XE = never, XR = never>(o: {
   dir: string
   script: Script

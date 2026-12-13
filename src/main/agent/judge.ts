@@ -1,8 +1,4 @@
-// Checkpoint judges, behind watch.ts's ProgressJudge: one short call, hidden from the chat (as
-// titles and memory reads are), that writes the progress note and says whether the reply is
-// getting anywhere. The judge is the primary bot (primaryJudge): its instructions, its model (Sol
-// in place of a larger one), and the job's title, summary and notes. A small model (smallModelJudge)
-// is the fallback, when the primary has no OpenAI model or its call fails.
+// The primary judges progress when possible, with a smaller model as fallback.
 import { isOpenAIModel } from '@shared/models'
 import type { MemoryRecord } from '@shared/types'
 import { jobNotesBlock } from './notes'
@@ -21,7 +17,6 @@ Write a short progress note and judge whether the work is getting anywhere. Repl
 
 ${VERDICT_RULES}`
 
-/** Characters of the request the judge reads. */
 const TASK_CHARS = 2000
 
 export const judgePrompt = (input: JudgeInput) => {
@@ -35,7 +30,6 @@ const VERDICTS: readonly Verdict[] = ['progressing', 'unclear', 'stuck']
 const CLOSER: readonly Closer[] = ['closer', 'same', 'further']
 const str = (v: unknown, n = 400) => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : '')
 
-/** The judge's reply, or null when it isn't the JSON asked for. */
 export const parseJudgement = (reply: string): JudgeReply | null => {
   const raw = jsonObjectIn(reply)
   if (!raw) return null
@@ -46,26 +40,20 @@ export const parseJudgement = (reply: string): JudgeReply | null => {
   return { verdict, confidence, closer, done: str(raw.done), left: str(raw.left), why: str(raw.why, 300) || undefined, nudge: str(raw.nudge, 500) || undefined }
 }
 
-/** A judge that asks a small model, through `ask` (the chat's sign-in, no tools, nothing saved). */
 export const smallModelJudge = (ask: (system: string, prompt: string, signal: AbortSignal) => Promise<string>): ProgressJudge => ({
   judge: async (input, signal) => parseJudgement(await ask(JUDGE_INSTRUCTIONS, judgePrompt(input), signal))
 })
 
-// The primary as judge.
-
 /** Who judges, and the job the reply is on, read when the checkpoint comes. */
 export interface PrimaryContext {
-  /** The primary bot's name and instructions. */
   name: string
   instructions: string
-  /** The bot doing the work when it isn't the primary; null when it is. */
   worker: string | null
   job: { title: string; summary: string | null } | null
   /** The job's notes now. Checkpoint notes of the reply come as its earlier notes, so leave them out. */
   notes: readonly MemoryRecord[]
 }
 
-/** Characters of the primary's instructions, and of the job, the judge reads. */
 const INSTRUCTION_CHARS = 4000
 const JOB_CHARS = 6000
 

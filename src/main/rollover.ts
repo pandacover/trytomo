@@ -1,13 +1,5 @@
-// Keeping Tomo's one chat with the user small.
-//
-// The agent runtime only drops the oldest turns once a session passes the context window, so Tomo
-// bounds its chat itself. While the user is chatting, each reply resumes the same session: the prompt
-// cache is warm, and the history reads at about 0.1x the input price. The cache lasts some
-// minutes, so once a pause has let it go cold a fresh session costs nothing extra. Then, if the session has grown past a budget, the next turn starts
-// one (an automatic boundary, history.ts): it is handed a running summary of the chat (kept by the
-// small model), the last few exchanges word for word, and as always the job list and the profile.
-// What the boundary ends is filed in memory, so recall still finds older detail. The user sees one
-// continuous chat: the boundary is never shown. Dropping the oldest turns past the context window stays on underneath.
+// After the cache cools, start an oversized chat in a fresh session with a summary and recent turns.
+// Archive the older history for recall. The boundary stays hidden in the conversation.
 import { summarizeSteps } from '@shared/steps'
 import type { Message, SessionKind } from '@shared/types'
 
@@ -32,13 +24,11 @@ const positive = (raw: string | undefined, fallback: number) => {
   return Number.isFinite(n) && n >= 0 ? n : fallback
 }
 
-/** The limits, which tests and smoke runs may set lower (CHAT_V2_ROLLOVER_GAP_MS, CHAT_V2_ROLLOVER_BUDGET). */
 export const rolloverLimits = (env: Record<string, string | undefined> = process.env): RolloverLimits => ({
   gapMs: positive(env.CHAT_V2_ROLLOVER_GAP_MS, ROLLOVER_GAP_MS),
   budget: positive(env.CHAT_V2_ROLLOVER_BUDGET, ROLLOVER_BUDGET)
 })
 
-/** Whether a session this big is past the budget (unknown sizes never are). */
 export const overBudget = (contextTokens: number | null | undefined, limits: RolloverLimits = rolloverLimits()): boolean =>
   typeof contextTokens === 'number' && contextTokens > limits.budget
 
@@ -56,7 +46,6 @@ export const shouldRollOver = (
   input.now - input.endedAt > limits.gapMs &&
   overBudget(input.contextTokens, limits)
 
-/** A reply of Tomo's in its chat (not a boundary, a post, or a turn). */
 export const isReply = (m: Pick<Message, 'role' | 'post'>) => m.role === 'assistant' && !m.post
 
 /** The last `n` exchanges of a stretch of chat: each is the turns a reply answered, and the reply. */
@@ -66,7 +55,6 @@ export const recentExchanges = <M extends Pick<Message, 'role' | 'post'>>(segmen
   return segment.slice(ends[ends.length - n - 1]! + 1)
 }
 
-/** What a boundary hands the fresh session: the summary, then the last turns as they were. */
 export const carryText = (summary: string | null, recent: readonly string[]) =>
   [
     summary ? `<summary>\n${summary.trim()}\n</summary>` : '',
@@ -75,7 +63,6 @@ export const carryText = (summary: string | null, recent: readonly string[]) =>
     .filter(Boolean)
     .join('\n')
 
-/** The summary a boundary carried, which the next one's summary builds on. */
 export const summaryIn = (content: string): string | null => /<summary>\n([\s\S]*?)\n<\/summary>/.exec(content)?.[1]?.trim() || null
 
 export const CHAT_SUMMARY_INSTRUCTIONS = `You keep the running summary of a long chat between a user and their assistant. You get the summary so far (if any) and the turns since, in <user> and <assistant> tags; <from_bot> turns are reports and messages from the assistant's bots about jobs handed to them. Reply with the new summary alone, covering the whole chat: at most 250 words, in the chat's language, as short plain lines. Keep what the user told about themselves and their plans, decisions made, questions still open, what was handed off to which bot and how that went, and anything promised or pending. Drop greetings, small talk and detail that no longer matters. No heading or lead-in.`
@@ -91,7 +78,6 @@ export const chatSummaryPrompt = (previous: string | null, turns: string) => {
 /** At most this many words of summary are kept, whatever the model wrote. */
 const SUMMARY_WORDS = 320
 
-/** Tidies the summary model's reply; null when nothing usable is left. */
 export const cleanChatSummary = (reply: string): string | null => {
   const text = reply
     .trim()

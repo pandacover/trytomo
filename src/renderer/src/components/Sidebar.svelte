@@ -20,22 +20,12 @@
   import UpdateButton from './UpdateButton.svelte'
   import UsageMeter from './UsageMeter.svelte'
 
-  /**
-   * What the bar keeps free at its right end for its actions (BarActions: up to four buttons). Over
-   * remote access there are two at most, Job details and Panel, and their measured width is kept
-   * free, so a phone's title gets the rest.
-   */
+  /** Leave room for four desktop actions. Remote layouts use their measured width. */
   const barRoom = $derived(window.api.remote.here ? app.barActionsWidth + 16 : 160)
-  /** On a phone the sidebar lies over the chat at a phone's width, whatever width it was dragged to on a wider screen. */
   let vw = $state(window.innerWidth)
   const width = $derived(app.narrow ? Math.min(320, Math.round(vw * 0.85)) : app.sidebarWidth)
-  /** On a phone in a job, the bar is the job's title: the bot shows by its avatar, and New topic is in the sidebar. */
   const compact = $derived(app.narrow && !app.isPrimary && !!app.view)
 
-  /**
-   * Settled holds open jobs that went quiet beside finished ones: Finish N marks the quiet ones
-   * finished in one go (filed in memory; Reopen undoes each), leaving any with a schedule to run.
-   */
   const quiet = $derived(app.quietJobs)
   const settleTip = $derived(
     `Mark the ${quiet.length} quiet open ${quiet.length === 1 ? 'job' : 'jobs'} here finished. Jobs with a schedule stay open.`
@@ -54,11 +44,9 @@
       await app.settleJobs(list.map((j) => j.id))
   }
 
-  /** Pinned jobs; the jobs that need you (no label); then, at the foot, Working and Settled. */
   const all = $derived(entries())
   const parts = $derived(sections(all))
 
-  /** A bot in the roster opens its latest thread of its own; the primary, its conversation. */
   const openBot = (b: Bot) => {
     if (b.isPrimary) return void app.openPrimary()
     const thread = app.latestThreadOf(b.id)
@@ -85,7 +73,6 @@
   }
 
   type Row = { key: string; entry: Entry; need: Need | null }
-  /** What a row shows: a row that shows the same keeps its object, so the list below doesn't redraw it. */
   const sameRow = (a: Row, b: Row) =>
     a.need === b.need &&
     a.entry.draft === b.entry.draft &&
@@ -96,12 +83,7 @@
     a.entry.job.parentJobId === b.entry.job.parentJobId &&
     a.entry.session.pinnedAt === b.entry.session.pinnedAt &&
     a.entry.session.forkedFromSessionId === b.entry.session.forkedFromSessionId
-  /**
-   * The lists are worked out again whenever anything they read changes (a keystroke in a draft,
-   * the open chat, a refreshed chat list), but each new array makes the keyed lists below measure
-   * every row for its glide, which with hundreds of chats forced a layout of the whole window on
-   * every key and chat switch. Unchanged rows keep their objects, and an unchanged list its array.
-   */
+  /** Preserve unchanged row and list identities to avoid measuring every sidebar item on each keystroke. */
   let last: Record<Section, Row[]> = { pinned: [], main: [], working: [], settled: [] }
   const keep = (id: Section, list: Entry[]): Row[] => {
     const before = new Map(last[id].map((r) => [r.key, r]))
@@ -119,13 +101,7 @@
   const settledRows = $derived(keep('settled', parts.settled))
   const allRows = () => [pinnedRows, mainRows, workingRows, settledRows]
 
-  /*
-   * Rows glide to their new places when a list changes (FLIP), by hand: Svelte's animate:flip
-   * measured every row on every pass over the list, and while a glide was still running each
-   * measure forced a layout of the window, row by row. That restarted every row's glide, so
-   * typing a new chat's first words took seconds a key. Here positions are read for all rows
-   * first and written after, only when the rows really change, and only rows in view move.
-   */
+  /* Svelte animate:flip interleaves reads and writes. Batch measurements before moving visible rows to avoid repeated layouts. */
   let side: HTMLElement | undefined = $state()
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
   let tops = new Map<string, number>()
@@ -164,10 +140,8 @@
     }
   })
 
-  /** Renames a row in place (a double-click, or Rename in its menu). */
   const startRename = (s: Session, key: string) => jobMenu.startRename(s.id, 'row', key, s.title)
 
-  // Drag the right edge to resize; the width is kept across launches. Double-click resets it.
   const clampWidth = (px: number) => Math.round(Math.max(208, Math.min(420, window.innerWidth - 640, px)))
   app.sidebarWidth = clampWidth(app.sidebarWidth)
   let resizing = $state(false)
@@ -201,7 +175,6 @@
 
 <svelte:window bind:innerWidth={vw} onresize={() => (app.sidebarWidth = clampWidth(app.sidebarWidth))} />
 
-<!-- A section's label: its count, and a chevron that is always there and turns as it folds. -->
 {#snippet head(id: Folding, label: string, count: number)}
   <button class="side-head mono-label" aria-expanded={unfolded[id]} data-row="section:{id}" onclick={() => toggle(id)}>
     {label}<span class="text-fg-4 tabular-nums" data-count>{count}</span>
@@ -213,7 +186,6 @@
   <!-- The inset keeps room for the open row's ring inside the list's scroll clip. -->
   <div class="relative -mx-1 min-h-0 overflow-y-auto px-1 pb-1 [scrollbar-width:none]" data-list={id}>
     {#each items as row (row.key)}
-      <!-- A row that goes leaves at once, so the rows after it glide up in its place. -->
       <div class="row" data-row={row.key} data-need={row.need ?? undefined} in:fade={{ duration: 120 }}>
         {@render item(row, id)}
       </div>
@@ -229,7 +201,6 @@
   {@const status = glyphOf(need, e.job.id)}
   {@const where = { jobId: e.job.id, threadId: s.id, from: 'row' as const, key }}
   {@const menuOpen = jobMenu.isOpen(e.job.id, 'row', key)}
-  <!-- Right-click opens the job menu, as the ⋯ does; on a touch screen, a long press. -->
   <div
     class="chat-row relative {active ? 'on' : ''}"
     role="presentation"
@@ -267,10 +238,8 @@
           <span class="lead" use:tip={parent ? `Forked from “${parent.title}”` : 'Forked job'}><Icon name="branch" size={16} /></span>
         {/if}
         <span class="min-w-0 flex-1 truncate text-left">{e.title}</span>
-        <!-- A fixed column: the glyph never moves, and the ⋯ appears to its left, never over it. -->
         <span class="status">{#if status}<StatusGlyph glyph={status.glyph} label={status.label} />{/if}</span>
       </button>
-      <!-- Over the end of the title, which fades out under it; shown on hover, on the open row and on focus. -->
       <button
         class="icon-btn xs more"
         aria-label="Job actions"
@@ -316,12 +285,10 @@
         {#if !compact}<span class="truncate text-body font-medium text-fg" data-bar-bot-name>{bot.name}</span>{/if}
       </span>
     {/if}
-    <!-- And the job, in a job's thread: Tomo › Cat page. -->
     <BarTitle after={!!app.currentBot && !compact} />
   {/if}
 </div>
 {#if app.sidebarOpen && !app.narrow}
-  <!-- The job's title over the left edge of the chat. -->
   <div class="fixed z-[45] flex min-w-0" style="top: var(--bar-ctl-top); left: {app.sidebarWidth + 8}px; right: calc(var(--bar-right) + {barRoom}px)">
     <BarTitle />
   </div>
@@ -344,11 +311,7 @@
     ondblclick={() => setWidth(SIDEBAR_WIDTH)}
   ></div>
 
-  <!-- Below the app bar, level with the cards' tops. Rows are 32 and touch; groups are 24 apart.
-       The app's name isn't repeated here: Tomo, the row below, is already its name. -->
   <div class="side-inner flex h-full flex-col px-2" style="width: {width}px; padding-top: var(--card-top); padding-bottom: calc(8px + var(--safe-b))">
-    <!-- The primary bot's conversation: everything said without picking a job goes here. New
-         topic is in the bar, beside the sidebar toggle. -->
     <button class="nav-item {app.showingPrimary ? 'on' : ''}" data-primary-entry onclick={() => app.openPrimary()}>
       <BotAvatar bot={app.primaryBot} size={24} />
       <span class="min-w-0 flex-1 truncate font-medium text-fg">{app.primaryBot?.name ?? 'Tomo'}</span>
@@ -361,7 +324,6 @@
     </button>
 
     {#if app.team}
-      <!-- The roster, once there are several bots: what each is doing. -->
       <div class="mt-6 flex shrink-0 flex-col" data-roster in:fade={{ duration: 160 }}>
         <div class="side-label mono-label">Bots</div>
         {#each app.bots as b (b.id)}
@@ -393,7 +355,6 @@
       </div>
     {/if}
 
-    <!-- The jobs that need you: no label, and all the room the others leave. -->
     <div class="relative -mx-1 mt-6 flex min-h-0 flex-1 flex-col px-1" data-section="main">
       {#if all.length === 0}
         <p class="px-2 text-body text-fg-3" in:fade>Your jobs will show up here. Tell {app.primaryBot?.name ?? 'Tomo'} what you're working on.</p>
@@ -404,7 +365,6 @@
       {/if}
     </div>
 
-    <!-- At the foot, above the account; open, each grows upward and scrolls in itself. -->
     {#if workingRows.length}
       <div class="section mt-4 {unfolded.working ? 'max-h-[45%]' : ''}" data-section="working" in:fade={{ duration: 120 }}>
         {@render head('working', 'Working', workingRows.length)}
@@ -433,7 +393,6 @@
 <JobMenu />
 
 <style>
-  /* On a phone (over remote access) the sidebar lies over the chat rather than beside it. */
   @media (max-width: 640px) {
     .side {
       position: fixed;
@@ -444,10 +403,7 @@
       box-shadow: var(--shadow);
     }
   }
-  /*
-   * On a short screen (a phone on its side) the sections can't share the height: the jobs' list
-   * would be squeezed to nothing. The whole sidebar scrolls instead, each section at its full length.
-   */
+  /* On short screens scroll the whole sidebar so the job list cannot collapse. */
   @media (max-height: 520px) {
     :global([data-remote]) .side-inner {
       overflow-y: auto;
@@ -462,7 +418,6 @@
       min-height: auto;
     }
   }
-  /* On a phone or tablet rows are 44 tall, for a finger; section labels 32. */
   :global([data-remote][data-touch]) .nav-item {
     height: 44px;
   }
@@ -475,25 +430,18 @@
   :global([data-remote][data-touch]) .more {
     top: 6px;
   }
-  /*
-   * A row out of view skips style, layout and paint. With hundreds of chats, anything that touched
-   * the whole list (the sidebar's inert switch as it opens and closes, a theme change) restyled
-   * thousands of elements in one frame. Rows are a fixed height, so the list's length is right
-   * before they are first shown; the margin leaves room for the open row's ring and shadow.
-   */
+  /* Fixed row heights keep the scrollbar accurate when offscreen rendering is skipped. */
   .row {
     content-visibility: auto;
     contain-intrinsic-block-size: auto 32px;
     overflow-clip-margin: 6px;
   }
-  /* A section folds to its label; open, it takes what its max-height allows and its list scrolls. */
   .section {
     display: flex;
     flex: none;
     flex-direction: column;
     min-height: 0;
   }
-  /* Labels are 24 tall, in the rows' 8 inset. */
   .side-label {
     display: flex;
     align-items: center;
@@ -515,7 +463,6 @@
   .side-head:hover {
     color: var(--fg);
   }
-  /* Rows: 32 tall, touching; the pitch is the height. */
   .nav-item {
     display: flex;
     flex: none;
@@ -536,7 +483,6 @@
   .chat-row:hover > .nav-item {
     background: var(--side-hover);
   }
-  /* The active row is glass (app.css .glass). */
   .nav-item.on,
   .chat-row:hover > .nav-item.on {
     background: var(--glass-bg);
@@ -548,7 +494,6 @@
       0 0 0 1px var(--glass-ring),
       var(--shadow-sm);
   }
-  /* A 16 column before the title: an owner, a draft's pen, a fork, the search icon. */
   .lead {
     display: grid;
     flex-shrink: 0;
@@ -556,7 +501,6 @@
     width: 16px;
     color: var(--fg-3);
   }
-  /* The status column at a row's end: 16 wide whether or not there is a glyph. */
   .status {
     display: grid;
     flex-shrink: 0;
@@ -564,11 +508,7 @@
     width: 16px;
     height: 16px;
   }
-  /*
-   * A job row's ⋯: over the end of the title, left of the status column (the row's 8 inset, the
-   * 16 column and the 8 gap), so the glyph never moves or hides while you point at it. In the
-   * row's own colour, with the title fading out under it.
-   */
+  /* Keep the actions left of the fixed status column so hovering never obscures the glyph. */
   .chat-row {
     --row-bg: var(--side);
   }

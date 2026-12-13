@@ -1,8 +1,4 @@
-// The user's MCP servers in replies, and the Test button of Settings › Connections. Every reply on
-// a job gets the servers its bot may use (McpStore.serverForBot), each a tool set of its own whose
-// calls ask on the same approval card as computer use. Never in the primary's own conversation:
-// like the browser and the computer, that work is handed to a job's thread, so tool calls and their
-// results stay out of the user's chat with Tomo (agent/team.ts tells the primary who has which).
+// Expose authorized MCP servers only in job threads, with approvals through the computer-use card.
 import { Effect, Layer } from 'effect'
 import type { McpCheck, McpServerView } from '@shared/mcp'
 import type { Session } from '@shared/types'

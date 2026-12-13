@@ -1,7 +1,4 @@
-// The daily reconciler as a service: a run end to end (read the jobs, ask the memory model, save
-// the plan as one revision, log the run), the idle check that starts one at most once a day, and
-// Run now from Settings. The planning is pure, in reconciler.ts; the model sits behind
-// ReconcilerModel so tests can use a fake.
+// Run daily when idle or on demand. Planning lives in reconciler.ts.
 import { Context, Effect, Layer } from 'effect'
 import type { ReconcilerRun, Settings } from '@shared/types'
 import { type DbError, InvalidInput, errorMessage, quiet } from '../errors'
@@ -11,12 +8,9 @@ import { Broadcaster } from './Chat'
 import { Db, type DbApi } from './Db'
 import { SettingsStore } from './SettingsStore'
 
-/** The memory model, asked once: the reconciler's instructions and prompt in, its reply out. */
 export type ReconcilerModel = (req: { system: string; prompt: string }) => Promise<string>
 
-/** How long the model may take over one run. */
 const MODEL_TIMEOUT_MS = 120_000
-/** How often the app looks whether a run is due. */
 const TICK = '5 minutes'
 
 type RunDb = Pick<
@@ -24,11 +18,7 @@ type RunDb = Pick<
   'jobsToReconcile' | 'profile' | 'playbooks' | 'playbookBots' | 'reconcile' | 'startReconcilerRun' | 'finishReconcilerRun' | 'lastReconcilerRun'
 >
 
-/**
- * One run: the finished jobs it hasn't read (newest first, JOBS_PER_RUN at most), the profile and
- * every playbook, to the model; its reply checked (parseReconcileReply) and saved as one revision.
- * Jobs are marked read only when the reply could be used, so a failed run reads them again.
- */
+/** Save one revision per run. Mark jobs read only after a usable reply so failures retry. */
 export const reconcileOnce = async (deps: {
   db: RunDb
   model: ReconcilerModel
@@ -129,7 +119,6 @@ export class Reconciler extends Context.Service<
           }).pipe(Effect.ensuring(Effect.sync(() => void (running = false))))
         })
 
-      /** The daily run, when the app has been idle a while and something new has finished. */
       const tick = Effect.gen(function* () {
         const settings = yield* settingsStore.get.pipe(Effect.orElseSucceed(() => null))
         const known = { now: Date.now(), startedAt, memoryOn: !!settings?.memoryModel, busy: running, lastRun: yield* db.use((d) => d.lastReconcilerRun()) }

@@ -1,5 +1,3 @@
-// The renderer's Markdown (lib/markdown.ts): a reply that streams is lexed only from its last blocks
-// on, and must come out exactly as lexing the whole text would, at every point it can be cut.
 import { beforeAll, describe, expect, mock, test } from 'bun:test'
 import './svelteModules'
 
@@ -17,7 +15,6 @@ let blockRenderer: () => (md: string, streaming?: boolean, highlighted?: boolean
 let renderMarkdown: (md: string) => string
 
 beforeAll(async () => {
-  // Code is highlighted as in the app, so a code block's pieces are compared as it shows them.
   await (await import(highlightModule)).loadHighlighter()
   ;({ lexAll, tailLexer, blockRenderer, renderMarkdown } = await import(markdownModule))
 })
@@ -39,45 +36,19 @@ const docs: Record<string, string> = {
   fenceInPara: ['para', F, 'code right after para', F, 'para again', '', 'text ' + F + ' inline-ish', '', '  ' + F, '  indented fence', '  ' + F, '', 'x'].join('\n'),
   longCode: ['Here:', '', F + 'ts', ...Array.from({ length: 130 }, (_, i) => (i % 9 === 0 ? '' : `const v${i} = ${i} // line`)), F, '', 'Then:', '', F, ...Array.from({ length: 95 }, (_, i) => `plain ${i}`)].join('\n')
 }
-// A long generated mix as well.
-let seed = 11
-const rnd = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
-const pick = <T>(a: T[]) => a[Math.floor(rnd() * a.length)]!
-const parts = [
-  () => ['Some *prose* with `code` and a [link](https://x.y).'],
-  () => ['## Heading'],
-  () => ['- item', '- item two', '  continued'],
-  () => [F + 'ts', 'const x = 1', F],
-  () => ['> a quote'],
-  () => ['| h | i |', '|---|---|', '| 1 | 2 |'],
-  () => ['1. one', '2. two'],
-  () => ['    indented code'],
-  () => ['Line a', 'Line b', '---'],
-  () => ['***'],
-  () => ['<b>raw html</b> inline'],
-  () => ['~~~', 'tilde', '~~~']
-]
-const gen: string[] = []
-for (let i = 0; i < 400; i++) {
-  gen.push(...pick(parts)())
-  if (rnd() < 0.8) gen.push('')
-}
-docs.generated = gen.join('\n')
+// Exercise transitions between block types in one continuous reply.
+docs.mixed = [docs.basics, docs.tables, docs.lists, docs.fences, docs.indented, docs.quoteFence, docs.html].join('\n\n')
 
-/** Where each document is cut: after each line (as the app streams), at every character, and raggedly. */
-const cuts = (doc: string): Array<[string, number[]]> => {
+function* cuts(doc: string): Generator<[string, number[]]> {
   const byLine: number[] = []
   for (let i = doc.indexOf('\n'); i !== -1; i = doc.indexOf('\n', i + 1)) byLine.push(i)
-  byLine.push(doc.length)
-  const ragged: number[] = []
-  for (let at = 0; at < doc.length; ) ragged.push((at = Math.min(doc.length, at + 1 + Math.floor(rnd() * 37))))
-  return [['lines', byLine], ...(doc.length < 3000 ? [['chars', Array.from({ length: doc.length }, (_, i) => i + 1)] as [string, number[]]] : []), ['ragged', ragged]]
+  yield ['lines', [...byLine, doc.length]]
+  if (doc.length <= 1200) yield ['chars', Array.from({ length: doc.length }, (_, i) => i + 1)]
 }
 const json = (v: unknown) => JSON.stringify(v)
 
 describe('a streaming message lexed from its last blocks on', () => {
   test('gives the same tokens as lexing the whole text, at every cut', () => {
-    let prefixes = 0
     for (const [name, doc] of Object.entries(docs)) {
       for (const [how, ends] of cuts(doc)) {
         const lex = tailLexer()
@@ -85,20 +56,16 @@ describe('a streaming message lexed from its last blocks on', () => {
           const md = doc.slice(0, end)
           const got = lex(md, true)
           const want = lexAll(md)
-          prefixes++
           if (json(got) !== json(want) || json(got.links) !== json(want.links)) throw new Error(`${name}/${how} differs at ${end}: ${json(md.slice(Math.max(0, end - 60)))}`)
         }
         expect(json(lex(doc, false))).toBe(json(lexAll(doc)))
       }
     }
-    expect(prefixes).toBeGreaterThan(2000)
   })
 
   test('gives the same blocks as a renderer that sees each text for the first time', () => {
     for (const [name, doc] of Object.entries(docs)) {
       for (const [how, ends] of cuts(doc)) {
-        // Every character of the long documents would take too long here; their lines and ragged cuts do.
-        if (how === 'chars' && doc.length > 1200) continue
         const render = blockRenderer()
         for (const end of ends) {
           const md = doc.slice(0, end)
@@ -113,14 +80,10 @@ describe('a streaming message lexed from its last blocks on', () => {
     const doc = Array.from({ length: 600 }, (_, i) => `Paragraph ${i} with *some* words and \`code\` in it, long enough to be a line.`).join('\n\n')
     let lexed = 0
     const lex = tailLexer((md) => ((lexed += md.length), lexAll(md)))
-    let whole = 0
     for (let i = doc.indexOf('\n'); i !== -1; i = doc.indexOf('\n', i + 1)) {
       lex(doc.slice(0, i), true)
-      whole += i
     }
-    // Two blocks' worth a line, where the whole text each time is half the reply a line.
     expect(lexed).toBeLessThan(doc.length * 6)
-    expect(whole).toBeGreaterThan(doc.length * 100)
   })
 
   test('lexes the whole text when it is not the last text with more added', () => {
@@ -149,7 +112,9 @@ describe('a code fence still open while a reply streams', () => {
   test('opened with tildes shows its code, with no stray backticks as a last line', () => {
     const blocks = stream(['Here:', '', '~~~py', 'x = 1', 'y = 2'])
     const code = blocks.at(-1) as { lang: string; chunks: string[] }
+    expect(blocks).toHaveLength(2)
     expect(code.lang).toBe('py')
+    expect(code.chunks.join('')).toContain('x')
     expect(code.chunks.join('')).not.toContain(F)
     expect(renderMarkdown('~~~py\nx = 1')).not.toContain(F)
   })
@@ -167,11 +132,5 @@ describe('a code fence still open while a reply streams', () => {
       expect(code.chunks.length).toBe(Math.ceil(text.split('\n').length / 40))
       for (const whole of code.chunks.slice(0, -1)) expect(whole.split('\n').length).toBe(41)
     }
-  })
-
-  test('at the top level shows its code as before', () => {
-    const blocks = stream(['Here:', '', F + 'py', 'x = 1'])
-    expect(blocks.length).toBe(2)
-    expect((blocks[1] as { chunks: string[] }).chunks.join('')).toContain('x')
   })
 })

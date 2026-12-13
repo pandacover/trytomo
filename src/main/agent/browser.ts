@@ -1,6 +1,3 @@
-// The built-in browser as a tool set: an in-process MCP server whose tools drive the Browser
-// service. Every tool is deferred behind ToolSearch, so each has a description and a search hint
-// that a search for what the user asked ("look this up", "fill in the form") finds.
 import { createSdkMcpServer, tool } from './runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
@@ -58,7 +55,6 @@ const describe = (snap: PageSnapshot, textBudget: number) =>
     clip(snap.text, textBudget) || '(none)'
   ].join('\n')
 
-/** How much of a page one read returns. */
 const READ_CHARS = 10000
 
 const describeResults = (query: string, results: SearchResult[]) =>
@@ -85,7 +81,6 @@ const host = (url: string) => {
 
 type Content = Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>
 
-/** What a tool call gives back: the result for the model, and the step shown in the reply. */
 interface Outcome {
   content: Content
   step: Omit<Step, 'tool'>
@@ -100,7 +95,6 @@ export const browserModule =
     const refs = new Map<string, string>()
     let used = false
     const nameOf = (ref: string | undefined) => (ref && refs.get(ref)) || ref || 'the page'
-    /** What the browser is doing, said for this reply: the browser shows in its thread, the line in it alone. */
     const by = { sessionId: ctx.sessionId, messageId: ctx.messageId }
     const status = (label: string) => browser.status(label, by)
     const remember = (snap: PageSnapshot) => {
@@ -111,7 +105,6 @@ export const browserModule =
       }
     }
 
-    /** Runs a tool's work; its step goes into the reply, and a failure becomes a result the model can recover from. */
     const run = (name: string, work: Effect.Effect<Outcome, { message: string }>) => async () => {
       used = true
       const outcome = await Effect.runPromise(

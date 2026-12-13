@@ -1,19 +1,10 @@
-// The daily reconciler: long-term memory's second writer, beside the per-message extractor.
-//
-// When the app is idle, at most once a day, it reads the jobs finished since it last looked (each
-// one's archive summary, its notes, and the user's side of its thread, where corrections show) with
-// the profile and the bots' playbooks, and asks the memory model for changes: condense records,
-// turn repeated examples into one trait, write dated corrections, add lessons to a bot's playbook,
-// and prune what is stale, duplicated or superseded. Everything here is pure: the prompt, reading
-// and checking the reply (every change must cite the jobs it came from and be grounded in them),
-// the conflict rule, and when a run is due. services/Reconciler.ts calls the model and saves the plan
-// through memoryStore.reconcile, as one revision written by 'reconciler'.
+// The daily reconciler proposes memory changes grounded in completed jobs.
+// The service commits the validated plan as one revision.
 import type { MemoryRecord, MemoryRecordType, MemoryScope } from '@shared/types'
 import { ellipsize } from '@shared/steps'
 import { grounded, isSensitive, plainBody } from './memory'
 import { MEMORY_LIMIT, sameText } from './services/memoryStore'
 
-/** Live lessons one bot's playbook may hold. */
 export const PLAYBOOK_LIMIT = 40
 /** Jobs one run reads, newest first; the rest wait for the next run. */
 export const JOBS_PER_RUN = 8
@@ -24,14 +15,11 @@ const NAME_CHARS = 60
 
 /** How long the app must have had no messages before a run. */
 export const IDLE_MS = 10 * 60_000
-/** At most one run a day. */
 export const DAY_MS = 24 * 60 * 60_000
-/** After a failed run, how long until the next try. */
 export const RETRY_MS = 2 * 60 * 60_000
 /** No run this soon after the app starts: startup is busy, and the user is likely about to type. */
 export const STARTUP_GRACE_MS = 3 * 60_000
 
-/** One finished job, as the reconciler reads it. */
 export interface ReconcileJob {
   id: string
   title: string
@@ -51,9 +39,7 @@ export interface ReconcileJob {
 export interface ReconcileInput {
   now: number
   jobs: ReconcileJob[]
-  /** The profile now. */
   profile: MemoryRecord[]
-  /** Each bot's playbook now. */
   playbooks: Array<{ botId: string; botName: string; records: MemoryRecord[] }>
 }
 
@@ -81,7 +67,6 @@ export interface PlanClose {
 export interface PlanChange {
   puts: PlanPut[]
   closes: PlanClose[]
-  /** What it does, in a few words. */
   what: string
 }
 

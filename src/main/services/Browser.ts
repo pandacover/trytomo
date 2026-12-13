@@ -36,7 +36,6 @@ export interface Shot {
   png: Uint8Array<ArrayBuffer>
 }
 
-/** A recording of the panel, saved as a video file. */
 export interface Recording {
   path: string
   seconds: number
@@ -45,18 +44,12 @@ export interface Recording {
 /** The panel's answer to a `record` event, once a finished video has been written to `path`. */
 export type PanelReply = { ok: true; path?: string; seconds?: number } | { ok: false; error: string }
 
-/** Limits on waiting for the page: one of Tomo's own scripts, the assistant's code, and a debugger command or capture. */
 export const PAGE_SCRIPT_MS = 10_000
 export const PAGE_EVALUATE_MS = 30_000
 export const PAGE_COMMAND_MS = 10_000
-/** The model's screenshot is at most this wide. */
 const SHOT_MAX_WIDTH = 1280
-/**
- * Screencast frames go on to the panel at most this often. Its recorder samples 30 a second, and a
- * 60 fps page sent twice that, each a base64 JPEG over two IPC hops.
- */
+/** Match the recorder’s 30 fps to avoid sending unused JPEGs across IPC twice. */
 export const FRAME_MS = 30
-/** How long the panel's cursor takes to glide to a point, which a click, typing or scroll waits for. */
 export const CURSOR_GLIDE_MS = 360
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
@@ -223,7 +216,6 @@ interface PageKey {
   vk: number
   text?: string
 }
-/** Keys by name, in lower case (names are matched whatever their case), with the names the computer tools use too. */
 const KEYS: Record<string, PageKey> = {}
 const named = (names: string, key: string, vk: number, text?: string) => {
   for (const n of names.split(' ')) KEYS[n] = { key, code: key === ' ' ? 'Space' : key, vk, ...(text ? { text } : {}) }
@@ -283,7 +275,6 @@ export const parseKeys = (combo: string): PageKey & { modifiers: number } => {
   return { key, code, vk, modifiers, ...(chord ? {} : { text: key }) }
 }
 
-/** The search page the agent reads results from: DuckDuckGo without scripts, which loads fast and has no consent wall. */
 const searchUrl = (query: string) => `${process.env.CHAT_V2_SEARCH_URL ?? 'https://html.duckduckgo.com/html/?q='}${encodeURIComponent(query)}`
 const fallbackSearchUrl = (query: string) => `https://www.bing.com/search?q=${encodeURIComponent(query)}`
 
@@ -294,9 +285,7 @@ export interface BrowserApi {
   readonly navigate: (url: string) => Effect.Effect<PageSnapshot, BrowserError>
   readonly history: (direction: 'back' | 'forward' | 'reload') => Effect.Effect<PageSnapshot, BrowserError>
   readonly snapshot: Effect.Effect<PageSnapshot, BrowserError>
-  /** Searches the web in the visible browser and returns the results. */
   readonly search: (query: string) => Effect.Effect<SearchResult[], BrowserError>
-  /** Opens `url` (or stays on the current page) and returns its main text. */
   readonly read: (url: string | null) => Effect.Effect<Reading, BrowserError>
   readonly click: (target: { ref?: string; x?: number; y?: number }) => Effect.Effect<PageSnapshot, BrowserError>
   readonly type: (ref: string, text: string, submit: boolean) => Effect.Effect<PageSnapshot, BrowserError>
@@ -308,16 +297,12 @@ export interface BrowserApi {
   readonly screencast: (on: boolean) => Effect.Effect<void, BrowserError>
   /** The panel saying whether anyone can see it (false while it is parked behind another chat or tab). */
   readonly shown: (on: boolean) => Effect.Effect<void>
-  /** Starts recording the panel for the assistant (the panel encodes the video). */
   readonly startRecording: Effect.Effect<void, BrowserError>
   /** Stops the assistant's recording and returns the saved file; null when none was made. */
   readonly stopRecording: Effect.Effect<Recording | null, BrowserError>
   /** The panel answering a `record` event, or reporting an assistant recording that ended on its own. */
   readonly recordReply: (reply: PanelReply) => Effect.Effect<void>
-  /**
-   * Marks the agent as driving (misty border on) and says what it is doing. `by` is the reply
-   * driving it: the browser shows in its thread's panel, and the step line in that reply only.
-   */
+  /** Route the browser panel and step updates to the reply that controls it. */
   readonly status: (label: string, by?: BrowserOwner) => Effect.Effect<void>
   /** Hands the browser back to the user, saving a recording the assistant left running. Safe to call when not in control. */
   readonly release: Effect.Effect<void>
@@ -330,20 +315,16 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
     limits: { scriptMs?: number; evaluateMs?: number; commandMs?: number } = {}
   ) =>
     Layer.sync(Browser, () => {
-      // A page stuck in a loop or behind a dialog never answers a script, a debugger command or a
-      // capture, so every one has a limit (they used to wait until Stop, and the settle loops forever).
+      // A frozen page may never answer. Bound every script, debugger command and capture.
       const scriptMs = limits.scriptMs ?? PAGE_SCRIPT_MS
       const evaluateMs = limits.evaluateMs ?? PAGE_EVALUATE_MS
       const commandMs = limits.commandMs ?? PAGE_COMMAND_MS
       let guest: WebContents | null = null
       let waiting: Array<() => void> = []
       let casting = false
-      /**
-       * Page (CSS) pixels per pixel of the last full screenshot the model was given: 1 unless the
-       * page is wider than the image. A click by x and y is a point read off that image.
-       */
+      /** CSS pixels per pixel of the last full screenshot, used to map clicks. */
       let shotScale = 1
-      // Screencast frames, thinned to one every FRAME_MS; the newest one held back is sent when its turn comes.
+      // Coalesce frames but always send the latest.
       let frameAt = 0
       let heldFrame: string | null = null
       let frameTimer: ReturnType<typeof setTimeout> | undefined
@@ -363,12 +344,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       }
       // Whether the panel is on show, as it last said; until it says, it is taken to be.
       let onShow = true
-      // Whether the panel is recording for the assistant, and a recording of its that ended
-      // without being asked to (the user pressed stop, or it ran out of time).
+      // A user can stop a recording before the assistant requests the result.
       let agentRecording = false
       let unclaimed: Recording | null = null
       let answer: ((reply: PanelReply) => void) | null = null
-      /** The reply driving the browser now, if any. */
       let owner: BrowserOwner | null = null
 
       const fail = (message: string) => new BrowserError({ message })
@@ -403,12 +382,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           return (await within(wc.debugger.sendCommand(method, params), commandMs, 'The page')) as unknown
         })
 
-      // On the main frame, not the WebContents: WebContents.executeJavaScript holds every script until
-      // the page has fully loaded, which an ad frame that never finishes can put off for good.
+      // Use the main frame. WebContents.executeJavaScript can block on slow subframes.
       const run = <A>(wc: WebContents, js: string, ms = scriptMs) => within(wc.mainFrame.executeJavaScript(js, true) as Promise<A>, ms, 'The page')
       const exec = <A>(wc: WebContents, js: string, ms = scriptMs) => attempt('Page script', () => run<A>(wc, js, ms))
 
-      /** Waits up to 4 s for a page that renders with script to stop adding text. */
       const textSettled = async (wc: WebContents) => {
         let last = -1
         const started = Date.now()
@@ -421,11 +398,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         }
       }
 
-      /**
-       * After an action: waits for a navigation it started to reach a parsed document, then for the
-       * text to settle. Not for wc.isLoading(), which counts ad and tracker frames and kept every
-       * action on a busy page waiting up to 12 s.
-       */
+      /** Wait for the main document and its text to settle. Ad frames can keep isLoading true indefinitely. */
       const settle = (wc: WebContents, ms = 500) =>
         attempt('Waiting for the page', async () => {
           await sleep(ms)
@@ -436,17 +409,12 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           if (wc.isLoading()) await textSettled(wc)
         })
 
-      /**
-       * Loads a page: done once its own document is parsed and its text stops
-       * growing, without waiting for the ads and trackers in its frames, which can take many
-       * seconds or never finish.
-       */
+      /** The main document can be ready long before the full page load resolves. */
       const loadPage = (wc: WebContents, url: string) =>
         attempt('Navigation', async () => {
           let ready: () => void = () => {}
           const parsed = new Promise<void>((resolve) => (ready = resolve))
           wc.once('dom-ready', ready)
-          // The full load carries on in the background; only a failure of the page itself counts.
           const loaded = wc.loadURL(url).then(
             () => undefined,
             (e: Error) => {
@@ -462,17 +430,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             clearTimeout(giveUp)
             wc.off('dom-ready', ready)
           }
-          // A load that already failed is reported; one still going is fine.
           await Promise.race([loaded, sleep(0)])
-          // Pages that render their article with script fill in after parsing: wait for the text to hold still.
           await textSettled(wc)
         })
 
       const snapshotOf = (wc: WebContents) => exec<PageSnapshot>(wc, SNAPSHOT_JS)
 
-      // The overlay cursor glides to the point before the real event fires. With the panel off
-      // show (a job's thread drives it behind another chat) and nothing recording it, nobody
-      // sees the glide, so nothing waits for it.
+      // Skip cursor animation delays when nobody can see or record the panel.
       const moveCursor = (x: number, y: number) =>
         Effect.promise(async () => {
           emit({ type: 'cursor', x, y, click: false })
@@ -504,20 +468,16 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const shoot = (wc: WebContents, rect?: { x: number; y: number; width: number; height: number }) =>
         attempt('Screenshot', async () => {
           const r = rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) } : undefined
-          // The capture is in device pixels: 1.5 or 2 to a page pixel on a scaled display. The model's
-          // image of the whole viewport is made in page pixels, so a point read off it is the point to
-          // click (a region is only looked at, and the PNG keeps every pixel).
+          // Map the viewport to CSS pixels for clicks. Region captures and PNGs keep device resolution.
           const cssWidth = r ? null : await run<number>(wc, 'innerWidth').catch(() => null)
           const image = await within(wc.capturePage(r), commandMs, 'The page')
           const full = image.getSize().width
           const width = Math.max(1, Math.min(Math.round(cssWidth || full), full, SHOT_MAX_WIDTH))
-          // Each caller wants one of the two, and encoding blocks the main process
-          // (a full-size PNG especially), so neither is encoded until it is read.
+          // Encode only the requested format. Both encoders block the main process.
           let dataUrl: string | undefined
           let png: Uint8Array<ArrayBuffer> | undefined
           return {
             get dataUrl() {
-              // Wider than the image allows (or zoomed out): clicks are scaled back up.
               if (cssWidth) shotScale = cssWidth / width
               return (dataUrl ??= `data:image/jpeg;base64,${(width < full ? image.resize({ width }) : image).toJPEG(72).toString('base64')}`)
             },
@@ -527,7 +487,6 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           }
         })
 
-      /** Asks the panel to start or stop recording and waits for its answer (saving a video takes a moment). */
       const askPanel = (on: boolean) =>
         Effect.tryPromise({
           try: (signal) =>
@@ -557,7 +516,6 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         unclaimed = null
         if (!agentRecording) return ended
         agentRecording = false
-        // A closed panel took its recording with it.
         if (!live()) return ended
         const reply = yield* askPanel(false)
         return reply.ok && reply.path ? { path: reply.path, seconds: reply.seconds ?? 0 } : ended
@@ -571,7 +529,6 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             guest = wc
             casting = false
             shotScale = 1
-            // A new panel isn't recording.
             agentRecording = false
             wc.debugger.on('message', (_e, method, params) => {
               if (method !== 'Page.screencastFrame') return

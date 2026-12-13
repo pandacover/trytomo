@@ -59,7 +59,6 @@ export interface UiElement {
   expanded?: boolean
 }
 
-/** The control with keyboard focus. */
 export interface FocusedControl {
   type: string
   name: string
@@ -67,9 +66,7 @@ export interface FocusedControl {
 }
 
 export interface SearchQuery {
-  /** Words that should appear in the name. */
   name?: string | undefined
-  /** Words that should appear inside the document. */
   contains?: string | undefined
   extensions?: ReadonlyArray<string> | undefined
   kind?: 'file' | 'folder' | 'any' | undefined
@@ -125,7 +122,6 @@ export interface Platform {
    * waits. Absent where it isn't cheap (macOS and Linux would spawn a process per read).
    */
   pressed?(): Promise<boolean>
-  /** Move the pointer without pressing anything (hover). */
   move(x: number, y: number): Promise<void>
   /** `count` 1-3 (double, triple click); `modifiers` are held down for the clicks and always released. */
   click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>): Promise<void>

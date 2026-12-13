@@ -20,9 +20,7 @@ const toWindow = (w: HostWindow): WindowInfo => ({
   ...(w.elevated && !w.hostElevated ? { blocked: true } : {})
 })
 
-/** Escape a value for a Windows Search SQL string literal. */
 const sqlString = (s: string) => s.replace(/'/g, "''")
-/** Strip LIKE wildcards from user words so they match literally. */
 const likeWord = (s: string) => sqlString(s.replace(/[%_[\]]/g, ''))
 
 export const buildSearchSql = (q: SearchQuery, scope = homedir()): string => {
@@ -83,17 +81,12 @@ export class HostTimeout extends Error {
   override readonly name = 'HostTimeout'
 }
 
-/**
- * The JSON-line protocol to the host. The host answers cheap queries while a slow call is still
- * running, so responses arrive out of order and are matched to their request by id. A call that
- * outlives its timeout fails with HostTimeout and `onTimeout` runs (the caller restarts the host).
- */
+/** Responses can arrive out of order. A timeout triggers a host restart through onTimeout. */
 export const makeHostChannel = (
   write: (line: string) => void,
   opts: {
     timeout?: (method: string, params: Record<string, unknown>) => number
     onTimeout?: (method: string) => void
-    /** How long the host may take to say it is ready (it compiles its C# the first time). */
     readyTimeoutMs?: number
   } = {}
 ) => {
@@ -142,7 +135,6 @@ export const makeHostChannel = (
     p.reject(err)
   }
 
-  /** The host is gone: fail everything waiting. */
   const fail = (e: Error) => {
     clearTimeout(readyTimer)
     dead = e
@@ -259,12 +251,7 @@ export const startHost = (
 
 // ---------------------------------------------------------------- platform
 
-/**
- * Windows: a persistent PowerShell host running compiled C# (SendInput, UI Automation, Windows
- * Search). It starts on the first call, not when the app starts. `ownerPid` is Tomo's main
- * process: its windows are never targets, and when one of them is in front the host works in
- * the app the user was in before.
- */
+/** Lazily start the PowerShell host. When Tomo has focus, target the user's previous app. */
 export const makeWindowsPlatform = (opts: {
   ownerPid: number
   hostDir?: string
@@ -277,7 +264,6 @@ export const makeWindowsPlatform = (opts: {
   let nextElementId = 1
   const call = <T>(method: string, params: Record<string, unknown> = {}): Promise<T> => {
     if (!host) {
-      // A host that exited (or hung and was ended) is started again on the next call.
       const h = startHost(
         installHost(opts.hostDir),
         opts.ownerPid,
@@ -345,7 +331,6 @@ export const makeWindowsPlatform = (opts: {
     },
     open: async (target) => void (await call('open', { target })),
     reveal: async (path) => void (await call('reveal', { path })),
-    // No host yet means nothing is running to cancel.
     cancel: async () => void (host ? await host.call('cancel') : undefined),
     dispose: () => {
       host?.stop()

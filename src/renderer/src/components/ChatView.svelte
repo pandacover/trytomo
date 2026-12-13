@@ -19,7 +19,6 @@
   let canvas: HTMLElement | undefined = $state()
   let scroller: HTMLDivElement | undefined = $state()
   let dock: HTMLDivElement | undefined = $state()
-  /** The docked composer floats over the thread (its glass frosts the lines under it): the thread keeps room for it. */
   let dockH = $state(0)
   let heroSlot: HTMLDivElement | undefined = $state()
   let stageSlot: HTMLDivElement | undefined = $state()
@@ -28,9 +27,7 @@
   let pinned = $state(true)
 
   const view = $derived(app.view)
-  // A message shows the moment it is sent, so the chat isn't empty (or behind) while it is on its way.
   const empty = $derived((!view || view.path.length === 0) && app.pending.length === 0)
-  /** The messages on their way, and the reply starting under them, until the turn lands. */
   const pendingNodes = $derived.by<PathNode[]>(() => {
     const out = app.pending
     if (out.length === 0) return []
@@ -41,15 +38,10 @@
       ...(app.streaming ? [] : [node(standIn({ id: 'pending-reply', role: 'assistant', status: 'streaming', authorBotId: app.currentBot?.id ?? null }))])
     ]
   })
-  /** Voice on a new chat: the composer docks, the rest fades, and the mascot takes the centre. */
   const stage = $derived(empty && voice.home !== 'off')
   // A chat from before Claude keeps its old model id; it now runs on the default.
   const model = $derived(isOpenAIModel(app.chat.model) ? app.chat.model : (app.settings?.settings.defaultModel ?? ''))
-  /**
-   * Messages sent while a reply ran, still waiting: turns after their thread's last reply (the
-   * primary's conversation runs across threads, so each thread is looked at on its own). Bots'
-   * posts in a job's shared thread answer nothing.
-   */
+  /** Group by thread because the primary view combines several. Bot posts do not answer queued messages. */
   const queued = $derived.by(() => {
     const out = new Set<string>()
     const answered = new Set<string>()
@@ -63,33 +55,23 @@
   })
   /** The job a turn of the primary's conversation is in, or (a bot's report there) is about. */
   const jobOf = (node: PathNode) => app.jobByThread.get(node.message.sessionId) ?? (node.jobId ? (app.jobs.find((j) => j.id === node.jobId) ?? null) : null)
-  /** A bot's own thread on a job. */
   const worker = $derived(view?.session.kind === 'worker')
-  /** Several bots write here: replies say whose they are. */
   const showAuthor = $derived(!app.isPrimary && !!view && (worker || view.path.some((n) => n.message.post)))
-  /**
-   * Approvals always come to you: one asked in a thread that isn't open (a bot's own, asking to
-   * pass a request on) shows above the composer, saying where it is from. So does a Show-me step
-   * waiting in a thread while you talk to Tomo: what you say to Tomo then answers it (Jobs.send).
-   */
+  /** Show approvals across chats. The primary can also answer Show-me steps in other threads. */
   const elsewhere = $derived.by(() => {
     const w = app.computerWait
-    if (!w || view?.path.some((n) => n.message.id === w.messageId)) return null
+    if (!w || app.find(w.messageId)) return null
     if (w.kind === 'approval' || (w.kind === 'teach' && app.isPrimary)) return w
     return null
   })
-  /**
-   * A bot's card waiting in a thread that isn't open (a job's thread while you talk to Tomo, or
-   * another job's): it shows above the composer too, saying where it is from, so it can be
-   * answered without going there. The oldest first, one at a time.
-   */
-  const askElsewhere = $derived(app.asks.find((a) => !view?.path.some((n) => n.message.id === a.messageId)) ?? null)
+  /** Show the oldest pending card from other threads above the composer. */
+  const askElsewhere = $derived(app.asks.find((a) => !app.find(a.messageId)) ?? null)
   const askFrom = $derived.by(() => {
     const s = askElsewhere ? app.sessions.find((x) => x.id === askElsewhere.sessionId) : undefined
     return s ? { id: s.id, label: `“${s.title}”` } : null
   })
   /** A secret card shows here (in the open thread, or above the composer): the composer says to type it there, not here. */
-  const secretHere = $derived(askElsewhere?.kind === 'secret' || app.asks.some((a) => a.kind === 'secret' && view?.path.some((n) => n.message.id === a.messageId)))
+  const secretHere = $derived(askElsewhere?.kind === 'secret' || app.asks.some((a) => a.kind === 'secret' && app.find(a.messageId)))
   const elsewhereFrom = $derived.by(() => {
     const s = elsewhere ? app.sessions.find((x) => x.id === elsewhere.sessionId) : undefined
     if (!s) return null
@@ -97,19 +79,11 @@
     return { id: s.id, label: s.kind === 'worker' && bot ? `${bot.name}'s thread on “${s.title}”` : `“${s.title}”` }
   })
 
-  /**
-   * Scroll to end glides to the end and keeps chasing it until it gets there: messages far up the
-   * chat take their real height as they come into view (app.css .msg.far), so the end moves while it
-   * glides. A wheel or a press on the thread hands the scroll back.
-   */
+  /** Offscreen messages acquire their actual height during the glide, so its target can move. */
   let chasing = false
   let seenTop = 0
   let seenHeight = 0
-  /**
-   * Keep the newest line in view unless the user scrolled up to read. Only a move up lets go of
-   * the end: the browser also scrolls when the thread gets shorter (the view is clamped) and to
-   * keep what's on screen in place while messages above it are laid out, and neither is the user.
-   */
+  /** Layout shifts and clamping also fire scroll events. Only upward movement should release the pin. */
   const onscroll = () => {
     const el = scroller
     if (!el) return
@@ -131,16 +105,7 @@
     toBottom('smooth')
   }
 
-  /*
-   * A chat opens with its last messages, and the earlier ones are added above them while the
-   * window is idle, a chunk at a time. Making every message of a long chat at once held the
-   * window for a quarter of a second at 60 turns, longer the longer the chat. Pinned to the end,
-   * the view stays there as they arrive; scrolled up, what you read stays in place.
-   *
-   * Only up to MOUNT_CAP of them by itself: Tomo's own conversation grows for ever, and every
-   * message of it would be made each time it opens. The ones before those are added as the user
-   * scrolls up to within NEAR_TOP pixels of the first one made.
-   */
+  /* Mount the tail first. Prepend older messages in idle chunks up to MOUNT_CAP, then wait for upward scrolling. */
   const FIRST = 24
   const CHUNK = 40
   const MIN_CHUNK = 6
@@ -148,7 +113,6 @@
   const NEAR_TOP = 1600
   let nearTop = $state(false)
   let mounted = $state<{ id: string; from: number } | null>(null)
-  /** Index of the first message on screen. */
   const from = $derived.by(() => {
     if (!view) return 0
     const opening = Math.max(0, view.path.length - FIRST)
@@ -166,12 +130,9 @@
     const idle = requestIdleCallback(
       async (deadline) => {
         const el = scroller
-        // As many as fit in the idle time left, at about a millisecond each, so a frame stays short.
-        // Replies heavy with code or tables cost more; the cap of CHUNK is what bounds those.
+        // CHUNK caps the cost of unusually heavy messages even when the idle budget is large.
         const count = deadline.didTimeout ? MIN_CHUNK : Math.max(MIN_CHUNK, Math.min(CHUNK, Math.floor(deadline.timeRemaining())))
-        // Scrolled up: the message that was first stays where it was on screen. The browser's own
-        // scroll anchoring does this, but not at the very top, where what you read would be pushed
-        // down by all that was added; whatever it already moved is counted.
+        // At the top Chromium skips scroll anchoring. Compensate only for the movement it missed.
         const first = !pinned ? (thread?.firstElementChild as HTMLElement | null | undefined) : null
         const was = first?.getBoundingClientRect().top
         mounted = { id, from: Math.max(0, start - count) }
@@ -185,9 +146,7 @@
   })
   const shown = $derived(view ? (from > 0 ? view.path.slice(from) : view.path) : [])
 
-  // The thread grows (a streamed line, an image loading, a message laid out for the first time as
-  // it scrolls into view): follow it while pinned. Watching its size rather than every message's
-  // text also scrolls before the frame paints, not a tick after.
+  // Observe size before paint so late images and newly laid out messages also keep the bottom pinned.
   let thread: HTMLDivElement | undefined = $state()
   $effect(() => {
     const el = thread
@@ -207,13 +166,11 @@
       if (pinned) toBottom()
     })
     observer.observe(el)
-    // The user scrolls (a wheel, the scrollbar, a key): Scroll to end stops chasing the end, and its
-    // glide stops where it is (Chromium would carry a script's smooth scroll on through a wheel).
+    // Explicitly cancel the smooth scroll. Chromium can continue it through wheel input.
     const takeOver = () => {
       if (!chasing) return
       chasing = false
       el.scrollTo({ top: el.scrollTop })
-      // Stopped short of the end: no longer following it, and Scroll to end is on offer again.
       pinned = el.scrollHeight - el.scrollTop - el.clientHeight < 80
     }
     // The glide ended short of an end that moved meanwhile: finish the chase there.
@@ -233,8 +190,7 @@
     }
   })
 
-  // What opens the chat at its end again: another chat, or a message added at its end (one the
-  // user sent included). Not every new copy of the same chat: each made the thread lay out at once.
+  // Avoid forcing layout on refreshes that keep the same chat and tail.
   const sessionId = $derived(view?.session.id)
   const lastId = $derived(view?.path.at(-1)?.message.id)
   let opened: string | null | undefined = null
@@ -244,31 +200,23 @@
     void lastId
     pinned = true
     seenTop = seenHeight = 0
-    // A chat opens at its end, also when its thread is as tall as the last one's (a fork of its
-    // last message), which the thread's size observer doesn't see.
+    // An equal-height fork does not trigger the resize observer.
     void tick().then(() => toBottom())
     untrack(() => {
       if (id !== opened) {
-        // Another chat: the voice stage is over, and what is typed next is for this one.
         opened = id
         nearTop = false
         voice.leaveHome()
         box?.focus()
         return
       }
-      // A message added to the open chat (a bot's report, a reply starting) doesn't take the
-      // keyboard from where the user is typing: a card's secret field (the rest of the secret
-      // would go into the composer, and be kept as a draft), a title being renamed, a message
-      // being edited, the browser's address. Nor does it end a voice recording. The composer
-      // gets the keyboard when nothing else has it, and after a message of the user's own.
+      // Never steal focus from a secret field. Subsequent keystrokes could be saved as a draft.
       const last = view?.path.at(-1)?.message
       const active = document.activeElement
       if ((last?.role === 'user' && !last.post) || !active || active === document.body || box?.holdsFocus()) box?.focus()
     })
   })
 
-  // The composer starts centred and glides to the bottom on the first message, and on the voice
-  // stage (FLIP).
   let lastTop: number | null = null
   $effect.pre(() => {
     void empty
@@ -288,10 +236,6 @@
     })
   })
 
-  /**
-   * The Home mascot floats over the canvas, over whichever slot holds it: the hero's, or the voice
-   * stage's centre. It glides between them, growing as it goes.
-   */
   let mascotAt = $state<{ x: number; y: number; s: number } | null>(null)
   let mascotGlides = $state(false)
   const place = () => {
@@ -320,7 +264,6 @@
     return () => observer.disconnect()
   })
 
-  // A ring leaves the mascot on each spike in the voice.
   $effect(() => {
     void voice.spikes
     const host = untrack(() => mascotHost)
@@ -333,12 +276,7 @@
     ring.addEventListener('animationend', () => ring.remove())
   })
 
-  /**
-   * The job card, in a job's thread (or a bot's own thread on it). With room the chat moves aside
-   * for it (the thread's scroller and the composer get padding at the right, so the scrollbar stays
-   * at the window's edge and the card covers nothing); without it the card floats over the chat and
-   * closes when you click or tab away, or press Esc.
-   */
+  /** Wide layouts reserve space for the job card inside the scroller. Narrow layouts use a dismissible popover. */
   let chatW = $state(0)
   const cardShown = $derived(jobCard.open && !!view && !app.isPrimary)
   const docked = $derived(chatW - CARD_ROOM >= MIN_CHAT)
@@ -362,15 +300,12 @@
     }
   })
 
-  /** The composer's side margins: 32, or 12 on a phone, where every pixel of the line is wanted. */
   const gutter = $derived(app.narrow ? 12 : 32)
 
   const mascotState = $derived(voice.phase === 'recording' || voice.phase === 'starting' ? 'listening' : voice.phase === 'transcribing' ? 'thinking' : '')
   const homeVoice = $derived(empty)
 </script>
 
-<!-- The chat fills the window to its top, right and bottom edges; a hairline divides it from the
-     sidebar (and the panel's own hairline from the panel). The bar's controls sit on its canvas. -->
 <section
   bind:this={canvas}
   bind:clientWidth={chatW}
@@ -382,7 +317,6 @@
 
   {#if empty}
     <div class="min-h-0 flex-1"></div>
-    <!-- Home: one screen, no scroll. -->
     <div class="hero flex w-full flex-col items-center px-8 text-center {stage ? 'pointer-events-none absolute inset-x-0 top-[30%]' : ''}" in:fade={{ duration: 260 }}>
       <div bind:this={heroSlot} class="size-[88px]"></div>
       <div class="fadeable">
@@ -398,13 +332,10 @@
       </div>
     </div>
   {:else if view}
-    <!-- Another chat is being opened: this one steps back at once, until the other's messages load. -->
     <div class="relative min-h-0 flex-1 transition-opacity duration-150 {app.opening !== null && app.opening !== view.session.id ? 'opacity-50' : ''}" data-opening={app.opening !== null && app.opening !== view.session.id ? '' : undefined}>
-      <!-- The thread runs on under the composer's glass, and fades out in the strip below it. -->
       <div bind:this={scroller} {onscroll} class="thread h-full overflow-y-auto thread-fade" style="padding-right: {room}px">
         <div bind:this={thread} class="mx-auto flex max-w-[720px] flex-col gap-8 px-8 pt-16 max-sm:px-4" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
           {#each shown as node, i (node.message.id)}
-            <!-- The last few always render, so a chat opens at its true end. -->
             <MessageItem
               {node}
               last={from + i === view.path.length - 1 && pendingNodes.length === 0}
@@ -431,11 +362,9 @@
         </div>
       {/if}
     </div>
-    <!-- The thread fades out under the bar's controls. -->
     <div class="topfade pointer-events-none absolute inset-x-0 top-0 z-[2]" aria-hidden="true"></div>
   {/if}
 
-  <!-- Full width, so only its contents move aside for the job card. -->
   <div
     bind:this={dock}
     bind:clientHeight={dockH}
@@ -475,7 +404,6 @@
   </div>
 
   {#if cardShown}
-    <!-- The job card: a popover card under its toggle at the top right of the chat. -->
     <div class="absolute right-2 z-30" style="top: calc(var(--bar-h) + 4px)">
       <JobCard floating={!docked} />
     </div>
@@ -484,7 +412,6 @@
   {#if empty}
     <div class="min-h-0 transition-[flex-grow] duration-500 {stage ? 'flex-[0]' : 'flex-1'}"></div>
 
-    <!-- The voice stage on a new chat. -->
     <div
       class="vstage pointer-events-none absolute inset-x-0 top-14 bottom-[152px] flex flex-col items-center justify-center transition-opacity duration-[400ms] ease-out {stage ? 'opacity-100' : 'opacity-0'}"
       aria-hidden={!stage}
@@ -530,16 +457,13 @@
     opacity: 0;
     transform: translateY(-8px);
   }
-  /* Lines that scroll past the composer fade out in the strip below it. */
   .thread-fade {
     mask-image: linear-gradient(to bottom, #000 calc(100% - 46px), transparent calc(100% - 16px));
   }
-  /* The thread fades out under the app bar's controls. */
   .topfade {
     height: calc(var(--bar-h) + 16px);
     background: linear-gradient(var(--canvas) 50%, transparent);
   }
-  /* The chat moves aside for the job card, and back. */
   .thread,
   .dock {
     transition: padding-right 300ms var(--ease-studio);

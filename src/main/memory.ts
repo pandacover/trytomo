@@ -1,26 +1,14 @@
-// Memory: a short profile of the user, learned from their messages.
-//
-// Every user message goes through two steps in the background, alongside the reply:
-//   1. `memorySource`, a local script that strips what the user pasted (code, quotes) and
-//      checks the rest talks about the user at all (or answers a question the assistant
-//      asked). Most messages stop here, for free.
-//   2. A model (Settings → memoryModel) reads what is left, with the facts so far and the
-//      assistant's previous message for context, and replies with facts to add, update or
-//      remove. Facts naming things the message never mentioned are dropped.
-// The profile is sent to the chat model once per chat (see Db.sessionMemoryRev). Facts are profile
-// records (services/memoryStore.ts): an update is a new version of the same record.
+// Filter pasted material and unrelated messages locally before extraction. Only accept grounded facts.
+// Each update adds a version to a profile record.
 import type { MemoryRecord, MemoryRecordType } from '@shared/types'
 import type { MemoryChange, NewFact } from './services/memoryStore'
 
-/** What the extractor sees of a profile record. */
 export type ProfileFact = Pick<MemoryRecord, 'id' | 'body'>
 
-/** Characters of a message the extractor reads; personal details come early, pastes later. */
 const SOURCE_CHARS = 2000
 /** The end of the assistant's previous message, which is what the user is answering. */
 const CONTEXT_CHARS = 600
 const FACT_CHARS = 200
-/** Facts one message can add; more means the model is transcribing, not remembering. */
 const MAX_ADDS = 8
 
 // The user talking about themselves: "I", "my", "call me", contractions, "we"/"our" for family.
@@ -31,7 +19,6 @@ const ASKING = /\b(?:can|could|should|would|will|shall|may|might|do|did|does|am|
 // Replies to "Want me to…?" and the like, which say nothing about the user.
 const ACK = /^(?:(?:yes|yeah|yep|yup|y|no|nope|nah|ok|okay|k|sure|thanks|thank you|ty|please|go ahead|do it|continue|go on|sounds good|great|perfect|cool|nice|got it|that works|both|neither)[\s,.!]*)+$/i
 
-/** Whether the assistant's last message ended by asking something; a bare answer ("Berlin") then counts. */
 export const askedQuestion = (previous: string | null) => !!previous && previous.slice(-300).includes('?')
 
 /**
@@ -69,7 +56,6 @@ Reply with JSON only, in this shape (every part optional):
 {"add": [{"fact": "<new fact>", "type": "<type>", "title": "<name>"}], "update": [{"id": <number of a fact above>, "fact": "<corrected fact>"}], "remove": [<number of a fact above>]}
 Write each fact as one short sentence about the user that starts with a verb ("Is", "Works", "Has", "Prefers", and so on), never with "The user" or their name. Its type is "person" for who the user is and the people and pets in their life, "preference" for tastes and how they like answers, "project" for what they are working on or pursuing, and "procedure" for how they do things and the tools they use. Give a title only when the fact is about someone or something with a name (a person, a pet, a project), and then just the name, as the message writes it. Use "update" when the message changes a fact you already have, "remove" when it says a fact is no longer true, and leave out anything already in the profile. Most messages contain nothing worth keeping; then reply {}.`
 
-/** The extractor's user turn: the profile so far, what the assistant last said, then the message. */
 export const memoryPrompt = (facts: readonly ProfileFact[], source: string, previous: string | null = null) => {
   const profile = facts.length ? facts.map((f) => `${f.id}. ${f.body}`).join('\n') : '(empty)'
   const context = previous?.trim() ? `<assistant>\n…${previous.trim().slice(-CONTEXT_CHARS)}\n</assistant>\n\n` : ''
@@ -187,11 +173,9 @@ export const parseMemoryReply = (reply: string, facts: readonly ProfileFact[], s
   return { change: add.length || update.length || remove.length ? { add, update, remove } : null, dropped }
 }
 
-/** The profile as the chat model sees it, at the end of the system prompt. */
 export const profileBlock = (facts: readonly Pick<MemoryRecord, 'body'>[]) =>
   facts.length === 0
     ? ''
     : `What you know about the user from earlier conversations (it may be out of date; use it where it helps, and don't mention it for its own sake):\n${facts.map((f) => `- ${plainBody(f.body)}`).join('\n')}`
 
-/** A record's text for a prompt: [[links]] read as the names they are. */
 export const plainBody = (body: string) => body.replace(/\[\[([^[\]\n]{1,80})\]\]/g, '$1')

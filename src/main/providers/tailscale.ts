@@ -1,12 +1,5 @@
-/**
- * Tailscale: `tailscale serve --bg --https=8443 http://127.0.0.1:<port>` carries Tomo to
- * https://<this machine>.<tailnet>.ts.net:8443/, over HTTPS, to the user's own devices only. zero
- * has the tailnet's port 443 on the same machine, so Tomo takes 8443.
- *
- * Turned on, it runs serve unless Tomo is already served there (Tailscale keeps it across
- * restarts); turned off, it takes away the serve, if it is still Tomo's. Something else served at
- * :8443 is never replaced unasked: the user's "Replace it" does that.
- */
+// Use 8443 to leave 443 alone. Serve settings persist across restarts.
+// Remove only our own forwarding rule and ask before replacing another service.
 import { spawn } from 'node:child_process'
 import type { RemoteConfig } from '@shared/devices'
 import { trackChild } from '../children'
@@ -16,13 +9,9 @@ import type { MakeProvider, ProviderEnv, ProviderReport } from './types'
 /** The tailnet port Tomo is served on. zero has 443 on the same machine. */
 export const TAILNET_PORT = 8443
 
-/** What Tailscale says of this machine. */
 export interface Tailnet {
-  /** The tailscale CLI answered. */
   found: boolean
-  /** Connected to a tailnet. */
   running: boolean
-  /** This machine's name on the tailnet, e.g. desk.tail1234.ts.net. */
   host?: string
   /** Where `tailscale serve` already offers Tomo's port, e.g. https://desk.tail1234.ts.net:8443/. */
   url?: string
@@ -32,11 +21,9 @@ export interface Tailnet {
   target?: number
 }
 
-/** What `tailscale serve` said when Tomo ran it. */
 export interface ServeResult {
   ok: boolean
   output: string
-  /** Where to turn HTTPS on for the tailnet, when Tailscale asks for that first; serve finishes by itself once it's on. */
   enableUrl?: string
 }
 
@@ -76,7 +63,6 @@ export const servesOther = (serveJson: string, port: number): boolean => {
   return target !== undefined && !proxiesTo(port).test(target)
 }
 
-/** The link in Tailscale's words that turns something on, e.g. https://login.tailscale.com/f/serve?node=…. */
 export const enableLink = (output: string): string | undefined => /https:\/\/login\.tailscale\.com\/\S+/.exec(output)?.[0]
 
 export const serveArgs = (port: number) => ['serve', '--bg', `--https=${TAILNET_PORT}`, `http://127.0.0.1:${port}`]

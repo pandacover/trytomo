@@ -99,22 +99,23 @@ export class SyncClient {
   }
 
   start() {
+    if (this.beat !== undefined) return
     this.closed = false
-    this.connect()
     this.beat = setInterval(() => this.tick(), Math.min(this.heartbeatMs, 5000))
+    this.connect()
   }
 
   stop() {
     this.closed = true
     clearInterval(this.beat)
-    clearTimeout(this.retryTimer)
-    clearTimeout(this.probe)
-    clearTimeout(this.connectTimer)
-    this.ws?.close()
-    this.ws = null
+    this.beat = undefined
+    this.disconnect()
+    this.expire(Infinity)
+    this.setState('offline')
   }
 
   call<A>(channel: string, args: unknown[]): Promise<A> {
+    if (this.closed) return Promise.reject(offlineError())
     const id = this.nextId++
     return new Promise<A>((resolve, reject) => {
       const message = JSON.stringify({ t: 'call', id, channel, args } satisfies ClientMessage)
@@ -158,6 +159,11 @@ export class SyncClient {
     this.ws.send(p.message)
   }
 
+  // Calls are inserted in id order and only deleted, so the first is always the oldest.
+  private get done() {
+    return this.pending.keys().next().value ?? this.nextId
+  }
+
   private connect() {
     if (this.closed) return
     let ws: WebSocket
@@ -174,9 +180,9 @@ export class SyncClient {
       if (this.ws === ws && this.state !== 'online') this.drop()
     }, this.connectTimeoutMs)
     ws.onopen = () => {
+      if (this.ws !== ws) return
       this.heard = Date.now()
-      const done = Math.min(this.nextId, ...this.pending.keys())
-      ws.send(JSON.stringify({ t: 'hello', client: this.o.client, epoch: this.epoch, seq: this.seq, done } satisfies ClientMessage))
+      this.send({ t: 'hello', client: this.o.client, epoch: this.epoch, seq: this.seq, done: this.done })
     }
     ws.onmessage = (e: MessageEvent) => {
       if (this.ws !== ws) return
@@ -187,12 +193,11 @@ export class SyncClient {
       } catch {
         return
       }
-      this.receive(m)
+      if (m && typeof m === 'object') this.receive(m)
     }
     const gone = () => {
       if (this.ws !== ws) return
-      this.ws = null
-      this.retry()
+      this.drop()
     }
     ws.onclose = gone
     // A refused handshake (no longer paired, Tomo gone) may say only this.
@@ -217,10 +222,12 @@ export class SyncClient {
       return
     }
     if (m.t === 'welcome') {
+      // A sleeping tab may have missed every expiry tick while offline.
+      this.expire(Date.now())
       const restarted = this.epoch !== null && m.epoch !== this.epoch
       // Calls the last run had and never answered: they may have happened or not, and the new run
       // can't say. They fail, and the page reloads what it shows.
-      for (const p of [...this.pending.values()]) {
+      for (const p of this.pending.values()) {
         if (p.sentIn !== null && p.sentIn !== m.epoch) {
           this.pending.delete(p.id)
           p.reject(Object.assign(new Error('Tomo restarted before answering. Check whether it went through.'), { name: 'Restarted' }))
@@ -232,26 +239,24 @@ export class SyncClient {
       this.seq = m.seq
       this.failures = 0
       this.doubt = false
+      // Flush before notifying listeners, which may themselves make calls.
+      for (const p of this.pending.values()) this.sendCall(p)
       this.setState('online')
-      // Everything not answered yet, oldest first: the computer answers a resent one from its first run.
-      for (const p of [...this.pending.values()].sort((a, b) => a.id - b.id)) this.sendCall(p)
       if (reload) this.o.onResync()
       return
     }
     // The computer's ping is answered here, not from a timer: a page in the background has its timers slowed.
-    if (m.t === 'ping') this.send({ t: 'pong' })
+    if (m.t === 'ping') this.send({ t: 'pong', done: this.done })
   }
 
   private drop() {
-    const ws = this.ws
-    this.ws = null
-    try {
-      ws?.close()
-    } catch {}
+    this.disconnect()
     this.retry()
   }
 
-  private reconnectNow() {
+  private disconnect() {
+    clearTimeout(this.probe)
+    clearTimeout(this.connectTimer)
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined
     const old = this.ws
@@ -262,6 +267,10 @@ export class SyncClient {
         old.close()
       } catch {}
     }
+  }
+
+  private reconnectNow() {
+    this.disconnect()
     if (this.state === 'online') this.setState('connecting')
     this.connect()
   }
@@ -276,7 +285,7 @@ export class SyncClient {
     this.retryTimer = setTimeout(async () => {
       this.retryTimer = undefined
       if (this.failures >= 3 && this.o.stillPaired && !(await this.o.stillPaired().catch(() => true))) {
-        this.o.onUnpaired?.()
+        if (!this.closed && !this.ws) this.o.onUnpaired?.()
         return
       }
       if (!this.ws) this.connect()
@@ -287,10 +296,14 @@ export class SyncClient {
     const now = Date.now()
     // The computer pings every few seconds and this page answers (`receive`): silence means it's gone.
     if (this.ws?.readyState === this.WS.OPEN && now - this.heard > this.silenceMs) return this.drop()
-    if (this.state === 'online') return
+    if (this.state !== 'online') this.expire(now)
+  }
+
+  private expire(now: number) {
     // Calls held too long without a connection fail, and the page takes back what it showed for them.
-    for (const p of [...this.pending.values()]) {
-      if (now - Math.max(p.at, this.offlineSince) < this.offlineLimitMs) continue
+    for (const p of this.pending.values()) {
+      // Each later call was queued no earlier, and they share the same drop time.
+      if (now - Math.max(p.at, this.offlineSince) < this.offlineLimitMs) break
       this.pending.delete(p.id)
       if (p.sentIn !== null) this.doubt = true
       p.reject(offlineError())

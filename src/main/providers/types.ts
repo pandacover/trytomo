@@ -1,14 +1,7 @@
-/**
- * A way of reaching Tomo from another device (Settings › Devices). Tomo's server (remote.ts) is
- * one, on this computer; each provider carries it somewhere a phone can get to it: the tailnet, a
- * Cloudflare tunnel, the Wi-Fi, an address the user runs. Any number can be on at once, with one
- * pairing code; each says where it stands and what address it offers, and remote.ts turns those
- * addresses into pairing links and QR codes.
- */
+// Providers share a server and pairing code. Each reports its own addresses and status.
 import type { RemoteConfig } from '@shared/devices'
 import type { ProviderId, ProviderStatus } from '@shared/types'
 
-/** What the server is doing, for the providers to work with. */
 export interface ProviderEnv {
   readonly port: number
   /** The server listens on 127.0.0.1:port. */
@@ -38,7 +31,6 @@ export interface Provider {
   readonly close: () => Promise<void>
   /** Whether a request for `host` came in through it (the devices list says how each came). */
   readonly owns: (host: string) => boolean
-  /** The name a person knows it by. */
   readonly name: string
 }
 

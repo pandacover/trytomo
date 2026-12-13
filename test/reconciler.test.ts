@@ -1,7 +1,3 @@
-// The daily reconciler: planning from the model's reply (grounding, scopes, one change per record),
-// the conflict rule, when a run is due, a whole run against a real chat.db with a fake model (one
-// revision by 'reconciler', versions with their source job, playbooks, restore, purge), and the
-// playbook reaching the bot's prompt.
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import type { MemoryRecord } from '../src/shared/types'
@@ -244,7 +240,6 @@ describe('the prompt', () => {
   })
 })
 
-/** A finished job in chat.db with a thread, a note and an archive record. */
 const seedJob = (db: ReturnType<typeof makeDb>, title: string, said: string[]) => {
   const { job, thread } = db.createJob({ title, botId: 'tomo' })
   let parent = thread.rootId
@@ -300,7 +295,6 @@ describe('a run', () => {
       ['user', 'Likes cats.']
     ])
 
-    // Read once: the next run has nothing new, and makes no revision.
     expect(db.pendingReconcileCount()).toBe(0)
     const again = await reconcileOnce({ db, modelName: 'm', trigger: 'idle', model: async () => reply() })
     expect(again.run).toMatchObject({ outcome: 'nothing', jobs: 0, rev: null })
@@ -328,7 +322,6 @@ describe('a run', () => {
     db.restoreMemory(before)
     expect(db.profile().map((r) => [r.id, r.body])).toEqual([[fact.id, 'Prefers detailed answers.']])
     expect(db.playbooks().get('tomo')).toBeUndefined()
-    // And forward again, to the run's revision.
     db.restoreMemory(db.memoryHistory().find((r) => r.kind === 'reconciled')!.rev)
     expect(db.playbooks().get('tomo')).toHaveLength(1)
   })

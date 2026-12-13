@@ -15,29 +15,19 @@ export type Mode = 'do' | 'teach'
 export interface ToolDeps {
   readonly control: Control
   readonly interaction: Interaction
-  /** The reply these tools run in. */
   readonly owner: Owner
   readonly setActing: (on: boolean) => void
   readonly remember: (fact: string) => Promise<void>
-  /** Shows a finished step in the reply. */
   readonly step: (step: Step) => void
   /** Shows the tool running now in the reply's step list (null once it ends). */
   readonly doing: (doing: ComputerDoing | null) => void
   /** The reply's mode now; the user can switch it mid-reply. */
   readonly mode: () => Mode
-  /** Aborted when the reply ends. */
   readonly signal: AbortSignal
-  /**
-   * Counts a tool call; false once the reply has made too many. Reads (looking, listing, waiting)
-   * count separately, at a much higher cap: they only guard against a loop.
-   */
+  /** Reads have a separate, higher cap to catch loops. */
   readonly count: (kind?: 'act' | 'read') => boolean
-  /** How long an action's effect is given to show before the screenshot after it (default SETTLE_MS). */
   readonly settleMs?: number
-  /**
-   * Hides Tomo's windows from capture ahead of a screenshot. They take `leadMs` to leave the
-   * screen once hidden; `hold` hides them now and returns what lets go again.
-   */
+  /** Hold content protection for at least leadMs before capture, then release it with the returned function. */
   readonly shield?: { readonly leadMs: number; readonly hold: () => () => void }
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
   readonly claim: () => string | null
@@ -53,7 +43,6 @@ export const ACT_TOOLS = new Set<string>(ACT.map((n) => `mcp__${SERVER}__${n}`))
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) })
 const image = (s: Screenshot) => ({ type: 'image' as const, data: s.data, mimeType: s.mime })
 
-/** What every tool answers once the user has stopped the reply. */
 export const STOPPED_TEXT = "The user stopped this task. Don't continue it and don't reply; wait for their next request."
 /** A runaway reply is stopped after this many acting tool calls (clicks, typing, approvals, steps…). */
 export const MAX_TASK_TOOLS = 80
@@ -61,13 +50,11 @@ export const MAX_TASK_TOOLS = 80
 export const MAX_TASK_READS = 240
 export const TOO_MANY_TEXT = `Stopped after ${MAX_TASK_TOOLS} steps on one request. Tell the user briefly where you got to and ask how to continue.`
 export const TOO_MANY_READS_TEXT = `Stopped after ${MAX_TASK_READS} looks on one request. Tell the user briefly where you got to and ask how to continue.`
-/** An action's effect gets this long to show before the screenshot after it. */
 export const SETTLE_MS = 400
 
 export const UI_DEFAULT = 80
 const UI_SCAN = 400
 
-/** The key names press_keys takes on each platform (see the hosts' key maps). */
 const PUNCT = 'punctuation as the character (/ , . ; = - [ ] \\ \' `) or by name (slash, comma, period, semicolon, equal, minus, plus, backslash, quote, backquote, bracketleft, bracketright)'
 export const KEY_NAMES: Record<'windows' | 'macos' | 'linux', string> = {
   windows: `Keys: a-z, 0-9, f1-f24, enter, tab, space, backspace, delete, esc, up, down, left, right, home, end, pageup, pagedown, insert, menu, printscreen, capslock; ${PUNCT}. Modifiers: ctrl, shift, alt, win. One chord per call.`,
@@ -77,7 +64,6 @@ export const KEY_NAMES: Record<'windows' | 'macos' | 'linux', string> = {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s)
 
-/** A control's state words: value="…", checked / unchecked / mixed, selected, expanded / collapsed, disabled. */
 const stateOf = (e: UiElement): string => {
   const s: string[] = []
   if (e.value && e.value !== e.name) s.push(`value="${clip(e.value, 40)}"`)
@@ -108,7 +94,6 @@ export const formatElements = (
   return { lines, total: hits.length }
 }
 
-/** The line that goes with a full screenshot: its size, the active window (and what it was), the pointer. */
 export const shotText = (s: Screenshot, pointer: { x: number; y: number } | null, before?: WindowInfo | null): string => {
   const changed = before && (before.title !== s.window.title || before.process !== s.window.process)
   const was = changed ? `, changed from "${clip(before.title, 60)}" (${before.process})` : ''
@@ -117,11 +102,9 @@ export const shotText = (s: Screenshot, pointer: { x: number; y: number } | null
   return `Screenshot ${s.imageWidth}x${s.imageHeight}px. Active window: "${s.window.title}" (${s.window.process})${was}${blocked}.${inside ? ` Pointer at ${pointer.x},${pointer.y}.` : ''}`
 }
 
-/** What has keyboard focus, as a short sentence. */
 export const focusText = (f: FocusedControl | null): string =>
   f && (f.type || f.name) ? ` Focus: ${f.type || 'control'}${f.name ? ` "${clip(f.name, 50)}"` : ''}${f.value ? ` value="${clip(f.value, 60)}"` : ''}.` : ''
 
-/** The text that goes with a zoomed region, with the mapping back to the full screenshot. */
 export const zoomText = (z: { shot: Screenshot; area: ScreenRect; scale: number }): string => {
   const k = Math.round(z.scale * 100) / 100
   const { x, y, width, height } = z.area
@@ -139,7 +122,6 @@ export const MODE_SWITCHED: Record<Mode, string> = {
   teach: "The user switched to show-me mode: from now on, don't act for them; guide them with teach_step."
 }
 
-/** How often a waiting Show-me step re-reads where its control is. */
 export const FOLLOW_MS = 1000
 /** A control that moved or resized by more than this (input pixels) moves the spotlight. */
 const FOLLOW_PX = 2
@@ -147,13 +129,11 @@ const FOLLOW_PX = 2
 const movedRect = (a: ScreenRect, b: ScreenRect) =>
   Math.abs(a.x - b.x) > FOLLOW_PX || Math.abs(a.y - b.y) > FOLLOW_PX || Math.abs(a.width - b.width) > FOLLOW_PX || Math.abs(a.height - b.height) > FOLLOW_PX
 
-/** The computer tools, as definitions (tests call their handlers directly). */
 export const toolDefs = (d: ToolDeps) =>
   // Where controls can't be read (Linux), ui_elements would only ever fail: don't offer it.
   allToolDefs(d).filter((t) => d.control.controls || t.name !== 'ui_elements')
 
 const allToolDefs = (d: ToolDeps) => {
-  /** The mode the model last heard of; a switch since is told with the next tool result. */
   let told = d.mode()
   const withModeNote = (r: CallToolResult): CallToolResult => {
     const now = d.mode()
@@ -162,12 +142,7 @@ const allToolDefs = (d: ToolDeps) => {
     return { ...r, content: [...r.content, { type: 'text', text: MODE_SWITCHED[now] }] }
   }
 
-  /**
-   * Run one tool's effect and show it as a step in the reply: live while it runs (`live` is the
-   * line quiet tools show then; false for none), then as a finished step. Once the user stops the
-   * reply, a tool that hasn't started does nothing, and one that is running (a typing run, a slow
-   * control read, a wait, an approval) is cut off.
-   */
+  // Stop blocks queued calls and interrupts running ones. The saved step replaces the live line.
   const run = (
     name: string,
     label: string,
@@ -234,7 +209,6 @@ const allToolDefs = (d: ToolDeps) => {
             return text(`That failed unexpectedly: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300), true)
           })
         ),
-        // The live line goes once the tool is over (after its finished step, which replaces it).
         Effect.ensuring(Effect.sync(() => d.doing(null)))
       )
     )
@@ -252,11 +226,7 @@ const allToolDefs = (d: ToolDeps) => {
         )
       )
 
-  /**
-   * While a Show-me step waits, its spotlight follows the control: about once a second it reads
-   * the control's rect again (by element id, or the control now at the middle of a snapped one)
-   * and moves the spotlight if the control moved. A failed read keeps the spotlight where it is.
-   */
+  // Follow by id or by hit-testing the last centre. Keep the spotlight in place if the read fails.
   const follow = (reread: (last: ScreenRect) => Effect.Effect<ScreenRect | null, ControlError>, first: ScreenRect): Effect.Effect<never> =>
     Effect.gen(function* () {
       let last = first
@@ -276,18 +246,13 @@ const allToolDefs = (d: ToolDeps) => {
     const n = d.control.elementName(id)
     return n ? `“${clip(n, 40)}”` : `element ${id}`
   }
-  /** A click's or hover's target, for its step line. */
   const targetText = (a: { element?: number | undefined; x?: number | undefined; y?: number | undefined }) =>
     a.element != null ? describe(a.element) : `${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`
 
   /** The pointer of a full screenshot, in its pixels (call after it became the frame). */
   const pointerIn = (s: Screenshot) => (s.cursor ? d.control.rectToImage({ ...s.cursor, width: 0, height: 0 }) : null)
 
-  /**
-   * What an acting tool answers: what it did, then (unless `look` is false) a fresh screenshot
-   * after a short settle, which becomes the frame for coordinates, with the active window (and
-   * whether it changed) and, for `focus`, the control that has keyboard focus.
-   */
+  // The post-action screenshot becomes the new coordinate frame.
   const after = (did: string, o: { look?: boolean | undefined; focus?: boolean } = {}): Effect.Effect<CallToolResult> => {
     if (o.look === false) return Effect.succeed(text(did))
     return Effect.gen(function* () {
@@ -646,7 +611,6 @@ const allToolDefs = (d: ToolDeps) => {
         height: z.number().optional()
       },
       (a) => {
-        // What the user typed or pressed instead of Done goes into the step line.
         let after = ''
         return run(
           'teach_step',
@@ -662,8 +626,7 @@ const allToolDefs = (d: ToolDeps) => {
                   : null
             if (!target) return text('Give an element id or x/y.', true)
             const { rect } = target
-            // After the user typed or pressed Done in the chat, Tomo is in front: bring the
-            // target app back so the spotlit control isn't under the chat window.
+            // The user may have brought the chat forward to finish the previous step.
             yield* Effect.ignore(d.control.restoreFocus())
             const element = a.element
             // The spotlight follows a control it knows (an element id, or a snapped control of
@@ -733,12 +696,10 @@ const allToolDefs = (d: ToolDeps) => {
           a.action,
           Effect.gen(function* () {
             d.setActing(false)
-            // The user moved the mouse to answer; that isn't taking over.
             const ok = yield* d.interaction.requestApproval(d.owner, a.action, a.detail).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
             denied = !ok
             return text(ok ? 'Approved. Go ahead.' : "Denied. Don't do it; ask what they'd like instead.")
           }),
-          // A denial is the user's choice, not a failure: a neutral "Denied" step.
           { outcome: () => (denied ? 'denied' : null) }
         )
       },

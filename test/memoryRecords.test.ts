@@ -1,18 +1,13 @@
-// Memory records: the migration from memory_facts, stable ids and versions with sources, purge,
-// [[links]], FTS5 recall, job notes and the archive, and the recall and note tool modules.
 import { describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import type { Step } from '../src/shared/steps'
 import { parseMemoryReply, profileBlock } from '../src/main/memory'
 import { MIGRATIONS, makeDb } from '../src/main/services/Db'
 import { MEMORY_RECORDS_MIGRATION, ftsQuery, linkNames } from '../src/main/services/memoryStore'
-import { type RunContext, type ToolModule, inProcess } from '../src/main/agent/module'
 import { describeHits, recallModule } from '../src/main/agent/recall'
 import { jobNotesBlock, noteModule } from '../src/main/agent/notes'
+import { connectTools } from './toolKit'
 import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('chat-v2-records-')
@@ -292,39 +287,16 @@ describe('job notes', () => {
   })
 })
 
-/** A module's MCP server with a client, as the CLI would call it. */
-const connect = async (mod: ToolModule) => {
-  const [a, b] = InMemoryTransport.createLinkedPair()
-  await inProcess(mod).connect(a)
-  const client = new Client({ name: 'test', version: '0' })
-  await client.connect(b)
-  return async (name: string, args: Record<string, unknown>) => {
-    const res = (await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }>; isError?: boolean }
-    return { text: res.content.map((c) => c.text).join(''), isError: res.isError === true }
-  }
-}
-
-const context = (steps: Step[], jobId?: string): RunContext => ({
-  sessionId: 's1',
-  messageId: 'm1',
-  ...(jobId ? { jobId } : {}),
-  step: async (s) => void steps.push(s),
-  attach: async () => {},
-  signal: new AbortController().signal
-})
-
 describe('tool modules', () => {
   test('recall searches through the run scope and leaves a step', async () => {
     const db = openDb()
     db.archiveJob('job-1', 'Booked the [[Kyoto]] ryokan.', { title: 'Kyoto trip' })
     const seen: unknown[] = []
-    const steps: Step[] = []
-    const mod = recallModule(
+    await using tools = await connectTools(recallModule(
       async (q, scope) => (seen.push(scope), db.recall(q, scope)),
       () => ({ botId: 'b1' })
-    )(context(steps))
-    expect(mod.name).toBe('memory')
-    const call = await connect(mod)
+    ))
+    const { call, steps } = tools
     const found = await call('recall', { query: 'kyoto' })
     expect(found.text).toMatch(/^1 record for "kyoto", best first:\n\n\[\d+\] Finished job: Kyoto trip \(\d{4}-\d\d-\d\d\)\nBooked the Kyoto ryokan\.$/)
     expect(seen).toEqual([{ botId: 'b1', limit: 8 }])
@@ -341,11 +313,11 @@ describe('tool modules', () => {
 
   test('note writes to the job in the run context, and refuses without one', async () => {
     const db = openDb()
-    const steps: Step[] = []
     const write = async (jobId: string, note: Parameters<typeof db.writeNote>[1], origin: { sessionId: string }) => db.writeNote(jobId, note, origin)
-    const none = await connect(noteModule(write)(context(steps)))
-    expect(await none('note', { kind: 'state', text: 'x' })).toEqual({ text: "Error: This chat isn't working on a job, so there is no job to keep notes on.", isError: true })
-    const call = await connect(noteModule(write)(context(steps, 'job-1')))
+    await using none = await connectTools(noteModule(write))
+    expect(await none.call('note', { kind: 'state', text: 'x' })).toMatchObject({ text: "Error: This chat isn't working on a job, so there is no job to keep notes on.", isError: true })
+    await using tools = await connectTools(noteModule(write), 'job-1')
+    const { call } = tools
     expect((await call('note', { kind: 'decision', text: 'Ship Friday.', title: 'Date' })).text).toMatch(/^Saved as note \d+\.$/)
     expect((await call('note', { kind: 'state', text: 'Testing.' })).text).toMatch(/^Saved as note \d+\.$/)
     expect((await call('note', { kind: 'state', text: 'Shipped.' })).text).toBe('Replaced the state note.')
@@ -355,7 +327,7 @@ describe('tool modules', () => {
       ['state', 'Shipped.']
     ])
     expect(db.recordVersions(db.jobNotes('job-1')[1]!.id)[0]).toMatchObject({ sourceJobId: 'job-1', sourceSessionId: 's1', writer: 'bot' })
-    expect(steps.map((s) => [s.label, s.ok])).toEqual([
+    expect([...none.steps, ...tools.steps].map((s) => [s.label, s.ok])).toEqual([
       ["Couldn't write a note", false],
       ['Noted decisions', true],
       ['Noted where things stand', true],

@@ -1,29 +1,6 @@
-// Workers: the bots besides the primary, and how they work together (agent/team.ts has the tools).
-//
-// A job's shared thread is where bots talk, in the open: each task, message and report is a post
-// there, signed by its bot, which the primary and the user read. Each bot on a job also has a
-// thread of its own (kind 'worker'), its own agent session: a post addressed to it lands
-// there as a turn and starts its reply, or is held while a reply of its runs and answered once that
-// ends (Chat.drain), so workers run long, in parallel, and the user can open any of them and steer
-// it. When a worker's reply ends, it goes back as a report to whoever wrote to it; a report (or a
-// message) to the primary arrives in the primary's own conversation as a turn, which the primary
-// answers for the user the same way: at once when it is free, after the reply it is writing
-// otherwise. No one waits on anyone: having handed work off, a bot carries on, and the answer
-// comes to it as a turn of its own. A worker that asked another worker for something doesn't
-// report the reply it asked in; its reply to the answer is its report.
-//
-// The primary can hand work to itself too: the job is its own, and the work runs in its own thread
-// on the job (a 'worker' session of the primary bot), with its tools, as a worker's would. Its reply
-// there reports back into its chat with the user, like any worker's.
-//
-// Access across bots: the primary hands out work freely. A worker asking another worker that can
-// do more than it can (agent/rules.ts `exceeds`) is held until the user approves it, on the same
-// card as every other approval; the doing bot's own rules still apply as it works. A request that
-// keeps bouncing between two bots is stopped (agent/stuck.ts `bouncing`).
-//
-// The primary makes and changes workers too (create_bot, edit_bot), in its chat with the user, and
-// only once the user approves the card that says exactly what the change sets. It never changes
-// itself: that stays the user's, in Settings.
+// Bots post in the shared job thread and receive work as turns in their own threads.
+// Reports return asynchronously to the sender. The primary can delegate to itself.
+// Requests for broader access and changes to workers require approval.
 import { Context, Effect, Layer, Option } from 'effect'
 import { parseContent } from '@shared/artifacts'
 import { splitSteps } from '@shared/steps'
@@ -41,15 +18,10 @@ import { Broadcaster, Chat, titleFrom } from './Chat'
 import { McpStore, serverForBot } from './McpStore'
 import { Db, type DbApi } from './Db'
 
-/** How long a worker shows as done after its last reply. */
 export const DONE_MS = 10 * 60 * 1000
-/** How much of a reply a report carries. */
 const REPORT_CHARS = 8000
 
-/**
- * A reply's words, without its step lines: what a report says. An artifact it made is named, not
- * carried: it stays in the thread it was made in, and the report goes into a chat.
- */
+/** Reports name artifacts without copying them from the original thread. */
 export const reportText = (content: string) =>
   splitSteps(content)
     .flatMap((s) => (s.type === 'text' ? parseContent(s.content) : []))
@@ -58,7 +30,6 @@ export const reportText = (content: string) =>
     .join('\n\n')
     .slice(0, REPORT_CHARS)
 
-/** What every bot is doing, from what runs and waits now and each bot's latest reply. */
 export const presenceOf = (input: {
   bots: readonly Bot[]
   running: ReadonlyArray<{ botId: string; working: boolean }>
@@ -79,27 +50,23 @@ export const presenceOf = (input: {
     })
   )
 
-/** Two names the same but for case and spaces at the ends. */
 export const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 export const findBot = (bots: readonly Bot[], name: string) => bots.find((b) => b.id === name || same(b.name, name)) ?? null
 
-/** The job a call is about: the one named (by id, or by title), else the one the reply is on. */
 export const jobFor = (d: DbApi, ctx: RunContext, thread: string | undefined): Job | null => {
   if (!thread?.trim()) return ctx.jobId ? (d.getJob(ctx.jobId) ?? null) : null
   const t = thread.trim()
   return d.getJob(t) ?? d.listJobs().find((j) => same(j.title, t)) ?? null
 }
 
-/** What a due schedule delivers (Team.wake). */
 export interface WakeInput {
   botId: string
   /** Who it comes from (who made the schedule); the bot itself when null or gone. */
   fromBotId: string | null
-  /** The job it wakes the bot on; null opens a new one. */
+  /** With no job, wake primary chat directly or create a job for the worker. */
   jobId: string | null
   sessionId: string | null
   text: string
-  /** A new job's title. */
   title: string | null
 }
 
@@ -112,18 +79,9 @@ export class Team extends Context.Service<
     /** Stops what the bot is doing and deletes it (never the primary). */
     readonly removeBot: (id: string) => Effect.Effect<Bot[], DbError>
     readonly setPrimary: (id: string) => Effect.Effect<Bot[], DbError>
-    /**
-     * At startup: what the last run left held is delivered. Posts a worker never got become its
-     * turns (what it got is read from its own thread, not remembered), and every thread that ends
-     * with turns nothing answered yet is answered. Returns how many threads started a reply.
-     */
+    /** Replay undelivered posts and drain held turns at startup. Return the number of threads started. */
     readonly resume: Effect.Effect<number, DbError>
-    /**
-     * A schedule came due (services/Scheduler.ts): `text` goes to `botId` as if `fromBotId` had
-     * written it. On a job: into `sessionId` when that is one of the job's threads, else the bot's
-     * own thread on it (posted in the job's shared thread too, as a message is). With no job: a
-     * new job for the bot, `text` its task, as start_job opens one. Returns the turn it made.
-     */
+    /** Route scheduled work to the originating thread when available, otherwise to a worker thread or a new job. */
     readonly wake: (input: WakeInput) => Effect.Effect<{ messageId: string; jobId: string | null; threadId: string }, DbError | NotFound | InvalidInput>
   }
 >()('chat-v2/Team') {
@@ -132,7 +90,6 @@ export class Team extends Context.Service<
     Effect.gen(function* () {
       const db = yield* Db
       const chat = yield* Chat
-      // The MCP servers each bot may use, for the roster; optional, so a test without it runs as before.
       const mcp = Option.getOrNull(yield* Effect.serviceOption(McpStore))
       const connections = (bots: readonly Bot[]): Connections | undefined => {
         if (!mcp) return undefined
@@ -149,7 +106,6 @@ export class Team extends Context.Service<
         for (const id of new Set(threads)) if (id) broadcaster.send({ type: 'thread', sessionId: id })
       }
 
-      // Presence: worked out again whenever replies start, end or call tools, or an approval waits.
       let shown = ''
       let presenceTimer: ReturnType<typeof setTimeout> | undefined
       const presenceWith = (d: DbApi) => {
@@ -177,7 +133,6 @@ export class Team extends Context.Service<
       }
       const offActivity = chat.onActivity(pushPresence)
       const offWaiting = computer.subscribe(pushPresence)
-      // Done wears off into idle.
       const tick = setInterval(pushPresence, 60_000)
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -188,36 +143,24 @@ export class Team extends Context.Service<
         })
       )
 
-      /**
-       * Worker replies that asked another worker for something: they end there and don't report,
-       * as the answer comes back as the worker's next turn and its reply to that is the report.
-       * (A reply cut off by quitting doesn't report anyway, so this needn't outlive the run.)
-       */
+      /** A worker that delegated this reply reports only after it receives an answer. */
       const asking = new Set<string>()
 
       const nameList = (bots: readonly Bot[]) => bots.map((b) => b.name).join(', ')
 
       const fail = (text: string): TeamResult => ({ ok: false, text, step: null })
 
-      /**
-       * Hands a post to `to` in its own thread on `job`, bringing it onto the job if it wasn't: as
-       * its next turn, which starts its reply, or waits for the one running there to end.
-       */
+      /** Deliver a post to the recipient’s own thread, creating it if necessary. */
       const deliver = (job: Job, from: Bot, to: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
         Effect.gen(function* () {
           const thread = sync((d) => d.workerThread(job.id, to.id, true))
           if (!thread) return null
           const turn = yield* chat.queue({ sessionId: thread.id, text, from: from.id, post: { kind, to: to.id, state: null }, attachmentIds: files })
-          // Started a reply; reaches the one running there at its next tool call (Chat's steering); or waits for it to end.
           const state: 'started' | 'steering' | 'held' = turn.started ? 'started' : turn.steering ? 'steering' : 'held'
           return { id: thread.id, state, messageId: turn.messageId }
         })
 
-      /**
-       * A report or message to the primary: a turn in its own conversation, which it answers for the
-       * user at once, or after the reply it is writing there. The post in the job's shared thread is
-       * the job's record; the user sees this one.
-       */
+      /** Keep the shared post as job history and deliver a separate turn in primary chat. */
       const toPrimary = (job: Job, from: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
         Effect.gen(function* () {
           const { session, primary } = sync((d) => ({ session: d.primarySession(), primary: d.primaryBot() }))
@@ -226,11 +169,7 @@ export class Team extends Context.Service<
           return session.id
         })
 
-      /**
-       * A report or message to the primary about `job`, from a reply in `fromThread`: to the
-       * primary's own thread on the job when it works on it itself (a job it handed itself), unless
-       * that is where it comes from; to its conversation with the user otherwise.
-       */
+      /** Prefer the primary’s worker thread for self-assigned jobs, unless it sent the report. */
       const toPrimaryOn = (job: Job, from: Bot, fromThread: string, text: string, kind: Post['kind'], files: readonly string[] = []) =>
         Effect.gen(function* () {
           const primary = sync((d) => d.primaryBot())
@@ -239,10 +178,7 @@ export class Team extends Context.Service<
           return yield* toPrimary(job, from, text, kind, files)
         })
 
-      /**
-       * Posts in a job's shared thread; `via` also shows it in the primary's conversation (a notice for
-       * the user). `files` are attachments it carries (a report's screenshots), bound to it too.
-       */
+      /** Set `via` to mirror a notice in primary chat. Bind report files to the post as well. */
       const post = (job: Job, author: Bot, text: string, p: Post, notice = false, files: readonly string[] = []) =>
         sync((d) => {
           const posted = d.appendPost({ threadId: job.threadId!, authorBotId: author.id, text, post: p, via: notice ? d.primarySession().id : null })
@@ -250,7 +186,6 @@ export class Team extends Context.Service<
           return posted
         })
 
-      /** Two bots passing the same request back and forth: stopped, and the user told in the primary's conversation. */
       const bounced = (job: Job, from: Bot, to: Bot, text: string, kind: Post['kind']) => {
         const recent = sync((d) => d.recentPosts(job.threadId!, 5))
         if (!bouncing([...recent, { from: from.id, to: to.id, text }])) return false
@@ -285,8 +220,7 @@ export class Team extends Context.Service<
               }
               if (place === 'own')
                 return fail("You're working on a job in its own thread: do the work here, or ask one of your bots on this job with message. If it needs a job of its own, say so in your report.")
-              // Answering the report of work it handed itself (and nothing the user said with it), the
-              // primary opens nothing again by accident.
+              // A report from a self-assigned job must not accidentally reopen the same task.
               const answering = sync((d) => {
                 const reply = d.getMessage(ctx.messageId)
                 const lineage = reply?.parentId ? d.lineageUntil(reply.parentId, (end) => end.some((m) => m.role !== 'user')) : []
@@ -302,8 +236,7 @@ export class Team extends Context.Service<
               const task = input.task.trim()
               if (!task) return fail('The task is empty.')
               const title = titleFrom(input.title?.trim() || task)
-              // Do it, or show the user how: as the primary says, else as the user's words read. The
-              // thread can't read it from the task, which is the primary's words, not the user's.
+              // Infer mode from user wording when omitted. The delegated task is bot-authored.
               const userWords = answering.find((m) => !m.authorBotId)?.content
               const mode = input.mode ?? (userWords ? decideMode(userWords, 'do') : 'do')
               const { job } = sync((d) =>
@@ -336,8 +269,7 @@ export class Team extends Context.Service<
           Effect.runPromise(
             Effect.gen(function* () {
               const { me, primary, bots, place } = deps.who(ctx)
-              // A worker, or the primary in its own thread on a job: it posts only in that job, and an
-              // answer it asks for comes back as its next turn.
+              // Workers can post only on their current job.
               const onlyHere = !me.isPrimary || place === 'own'
               const job = sync((d) => jobFor(d, ctx, input.thread))
               if (!job?.threadId) return fail(input.thread ? `There is no job “${input.thread}”. list_jobs shows them.` : "This conversation isn't on a job: name one with thread.")
@@ -360,7 +292,6 @@ export class Team extends Context.Service<
                   `No one else is on “${job.title}”, so a message to everyone would reach no one. Name a bot with to to bring it in${me.isPrimary ? ', or hand the work on with start_job' : `, or tell ${primary.name}`}.`
                 )
 
-              // The same request bouncing between two bots goes no further.
               if (to && !me.isPrimary && !to.isPrimary && bounced(job, me, to, text, 'message')) {
                 changed(job.threadId, sync((d) => d.primarySession().id))
                 return fail(`You and ${to.name} have passed the same request back and forth too many times, so it wasn't passed on. Tell ${primary.name} what is blocking you instead.`)
@@ -396,7 +327,6 @@ export class Team extends Context.Service<
               }
               const brought: string[] = []
               const threads: string[] = []
-              /** What became of the message in each bot's own thread, for the model. */
               const fates: string[] = []
               for (const b of recipients) {
                 const self = b.id === me.id
@@ -418,7 +348,6 @@ export class Team extends Context.Service<
                 )
               }
               const asked = recipients.some((b) => !b.isPrimary || b.id === me.id)
-              // A worker that asked another: this reply isn't its report; the answer comes first.
               if (asked && onlyHere) asking.add(ctx.messageId)
               changed(job.threadId, ...threads)
               pushPresence()
@@ -545,17 +474,11 @@ export class Team extends Context.Service<
         }
       }
 
-      // The primary's own conversation always gets the team tools: it hands off there anything that
-      // takes steps, to a worker or to itself, and reports arrive there. Every reply on a job gets
-      // them once there is more than one bot.
+      // The primary always needs delegation tools, even with no other bots.
       const module = teamModule(deps)
       chat.provideTools((session: Session) => (session.kind === 'primary' || (session.jobId && sync((d) => d.listBots().length) > 1) ? [module] : []))
 
-      /**
-       * A worker's reply ended: what it said goes back as a report to whoever wrote to it (posted in
-       * the job's shared thread, and delivered: to the primary, in its own conversation; to another
-       * worker, as its next turn). What was held for it meanwhile is answered next (Chat.drain).
-       */
+      /** Report a worker’s reply to the sender, then let Chat drain held turns. */
       const report = (messageId: string, status: string, limited = false) =>
         Effect.gen(function* () {
           const wasAsking = asking.delete(messageId)
@@ -569,7 +492,6 @@ export class Team extends Context.Service<
             const askedIn = (end: readonly Message[]) => end.findLast((m) => m.role === 'user' && m.post?.kind !== 'report')
             const asked = reply.parentId ? askedIn(d.lineageUntil(reply.parentId, (end) => askedIn(end) !== undefined)) : undefined
             const requester = asked?.authorBotId ? d.getBot(asked.authorBotId) : undefined
-            // What the reply made for whoever asked (a screenshot it saved) goes with its report.
             const files = (d.storedAttachmentsFor([reply.id]).get(reply.id) ?? []).map((a) => a.id)
             // A wake-up the bot scheduled for itself (services/Scheduler.ts): no one asked.
             const selfWake = !!asked && d.isSelfWake(asked.id)
@@ -594,8 +516,7 @@ export class Team extends Context.Service<
                   ? `${bot.name}'s reply stopped on an error: ${reply.error ?? 'something went wrong.'}\n\nIts work so far is kept in its thread. To pick it up, message ${bot.id === requester.id ? 'the job' : bot.name} asking it to carry on: it continues from where it stopped.${said ? `\n\nSo far:\n${said}` : ''}`
                   : `${bot.name} was stopped.${said ? `\n\nSo far:\n${said}` : ''}`
           if (selfWake) {
-            // Its reply to its own wake-up is kept in the job's thread, for the user and the primary
-            // to read, and goes to no one: answering it would cost a reply for each run.
+            // A scheduled self-wake has no requester. Posting it back would start a loop.
             post(job, bot, text, { kind: 'report', to: bot.id, state: null }, false, files)
             changed(job.threadId)
           } else if (!requester.isPrimary && bounced(job, bot, requester, text, 'report')) {
@@ -630,7 +551,6 @@ export class Team extends Context.Service<
             if (turn?.started) going.add(thread.id)
           }
         }
-        // Then every thread that ends on turns nothing answered.
         for (const id of yield* db.use((d) => d.heldThreads())) if (yield* chat.drain(id).pipe(Effect.orElseSucceed(() => false))) going.add(id)
         changed(...going)
         pushPresence()
@@ -654,7 +574,6 @@ export class Team extends Context.Service<
             pushPresence()
             return { messageId: turn.messageId, jobId: null, threadId: chatSession.id }
           }
-          // No job: a new one for the bot, as start_job opens one.
           if (!input.jobId) {
             const { job } = sync((d) => d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id }))
             post(job, from, input.text, { kind: 'task', to: bot.id, state: null })
@@ -666,7 +585,6 @@ export class Team extends Context.Service<
           }
           const job = sync((d) => d.getJob(input.jobId!))
           if (!job?.threadId) return yield* fail('Its job is gone.')
-          // The thread it was set in, if it is still on the job; else the bot's own thread there.
           const target = sync((d) => {
             const given = input.sessionId ? d.getSession(input.sessionId) : undefined
             if (given && given.jobId === job.id && given.kind !== 'primary') return given
@@ -699,7 +617,6 @@ export class Team extends Context.Service<
             for (const r of chat.running().filter((r) => r.botId === id)) yield* chat.stop(r.messageId)
             yield* db.use((d) => d.deleteBot(id))
             changed()
-            // Its schedules went with it.
             broadcaster.send({ type: 'schedules' })
             pushPresence()
             return yield* bots

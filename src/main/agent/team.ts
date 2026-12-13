@@ -1,26 +1,5 @@
-// The team tools: how bots hand out work, talk and report, mirroring a thread-orchestration API.
-// The primary always has them in its chat with the user (where it hands off anything that takes
-// steps, to a worker or to itself); every reply on a job gets them once there is more than one
-// bot. They are one more ToolModule; services/Team.ts does the work behind them.
-//
-//   start_job(bot, task)   primary only: opens a job (or a sub-task of the current one) for a bot,
-//                          or for itself ("yourself"): the work runs in that bot's own thread
-//   message(text, to)      posts in a job's shared thread, to one bot or everyone; naming a bot
-//                          not on the job brings it in
-//   list_jobs()            open jobs: title, status, owner, bots on it, one-line summary
-//   create_bot(...)        primary only, in its chat with the user: a new worker bot, or changes
-//   edit_bot(bot, ...)     to one, made only once the user approves them on the approval card
-//   approve_for_user(...)  primary only, when the user says so: it answers a job's approvals for
-//                          them (agent/deputy.ts), or hands them back
-//
-// No one waits. The app carries what bots say between threads: a post to a bot is its next turn
-// (held while it is mid-reply), and a report or message to the primary is a turn in the primary's
-// own conversation. So a bot hands work off or asks for help, ends its reply, and the answer
-// arrives as a turn of its own.
-//
-// Workers never open jobs and post only in the job they were given, so every job sits one level
-// under the primary. There are no side channels: everything bots say to each other is a post in
-// the job's shared thread, which the primary and the user read.
+// Only the primary opens jobs. Workers post in their assigned shared thread.
+// Each post becomes a new turn, queued if the recipient is already replying.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { Bot, BotPatch, Effort } from '@shared/types'
@@ -29,12 +8,9 @@ import { MODELS, isOpenAIModel, modelName } from '@shared/models'
 import { ellipsize } from '@shared/steps'
 import { guarded, type RunContext, type ToolModuleFactory, type ToolResult } from './module'
 
-/** What a tool call comes to: the text the model gets, and the step line the user sees. */
 export type TeamResult = ToolResult
 
-/** The work behind the tools (services/Team.ts). */
 export interface TeamDeps {
-  /** The bot running this reply, the primary, every bot, and where the reply runs. */
   readonly who: (ctx: RunContext) => { me: Bot; primary: Bot; bots: Bot[]; place: TeamPlace; connections?: Connections | undefined }
   readonly startJob: (
     ctx: RunContext,
@@ -59,7 +35,6 @@ const LOAD = load(TOOLS)
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly Effort[]
 
-/** What create_bot and edit_bot are given: `bot` names the one to change, and is absent for a new one. */
 export interface BotInput {
   bot?: string | undefined
   name?: string | undefined
@@ -112,7 +87,6 @@ export const botPatchFrom = (input: BotInput, before: Bot | null): { patch: BotP
 const toolsLabel = (ms: readonly ModuleId[]) => ms.map((m) => MODULES.find((x) => x.id === m)?.label ?? m).join(', ') || 'none'
 const verdictWord = (v: Verdict) => (v === 'allow' ? 'allowed' : v === 'ask' ? 'asks you' : 'blocked')
 
-/** What the approval card says a change does: a line per thing it sets, before → after when it changes a bot. */
 export const describeBotChange = (patch: BotPatch, before: Bot | null): string[] => {
   const lines: string[] = []
   const from = <T>(was: T, now: T, show: (v: T) => string) => (before ? `${show(was)} → ${show(now)}` : show(now))
@@ -133,7 +107,6 @@ export const describeBotChange = (patch: BotPatch, before: Bot | null): string[]
   return lines
 }
 
-/** The MCP servers each bot may use (Settings › Connections), by bot id: their names. */
 export type Connections = ReadonlyMap<string, readonly string[]>
 
 /** One line per bot for the prompt: its name, what it is for (its instructions' first line), its tool modules and MCP servers. */

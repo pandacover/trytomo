@@ -32,9 +32,6 @@ describe('streamed lines', () => {
     expect(db.getMessage(m.id)).toMatchObject({ content: 'one\ntwo', lineCount: 2 })
     db.setStatus(m.id, 'complete')
     expect(db.getMessage(m.id)).toMatchObject({ content: 'one\ntwo', lineCount: 2, status: 'complete' })
-    expect(db.appendLine(m.id, 'three')).toBe(2)
-    db.setStatus(m.id, 'complete')
-    expect(db.getMessage(m.id)!.content).toBe('one\ntwo\nthree')
   })
 
   test('a reply continued after a partial line joins it', () => {
@@ -72,17 +69,39 @@ describe('streamed lines', () => {
     db.setStatus(m.id, 'stopped')
     expect(db.linesSince(m.id, 1)).toEqual({ lines: ['b', 'c'], status: 'stopped' })
     db.setStatus(m.id, 'streaming')
-    db.appendLine(m.id, 'd')
+    expect(db.appendLine(m.id, 'd')).toBe(3)
     expect(db.linesSince(m.id, 1)).toEqual({ lines: ['b', 'c', 'd'], status: 'streaming' })
     expect(db.linesSince(m.id, 3)).toEqual({ lines: ['d'], status: 'streaming' })
+    db.setStatus(m.id, 'complete')
+    expect(db.getMessage(m.id)!.content).toBe('a\nb\nc\nd')
     expect(db.linesSince('missing', 0)).toBeUndefined()
   })
 })
 
 describe('active path', () => {
+  test('a cached branch follows commits from another connection and rejects parents from another chat', () => {
+    const { db, file } = open()
+    const first = reply(db)
+    const session = db.getSession(first.sessionId)!
+    expect(db.activeLeaf(session)).toBe(first.id)
+    const other = makeDb(file)
+    const edit = { sessionId: session.id, parentId: session.rootId, role: 'user', content: 'edited', status: 'complete' } as const
+    const next = other.insertMessage(edit)
+    expect(db.activeLeaf(session)).toBe(next.id)
+    other.activate(first.id)
+    expect(db.activeTail(session, 1)[0]!.message.id).toBe(first.id)
+    expect(db.activeTail(session, 0)).toEqual([])
+    expect(db.recentLineage(first.id, 0)).toEqual([])
+    expect(() => db.insertMessage({ ...edit, parentId: db.primarySession().rootId })).toThrow()
+    expect(db.threadLog(session.id)).toHaveLength(3)
+    other.close()
+    db.close()
+  })
+
   test('follows the active branch, with each message among its siblings', () => {
     const { db } = open()
     const s = db.createSession({ title: 'Branches', model: null, systemPrompt: null, forkedFromSessionId: null })
+    expect(db.activePath(s)).toEqual([])
     const u1 = db.insertMessage({ sessionId: s.id, parentId: s.rootId, role: 'user', content: 'first', status: 'complete' })
     const a1 = db.insertMessage({ sessionId: s.id, parentId: u1.id, role: 'assistant', content: 'one', status: 'complete' })
     const a2 = db.insertMessage({ sessionId: s.id, parentId: u1.id, role: 'assistant', content: 'two', status: 'complete' })
@@ -100,15 +119,22 @@ describe('active path', () => {
     ])
     expect(db.activePath(db.getSession(s.id)!)[1]!.siblingIds).toEqual([a1.id, a2.id])
   })
-
-  test('an empty chat has no path', () => {
-    const { db } = open()
-    const s = db.createSession({ title: 'Empty', model: null, systemPrompt: null, forkedFromSessionId: null })
-    expect(db.activePath(s)).toEqual([])
-  })
 })
 
 describe('attachment blocks', () => {
+  test('a fork keeps the video transcript after the original chat is deleted', () => {
+    const { db } = open()
+    const message = reply(db)
+    const video = db.insertAttachment({ name: 'v.mp4', mime: 'video/mp4', size: 42, kind: 'video', path: '/v.mp4' })
+    db.bindAttachments([video.id], message.id)
+    db.setTranscript(video.path, 'already paid for')
+    const fork = db.forkSession(message.sessionId, message.id)
+    expect(db.deleteSession(message.sessionId).files).toEqual([])
+    expect(db.videoNamed(fork.id, 'V.mp4')?.path).toBe(video.path)
+    expect(db.transcriptOf(video.path)).toBe('already paid for')
+    db.close()
+  })
+
   test('encoded once and kept, until the attachment is discarded', async () => {
     const dir = tempDir()
     let shrunk = 0
@@ -186,10 +212,8 @@ describe('unread threads', () => {
     expect(unread(db.listSessions().find((s) => s.id === thread.id)!)).toBe(true)
     db.markRead(thread.id)
     expect(unread(db.listSessions().find((s) => s.id === thread.id)!)).toBe(false)
-    // Only the user writing: nothing new to read.
     const user = db.insertMessage({ sessionId: thread.id, parentId: r.id, role: 'user', content: 'Thanks', status: 'complete' })
     expect(unread(db.listSessions().find((s) => s.id === thread.id)!)).toBe(false)
-    // A reply cut off by quitting isn't news either.
     const cut = db.insertMessage({ sessionId: thread.id, parentId: user.id, role: 'assistant', content: '', status: 'streaming' })
     db.setStatus(cut.id, 'interrupted')
     expect(unread(db.listSessions().find((s) => s.id === thread.id)!)).toBe(false)
@@ -228,7 +252,6 @@ describe('the visible conversation, read again after changes', () => {
     db.insertMessage({ sessionId: s.id, parentId: a1.id, role: 'user', content: 'u2', status: 'complete' })
     expect(ids()).toEqual(['u1', 'a1', 'u2'])
     expect(db.activeLeaf(db.getSession(s.id)!)).toBe(db.activePath(db.getSession(s.id)!).at(-1)!.message.id)
-    // An edit of the first message: a sibling of it, and the conversation ends there.
     const u1b = db.insertMessage({ sessionId: s.id, parentId: s.rootId, role: 'user', content: 'u1b', status: 'complete' })
     expect(ids()).toEqual(['u1b'])
     db.activate(u1.id)
@@ -236,8 +259,6 @@ describe('the visible conversation, read again after changes', () => {
     // A reply added to a message off the visible conversation leaves it as it is.
     const b = db.insertMessage({ sessionId: s.id, parentId: u1b.id, role: 'assistant', content: 'b', status: 'complete' })
     expect(ids()).toEqual(['u1', 'a1', 'u2'])
-    expect(ids()).toEqual(['u1', 'a1', 'u2'])
-    // Switching to a message deeper in the other branch shows every message above it.
     db.activate(b.id)
     expect(ids()).toEqual(['u1b', 'b'])
     expect(db.getMessage(u1.id)!.activeChildId).toBe(a1.id)

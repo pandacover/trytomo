@@ -1,19 +1,6 @@
-// The computer-use overlay: a full-screen, click-through, always-on-top window. While computer use
-// drives, it draws a hairline frame around the screen; in Show-me mode, a spotlight on the exact
-// control with the instruction and Done, Can't find it and Do it for me beside it, which the user
-// can drag aside. While a computer reply runs and no Tomo window has focus, a notch at the top
-// of the screen says what it is doing, with Stop, and asks a waiting approval with Approve / Deny.
-// Presses that answer a wait carry its id. Screen captures leave the overlay out. The global Stop shortcut is here
-// too: the chat window is often covered while computer use acts.
-//
-// The window takes the mouse only while the pointer is on one of its controls (the callout, the
-// notch). Main watches the pointer itself rather than forwarding mouse moves to the click-through
-// window (setIgnoreMouseEvents' `forward`): on Windows that is a low-level mouse hook on this
-// thread, which Windows silently removes the first time the thread is busy too long, and this
-// thread runs the agent. And it is focusable: Windows asks an inactive window what to do with a
-// click, and Chromium answers for a window that can't be activated by dropping it
-// (MA_NOACTIVATEANDEAT), so Done never got a real click. Once the user is done with a control,
-// focus goes back to the app they were in (`refocus`).
+// The overlay takes clicks only on its controls or while pointing. On Windows, forwarding
+// mouse moves installs a hook that the OS silently removes if this thread gets busy. Poll
+// instead. Keep the window focusable so Chromium doesn't eat the first click (MA_NOACTIVATEANDEAT).
 import { join } from 'node:path'
 import { app, BrowserWindow, globalShortcut, ipcMain, screen, type Display, type Rectangle } from 'electron'
 import { STOP_SHORTCUT } from '@shared/computer'
@@ -41,9 +28,7 @@ export interface ElectronOverlayOptions {
 const overlays = new WeakSet<BrowserWindow>()
 export const isOverlayWindow = (w: BrowserWindow) => overlays.has(w)
 
-/** How often the pointer is checked while the overlay is up. */
 const POLL_MS = 40
-/** Presses that answer a wait; they come with the wait's id. */
 const ANSWERS = new Set<string>(['done', 'cant_find', 'hand_over', 'approve', 'deny'])
 
 export interface ElectronOverlay extends OverlayPort {
@@ -53,11 +38,9 @@ export interface ElectronOverlay extends OverlayPort {
    * click (point.ts runs it). Leaving it doesn't move focus; the caller decides where it goes.
    */
   readonly point: (display: Display | null) => void
-  /** Called when the user presses Point in the notch. */
   readonly onPointPress: (listener: () => void) => void
   /** Called when the overlay's page is lost (it crashed, hung or failed to load) and so let go of the mouse. */
   readonly onPageLost: (listener: () => void) => void
-  /** The chat window, back in front (restored if minimised). */
   readonly showChat: () => void
 }
 
@@ -72,7 +55,6 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
   const answerListeners: Array<(a: OverlayAnswer) => void> = []
   const stopListeners: Array<() => void> = []
   let holdingKey = false
-  /** The display the user is pointing on (Point mode), else null. */
   let pointOn: Display | null = null
   const pointListeners: Array<() => void> = []
   const lostListeners: Array<() => void> = []
@@ -96,7 +78,6 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     if (!on && hadFocus && giveFocusBack) opts.refocus?.()
   }
   const check = () => {
-    // Pointing, the whole window takes the mouse.
     if (pointOn) return take(true)
     if (!live() || hits.length === 0) return take(false)
     const p = screen.getCursorScreenPoint()
@@ -113,7 +94,6 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     }
   }
 
-  /** The chat window, back in front. */
   const showChat = () => {
     const chat = BrowserWindow.getAllWindows().find((w) => w !== win && !w.isDestroyed())
     if (!chat || headless) return
@@ -132,9 +112,7 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
       show: false,
       frame: false,
       transparent: true,
-      // Focusable, or Windows drops clicks on it (see the top). It is click-through except on its
-      // controls, so only pressing one activates it. Not toggled: on Windows setFocusable adds a
-      // taskbar button, and turning it off moves focus to the window below.
+      // Toggling focusability on Windows adds a taskbar button or moves focus to the window below.
       focusable: true,
       // Windows: a tool window, out of the taskbar and Alt+Tab.
       ...(process.platform === 'win32' ? { type: 'toolbar' } : {}),
@@ -161,10 +139,8 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     w.setIgnoreMouseEvents(true)
     // Invisible to screenshots, so the model never sees (or clicks) the overlay itself.
     w.setContentProtection(true)
-    // A fresh renderer starts from what main last sent.
     w.webContents.on('did-finish-load', () => w.webContents.send('computer-overlay:state', state))
-    // A crashed overlay page can't hear Escape or its controls, so it must stop taking the mouse
-    // (in Point mode it takes the whole screen's), or the user can't click anything until Tomo quits.
+    // A crashed overlay must release the mouse, especially when Point covers the whole display.
     const letGo = () => {
       pointOn = null
       hits = []
@@ -236,7 +212,6 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     win.setAlwaysOnTop(true, 'screen-saver')
     if (!win.isVisible()) win.showInactive()
   }
-  // The notch comes and goes as the chat window gains and loses focus.
   const refocused = () => sync()
   app.on('browser-window-focus', refocused)
   app.on('browser-window-blur', refocused)

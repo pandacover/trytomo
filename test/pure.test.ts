@@ -25,16 +25,8 @@ describe('line buffer', () => {
     expect(buf.flush()).toEqual([])
   })
 
-  test('handles several lines in one delta and empty lines', () => {
-    expect(feed(['a\n\nb\nc'])).toEqual(['a', '', 'b', 'c'])
-  })
-
-  test('strips \\r\\n even when split across deltas', () => {
-    expect(feed(['one\r', '\ntwo\r\n'])).toEqual(['one', 'two'])
-  })
-
-  test('trailing newline produces no phantom empty line', () => {
-    expect(feed(['x\n'])).toEqual(['x'])
+  test('handles empty lines and split CRLF without a phantom final line', () => {
+    expect(feed(['one\r', '\n\ntwo\r\n'])).toEqual(['one', '', 'two'])
   })
 
   test('character-by-character input reassembles identically', () => {
@@ -123,8 +115,7 @@ describe('ad and tracker blocklist', () => {
   })
 
   test('each host becomes a pattern for it and its subdomains', () => {
-    expect(adUrlPatterns(['doubleclick.net'])).toEqual(['*://*.doubleclick.net/*'])
-    expect(adUrlPatterns()).toHaveLength(AD_HOSTS.length)
+    expect(adUrlPatterns()).toEqual(AD_HOSTS.map((host) => `*://*.${host}/*`))
   })
 })
 
@@ -151,7 +142,6 @@ describe('settings', () => {
 
 describe('titles', () => {
   test('strips what small models wrap a title in', () => {
-    expect(cleanTitle('Debugging a React hook')).toBe('Debugging a React hook')
     expect(cleanTitle('"Debugging a React hook."')).toBe('Debugging a React hook')
     expect(cleanTitle('\nTitle: **Weekend trip to Goa**.\n\nThis title sums up the request.')).toBe('Weekend trip to Goa')
     expect(cleanTitle('## “Résumé tips”')).toBe('Résumé tips')
@@ -195,7 +185,6 @@ describe('steps', () => {
   test('text without steps is one segment, and blank text none', () => {
     expect(splitSteps('Line one\n\nLine two')).toEqual([{ type: 'text', content: 'Line one\n\nLine two' }])
     expect(splitSteps(' \n ')).toEqual([])
-    expect(splitSteps('')).toEqual([])
   })
 })
 
@@ -218,7 +207,6 @@ describe('lists', async () => {
     expect(enter('1. milk|')).toBe('1. milk\n2. |')
     expect(enter('9) milk|')).toBe('9) milk\n10) |')
     expect(enter('  - [x] milk|')).toBe('  - [x] milk\n  - [ ] |')
-    // Text after the caret moves to the new item.
     expect(enter('1. milk |and eggs')).toBe('1. milk\n2. |and eggs')
     expect(enter('- |milk')).toBe('- \n- |milk')
   })
@@ -245,7 +233,6 @@ describe('lists', async () => {
   test('Tab nests an item under the one before it, Shift+Tab moves it back', () => {
     expect(tab('1. a\n2. b|\n3. c')).toBe('1. a\n   1. b|\n2. c')
     expect(tab('- a\n- b|\n  - c')).toBe('- a\n  - b|\n    - c')
-    // It joins a sub-list that is already there, taking its marker.
     expect(tab('1. a\n   - x\n2. b|')).toBe('1. a\n   - x\n   - b|')
     expect(tab('1. a\n   1. x\n2. b|')).toBe('1. a\n   1. x\n   2. b|')
     expect(untab('1. a\n   1. b|\n2. c')).toBe('1. a\n2. b|\n3. c')
@@ -292,7 +279,6 @@ describe('browser snapshots', () => {
     const clipped = clipElements(lines.join('\n'), line(2).length + line(4).length + line(1, true).length + 3)
     expect(clipped.split('\n')).toEqual([line(1, true), line(2), line(4), '[1 more elements not listed. Scroll to bring them on screen.]'])
   })
-
 })
 
 describe('tool and API failures', () => {

@@ -12,6 +12,7 @@ import { Browser } from '../src/main/services/Browser'
 import type { Script } from './fakeQuery'
 import { createSdkMcpServer } from '../src/main/agent/runtime'
 import { makeTestApp, useTempDirs } from './kit'
+import { until } from './teamKit'
 
 setDefaultTimeout(20_000)
 
@@ -51,13 +52,6 @@ export const chatSetup = (
   runtime = ManagedRuntime.make(Layer.mergeAll(app.chat, app.providers)) as never
   runtimes.push(runtime)
   const d = <A>(f: (d: DbApi) => A) => run(Db.use((x) => x.use(f)))
-  const until = async (ok: () => boolean | Promise<boolean>, what: string, ms = 5000) => {
-    const t0 = Date.now()
-    while (!(await ok())) {
-      if (Date.now() - t0 > ms) throw new Error(`timed out: ${what}`)
-      await new Promise((r) => setTimeout(r, 5))
-    }
-  }
   const newSession = () => d((x) => x.createSession({ title: 'New chat', model: null, systemPrompt: null, forkedFromSessionId: null }))
   const replies = () => fake.calls.filter((c) => c.options.persistSession !== false)
   return { dir, run, fork, d, until, events, newSession, replies, calls: fake.calls, runtime: () => runtime }

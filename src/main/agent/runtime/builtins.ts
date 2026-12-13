@@ -1,9 +1,4 @@
-// The built-in tools the runtime offers the model: Read, Glob, Grep and Bash. Claude Code used to
-// bring these; their names, input keys and behaviour follow Claude Code's, because the app's
-// permission rules and step lines read those keys (computer/policy.ts, agent/rules.ts).
-//
-// A tool never throws for a user error: it answers with the reason and isError. Every tool stops
-// when the reply is aborted (ctx.signal): a walk ends early, a running command's process tree is killed.
+// Permission rules and step labels depend on these tool names and argument keys.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { readFile, readdir, stat } from 'node:fs/promises'
@@ -30,12 +25,9 @@ export interface BuiltinResult {
 export interface Builtin {
   name: 'Read' | 'Glob' | 'Grep' | 'Bash'
   description: string
-  /** JSON Schema of the input. */
   parameters: Record<string, unknown>
   run(input: Record<string, unknown>, ctx: BuiltinContext): Promise<BuiltinResult>
 }
-
-// ---------- shared helpers ----------
 
 const ok = (text: string): BuiltinResult => ({ content: [{ type: 'text', text }] })
 const fail = (text: string): BuiltinResult => ({ content: [{ type: 'text', text }], isError: true })
@@ -57,7 +49,6 @@ const schema = (properties: Record<string, unknown>, required: string[]) => ({ t
 const errCode = (e: unknown) => (e as NodeJS.ErrnoException | null)?.code
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
-/** Cut text to `max` characters, with a note saying where to read on. */
 const capText = (text: string, max: number, note: string) => (text.length <= max ? text : `${text.slice(0, max)}\n\n[${note}]`)
 
 /** A file holds binary data when its first 8 KB has a NUL byte. */
@@ -66,7 +57,6 @@ const looksBinary = (buf: Buffer) => buf.subarray(0, 8192).includes(0)
 /** Directories a walk passes over unless the pattern names them. */
 const SKIP_DIRS = ['.git', 'node_modules']
 
-/** Files a walk yields, by absolute path and path relative to the root ('/'-separated). */
 interface Walked {
   abs: string
   rel: string
@@ -101,7 +91,6 @@ async function* walk(root: string, opts: { skip: Set<string>; maxDepth: number; 
   }
 }
 
-/** Stat each path for its mtime and sort newest first (ties by path). */
 const newestFirst = async (paths: string[]): Promise<string[]> => {
   const withTime = await Promise.all(paths.map(async (p) => ({ p, t: (await stat(p).catch(() => null))?.mtimeMs ?? 0 })))
   return withTime.sort((a, b) => b.t - a.t || a.p.localeCompare(b.p)).map((x) => x.p)
@@ -111,7 +100,6 @@ const newestFirst = async (paths: string[]): Promise<string[]> => {
 
 const REGEX_SPECIAL = /[.+^$()|\\/]/
 
-/** The index of the brace that closes the one at `open`, or -1. */
 const closingBrace = (s: string, open: number) => {
   let depth = 0
   for (let i = open; i < s.length; i++) {
@@ -186,7 +174,6 @@ const splitAbsolute = (pattern: string): { base: string; rest: string } => {
   return { base, rest: parts.slice(n).join('/') }
 }
 
-/** Forward slashes for a pattern (Windows paths may use backslashes; on POSIX a backslash escapes). */
 const normPattern = (p: string, platform: NodeJS.Platform) => {
   const s = platform === 'win32' ? p.replace(/\\/g, '/') : p
   return s.replace(/^(\.\/)+/, '')
@@ -347,7 +334,6 @@ const GREP_CONCURRENCY = 16
  */
 export const GREP_MATCH_MS = 2_000
 
-/** File types by name, as ripgrep's --type knows them (the common ones). */
 const TYPES: Record<string, string[]> = {
   js: ['js', 'jsx', 'mjs', 'cjs'],
   ts: ['ts', 'tsx', 'mts', 'cts'],
@@ -475,7 +461,6 @@ const Grep: Builtin = {
     const headRaw = num(input, 'head_limit')
     const head = headRaw === undefined ? GREP_HEAD : headRaw <= 0 ? Infinity : Math.floor(headRaw)
 
-    // What to search: one file, or the files under a directory that pass the filters.
     const root = resolve(ctx.cwd, str(input, 'path') || '.')
     const info = await stat(root).catch(() => null)
     if (!info) return fail(`Path does not exist: ${root}`)
@@ -596,7 +581,6 @@ const BASH_OUTPUT = 30_000
 /** After SIGTERM, how long a process group gets before SIGKILL. */
 const KILL_GRACE = 2000
 
-/** The shell a command runs in: PowerShell on Windows, else $SHELL when it's bash or zsh, else bash, else sh. */
 export const shellFor = (platform: NodeJS.Platform, command: string): { file: string; args: string[] } => {
   if (platform === 'win32') return { file: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-Command', command] }
   const env = process.env.SHELL
@@ -623,7 +607,6 @@ const killTree = (child: ChildProcess, platform: NodeJS.Platform) => {
       try {
         child.kill(s)
       } catch {
-        /* already gone */
       }
     }
   }

@@ -1,18 +1,13 @@
-// The tools a query offers the model, and ToolSearch. MCP tools are "deferred": the model sees
-// only their names (in ToolSearch's description) until it loads them with ToolSearch, which keeps
-// the request small when many are connected. Loaded tools join the tool list from the next model
-// call on, and stay loaded when the session is resumed.
+// A deferred MCP tool joins the prompt after ToolSearch loads it and stays loaded on resume.
 import { createHash } from 'node:crypto'
 
 export interface ToolDef {
   /** The name the app knows it by: a built-in's name, or `mcp__<server>__<tool>`. */
   name: string
   description: string
-  /** JSON Schema of the input. */
   parameters: Record<string, unknown>
   kind: 'builtin' | 'mcp' | 'toolsearch' | 'websearch'
   server?: string
-  /** The tool's own name on its server. */
   mcpName?: string
   searchHint?: string
   readOnly?: boolean
@@ -54,12 +49,11 @@ export const toolSearchDef = (deferred: readonly ToolDef[]): ToolDef => ({
 
 const words = (s: string) =>
   s
-    .toLowerCase()
     .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter(Boolean)
 
-/** The deferred tools a ToolSearch query asks for, best first. */
 export const searchTools = (tools: readonly ToolDef[], query: string, max = 5): ToolDef[] => {
   const q = query.trim()
   if (/^select:/i.test(q)) {
@@ -99,13 +93,11 @@ export const searchTools = (tools: readonly ToolDef[], query: string, max = 5): 
     .map((s) => s.t)
 }
 
-/** ToolSearch's answer: each loaded tool with its description. */
 export const searchAnswer = (found: readonly ToolDef[], query: string) =>
   found.length === 0
     ? `No deferred tool matched "${query}".`
     : `Loaded ${found.length} tool${found.length === 1 ? '' : 's'}; call them from your next step on:\n\n${found.map((t) => `${t.name}: ${t.description}`).join('\n\n')}`
 
-/** A tool as the Responses API takes it. */
 export const apiTool = (t: ToolDef) => ({
   type: 'function',
   name: apiName(t.name),

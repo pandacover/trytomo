@@ -1,7 +1,4 @@
-// macOS adapter, experimental: it follows the same Platform contract as Windows but hasn't run on
-// a Mac yet. It uses only tools that ship with the OS: `osascript -l JavaScript` (CoreGraphics
-// events, System Events), `screencapture`, `sips`, `mdfind` and `open`. Coordinates are points.
-// Needs Accessibility and Screen Recording permission for Tomo.
+// Experimental macOS adapter. Coordinates are points. Tomo needs Accessibility and Screen Recording permissions.
 import type { ChildProcess } from 'node:child_process'
 import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -27,7 +24,6 @@ const run = async (cmd: string, args: string[], input?: string, timeoutMs = MAC_
   return r.out.toString('utf8').trim()
 }
 export type MacTool = typeof run
-/** What runs the tools: `run`, or a test's stand-in (set by makeMacPlatform). */
 let tool: MacTool = run
 
 /** Run a JXA snippet; the snippet's return value is JSON-encoded back. */
@@ -50,7 +46,6 @@ export const makeElementIds = <E extends { id: number }>(max = MAX_KEPT) => {
   const kept = new Map<number, E>()
   let next = 1
   return {
-    /** Give each element of a new list a fresh id and keep it. */
     add: (els: ReadonlyArray<Omit<E, 'id'>>): E[] =>
       els.map((e) => {
         const el = { ...e, id: next++ } as E
@@ -76,7 +71,6 @@ const MODIFIERS: Record<string, string> = {
   ctrl: 'control down', control: 'control down', alt: 'option down', option: 'option down', shift: 'shift down'
 }
 
-/** Punctuation keys by name, typed as their character. */
 const PUNCT_NAMES: Record<string, string> = {
   plus: '+', minus: '-', comma: ',', period: '.', dot: '.', slash: '/', semicolon: ';', equal: '=', equals: '=',
   backslash: '\\', quote: "'", apostrophe: "'", backquote: '`', backtick: '`', grave: '`', bracketleft: '[', bracketright: ']'
@@ -104,7 +98,6 @@ export const macCombo = (combo: string): { mods: string[] } & ({ code: number } 
 const MOUSE_FLAGS: Record<Modifier, number> = { shift: 0x20000, ctrl: 0x40000, alt: 0x80000, cmd: 0x100000 }
 export const mouseFlags = (mods: ReadonlyArray<Modifier> = []) => mods.reduce((f, m) => f | (MOUSE_FLAGS[m] ?? 0), 0)
 
-/** Width and height of a PNG, from the first 24 bytes of the file. */
 export const pngSize = (head: Buffer): { width: number; height: number } => {
   if (head.length < 24 || head.readUInt32BE(0) !== 0x89504e47) throw new Error('Screenshot is not a PNG')
   return { width: head.readUInt32BE(16), height: head.readUInt32BE(20) }
@@ -146,7 +139,6 @@ export const buildMdfindQuery = (q: SearchQuery): string => {
   return parts.length ? parts.join(' && ') : `kMDItemFSName == "*"`
 }
 
-/** Text field roles, whose text type_text replaces. */
 const MAC_FIELDS = new Set(['TextField', 'TextArea', 'ComboBox'])
 
 /** `ownerPid` is Tomo's main process: its windows are never targets. `run` (tests) stands in for the OS's tools. */
@@ -181,7 +173,6 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
 
   const element = ids.get
-  /** A plain left click in the middle of a listed element. */
   const clickElement = (el: UiElement) => {
     const cx = el.x + el.width / 2
     const cy = el.y + el.height / 2
@@ -240,9 +231,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       try {
         // -C draws the pointer in. A region (-R, in points) is captured at the display's pixel density.
         const where = r ? [`-R${Math.round(r.x)},${Math.round(r.y)},${Math.max(1, Math.round(r.width))},${Math.max(1, Math.round(r.height))}`] : ['-m']
-        // While the capture runs, the frame and the app in front are read. -m captures the primary
-        // display (the one with the menu bar): screens[0], not mainScreen, which is the display
-        // with keyboard focus and would scale every point wrong with the app on another display.
+        // screencapture -m uses screens[0]. mainScreen follows keyboard focus and may scale points incorrectly.
         const [, screen, window] = await Promise.all([
           tool('screencapture', ['-x', '-C', ...where, '-t', 'png', png]),
           r
@@ -402,5 +391,4 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
 }
 
-/** For tests: the tool runner, with its timeout. */
 export { run as runMacTool }

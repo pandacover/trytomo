@@ -1,11 +1,4 @@
-// End to end: computer use in the real app, hidden (CHAT_V2_HEADLESS=1), with a scripted model
-// (e2e-query.ts) and a fake platform (e2e-platform.ts), so nothing reaches the desktop. It drives
-// the chat window: a task with an approval (clicked, denied with Esc, approved with Ctrl+Enter
-// once armed), "show me how" (the overlay's Done, the chat's Done, a typed answer, Can't find it,
-// Do it for me, a click inside the spotlight as it follows its control), the mode chip, an
-// approval answered from the notch, the step under way shown live, and Stop in the middle of
-// typing. Captures of the cards go to <outDir>.
-//
+// Drive the hidden app with a scripted model and a fake desktop. Card captures go to <outDir>.
 //   bun run build
 //   node test/computer/e2e.mjs <playwright-core dir> <outDir>
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
@@ -26,7 +19,6 @@ const send = async (text) => {
 const lastReply = () => page.locator('[data-reply-scope]').last()
 
 try {
-  // There is no mode control: each message is read for doing or showing.
   // Computer use is Tomo's (Settings › Bots), not a switch of the chat: the composer's tools open it there.
   await page.locator('button[data-tools]').click()
   await page.locator('[data-tools-settings]').click()
@@ -47,8 +39,7 @@ try {
   ok(true, 'and its freshly loaded page shows Point')
   await early.keyboard.press('Escape')
   await until(async () => (await early.locator('[data-point]').count()) === 0, 'Esc ends it')
-  // From here on, what is sent to the overlay's window is noted: it is no chat window, so the
-  // app's broadcasts (stream text, updater state, browser frames) aren't for it.
+  // The overlay must never receive private chat broadcasts.
   await app.evaluate(({ BrowserWindow }) => {
     const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('computer-overlay.html'))
     const send = w.webContents.send.bind(w.webContents)
@@ -59,8 +50,7 @@ try {
     }
   })
 
-  // Computer work isn't done in Tomo's chat: Tomo hands it to itself, and it runs in its own thread
-  // on a job, which the rest of this test talks to directly.
+  // Continue in the job thread where the computer tools run.
   await send('Hand the computer tests to yourself')
   await until(async () => (await page.locator('[data-post="report"]').count()) === 1, 'Tomo hands the work to itself, and its own thread reports back')
   const jobRow = page.locator('aside [data-row^="chat:"]', { hasText: 'Computer tests' })
@@ -68,7 +58,6 @@ try {
   await jobRow.locator('button').first().click()
   await until(async () => (await page.locator('[data-chat-title]').count()) === 1 && (await page.locator('[data-chat-title]').innerText()) === 'Computer tests', "the job opens on Tomo's own thread")
 
-  // 1. An approval, clicked.
   await send('Delete the old files in Downloads')
   // A card that is over folds away for a moment, inert meanwhile: only a live one counts.
   const card = page.locator('[data-computer-wait="approval"]:not([inert])')
@@ -82,7 +71,6 @@ try {
   ok(fake('click').length === 1, 'the click went to the fake platform')
   await until(async () => !(await shortcutHeld()), 'the Stop shortcut is let go after the reply')
 
-  // 2. Denied with Esc.
   await send('Delete them again')
   await card.waitFor()
   // An Esc something else used (cancelling a recording, closing a panel) leaves the approval alone.
@@ -93,7 +81,6 @@ try {
   await page.keyboard.press('Escape')
   await until(async () => (await lastReply().innerText()).includes('Left them alone.'), 'Esc denies')
 
-  // 3. Ctrl+Enter only once armed.
   await send('And once more')
   await card.waitFor()
   await page.keyboard.press('Control+Enter')
@@ -103,19 +90,16 @@ try {
   await page.keyboard.press('Control+Enter')
   await until(async () => (await lastReply().innerText()).includes('Deleted them.'), 'Ctrl+Enter approves once armed')
 
-  // Show me, from the message alone.
   await send('Show me how to turn on night light')
   const step = page.locator('[data-computer-wait="teach"]:not([inert])')
   await step.waitFor()
   ok(/Step 1 of 3/i.test(await step.innerText()), 'the Show-me step shows in the chat')
   await sleep(1200)
   await capture('show-me')
-  // The overlay's own Done.
   const overlay = app.windows().find((w) => w.url().includes('computer-overlay.html'))
   ok(!!overlay, 'the overlay window exists')
   await capture('overlay', { url: 'computer-overlay.html' })
-  // The overlay is click-through, and takes the mouse only while the pointer is on the callout. Main
-  // watches the pointer; here it reads a stand-in, and the window's mouse settings are recorded.
+  // Simulate the pointer to verify that only the overlay's controls take clicks.
   await app.evaluate(({ BrowserWindow, screen }) => {
     globalThis.e2ePointer = { x: -99999, y: -99999 }
     screen.getCursorScreenPoint = () => globalThis.e2ePointer
@@ -172,10 +156,8 @@ try {
   await capture('overlay-step-2', { url: 'computer-overlay.html' })
   const next = await callout.boundingBox()
   ok(Math.abs(next.x - moved.x) < 2 && Math.abs(next.y - moved.y) < 2, `the next step keeps the place the callout was dragged to (${JSON.stringify(moved)} vs ${JSON.stringify(next)})`)
-  // The chat's Done.
   await step.getByRole('button', { name: 'Done' }).click()
   await until(async () => /Step 3 of 3/i.test(await step.innerText()), "the chat's Done ends the step")
-  // A typed answer.
   const before = await page.locator('[data-user-text]').count()
   await send('There is no switch for it')
   await until(async () => (await lastReply().innerText()).includes('Night light is on.'), 'a typed message answers the step')
@@ -240,7 +222,6 @@ try {
     globalThis.e2eRect = undefined
   })
 
-  // Stop in the middle of typing.
   await send('Please type a lot')
   await until(async () => fake('type').length > 0, 'typing started')
   // Live progress: the tool under way shows in the reply while it runs, with the reply's mode.
@@ -267,8 +248,7 @@ try {
   await until(async () => (await lastReply().innerText()).includes('Stopped.'), "the notch's Stop stops the reply")
   await until(async () => (await notch.count()) === 0, 'and the notch goes')
 
-  // Point: the user marks part of the screen for the next message. The overlay is hidden, so its
-  // page gets Playwright's synthetic input; the fake platform answers pointAt and the capture.
+  // The hidden overlay gets synthetic input, and the fake platform handles capture and pointAt.
   await app.evaluate(({ screen }) => {
     const b = screen.getPrimaryDisplay().bounds
     globalThis.e2ePointer = { x: b.x + 300, y: b.y + 200 }
@@ -319,7 +299,6 @@ try {
   await overlay.mouse.move(700, 600, { steps: 3 })
   await until(async () => (await highlight.count()) === 0, 'the highlight goes when the pointer leaves the control')
 
-  // Esc cancels; nothing is added.
   await overlay.keyboard.press('Escape')
   await until(async () => (await layer.count()) === 0, 'Esc cancels Point')
   await until(async () => (await pointButton.getAttribute('aria-pressed')) === 'false', 'and the chat shows it ended')

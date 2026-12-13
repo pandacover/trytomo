@@ -1,11 +1,4 @@
-// Tomo's agent runtime: runs a reply on OpenAI's Responses API, calling tools until the model is
-// done. It replaces the Claude Agent SDK's `query()` with the same contract (types.ts): the same
-// messages, sessions that resume and fork at any message, MCP servers (in-process and the user's
-// own), built-in tools, ToolSearch, permission checks, tool hooks, interrupts and retries.
-//
-// Every model call is streamed and stateless (store: false): it carries the whole conversation,
-// read from the session file. Reasoning is kept between calls as encrypted items, and the session
-// id is the prompt cache key, so a resumed conversation reads its earlier turns from the cache.
+// Stateless calls replay session history, including encrypted reasoning. The session ID keys the prompt cache.
 import { randomUUID } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -50,10 +43,7 @@ const MAX_STREAM_RETRIES = 5
 /** Told to the model when its reply's stream broke and the call goes again from what was shown. */
 const CONTINUE_NOTE =
   'Your reply above was cut off by a network error. Continue it from exactly where it stopped: do not repeat any of it and do not mention the interruption.'
-/** An assistant message holding `text`, as the API takes it back. */
 const assistantText = (text: string): Item => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] })
-
-// ---------- a queue the query's messages go through ----------
 
 class Channel<T> {
   private items: T[] = []
@@ -94,7 +84,6 @@ interface Server {
   serverInfo?: { name: string; version: string }
   client: Client | null
   tools: ToolDef[]
-  /** Raw tool list, for mcpServerStatus. */
   listed: McpServerStatus['tools']
   ready: Promise<void>
   external: boolean
@@ -107,7 +96,6 @@ interface Server {
   reconnect?: () => Promise<void>
 }
 
-/** An MCP call that failed because the connection to its server went away (not the tool failing). */
 const connectionLost = (e: unknown) => {
   const err = e as { code?: number; message?: string }
   // -32000 is the SDK's ConnectionClosed; a transport that is gone says "Not connected".
@@ -132,7 +120,6 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
     close: async () => {}
   }
   let stderr = ''
-  /** A connected client: the in-process server's pair, or a new transport to the user's server. */
   const connect = async () => {
     const client = new Client({ name: 'tomo', version: VERSION }, { capabilities: {}, jsonSchemaValidator: lazyValidator() })
     if (config.type === 'sdk') {
@@ -224,7 +211,6 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
   return s
 }
 
-/** Whether ToolSearch's `found` answers `query`: every tool a select: names, or anything for a keyword search. */
 const searchAnswered = (query: string, found: readonly ToolDef[]) => {
   const q = query.trim()
   if (!/^select:/i.test(q)) return found.length > 0
@@ -235,7 +221,6 @@ const searchAnswered = (query: string, found: readonly ToolDef[]) => {
 
 const dataUrl = (media: string, data: string) => `data:${media};base64,${data}`
 
-/** A user message's content as Responses API input parts. */
 const userParts = (content: SDKUserMessage['message']['content']): Item[] => {
   if (typeof content === 'string') return [{ type: 'input_text', text: content }]
   return content.flatMap((b): Item[] => {
@@ -254,7 +239,6 @@ const textOf = (blocks: ReadonlyArray<{ type: string; text?: string }>) =>
     .map((b) => b.text ?? '')
     .join('\n')
 
-/** An MCP tool result as the app's content blocks. */
 const blocksOfMcp = (r: CallToolResult): ContentBlock[] =>
   (r.content ?? []).flatMap((c): ContentBlock[] => {
     if (c.type === 'text') return [{ type: 'text', text: c.text }]
@@ -305,7 +289,6 @@ const addUsage = (a: CallUsage, b: CallUsage) => {
   a.output_tokens_details = { thinking_tokens: (a.output_tokens_details?.thinking_tokens ?? 0) + (b.output_tokens_details?.thinking_tokens ?? 0) }
 }
 
-/** The Responses API's usage in the shape the app reads (input split into uncached and cached). */
 const usageOf = (u: Record<string, unknown> | undefined): CallUsage => {
   const input = Number(u?.input_tokens ?? 0)
   const cached = Number((u?.input_tokens_details as { cached_tokens?: number } | undefined)?.cached_tokens ?? 0)
@@ -319,8 +302,6 @@ const usageOf = (u: Record<string, unknown> | undefined): CallUsage => {
     output_tokens_details: { thinking_tokens: reasoning }
   }
 }
-
-// ---------- the query ----------
 
 const BUILTIN_NAMES = new Set(['Read', 'Glob', 'Grep', 'Bash'])
 
@@ -366,7 +347,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const persist = o.persistSession !== false
   const sessionsDir = o.sessionsDir ?? null
 
-  // The session: the chain resumed (or none), and the file new entries go to.
   let chain: Entry[] = []
   let baseCost = 0
   const fromFile = o.resume && sessionsDir ? readEntries(sessionFile(sessionsDir, o.resume)) : []
@@ -394,16 +374,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     writer?.write([e])
     return e
   }
-  /**
-   * Waits until what was recorded is on disk. A message carrying an entry's uuid goes out only
-   * after: the app keeps that uuid as where the next turn resumes, so it must name an entry that
-   * is there. A failed write fails the reply rather than leave it pointing at nothing.
-   */
-  const saved = async () => {
-    await writer?.flush()
-  }
 
-  // MCP servers start connecting at once.
   const servers = Object.entries(o.mcpServers ?? {}).map(([name, config]) => connectServer(name, config, toolSearch, CONNECT_TIMEOUT_MS))
 
   const builtins: ToolDef[] = [...offered]
@@ -413,7 +384,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       return { name: n, kind: 'builtin' as const, description: b.description, parameters: b.parameters, readOnly: n !== 'Bash', deferred: false }
     })
   const allMcp = () => servers.flatMap((s) => (s.status === 'connected' ? s.tools : []))
-  /** The tools a model call is offered, and every tool it may call by its API name. */
   const toolsNow = () => {
     const mcp = allMcp()
     const visible: ToolDef[] = [...builtins]
@@ -453,7 +423,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         try {
           answers.push(await h(input, input.tool_use_id, { signal: step.signal }))
         } catch {
-          // A hook that fails changes nothing.
         }
       }
     return answers
@@ -505,10 +474,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return { blocks: [{ type: 'text', text: `Web search results for "${q}":\n\n${text.trim()}${list ? `\n\nSources:\n${list}` : ''}` }], isError: false }
   }
 
-  // Calls that only read run side by side, but they ask permission one at a time: an approval
-  // card shows one question, and computer use answered an earlier question from the same reply
-  // with "denied" when a newer one came, so all but the last of a parallel batch were refused.
-  // Each ask still ends when the reply's signal aborts (Stop), so the queue can't outlive the reply.
+  // Serialize prompts even for parallel reads. A second approval card would dismiss the first.
   let asked: Promise<unknown> = Promise.resolve()
   const askInTurn = <A>(f: () => Promise<A>): Promise<A> => {
     const next = asked.then(f, f)
@@ -532,6 +498,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       const answer = await askInTurn(() => ask(def.name, input, { signal: step.signal, toolUseID: call.call_id }))
       if (answer.behavior === 'deny') return finish([{ type: 'text', text: answer.message }], true, answer.interrupt ? { stop: true } : {})
       if (answer.updatedInput) input = answer.updatedInput
+    }
+    // Only journal approved actions. If the write fails, the action must never start.
+    if (!def.readOnly && writer && !step.signal.aborted) {
+      record('tools', [], undefined, { running: [call.call_id] })
+      await writer.flush()
     }
     if (step.signal.aborted) return finish([{ type: 'text', text: 'The user stopped the reply before this tool call ran.' }], true)
     let blocks: ContentBlock[]
@@ -600,11 +571,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return applyHooks(finish(blocks, isError, { loaded: loadedNow }), answers)
   }
 
-  /**
-   * A call on an MCP server. A user's server that went away is started again first. One that goes
-   * away during the call is started again and the call repeated only when the tool only reads; a
-   * call that may change things isn't repeated, and the model is told it may have taken effect.
-   */
+  // Reconnect before a call if needed. Once sent, only read-only calls are safe to retry.
   const callMcp = async (server: Server, def: ToolDef, input: Record<string, unknown>): Promise<CallToolResult> => {
     const once = () => server.client!.callTool({ name: def.mcpName!, arguments: input }, undefined, { signal: step.signal, timeout: server.timeout, resetTimeoutOnProgress: true }) as Promise<CallToolResult>
     const reconnect = () => within(server.reconnect!(), CONNECT_TIMEOUT_MS, `Reconnecting to ${server.name}`)
@@ -621,7 +588,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     }
   }
 
-  /** What hooks said: context for the model rides along with the result; continue: false stops the reply. */
   const applyHooks = (r: CallOutcome, answers: HookJSONOutput[]): CallOutcome => {
     const context = answers.map((a) => a.hookSpecificOutput?.additionalContext?.trim()).filter(Boolean)
     const stop = answers.find((a) => a.continue === false)
@@ -636,11 +602,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
 
   // ---------- one model call ----------
 
-  /**
-   * How much of the conversation is sent once it no longer fits the context window: halved each
-   * time the API says it is too long, and kept for the rest of the query, so later calls don't
-   * each fail first. An API key's calls truncate on the server instead and never get here.
-   */
+  // Remember how far we shortened history so subsequent calls also fit the context window.
   let fitShare = 1
   const fitted = () => {
     const items = inputOf(chain)
@@ -678,13 +640,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let incomplete: string | null = null
     let id: string = randomUUID()
     let block = -1
-    /** All the text the user has seen stream in for this call, across dropped connections. */
     let shown = ''
-    /**
-     * After a drop mid-text the call goes again as a continuation of what was shown (the API keeps
-     * nothing between calls: store is false). `tail` is that text; until the new stream has clearly
-     * gone past it (`checking`), its text is held back, so a model that starts over isn't shown twice.
-     */
+    // Buffer the start of a continuation until we can exclude text the user already saw.
     let tail = ''
     let checking = false
     let pending = ''
@@ -703,13 +660,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         pending = ''
         break
       } catch (err) {
-        // Past the context window (refused up front, or failed in the stream): once, with the oldest turns left out.
-        if (!step.signal.aborted && !shortened && !shown && tooLong(err) && newestTurns(inputOf(chain), fitShare / 2)) {
+        const shorter = !step.signal.aborted && !shortened && !shown && tooLong(err) && newestTurns(inputOf(chain), fitShare / 2)
+        if (shorter) {
           shortened = true
           fitShare /= 2
           items.length = 0
           block = -1
-          body.input = fitted()
+          body.input = shorter
           retried(attempt + 1, (err as Error).message)
           continue
         }
@@ -814,10 +771,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let lastText = ''
     const finish = (r: Parameters<typeof result>[0]) => out.push(result(r, turns, usage))
     const interruptedEnd = () => finish({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] })
-    /** A model call that failed or stopped early: an assistant message saying so, then the result. */
     const failedCall = async (message: string, error: SDKAssistantMessageError) => {
       const uuid = record('assistant', [], undefined, { error: message }).uuid
-      await saved()
+      await writer?.flush()
       out.push({
         type: 'assistant',
         message: { id: randomUUID(), role: 'assistant', model, content: [{ type: 'text', text: message }] },
@@ -838,7 +794,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       parent = chain.at(-1)?.uuid ?? null
     }
     record('user', asked, user.uuid)
-    // The user's servers get a moment to connect before the first call goes without their tools.
     if (servers.some((s) => s.status === 'pending')) await orAfter(Promise.all(servers.map((s) => s.ready)), FIRST_CALL_WAIT_MS, null)
     for (;;) {
       if (o.maxTurns !== undefined && turns >= o.maxTurns) {
@@ -859,16 +814,14 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (call.text) content.push({ type: 'text', text: call.text })
       for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: c.input })
       const a = record('assistant', call.items)
-      await saved()
+      await writer?.flush()
       out.push({ type: 'assistant', message: { id: call.id, role: 'assistant', model, content, usage: call.usage }, parent_tool_use_id: null, uuid: a.uuid, session_id: sessionId })
       if (call.text) lastText = call.text
       if (call.incomplete === 'max_output_tokens') return await failedCall("The reply hit the model's output limit.", 'max_output_tokens')
       if (call.incomplete) return await failedCall(`The model stopped early (${call.incomplete}).`, 'unknown')
       if (call.calls.length === 0) return finish({ subtype: 'success', is_error: false, result: lastText })
       if (interrupted) return interruptedEnd()
-      // Calls that only read run side by side; any other call runs alone, in order. Each result is
-      // saved as it comes, and a call that can change things is noted on disk before it starts, so
-      // after a crash the model hears which actions finished and which may have (sessions.ts inputOf).
+      // Save parallel results as they finish so a crash loses only unfinished work.
       const outcomes: CallOutcome[] = []
       let last: Entry | null = null
       const save = (r: CallOutcome) => {
@@ -876,18 +829,18 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         last = record('tools', [r.item], undefined, r.block.is_error ? { failed: [r.block.tool_use_id] } : {})
         return r
       }
-      const journaled = async (c: CallResult['calls'][number]) => {
-        if (!c.def?.readOnly && writer) {
-          record('tools', [], undefined, { running: [c.call_id] })
-          await writer.flush().catch(() => undefined)
+      if (call.calls.every((c) => c.def?.readOnly)) {
+        outcomes.push(...(await Promise.all(call.calls.map((c) => callTool(c).then(save)))))
+      } else {
+        for (const c of call.calls) {
+          const outcome = save(await callTool(c))
+          outcomes.push(outcome)
+          if (outcome.stop || step.signal.aborted) break
         }
-        return save(await callTool(c))
       }
-      if (call.calls.every((c) => c.def?.readOnly)) outcomes.push(...(await Promise.all(call.calls.map(journaled))))
-      else for (const c of call.calls) outcomes.push(await journaled(c))
       if (userAbort.signal.aborted) throw abortError()
       const u = last ?? record('tools', [])
-      await saved()
+      await writer?.flush()
       out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: u.uuid, session_id: sessionId })
       if (interrupted) return interruptedEnd()
       const stop = outcomes.find((r) => r.stop)

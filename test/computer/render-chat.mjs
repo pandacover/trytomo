@@ -1,18 +1,8 @@
-// Renders the chat's computer-use parts in the hidden app, as close-ups, for judging looks: the
-// Computer switch and Point button, the live step line, the Stop hint and mode chip, a finished
-// run with a failed step (folded and open), a denied approval, the approval card (arming, armed),
-// the Show-me card, and Point's chips. Also frame sequences across changes (a run's line moving
-// from step to step and landing, pauses with no tool running before the first step, the approval
-// card arming and leaving, a Show-me step moving on), with the step list's box per frame in
-// sequences.json, to catch flicker and layout shift. It fails if a wait main sends again (a new
-// object, the same approval) restarts or undoes the card's arming (arm-checks). A
-// scripted model (polish-query.ts) and a fake platform (polish-platform.ts): nothing reaches the
-// desktop.
-//
+// Render chat controls and transitions using a scripted model and fake desktop.
+// sequences.json records step bounds and checks that repeated approvals stay armed.
 //   bun run build
 //   node test/computer/render-chat.mjs <playwright-core dir> <outDir> [light|dark] [scale]
-// Scale 2 is a page zoom of 2 (as on a 200% display): the chat lays out in half the window's
-// pixels and rasterises at twice the density.
+// Scale 2 simulates a 200% display using page zoom.
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { smoke } from '../smoke-kit.mjs'
@@ -125,7 +115,6 @@ try {
   await shot('composer-point-tip', footer, 10, { top: 40, keep: true })
   await page.mouse.move(5, 5)
 
-  // A paced run: the line moves from step to step, one fails, and the reply ends.
   await send('Please do a slow run')
   await box.waitFor()
   const stepProbe = async () =>
@@ -172,7 +161,6 @@ try {
   await sequence('pause', { ...pauseRect, height: 110 }, 40, 40, pauseProbe)
   await until(async () => (await lastReply().innerText()).includes('Clicked it.'), 'the pause run ends')
 
-  // The approval: arming, armed, and leaving.
   await send('Delete the old files')
   const card = page.locator('[data-computer-wait="approval"]:not([inert])')
   await card.waitFor()
@@ -188,8 +176,7 @@ try {
   )
   await until(async () => (await lastReply().innerText()).includes('Deleted them.'), 'approved')
 
-  // Denied: a neutral step, not a failure. First, the card's arming: main sends the wait again on
-  // other changes (a new object each time); that must neither restart arming nor disarm Approve.
+  // Resending the same approval must preserve the timer and the armed state.
   await app.evaluate(({ BrowserWindow }) => {
     const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
     const send = w.webContents.send.bind(w.webContents)
@@ -225,7 +212,6 @@ try {
   await sleep(500)
   await shot('denied-open', box, 10)
 
-  // Show me: the step card, moving on to step 2.
   await send('show me how to turn on night light')
   const step = page.locator('[data-computer-wait="teach"]:not([inert])')
   await step.waitFor()
