@@ -15,6 +15,7 @@ import type {
   Usage,
   VideoInfo
 } from '@shared/types'
+import { EFFORTS, type Effort } from '@shared/models'
 import type { ComputerMode } from '@shared/computer'
 import { DbError, NotFound, errorMessage } from '../errors'
 import { BOTS_AND_JOBS_MIGRATION, BOT_MODULES_MIGRATION, type NewMessage, WORKERS_MIGRATION, makeJobsDb } from './jobsDb'
@@ -198,13 +199,16 @@ export const MIGRATIONS: string[] = [
   `create index if not exists messages_streaming on messages(session_id) where status = 'streaming';
   create index if not exists attachments_path on attachments(path);
   alter table messages add column about_job_id text;`,
-  `alter table messages add column requested_mode text;`
+  `alter table messages add column requested_mode text;`,
+  `alter table skills add column template_id text;`,
+  `alter table sessions add column effort text;`
 ]
 
 interface SessionRow {
   id: string
   title: string
   model: string | null
+  effort: string | null
   system_prompt: string | null
   root_id: string
   forked_from_session_id: string | null
@@ -275,6 +279,7 @@ const toSession = (r: SessionRow): Session => ({
   id: r.id,
   title: r.title,
   model: r.model,
+  effort: EFFORTS.find((e) => e === r.effort) ?? null,
   systemPrompt: r.system_prompt,
   rootId: r.root_id,
   forkedFromSessionId: r.forked_from_session_id,
@@ -666,7 +671,7 @@ export const makeDb = (file: string) => {
         systemPrompt: source.systemPrompt,
         forkedFromSessionId: source.id
       })
-      run('update sessions set computer_mode = ? where id = ?', source.computerMode, fork.id)
+      run('update sessions set computer_mode = ?, effort = ? where id = ?', source.computerMode, source.effort, fork.id)
       let parentId = fork.rootId
       const stored = attachmentsFor(path.map((m) => m.id))
       for (const m of path) {
@@ -751,6 +756,7 @@ export const makeDb = (file: string) => {
       patch: {
         title?: string
         model?: string | null
+        effort?: Effort | null
         systemPrompt?: string | null
         computerMode?: ComputerMode
         pinned?: boolean
@@ -761,6 +767,7 @@ export const makeDb = (file: string) => {
       if (patch.pinned === false) run('update sessions set pinned_at = null where id = ?', id)
       if (patch.computerMode !== undefined) run('update sessions set computer_mode = ? where id = ?', patch.computerMode, id)
       if (patch.title !== undefined) run('update sessions set title = ? where id = ?', patch.title, id)
+      if (patch.effort !== undefined) run('update sessions set effort = ? where id = ?', patch.effort, id)
       if (patch.model !== undefined) run('update sessions set model = ? where id = ?', patch.model, id)
       if (patch.systemPrompt !== undefined)
         run('update sessions set system_prompt = ? where id = ?', patch.systemPrompt, id)

@@ -8,7 +8,8 @@ import { BUILTINS } from './builtins'
 import { desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT, lazyValidator } from './mcp'
-import { costOf, reasonsAlways } from './pricing'
+import { costOf, priceOf } from './pricing'
+import { modelEfforts, supportedEffort } from '@shared/models'
 import { chainOf, inputOf, newestTurns, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
 import { apiName, apiTool, searchAnswer, searchTools, TOOL_SEARCH, toolSearchDef, type ToolDef } from './tools'
 import type {
@@ -411,9 +412,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     }
   }
 
-  const reasoning = () => {
-    if (o.thinking?.type === 'disabled') return { effort: reasonsAlways(model) ? 'low' : 'none' }
-    return { effort: o.effort ?? 'medium' }
+  const levels = modelEfforts(model, o.supportedEfforts)
+  const reasoning = (quick = false) => {
+    const effort = supportedEffort(levels, quick || o.thinking?.type === 'disabled' ? 'none' : o.effort ?? 'medium')
+    return effort ? { reasoning: { effort }, include: ['reasoning.encrypted_content'] } : {}
   }
 
   // ---------- tools ----------
@@ -457,7 +459,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           instructions: `Search the web and report what you find, concisely and factually, citing sources.${blocked.length ? ` Leave out results from: ${blocked.join(', ')}.` : ''}`,
           input: [{ role: 'user', content: [{ type: 'input_text', text: q }] }],
           tools: [{ type: 'web_search', ...(allowed.length ? { filters: { allowed_domains: allowed } } : {}) }],
-          reasoning: { effort: reasonsAlways(model) ? 'low' : 'none' }
+          ...reasoning(true)
         },
         clientOptions(signal)
       )) {
@@ -647,8 +649,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       input: fitted(),
       ...(o.systemPrompt?.prompt ? { instructions: o.systemPrompt.prompt } : {}),
       ...(tools.length > 0 ? { tools: tools.map(apiTool), tool_choice: 'auto', parallel_tool_calls: true } : {}),
-      reasoning: reasoning(),
-      include: ['reasoning.encrypted_content'],
+      ...reasoning(),
       prompt_cache_key: sessionId,
       // Past the context window, the oldest turns are dropped instead of the call failing. A ChatGPT
       // sign-in refuses this parameter with a 400, so it is only sent with an API key.
@@ -778,6 +779,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     errors: [],
     num_turns: turns,
     total_cost_usd: cost,
+    ...(!priceOf(model) ? { unpriced: true } : {}),
     usage,
     duration_ms: Date.now() - started,
     uuid: randomUUID(),

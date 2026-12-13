@@ -260,6 +260,8 @@ try {
     await sheetCloses('the add menu', '[data-add-list]')
     await step('model-picker', () => page.tap('[data-model-picker] button'))
     await sheetCloses('the model list', '[role=listbox]')
+    await step('effort-picker', () => page.tap('[data-effort-picker] button'))
+    await sheetCloses('the reasoning effort list', '[role=listbox]')
     await step('tools', () => page.tap('button[data-tools]'))
     await sheetCloses('the tools menu', '[data-tools-menu]')
     if (phone && !webkit) {
@@ -382,6 +384,13 @@ try {
         await page.getByRole('button', { name: 'New skill' }).tap()
         await page.locator('[data-skill-review]').waitFor()
       })
+      await step('skill-bot-picker', async () => {
+        await page.locator('[data-skill-bot] [aria-haspopup=listbox]').tap()
+        await page.locator('[role=listbox][data-sheet]').waitFor()
+      })
+      await page.locator('[role=listbox][data-sheet] [role=option]').nth(1).tap()
+      ok((await page.locator('[data-skill-review]').isVisible()) && !(await page.locator('[role=listbox][data-sheet]').count()) &&
+        !(await page.locator('[data-skill-bot]').innerText()).includes('Every bot'), `${w}px picking a bot closes the sheet and keeps the skill open`)
     }
     ok(errors.length === 0, `${w}px no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`)
     await ctx.close()

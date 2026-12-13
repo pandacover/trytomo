@@ -6,7 +6,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 
 ## What it does
 
-- Chats with GPT-6.2 Astra, GPT-6.2 Sol or GPT-6 Luna, on your ChatGPT plan (Sign in with ChatGPT) or an OpenAI API key. Each reply shows its tokens and cost.
+- Lists chat models from your ChatGPT plan or OpenAI API key. Choose the model and reasoning effort beside the message box.
 - Stores every chat in SQLite, with search, pins, renames, and a draft per chat.
 - Branches a chat when you edit a message or regenerate a reply. **Fork** copies a chat up to any message into a new one.
 - Keeps a reply going when you reload or close the window. If the app quits mid-reply, **Continue** resumes it.
@@ -38,6 +38,18 @@ If your shell sets `ELECTRON_RUN_AS_NODE=1`, unset it first. Otherwise Electron 
 | `bun scripts/bench.ts` | Measures local database, device status, stream parsing and renderer store latency on synthetic data. |
 | `bun scripts/bench-computer.ts --runs 5` | Runs synthetic desktop tasks and reports latency, calls, captures and accuracy. |
 
+## Models and reasoning
+
+Tomo reads the active account’s model list at startup, when account settings change and whenever you open a model picker. New models appear when the provider lists them. If refresh fails, the picker keeps the last list for this session or shows built-in choices. ChatGPT controls which models are visible. API keys return models for multiple endpoints, so Tomo filters known non-chat models. Some models may have limited tool or reasoning support.
+
+In the main conversation the choices update your primary bot. In a job they apply to that thread, including forks. Choose **Use default** to reset the job’s effort. In **Settings → Bots**, choose a default for each bot. When the provider supplies effort levels, Tomo uses those. Otherwise it estimates supported levels from the model family. Cost estimates are only available for models with known pricing.
+
+## Skills
+
+Under **Settings → Skills → DaVinci Resolve**, choose **Review template** next to **Work in DaVinci Resolve**. General holds instructions for every task. Use the seven page buttons to customize individual workflows, choose a bot or **Every bot**, then save once. Tomo can load one or more pages of your saved copy. You can also save a separate **Render a review copy in Resolve** workflow for detailed client delivery preferences.
+
+Try “Show me how to match these shots in DaVinci Resolve” or “In Resolve, sync the interview, cut a short version and make a subtitled preview.” For hands-on guidance or actions, enable [computer use](#computer-use). These are experimental instructions. Use a test project and check the result. [Skill notes](docs/prebuilt-skills.md) cover matching, limitations and testing.
+
 ## Computer use
 
 Open **Settings › Bots**, choose Tomo or a worker, and enable **Computer**. The tools menu beside the composer shows what the current bot can use and links to these settings. Review the bot’s rules for seeing the screen, acting, running commands and changing files. You can allow, require approval or block individual capabilities. A worker uses its own permissions. Open its job thread to follow progress, answer a request or stop that job.
@@ -52,7 +64,7 @@ Before sending, choose **Auto**, **Show me** or **Do it** in the tools menu. You
 
 Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Linux uses screenshots and keyboard or pixel input. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
 
-Computer replies use Low effort on Sol and Luna and Medium on other models.
+Computer jobs default to at most Low effort on Sol and Luna and Medium on other models. You can override this in the job.
 
 ## Other devices
 

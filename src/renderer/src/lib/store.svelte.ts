@@ -3,6 +3,7 @@ import { parseContentCached, type ArtifactBlock } from '@shared/artifacts'
 import { parseStep } from '@shared/steps'
 import { Latest, Optimist } from './optimistic'
 import { stopShortcutLabel, type ComputerDoing, type ComputerMode, type ComputerWait, type LessonAnswer, type LessonTarget } from '@shared/computer'
+import { MODELS, type ChatModel } from '@shared/models'
 import type { UpdateState } from '@shared/types'
 import type { Connection } from '@shared/sync'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
@@ -179,6 +180,30 @@ class AppState {
     return this.jobByThread.get(view.session.id) ?? this.jobs.find((j) => j.id === view.session.jobId) ?? null
   })
   settings = $state<SettingsView | null>(null)
+  models = $state.raw<readonly ChatModel[]>(MODELS)
+  modelStatus = $state('')
+  private catalogRequest = 0
+  private catalogBusy = false
+
+  // One catalog for every picker. Ignore a slow response from a previous sign-in.
+  async refreshModels(reset = false) {
+    if (!reset && this.catalogBusy) return
+    const request = ++this.catalogRequest
+    const view = this.settings
+    if (reset) this.models = MODELS
+    if (!view || !(view.settings.auth === 'apiKey' ? view.hasOpenAIKey : view.chatgpt)) {
+      this.catalogBusy = false
+      this.modelStatus = 'Connect an account to see available models'
+      return
+    }
+    this.catalogBusy = true
+    this.modelStatus = 'Checking available models…'
+    const models = await api.settings.models().catch(() => null)
+    if (request !== this.catalogRequest) return
+    this.catalogBusy = false
+    if (models) this.models = models
+    this.modelStatus = !models ? 'Couldn’t refresh models. Reopen to retry.' : !models.length ? 'No chat models available for this account' : ''
+  }
   /** The user's MCP servers (Settings › Connections); loaded when Settings opens. */
   mcpServers = $state<McpServerView[]>([])
   /** Settings is a modal over the chat; the chat stays mounted so drafts and scroll survive. */
@@ -352,8 +377,8 @@ class AppState {
   }
 
   chat = $derived({
-    // The primary's conversation runs on its bot's model.
     model: this.view ? (this.isPrimary ? (this.primaryBot?.model ?? null) : this.view.session.model) : (this.fresh.model ?? null),
+    effort: this.view ? (this.isPrimary ? null : this.view.session.effort) : this.fresh.effort,
     systemPrompt: this.view ? this.view.session.systemPrompt : (this.fresh.systemPrompt ?? null),
     // What the chat's bot can use (Settings › Bots), not a switch of the chat's own.
     browserEnabled: this.currentBot?.modules.includes('browser') ?? false,
@@ -727,12 +752,12 @@ class AppState {
     }
   }
 
-  newSkill() {
-    this.skillDraft = { name: '', when: '', steps: '', botId: null, sourceSessionId: null }
+  newSkill(template?: SkillDraft) {
+    this.skillDraft = template ? { ...template } : { name: '', when: '', steps: '', botId: null, sourceSessionId: null }
   }
 
   editSkill(s: Skill) {
-    this.skillDraft = { id: s.id, name: s.name, when: s.when, steps: s.steps, botId: s.botId, sourceSessionId: s.sourceSessionId }
+    this.skillDraft = { id: s.id, templateId: s.templateId, name: s.name, when: s.when, steps: s.steps, botId: s.botId, sourceSessionId: s.sourceSessionId }
   }
 
   async saveSkill(draft: SkillDraft) {
@@ -1186,10 +1211,10 @@ class AppState {
       this.fresh = { ...this.fresh, ...patch }
       return
     }
-    // In the primary's conversation the model is its bot's; its toggles are its own, and go with each message to its job.
-    const { model, ...rest } = patch
-    if (this.isPrimary && model !== undefined && this.primaryBot) {
-      await this.updateBot(this.primaryBot.id, { model })
+    // In the primary conversation these are the bot's defaults. Jobs have local overrides.
+    const { model, effort, ...rest } = patch
+    if (this.isPrimary && (model !== undefined || effort !== undefined) && this.primaryBot) {
+      await this.updateBot(this.primaryBot.id, { ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) })
       if (Object.keys(rest).length === 0) return
       patch = rest
     }
@@ -1201,7 +1226,7 @@ class AppState {
       () => {
         const session = this.view?.session
         if (!session || session.id !== id) return
-        const was = { model: session.model, systemPrompt: session.systemPrompt }
+        const was = { model: session.model, effort: session.effort, systemPrompt: session.systemPrompt }
         Object.assign(session, changed)
         return () => {
           const now = this.view?.session

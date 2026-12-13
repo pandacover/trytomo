@@ -2,8 +2,8 @@ import { writeAtomic } from '../atomic'
 import { cleanUrl } from '@shared/devices'
 import { existsSync, readFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
-import { DEFAULT_MODEL, SMALL_MODEL, isOpenAIModel } from '@shared/models'
-import type { Effort, Settings, SettingsPatch, SettingsView } from '@shared/types'
+import { DEFAULT_MODEL, SMALL_MODEL, isOpenAIModel, EFFORTS } from '@shared/models'
+import type { Settings, SettingsPatch, SettingsView } from '@shared/types'
 import { ConfigError, MissingApiKey, errorMessage } from '../errors'
 import { ELEVENLABS_STT_MODEL, OPENAI_STT_MODEL, isElevenLabsModel } from '../stt'
 import { AppPaths } from './AppPaths'
@@ -28,8 +28,7 @@ export const DEFAULT_SETTINGS: Settings = {
   remoteUrls: []
 }
 
-/** Every effort, lowest first. */
-export const EFFORTS: readonly Effort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+export { EFFORTS }
 
 /** A port a user's app may listen on: a whole number from 1024 to 65535. */
 const port = (v: unknown): number | undefined => (Number.isInteger(v) && (v as number) >= 1024 && (v as number) <= 65535 ? (v as number) : undefined)

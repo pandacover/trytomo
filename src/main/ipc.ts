@@ -16,7 +16,7 @@ import { checkForUpdates, downloadUpdate, installUpdate, updateState } from './u
 import { publishArtifact } from './protocols'
 import { Attachments } from './services/Attachments'
 import { Browser } from './services/Browser'
-import { Chat, NEW_SESSION_TITLE } from './services/Chat'
+import { Chat, NEW_SESSION_TITLE, authWith } from './services/Chat'
 import { Agent } from './agent/driver'
 import { ComputerUse } from './computer'
 import { Db, type DbApi } from './services/Db'
@@ -26,7 +26,7 @@ import { Speech } from './services/Speech'
 import { Skills } from './services/Skills'
 import { Asks } from './services/Asks'
 import type { AskAnswer } from '@shared/asks'
-import type { SkillDraft } from '@shared/skills'
+import { skillTemplate, type SkillDraft } from '@shared/skills'
 import { Jobs } from './services/Jobs'
 import { EFFORTS, SettingsStore } from './services/SettingsStore'
 import { ChatGpt } from './services/ChatGpt'
@@ -76,7 +76,12 @@ const mcpInput = (v: unknown): McpServerInput => {
   return input
 }
 
-const withAccount = (view: SettingsView) => ChatGpt.use((c) => Effect.sync((): SettingsView => ({ ...view, chatgpt: c.account() })))
+let accountRevision = 0
+const accountChanged = Agent.use((agent) => Effect.sync(() => {
+  accountRevision++
+  agent.resetModels()
+}))
+const withAccount = (view: SettingsView) => ChatGpt.use((c) => Effect.sync((): SettingsView => ({ ...view, chatgpt: c.account(), accountRevision })))
 const settingsView = SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
 
 type Handler = (...args: any[]) => Effect.Effect<unknown, { readonly _tag: string; readonly message: string }, MainServices>
@@ -196,7 +201,8 @@ const handlers: Record<string, Handler> = {
   'sessions:update': (id, patch: SessionPatch) =>
     dbUse((d) =>
       d.updateSession(str(id, 'id'), {
-        ...(patch.model !== undefined ? { model: patch.model || null } : {}),
+        ...(patch.model === null || isOpenAIModel(patch.model) ? { model: patch.model } : {}),
+        ...(patch.effort === null || EFFORTS.some((e) => e === patch.effort) ? { effort: patch.effort } : {}),
         ...(patch.systemPrompt !== undefined ? { systemPrompt: patch.systemPrompt?.trim() ? patch.systemPrompt : null } : {}),
         ...(typeof patch.pinned === 'boolean' ? { pinned: patch.pinned } : {})
       })
@@ -274,6 +280,7 @@ const handlers: Record<string, Handler> = {
   'skills:save': (draft) => {
     const d = (draft && typeof draft === 'object' ? draft : {}) as Record<string, unknown>
     const clean: SkillDraft = {
+      templateId: skillTemplate(d.templateId)?.templateId,
       ...(typeof d.id === 'string' ? { id: d.id } : {}),
       name: str(d.name, 'name'),
       when: typeof d.when === 'string' ? d.when : '',
@@ -376,9 +383,17 @@ const handlers: Record<string, Handler> = {
       yield* Effect.promise(() => shell.openPath(store.file))
     }),
 
+  'settings:models': () =>
+    Effect.gen(function* () {
+      const store = yield* SettingsStore
+      const auth = yield* authWith(store)(yield* store.get)
+      const agent = yield* Agent
+      return yield* Effect.promise(() => agent.models(auth))
+    }).pipe(Effect.orElseSucceed(() => null)),
   'settings:get': () => settingsView,
   'settings:update': (patch: SettingsPatch) =>
     SettingsStore.use((s) => s.update(patch)).pipe(
+      Effect.tap(() => patch.openaiKey !== undefined || patch.settings?.auth !== undefined ? accountChanged : Effect.void),
       Effect.flatMap(withAccount),
       Effect.tap((view) =>
         Effect.sync(() => {
@@ -392,9 +407,9 @@ const handlers: Record<string, Handler> = {
         })
       )
     ),
-  'chatgpt:signIn': () => ChatGpt.use((c) => c.signIn).pipe(Effect.andThen(settingsView)),
+  'chatgpt:signIn': () => ChatGpt.use((c) => c.signIn).pipe(Effect.andThen(accountChanged), Effect.andThen(settingsView)),
   'chatgpt:cancel': () => ChatGpt.use((c) => Effect.sync(() => c.cancel())),
-  'chatgpt:signOut': () => ChatGpt.use((c) => c.signOut).pipe(Effect.andThen(settingsView)),
+  'chatgpt:signOut': () => ChatGpt.use((c) => c.signOut).pipe(Effect.andThen(accountChanged), Effect.andThen(settingsView)),
   'settings:openConfigFile': () =>
     Effect.gen(function* () {
       const view = yield* (yield* SettingsStore).view

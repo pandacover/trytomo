@@ -2,7 +2,7 @@
 // Credentials, system prompts and delegated approval stay outside these tools.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
-import { MODELS, modelName } from '@shared/models'
+import { EFFORTS, MODELS, isOpenAIModel, modelName } from '@shared/models'
 import { guarded, type RunContext, type ToolModuleFactory, type ToolResult } from './module'
 import { shownText } from './secrets'
 
@@ -11,7 +11,7 @@ export const SETTINGS = {
   text_size: { label: 'Text size', values: ['compact', 'default', 'large'] },
   always_on_top: { label: 'Keep the window on top', values: ['on', 'off'] },
   default_model: { label: 'Model for new chats', values: MODELS.map((m) => m.id) },
-  effort: { label: 'Effort', values: ['low', 'medium', 'high', 'xhigh', 'max'] },
+  effort: { label: 'Effort', values: EFFORTS },
   artifacts: { label: 'Artifacts', values: ['on', 'off'] }
 } as const
 
@@ -95,12 +95,12 @@ export const appSettingsModule =
 
     const changeSetting = tool(
       'change_setting',
-      `Change one of the app's settings, after the user approves it on a card. Settings and their values: ${SETTING_IDS.map((s) => `${s} (${SETTINGS[s].values.join(', ')})`).join('; ')}.`,
+      `Change one of the app's settings, after the user approves it on a card. Settings and their values: ${SETTING_IDS.map((s) => `${s} (${s === 'default_model' ? 'OpenAI model ID' : SETTINGS[s].values.join(', ')})`).join('; ')}.`,
       { setting: z.enum(SETTING_IDS as [SettingId, ...SettingId[]]), value: z.string() },
       (a) => {
         const value = a.value.trim().toLowerCase()
         const known = SETTINGS[a.setting].values as readonly string[]
-        const v = known.find((k) => k.toLowerCase() === value)
+        const v = a.setting === 'default_model' && isOpenAIModel(a.value.trim()) ? a.value.trim() : known.find((k) => k.toLowerCase() === value)
         if (!v) return guarded(ctx, async () => ({ ok: false, text: `${a.setting} can be ${known.join(', ')}.`, step: null }))
         const label = `${SETTINGS[a.setting].label}: ${settingValueText(a.setting, v)}`
         return gated(async () => ({ title: `Change ${SETTINGS[a.setting].label.toLowerCase()} to ${settingValueText(a.setting, v)}?`, lines: [label], label, work: () => deps.changeSetting(a.setting, v) }))

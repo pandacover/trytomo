@@ -57,7 +57,9 @@ interface Store {
   mcpServers: McpServerView[]
   schedules: { id: string }[]
   settings: any
-  chat: { model: string | null }
+  chat: { model: string | null; effort: string | null }
+  models: { id: string }[]
+  refreshModels(reset?: boolean): Promise<void>
   primaryBot: Bot | undefined
   chatArtifacts: { identifier: string; versions: { messageId: string; block: { content: string } }[] }[]
   liveIds: Set<string>
@@ -83,7 +85,7 @@ interface Store {
   continueReply(id: string): Promise<void>
   stop(): Promise<void>
   updateBot(id: string, patch: Partial<Bot>): Promise<boolean>
-  updateSession(patch: { model?: string }): Promise<void>
+  updateSession(patch: { model?: string; effort?: string }): Promise<void>
   changeMcp(f: () => Promise<McpServerView[]>, predict?: (s: McpServerView[]) => McpServerView[]): Promise<boolean>
   mcpWith(id: string, input: { enabled?: boolean }): (s: McpServerView[]) => McpServerView[]
   refreshSessions(): Promise<boolean>
@@ -517,12 +519,29 @@ describe('settings that show at once', () => {
     expect(app.bots[0]!.name).toBe('Tomo')
   })
 
-  test("a chat's model shows at once and rolls back on failure", async () => {
+  test('a catalog response from the previous account cannot replace the active list', async () => {
+    const initial = app.settings
+    const slow = Promise.withResolvers<{ id: string }[]>()
+    app.settings = { settings: { auth: 'login' }, chatgpt: { email: 'first' } }
+    handlers.set('settings.models', () => slow.promise)
+    const first = app.refreshModels(true)
+    app.settings = { settings: { auth: 'apiKey' }, hasOpenAIKey: true }
+    handlers.set('settings.models', async () => [{ id: 'new-model' }])
+    await app.refreshModels(true)
+    slow.resolve([{ id: 'previous-model' }])
+    await first
+    expect(app.models).toEqual([{ id: 'new-model' }])
+    app.settings = initial
+  })
+
+  test("a chat's model and effort show at once and roll back on failure", async () => {
     handlers.set('sessions.update', fails('no'))
-    const done = app.updateSession({ model: 'gpt-b' })
+    const done = app.updateSession({ model: 'gpt-b', effort: 'max' })
     expect(app.chat.model).toBe('gpt-b')
+    expect(app.chat.effort).toBe('max')
     await done
     expect(app.chat.model).toBeNull()
+    expect(app.chat.effort).toBeNull()
   })
 
   test('an MCP switch flips at once, and the list from the main process wins', async () => {

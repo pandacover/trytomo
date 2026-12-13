@@ -1,16 +1,21 @@
-// Skills: a way of doing a task, recorded from a chat and saved by the user, that bots follow when
-// a similar task comes up. The user starts recording in a chat (the composer's Record button), the
-// bot (or they) does the task, and on stop the main process drafts the skill from what was said and
-// done there (the messages and their step lines); the user reviews and saves it. Only the user
-// saves: a draft is made from tool output and web pages, and a saved skill returns in prompts.
+// Saved skills can start from a recording, a template or a blank form. Only the user saves
+// them, since their steps can come from untrusted web pages and return in future prompts.
+import { RESOLVE_REVIEW_ID, resolveReview } from './resolveReview'
+import { matchesResolveGuide, matchesResolveReview } from './resolveMatching'
+import { RESOLVE_GUIDE_ID, resolveGuide } from './resolveGuide'
+
+export const skillTemplates = [resolveGuide, resolveReview] as const
+export const skillTemplate = (id: unknown) => skillTemplates.find((template) => template.templateId === id)
 
 export interface Skill {
   id: string
+  /** Stable across edits. Older, recorded and handwritten skills have no template. */
+  templateId?: typeof RESOLVE_REVIEW_ID | typeof RESOLVE_GUIDE_ID
   /** Short and specific: "Book a meeting room", "File an expense report". */
   name: string
   /** When to use it: the kind of task it fits, in a sentence. */
   when: string
-  /** The steps, as Markdown: numbered, with what to check and what varies each time. */
+  /** Saved Markdown instructions, including any editable pages of an app guide. */
   steps: string
   /** The bot it is for, or null for every bot. */
   botId: string | null
@@ -25,6 +30,7 @@ export interface Skill {
 /** A skill being reviewed before it is saved (a new one has no id). */
 export interface SkillDraft {
   id?: string
+  templateId?: Skill['templateId']
   name: string
   when: string
   steps: string
@@ -35,15 +41,37 @@ export interface SkillDraft {
 export const SKILL_NAME_CHARS = 80
 export const SKILL_WHEN_CHARS = 400
 export const SKILL_STEPS_CHARS = 8000
+export const skillStepsLimit = (id: Skill['templateId']) => id === RESOLVE_GUIDE_ID ? 24_000 : SKILL_STEPS_CHARS
 
 /** A draft cut to the limits, with its text tidied; null when a part the skill needs is empty. */
 export const cleanDraft = (d: SkillDraft): SkillDraft | null => {
   const name = d.name.replace(/\s+/g, ' ').trim().slice(0, SKILL_NAME_CHARS)
   const when = d.when.replace(/\s+/g, ' ').trim().slice(0, SKILL_WHEN_CHARS)
-  const steps = d.steps.replace(/\r\n/g, '\n').trim().slice(0, SKILL_STEPS_CHARS)
+  const steps = d.steps.replace(/\r\n/g, '\n').trim().slice(0, skillStepsLimit(d.templateId))
   if (!name || !steps) return null
-  return { ...(d.id ? { id: d.id } : {}), name, when, steps, botId: d.botId, sourceSessionId: d.sourceSessionId }
+  return {
+    ...(d.id ? { id: d.id } : {}),
+    ...(skillTemplate(d.templateId) ? { templateId: d.templateId } : {}),
+    name, when, steps, botId: d.botId, sourceSessionId: d.templateId ? null : d.sourceSessionId
+  }
 }
+
+// A shared copy overlaps every bot. Allow separate customizations for disjoint bots.
+export const existingTemplate = (skills: readonly Skill[], draft: SkillDraft) =>
+  draft.templateId && skills.find((s) =>
+    s.id !== draft.id && s.templateId === draft.templateId && (!s.botId || !draft.botId || s.botId === draft.botId)
+  )
+
+/** Task text comes from the reply's own thread. A tool's search query cannot change the target. */
+export interface SkillTask {
+  text: string
+  previous?: string
+}
+
+export const skillEligible = (s: Pick<Skill, 'templateId'>, task: SkillTask) =>
+  !s.templateId ||
+  (s.templateId === RESOLVE_GUIDE_ID && matchesResolveGuide(task.text, task.previous)) ||
+  (s.templateId === RESOLVE_REVIEW_ID && matchesResolveReview(task.text, task.previous))
 
 const STOP = new Set(
   'the and for with that this from into your you are was were have has had not but can will just then than them they their there what when where which who how why its about over also some more most such only own same very a an to of in on at by or as is it be do if me my we our us so up out'.split(' ')
@@ -54,14 +82,17 @@ export const words = (s: string): Set<string> =>
   new Set((s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => w.length >= 3 && !STOP.has(w)).map((w) => (w.length > 4 ? w.replace(/(ing|ed|es|s)$/, '') : w)))
 
 /**
- * The skills that may fit `task`, best first: by the share of a skill's name and "when" words the
- * task uses (its name counts double). Only those sharing two words or more; at most `limit`.
+ * Template copies match by task. Other saved skills rank by how much of their name and
+ * description the request shares, with name words counting double.
  */
-export const matchSkills = <S extends Pick<Skill, 'name' | 'when'>>(skills: readonly S[], task: string, limit = 3): S[] => {
-  const asked = words(task)
+export const matchSkills = <S extends Pick<Skill, 'name' | 'when' | 'templateId'>>(skills: readonly S[], task: string | SkillTask, limit = 3): S[] => {
+  const request = typeof task === 'string' ? { text: task } : task
+  const asked = words(request.text)
   if (asked.size === 0) return []
   return skills
     .map((s) => {
+      // The editable title and description can change completely without changing the intended app.
+      if (s.templateId) return { s, hits: 0, score: !skillEligible(s, request) ? 0 : s.templateId === RESOLVE_GUIDE_ID ? 0.9 : 1 }
       const name = [...words(s.name)]
       const when = [...words(s.when)].filter((w) => !name.includes(w))
       const inName = name.filter((w) => asked.has(w)).length

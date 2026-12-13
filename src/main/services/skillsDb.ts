@@ -20,6 +20,7 @@ export const SKILLS_MIGRATION = `create table skills (
 interface SkillRow {
   id: string
   name: string
+  template_id: Skill['templateId'] | null
   when_to_use: string
   steps: string
   bot_id: string | null
@@ -32,6 +33,7 @@ interface SkillRow {
 
 const toSkill = (r: SkillRow): Skill => ({
   id: r.id,
+  ...(r.template_id ? { templateId: r.template_id } : {}),
   name: r.name,
   when: r.when_to_use,
   steps: r.steps,
@@ -72,8 +74,9 @@ export const makeSkillsDb = ({ all, one, run }: Pick<Sql, 'all' | 'one' | 'run'>
       // The chat it came from may be gone already.
       const source = d.sourceSessionId && one('select 1 from sessions where id = ?', d.sourceSessionId) ? d.sourceSessionId : null
       run(
-        'insert into skills (id, name, when_to_use, steps, bot_id, source_session_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?)',
+        'insert into skills (id, template_id, name, when_to_use, steps, bot_id, source_session_id, created_at, updated_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?)',
         id,
+        d.templateId ?? null,
         d.name,
         d.when,
         d.steps,

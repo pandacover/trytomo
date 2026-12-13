@@ -2,12 +2,12 @@
 // the user reviews and saves it. Bots that have skills get find_skill and use_skill (agent/skills.ts),
 // and a new task that seems to fit one gets a note in its turn (Chat.ts).
 import { Context, Effect, Layer } from 'effect'
-import { type Skill, type SkillDraft, cleanDraft } from '@shared/skills'
+import { type Skill, type SkillDraft, cleanDraft, existingTemplate, skillStepsLimit } from '@shared/skills'
 import type { PathNode } from '@shared/types'
 import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError } from '../errors'
 import { Agent } from '../agent/driver'
 import { judgeModel } from '../agent/judge'
-import { DRAFT_INSTRUCTIONS, draftPrompt, parseDraft, recordingTranscript, skillsModule } from '../agent/skills'
+import { DRAFT_INSTRUCTIONS, draftPrompt, parseDraft, recordingTranscript, skillsModule, type SkillsAccess } from '../agent/skills'
 import { Broadcaster, Chat, askWith } from './Chat'
 import { Db } from './Db'
 import { SettingsStore } from './SettingsStore'
@@ -47,14 +47,14 @@ export class Skills extends Context.Service<
 
       // Only a bot with skills gets the tools, so a bot without any has the same tools as before.
       const skillsOf = (sessionId: string) => Effect.runSync(db.use((d) => d.listSkills(d.botOf(sessionId).id)).pipe(Effect.orElseSucceed(() => [] as Skill[])))
-      const module = skillsModule({
+      const access: SkillsAccess = {
         list: async (ctx) => skillsOf(ctx.sessionId),
         used: async (id) => {
           Effect.runSync(db.use((d) => d.markSkillUsed(id)).pipe(Effect.ignore))
           changed()
         }
-      })
-      chat.provideTools((_session, bot) => (Effect.runSync(db.use((d) => d.listSkills(bot.id).length > 0).pipe(Effect.orElseSucceed(() => false))) ? [module] : []))
+      }
+      chat.provideTools((session, _bot, task) => skillsOf(session.id).length ? [skillsModule(access, task)] : [])
 
       const draft = Effect.fn('Skills.draft')(function* (input: DraftInput) {
         const found = yield* db.require('Chat', (d) => {
@@ -100,12 +100,22 @@ export class Skills extends Context.Service<
       })
 
       const save = Effect.fn('Skills.save')(function* (input: SkillDraft) {
-        const clean = cleanDraft(input)
+        // An older client can omit the template ID on edits. Keep the stored identity
+        // and apply its size limit before cleaning so an app guide cannot be truncated.
+        const id = input.id
+        const templateId = id ? yield* db.use((d) => d.getSkill(id)?.templateId) : input.templateId
+        if (input.steps.length > skillStepsLimit(templateId)) return yield* new InvalidInput({ message: 'These steps are too long. Shorten them before saving.' })
+        const clean = cleanDraft({ ...input, templateId })
         if (!clean) return yield* new InvalidInput({ message: 'A skill needs a name and steps.' })
         if (clean.botId && !(yield* db.use((d) => d.listBots().some((b) => b.id === clean.botId)))) {
           return yield* new InvalidInput({ message: 'That bot no longer exists.' })
         }
-        const saved = yield* db.require('Skill', (d) => d.saveSkill(clean))
+        // Check overlap and save in a single synchronous operation, including saves from other devices.
+        const saved = yield* db.require('Skill', (d) => {
+          if (templateId && existingTemplate(d.listSkills(), clean)) return 'duplicate' as const
+          return d.saveSkill(clean)
+        })
+        if (saved === 'duplicate') return yield* new InvalidInput({ message: 'This bot already has this template. Edit the saved skill or choose a different bot.' })
         changed()
         return saved
       })

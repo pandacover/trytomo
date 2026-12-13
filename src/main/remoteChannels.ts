@@ -98,6 +98,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'mcp:setBot': settings,
   'mcp:openFile': atComputer('That file opens on the computer.'),
 
+  'settings:models': ok,
   'settings:get': ok,
   'settings:update': settings,
   'chatgpt:signIn': atComputer('Sign in on the computer: the sign-in page opens in its browser.'),
