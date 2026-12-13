@@ -4,6 +4,7 @@ export const thread = (id: string, over: Partial<ListedSession> = {}): ListedSes
   id,
   title: `Title ${id}`,
   model: null,
+  effort: null,
   systemPrompt: null,
   rootId: `${id}-root`,
   forkedFromSessionId: null,

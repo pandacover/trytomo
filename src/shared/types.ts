@@ -1,3 +1,4 @@
+import type { ChatModel, Effort } from './models'
 import type { Connection } from './sync'
 import type { ComputerDoing, ComputerMode, ComputerWait, ComputerSnapshot, LessonAnswer } from './computer'
 import type { UsageEvent, UsageView } from './usage'
@@ -121,6 +122,7 @@ export interface Session {
   id: string
   title: string
   model: string | null
+  effort: Effort | null
   /** Per-session override of the global system prompt; null means use the global one. */
   systemPrompt: string | null
   rootId: string
@@ -319,6 +321,7 @@ export interface MemoryView {
 }
 
 export interface SessionPatch {
+  effort?: Effort | null
   model?: string | null
   systemPrompt?: string | null
   pinned?: boolean
@@ -338,7 +341,7 @@ export interface SessionView {
   path: PathNode[]
 }
 
-export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type { Effort } from './models'
 
 export interface Settings {
   defaultModel: string
@@ -374,6 +377,8 @@ export interface ChatGptAccount {
 }
 
 export interface SettingsView {
+  /** Changes when the account or key is replaced, even when the visible details stay the same. */
+  accountRevision?: number
   settings: Settings
   hasOpenAIKey: boolean
   chatgpt: ChatGptAccount | null
@@ -628,6 +633,7 @@ export interface Api {
     openFile(): Promise<void>
   }
   settings: {
+    models(): Promise<ChatModel[] | null>
     get(): Promise<SettingsView>
     update(patch: SettingsPatch): Promise<SettingsView>
     openConfigFile(): Promise<void>

@@ -1,6 +1,8 @@
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
+import type { ChatModel } from '@shared/models'
+import { fetchCatalog } from './runtime/catalog'
 import { abortError } from './runtime/client'
 import { sessionFile } from './runtime/sessions'
 import { Context, Layer } from 'effect'
@@ -230,7 +232,7 @@ const usageOf = (r: SDKResultMessage, cost: number | null, lastCall: number | nu
     cachedTokens: u.cache_read_input_tokens,
     cacheWriteTokens: u.cache_creation_input_tokens,
     reasoningTokens: thinking,
-    cost,
+    cost: r.unpriced ? null : cost,
     requests: r.num_turns
   }
 }
@@ -334,6 +336,8 @@ export const probeMcp = async (query: QueryFn, options: Options, servers: Record
 }
 
 export interface AgentApi {
+  readonly resetModels: () => void
+  readonly models: (auth: Auth) => Promise<ChatModel[] | null>
   /** Runs one reply. Aborting `signal` stops it; the promise then rejects with an AbortError. */
   readonly reply: (req: ReplyRequest, hooks: ReplyHooks, signal: AbortSignal) => Promise<ReplyResult>
   /** One short answer, no tools: a chat title, a memory read. */
@@ -361,6 +365,15 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     ...(deps.trackProcess ? { trackProcess: deps.trackProcess } : {})
   })
 
+  // Keep only public capability metadata. Fetching the picker must never block a reply.
+  let catalog: ChatModel[] = []
+  let revision = 0
+  const models = async (auth: Auth) => {
+    const request = ++revision
+    const result = await fetchCatalog(base(auth))
+    if (revision === request && result) catalog = result
+    return result
+  }
   const sessionFiles = (id: string) => {
     const file = sessionFile(deps.sessionsDir, id)
     return existsSync(file) ? [file] : []
@@ -451,6 +464,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         ...base(req.auth),
         model: req.model,
         effort: req.effort,
+        supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
         // Rendered on every request rather than kept from the first: a chat's instructions and
         // tools can change between turns.
         systemPrompt: { type: 'custom', prompt: system },
@@ -592,6 +606,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         persistSession: false,
         maxTurns: 1,
         effort: 'low',
+        supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
         thinking: { type: 'disabled' },
         abortController: abort
       }
@@ -617,6 +632,11 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
   }
 
   return {
+    resetModels: () => {
+      revision++
+      catalog = []
+    },
+    models,
     reply,
     ask,
     hasSession: (id) => sessionFiles(id).length > 0,

@@ -4,7 +4,7 @@
   // (irreversible actions) are locked to ask or block. Changes save shortly after the last one.
   // Bots are added and deleted here; any can be made the primary (the fox is the primary's).
   import { onDestroy } from 'svelte'
-  import type { Bot, Effort } from '@shared/types'
+  import type { Bot } from '@shared/types'
   import { MODULES, RULE_GROUPS, ruleValue, type ModuleId, type RuleGroup, type RuleId, type Rules, type Verdict } from '@shared/rules'
   import { AVATAR_TINTS, avatarOf, type AvatarTint } from '@shared/bots'
   import { shortcut } from '@/lib/keys'
@@ -16,17 +16,10 @@
   import BotAvatar from './BotAvatar.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
-  import Segmented from './Segmented.svelte'
+  import EffortPicker from './EffortPicker.svelte'
 
   let { onstatus, onconnections }: { onstatus: (s: 'saving' | 'saved' | 'idle') => void; onconnections: () => void } = $props()
 
-  const efforts: Array<{ id: Effort; label: string; hint: string }> = [
-    { id: 'low', label: 'Low', hint: 'Answers quickly and thinks little. Cheapest.' },
-    { id: 'medium', label: 'Medium', hint: 'Thinks where it helps. The default.' },
-    { id: 'high', label: 'High', hint: 'Thinks longer before it answers, for harder questions.' },
-    { id: 'xhigh', label: 'Higher', hint: 'Thinks much longer. Slower and costs more.' },
-    { id: 'max', label: 'Max', hint: 'Thinks as long as it needs. The slowest and most expensive.' }
-  ]
   const verdicts: Array<{ id: Verdict; label: string }> = [
     { id: 'allow', label: 'Allow' },
     { id: 'ask', label: 'Ask' },
@@ -276,13 +269,15 @@
       </div>
       <div class="srow">
         <div class="l">
-          <b>Thinking</b>
+          <b>Reasoning effort</b>
           <span>
-            {efforts.find((e) => e.id === draft.effort)?.hint} Models that don't think ignore this.
-            {#if computerOn}With Computer on, replies think at most Medium (Low on Sol and Luna), so clicks stay quick.{/if}
+            Higher effort can take longer and cost more.
+            {#if computerOn}Computer jobs default to at most Medium (Low on Sol and Luna). You can override this in the job.{/if}
           </span>
         </div>
-        <Segmented options={efforts} value={draft.effort ?? ''} label="Thinking" onpick={(id) => set('effort', id as Effort)} />
+        <div class="w-[200px] shrink-0">
+          <EffortPicker block model={draft.model ?? ''} value={draft.effort} onchange={(effort) => set('effort', effort)} />
+        </div>
       </div>
     </div>
 

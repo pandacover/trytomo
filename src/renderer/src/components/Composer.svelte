@@ -12,6 +12,8 @@
   import AttachmentChip from './AttachmentChip.svelte'
   import Icon from './Icon.svelte'
   import Mascot from './Mascot.svelte'
+  import { computerEffort, lowerEffort } from '@shared/models'
+  import EffortPicker from './EffortPicker.svelte'
   import ModelPicker from './ModelPicker.svelte'
   import ComposerAddMenu from './ComposerAddMenu.svelte'
   import RecordingStrip from './RecordingStrip.svelte'
@@ -76,6 +78,8 @@
     app.isPrimary ? [...app.computerOwners].filter(([, id]) => app.sessions.some((s) => s.id === id && s.jobId)) : []
   )
   const computerOn = $derived(app.chat.computerEnabled && app.computerSupported)
+  const botEffort = $derived(app.currentBot?.effort ?? app.settings?.settings.effort ?? 'medium')
+  const defaultEffort = $derived(computerOn ? lowerEffort(botEffort, computerEffort(model)) : botEffort)
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
 
   let root: HTMLDivElement | undefined = $state()
@@ -393,6 +397,12 @@
     <ToolsChip bind:requestedMode />
     <span class="ml-auto"></span>
     <ModelPicker placement="up" value={model} onchange={onmodel} />
+    <EffortPicker
+      {model}
+      value={app.isPrimary ? botEffort : app.chat.effort}
+      inherited={app.isPrimary ? undefined : defaultEffort}
+      onchange={(effort) => app.updateSession({ effort })}
+    />
     <button
       bind:this={micButton}
       class="relative grid size-10 shrink-0 place-items-center rounded-full text-fg-2 transition-colors select-none hover:bg-wash {!inChat && listening

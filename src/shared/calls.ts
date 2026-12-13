@@ -20,7 +20,7 @@ export const CALLS: { [N in keyof Api]: Record<Calls<Api[N]>, true> } = {
   chat: { send: true, edit: true, regenerate: true, continue: true, stop: true, switchBranch: true, linesSince: true },
   attachments: { add: true, addVideoFile: true, discard: true, saveAs: true, setAnalysis: true },
   mcp: { list: true, create: true, update: true, remove: true, import: true, test: true, setBot: true, openFile: true },
-  settings: { get: true, update: true, openConfigFile: true },
+  settings: { models: true, get: true, update: true, openConfigFile: true },
   chatgpt: { signIn: true, cancel: true, signOut: true },
   stt: { microphone: true, transcribe: true },
   artifacts: { publish: true },

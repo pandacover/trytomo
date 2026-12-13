@@ -3,9 +3,9 @@ import { Cause, Context, Effect, Exit, Fiber, FiberMap, Layer, Option, Semaphore
 import type { ComputerSnapshot, LessonAnswer } from '@shared/computer'
 import { ARTIFACT_INSTRUCTIONS } from '@shared/artifacts'
 import { makeLineBuffer } from '@shared/lines'
-import { isOpenAIModel } from '@shared/models'
+import { isOpenAIModel, lowerEffort } from '@shared/models'
 import { stepLine, summarizeSteps } from '@shared/steps'
-import type { Bot, Effort, MemoryRun, Message, MessageStatus, NewAttachmentInput, PathNode, Post, Session, SessionView, Settings, StreamEvent, Usage } from '@shared/types'
+import type { Bot, MemoryRun, Message, MessageStatus, NewAttachmentInput, PathNode, Post, Session, SessionView, Settings, StreamEvent, Usage } from '@shared/types'
 import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError, errorMessage, quiet } from '../errors'
 import { WRITING_GUIDELINES } from '../guidelines'
 import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
@@ -20,9 +20,9 @@ import { CHECKPOINT_PREFIX } from './stuckStore'
 import { SMALL_MODEL } from '@shared/models'
 import { recallModule } from '../agent/recall'
 import { skillsHint } from '../agent/skills'
-import { matchSkills } from '@shared/skills'
+import { matchSkills, type SkillTask } from '@shared/skills'
 import { jobNotesBlock, noteModule } from '../agent/notes'
-import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fromBotText, namesOf, plannable, planTurn, transcriptText } from '../agent/history'
+import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fromBotText, namesOf, plannable, planTurn, topicStart, transcriptText } from '../agent/history'
 import { makeRollover } from './chatRollover'
 import type { ToolModuleFactory } from '../agent/module'
 import { type Gate, decide as decideAccess, ruled } from '../agent/rules'
@@ -32,7 +32,7 @@ import { ComputerUse, type Mode, decideMode, effortFor, handsOver, modeTag, teac
 import { Attachments } from './Attachments'
 import { Browser } from './Browser'
 import { Db, type DbApi } from './Db'
-import { EFFORTS, SettingsStore } from './SettingsStore'
+import { SettingsStore } from './SettingsStore'
 import { limitName, type LimitSignal } from '@shared/usage'
 import { shouldPause } from '../usage/decide'
 import { signalFrom } from '../usage/sdk'
@@ -69,7 +69,7 @@ const chatModel = (model: string | null, settings: Settings | null, botModel: st
 const newReply = (d: DbApi, session: Session, settings: Settings | null, parentId: string) =>
   d.insertMessage({ sessionId: session.id, parentId, role: 'assistant', content: '', status: 'streaming', model: chatModel(session.model, settings, d.botOf(session.id).model) })
 
-export const lowerEffort = (a: Effort, b: Effort): Effort => (EFFORTS.indexOf(a) <= EFFORTS.indexOf(b) ? a : b)
+export { lowerEffort }
 
 export const BROWSER_AND_COMPUTER_NOTE =
   "Both the browser panel and computer use are on. Use the browser panel's tools for web pages, so the user can watch in the chat window, and the computer tools for their own apps, files and settings. Open a page in the user's own browser only when they ask for that."
@@ -92,7 +92,7 @@ const sumUsage = (a: Usage | null, b: Usage): Usage =>
 
 type ChatError = DbError | NotFound | InvalidInput
 
-const authWith =
+export const authWith =
   (settingsStore: SettingsStore['Service']) =>
   (settings: Settings): Effect.Effect<Auth, MissingApiKey | ConfigError> =>
     settings.auth === 'apiKey'
@@ -172,7 +172,7 @@ export class Chat extends Context.Service<
     /** Answer all held turns in one reply, on startup or after a reply ends. */
     readonly drain: (sessionId: string) => Effect.Effect<boolean, ChatError>
     /** Adds tool sets to every reply: for each, the factories a reply in `session` by `bot` gets. */
-    readonly provideTools: (provider: (session: Session, bot: Bot) => ToolModuleFactory[]) => void
+    readonly provideTools: (provider: (session: Session, bot: Bot, task: SkillTask) => ToolModuleFactory[]) => void
     /** A card that consumes a message returns true, preventing a new turn. */
     readonly answerMessages: (take: (sessionId: string, text: string) => boolean) => void
     readonly running: () => RunningReply[]
@@ -265,12 +265,12 @@ export class Chat extends Context.Service<
       )
       const notes = noteModule((jobId, note, origin) => Effect.runPromise(db.use((d) => d.writeNote(jobId, note, origin))))
 
-      const providers: Array<(session: Session, bot: Bot) => ToolModuleFactory[]> = []
+      const providers: Array<(session: Session, bot: Bot, task: SkillTask) => ToolModuleFactory[]> = []
       const answerers: Array<(sessionId: string, text: string) => boolean> = []
-      const toolSets = (session: Session, bot: Bot, withMemory: boolean): ToolModuleFactory[] => {
+      const toolSets = (session: Session, bot: Bot, withMemory: boolean, task: SkillTask): ToolModuleFactory[] => {
         const gate = gateFor(bot)
         return [
-          ...providers.flatMap((p) => p(session, bot)),
+          ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
           ...(moduleOn(session, bot, 'browser') ? [ruled(browserModule(browser), gate)] : []),
           ...(computerOn(session, bot)
@@ -503,10 +503,16 @@ export class Chat extends Context.Service<
           // Include current job context on new turns only.
           const jobs =
             (session.jobId || session.kind === 'primary') && partial === null ? yield* db.use((d) => jobsBlock(d.jobOfSession(session.id) ?? null, d.listJobs())) : ''
-          // A new task that seems to fit a skill the user recorded: named in its turn, not the system
-          // prompt (agent/skills.ts). Whoever wrote it: a job's thread is handed its task by a bot.
-          const task = asked?.role === 'user' ? asked.content : null
-          const hint = task ? yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), task))).pipe(Effect.orElseSucceed(() => '')) : ''
+          // Use the same request for hints and tool calls, including resumed replies. A handoff
+          // must establish its own app, without borrowing context from an earlier job or topic.
+          const recent = lineage.slice(topicStart(lineage) + 1).filter((m) => m.role === 'user')
+          const current = recent.at(-1)
+          const previous = recent.at(-2)
+          const task = {
+            text: current?.content ?? '',
+            previous: current?.authorBotId || previous?.authorBotId ? undefined : previous?.content
+          }
+          const hint = asked?.role === 'user' ? yield* db.use((d) => skillsHint(matchSkills(d.listSkills(bot.id), task))).pipe(Effect.orElseSucceed(() => '')) : ''
           const prepare = Effect.gen(function* () {
             // Planned again without a session that went missing: the end read may not reach far enough now.
             if (gone.size > 0) lineage = yield* db.use((d) => d.lineageUntil(assistant.parentId!, plannable(look)))
@@ -566,7 +572,7 @@ export class Chat extends Context.Service<
               active()
             },
             retry: (attempt) => broadcaster.send({ type: 'retrying', messageId: assistant.id, attempt }),
-            ...(session.kind === 'worker' ? { steer: () => steer(session.id, nameOf) } : {})
+            ...(session.kind === 'worker' ? { steer: () => steer(session.id, nameOf, task) } : {})
           }
           replySteps.set(assistant.id, hooks.step)
           runningReplies.set(assistant.id, { messageId: assistant.id, sessionId: session.id, botId: bot.id, working: false })
@@ -595,12 +601,12 @@ export class Chat extends Context.Service<
                 messageId: assistant.id,
                 model: runOn,
                 // Computer use makes many short click-and-look calls: the bot thinks at most what suits them.
-                effort: usesComputer ? lowerEffort(bot.effort ?? settings.effort, effortFor(runOn)) : (bot.effort ?? settings.effort),
+                effort: session.effort ?? (usesComputer ? lowerEffort(bot.effort ?? settings.effort, effortFor(runOn)) : (bot.effort ?? settings.effort)),
                 instructions,
                 profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
                 prompt,
                 session: { id: sessionId, resume: plan.resume, baseCost: plan.baseCost },
-                modules: toolSets(session, bot, !!settings.memoryModel),
+                modules: toolSets(session, bot, !!settings.memoryModel, task),
                 auth,
                 watch: (control) =>
                   makeWatch(
@@ -815,7 +821,7 @@ export class Chat extends Context.Service<
       })
 
       /** Mark turns delivered through tool results as steered so drain only answers the rest. */
-      const steer = (sessionId: string, nameOf: NameOf): string | null => {
+      const steer = (sessionId: string, nameOf: NameOf, task: SkillTask): string | null => {
         const ids = inbox.get(sessionId)
         if (!ids?.length) return null
         inbox.delete(sessionId)
@@ -826,6 +832,9 @@ export class Chat extends Context.Service<
                 const m = d.getMessage(id)
                 if (!m || m.role !== 'user' || !m.post || m.post.state !== null) return []
                 d.setPostState(id, 'steered')
+                // Subsequent tool calls must recheck a changed handoff against the new task.
+                task.previous = undefined
+                task.text = m.content
                 return [fromBotText(m, nameOf)]
               })
             })

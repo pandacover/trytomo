@@ -21,7 +21,7 @@ export { MAX_TASK_READS, MAX_TASK_TOOLS, STOPPED_TEXT, type Mode } from './tools
 export type { Waiting } from './interaction'
 export type { Platform } from './platform/types'
 
-export const effortFor = (model: string): 'low' | 'medium' => (/luna|sol/i.test(model) ? 'low' : 'medium')
+export { computerEffort as effortFor } from '@shared/models'
 
 export interface ModuleOptions {
   readonly mode: () => Mode

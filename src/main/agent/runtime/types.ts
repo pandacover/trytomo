@@ -1,7 +1,7 @@
 // The runtime maps Responses API items to the content blocks consumed by the app.
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-
-export type Effort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+import type { Effort } from '@shared/models'
+export type { Effort }
 
 /** An HTTP client: fetch, or Electron's net.fetch (which honours system proxies and certificates). */
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
@@ -81,6 +81,8 @@ export interface SDKResultMessage {
   num_turns: number
   /** The session's running total in dollars, at API prices, this reply included. */
   total_cost_usd: number
+  /** A new model may be selectable before pricing is known. */
+  unpriced?: boolean
   /** Summed over every model call of the reply. */
   usage: CallUsage
   duration_ms: number
@@ -182,6 +184,7 @@ export interface Options {
   cwd?: string
   model?: string
   effort?: Effort
+  supportedEfforts?: readonly Effort[]
   /** Disabled: no reasoning at all, where the model allows it (one-off asks). */
   thinking?: { type: 'disabled' | 'enabled' }
   systemPrompt?: { type: 'custom'; prompt: string }

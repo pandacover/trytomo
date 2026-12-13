@@ -104,6 +104,28 @@ const sendTo = (session: { id: string }, parentId: string, text: string, attachm
   Chat.use((c) => c.send({ sessionId: session.id, parentId, text, attachmentIds }))
 
 describe('replies', () => {
+  test('a thread can override the bot’s effort, fork with it, and return to the default', async () => {
+    const t = setup(reply)
+    const s = await t.run(newSession)
+    await t.run(Db.use((db) => db.use((d) => {
+      d.updateBot(d.primaryBot().id, { effort: 'low' })
+      d.updateSession(s.id, { model: 'future-model', effort: 'xhigh' })
+    })))
+    await t.run(sendTo(s, s.rootId, 'First'))
+    await t.waitForDone(1)
+    expect(t.replies()[0]!.options).toMatchObject({ model: 'future-model', effort: 'xhigh' })
+    const last = (await t.run(Chat.use((chat) => chat.view(s.id)))).path.at(-1)!.message.id
+    const fork = await t.run(Db.use((db) => db.use((d) => {
+      const fork = d.forkThread(s.id, last)
+      d.updateSession(s.id, { effort: null })
+      return fork
+    })))
+    expect(fork).toMatchObject({ model: 'future-model', effort: 'xhigh' })
+    await t.run(sendTo(s, last, 'Next'))
+    await t.waitForDone(2)
+    expect(t.replies()[1]!.options.effort).toBe('low')
+  })
+
   test('a failed reply insert rolls back the turn, its automatic rename and attachment bindings', async () => {
     const t = setup(reply)
     const session = await t.run(newSession)

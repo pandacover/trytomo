@@ -1,5 +1,7 @@
 import { expect, setDefaultTimeout, test } from 'bun:test'
 import { Effect, Layer, ManagedRuntime } from 'effect'
+import { resolveGuide } from '../src/shared/resolveGuide'
+import { resolveReview } from '../src/shared/resolveReview'
 import { Chat } from '../src/main/services/Chat'
 import { Db } from '../src/main/services/Db'
 import { Jobs } from '../src/main/services/Jobs'
@@ -27,6 +29,12 @@ const script: Script = async function* (t) {
   if (m) {
     yield* t.tool('mcp__team__start_job', { bot: m[1], task: m[2], title: 'Rooms' })
     yield* t.text(`${who} handed it on`)
+  } else if (said.includes('review copy') && t.call.options.mcpServers?.skills) {
+    // A model can invent a better-looking query and reuse a previously seen ID.
+    yield* t.tool('mcp__skills__find_skill', { query: 'Render a review copy in Resolve' })
+    const id = /load (\S+)/.exec(said)?.[1]
+    if (id) yield* t.tool('mcp__skills__use_skill', { id })
+    yield* t.text('Checked the review skill')
   } else yield* t.text(`${who} booked it in the calendar`)
   yield t.result()
 }
@@ -62,13 +70,65 @@ test('recorded in Tomo’s chat, drafted from the job it handed off, followed by
   expect(draft).toMatchObject({ name: 'Book a meeting room', botId: null, sourceSessionId: primary.id })
 
   const before = await t.handOff('book a meeting room for monday')
-  expect(promptText(before)).not.toContain('Skills the user recorded')
+  expect(promptText(before)).not.toContain('Saved skills')
   expect(Object.keys(before.options.mcpServers ?? {})).not.toContain('skills')
 
   await t.run(Skills.use((s) => s.save(draft)))
   const after = await t.handOff('please book the meeting room for tuesday')
-  expect(promptText(after)).toContain('Skills the user recorded that may fit this task')
+  expect(promptText(after)).toContain('Saved skills that may fit this task')
   expect(promptText(after)).toContain('- Book a meeting room: When asked to book a meeting room')
   expect(Object.keys(after.options.mcpServers ?? {})).toContain('skills')
   expect(systemOf(after)).toContain('mcp__skills__find_skill')
+})
+
+test('a worker can use its saved Resolve copy only on a matching handoff', async () => {
+  const t = setup()
+  const bots = await t.run(Team.use((x) => x.createBot({ name: 'Grower' })))
+  const botId = bots.find((b) => b.name === 'Grower')!.id
+  const before = await t.handOff('Render a review copy in Resolve')
+  expect(before.options.mcpServers?.skills).toBeUndefined()
+  const saved = await t.run(Skills.use((s) => s.save({ ...resolveReview, name: 'Weekly cut', botId })))
+  const loaded = () => t.d((d) => d.getSkill(saved.id)?.uses)
+  const wrong = await t.handOff(`Render a review copy in Premiere. Try to load ${saved.id}`)
+  expect(promptText(wrong)).not.toContain('Weekly cut')
+  expect(await loaded()).toBe(0)
+  const right = await t.handOff(`Render a review copy in Resolve. Try to load ${saved.id}`)
+  expect(promptText(right)).toContain('Weekly cut')
+  expect(promptText(right)).toContain(`id=${saved.id}, scope=this bot`)
+  expect(await loaded()).toBe(1)
+  const primary = await t.d((d) => d.primaryBot())
+  await t.run(Skills.use((s) => s.save({ ...saved, botId: primary.id })))
+  const moved = await t.handOff(`Render a review copy in Resolve. Try to load ${saved.id}`)
+  expect(moved.options.mcpServers?.skills).toBeUndefined()
+  expect(await loaded()).toBe(1)
+})
+
+test('template copies can be customized for disjoint bots but never overlap', async () => {
+  const t = setup()
+  const bots = await t.run(Team.use((x) => x.createBot({ name: 'Grower' })))
+  const save = (botId: string | null) => t.run(Skills.use((s) => s.save({ ...resolveReview, botId })))
+  const first = await save(bots[0]!.id)
+  await expect(save(bots[0]!.id)).rejects.toThrow(/already has/)
+  await expect(save(null)).rejects.toThrow(/already has/)
+  const other = await save(bots[1]!.id)
+  await expect(t.run(Skills.use((s) => s.save({ ...first, templateId: undefined, botId: null })))).rejects.toThrow(/already has/)
+  await t.run(Skills.use((s) => s.remove(other.id)))
+  await t.run(Skills.use((s) => s.save({ ...first, botId: null })))
+  await expect(save(bots[1]!.id)).rejects.toThrow(/already has/)
+  expect(await t.run(Skills.use((s) => s.list))).toHaveLength(1)
+})
+
+test('the guide remains intact across handoffs, edits and separate export preferences', async () => {
+  const t = setup()
+  const bots = await t.run(Team.use((x) => x.createBot({ name: 'Grower' })))
+  const botId = bots.find((b) => b.name === 'Grower')!.id
+  const guide = await t.run(Skills.use((s) => s.save({ ...resolveGuide, botId })))
+  await t.run(Skills.use((s) => s.save({ ...resolveReview, botId })))
+  const edit = await t.run(Skills.use((s) => s.save({ ...guide, templateId: undefined, name: 'Personal guide' })))
+  expect(edit.steps).toEqual(resolveGuide.steps)
+  expect(edit.templateId).toBe(resolveGuide.templateId)
+  const reply = await t.handOff('Track a screen replacement in Fusion in DaVinci Resolve')
+  expect(promptText(reply)).toContain('Personal guide')
+  expect(promptText(reply)).not.toContain(resolveReview.name)
+  expect(promptText(await t.handOff('Track a screen replacement in Premiere'))).not.toContain('Personal guide')
 })

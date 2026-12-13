@@ -1,11 +1,12 @@
 <script lang="ts">
-  // Reviewing a skill before it is saved (shared/skills.ts): the draft Tomo made from a recording,
-  // an edit from Settings › Skills, or one written by hand. Nothing is saved until Save: a draft is
-  // made from what the chat showed (pages, tool output), and a saved skill returns in bots' prompts.
+  // Templates, recordings and manual edits stay local to the form until Save.
   import { untrack } from 'svelte'
-  import { SKILL_NAME_CHARS, SKILL_STEPS_CHARS, SKILL_WHEN_CHARS, type SkillDraft } from '@shared/skills'
+  import { existingTemplate, skillStepsLimit, SKILL_NAME_CHARS, SKILL_WHEN_CHARS, type SkillDraft } from '@shared/skills'
+  import { RESOLVE_GUIDE_ID, joinResolveGuide, resolvePages, splitResolveGuide } from '@shared/resolveGuide'
   import { app } from '@/lib/store.svelte'
+  import BotAvatar from './BotAvatar.svelte'
   import Modal from './Modal.svelte'
+  import Picker from './Picker.svelte'
 
   let { draft }: { draft: SkillDraft } = $props()
 
@@ -13,11 +14,23 @@
   const start = untrack(() => draft)
   let name = $state(start.name)
   let when = $state(start.when)
-  let steps = $state(start.steps)
+  const isGuide = start.templateId === RESOLVE_GUIDE_ID
+  const maxSteps = skillStepsLimit(start.templateId)
+  let parts = $state(isGuide ? splitResolveGuide(start.steps) : null)
+  let page = $state(0)
+  let plainSteps = $state(start.steps)
+  const steps = $derived(parts ? joinResolveGuide(parts) : plainSteps)
   let botId = $state<string>(start.botId ?? '')
+  let botPickerOpen = $state(false)
   let saving = $state(false)
+  const choices = $derived([
+    { id: '', name: 'Every bot', bot: null },
+    ...app.bots.map((bot) => ({ id: bot.id, name: bot.name, note: bot.isPrimary ? 'Primary' : '', bot }))
+  ])
+  const selected = $derived(choices.find((choice) => choice.id === botId))
 
-  const canSave = $derived(!!name.trim() && !!steps.trim() && !saving)
+  const conflict = $derived(existingTemplate(app.skills, { ...draft, botId: botId || null }))
+  const canSave = $derived(!!selected && !conflict && !!name.trim() && !!steps.trim() && steps.length <= maxSteps && !saving)
   const close = () => (app.skillDraft = null)
 
   const save = async () => {
@@ -38,7 +51,7 @@
   // Capture, before Settings' own Escape closes it too.
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
+      if (e.key !== 'Escape' || e.defaultPrevented || botPickerOpen) return
       e.preventDefault()
       e.stopImmediatePropagation()
       close()
@@ -52,12 +65,18 @@
 
 <Modal z={80} width={624} top="phone" card="glass-strong rounded-2xl p-6 max-sm:p-4" onclose={close} role="dialog" aria-labelledby="skill-review-title" data-skill-review>
     <h2 id="skill-review-title" class="t-title">
-      {draft.id ? 'Edit skill' : draft.sourceSessionId ? 'Save as a skill' : 'New skill'}
+      {draft.id ? 'Edit skill' : draft.templateId ? 'Review template' : draft.sourceSessionId ? 'Save as a skill' : 'New skill'}
     </h2>
     <p class="mt-1 text-body text-fg-3">
-      {draft.sourceSessionId && !draft.id
-        ? 'Drafted from what you recorded. Check the steps: bots follow them for similar tasks.'
-        : 'Bots follow these steps when a task like this comes up.'}
+      {#if isGuide}
+        One skill for all seven pages. Put shared preferences in General and customize each page below. Save once for the whole guide.
+      {:else if draft.templateId}
+        For local review exports in DaVinci Resolve. Customize your copy and choose who can use it. Try it on a test project first.
+      {:else if draft.sourceSessionId && !draft.id}
+        Drafted from what you recorded. Check the steps before saving.
+      {:else}
+        Bots follow these steps when a task like this comes up.
+      {/if}
     </p>
     <div class="mt-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-1">
       <label class="block">
@@ -68,18 +87,58 @@
         <span class="mono-label mb-2 block">When to use it</span>
         <input bind:value={when} maxlength={SKILL_WHEN_CHARS} placeholder="When I ask to book a room for a meeting" class="{field} h-10" />
       </label>
+      {#if parts}
+        <div class="flex flex-wrap gap-1" role="group" aria-label="Guide sections">
+          {#each resolvePages as title, i}
+            <button type="button" class="btn {page === i ? 'solid' : 'quiet'}" aria-pressed={page === i} onclick={() => (page = i)}>{title}</button>
+          {/each}
+        </div>
+      {/if}
       <label class="flex min-h-0 flex-1 flex-col">
-        <span class="mono-label mb-2 block">Steps</span>
-        <textarea bind:value={steps} maxlength={SKILL_STEPS_CHARS} rows="12" class="{field} min-h-48 flex-1 resize-y font-mono !text-caption/5" data-skill-steps></textarea>
+        <span class="mono-label mb-2 block">{parts ? resolvePages[page] : 'Steps'}</span>
+        {#key page}
+          <textarea
+            value={parts ? parts[page] : plainSteps}
+            oninput={(e) => {
+              if (parts) parts[page] = e.currentTarget.value
+              else plainSteps = e.currentTarget.value
+            }}
+            maxlength={parts ? undefined : maxSteps}
+            rows="12"
+            class="{field} min-h-48 flex-1 resize-y font-mono !text-caption/5"
+            data-skill-steps
+          ></textarea>
+        {/key}
+        {#if steps.length > maxSteps}
+          <span role="alert" class="text-caption text-danger">Shorten the guide by {steps.length - maxSteps} characters before saving.</span>
+        {/if}
       </label>
-      <label class="block">
+      <div>
         <span class="mono-label mb-2 block">For</span>
-        <select bind:value={botId} class="{field} h-10 py-0">
-          <option value="">Every bot</option>
-          {#each app.bots as b (b.id)}<option value={b.id}>{b.name}{b.isPrimary ? ' (primary)' : ''}</option>{/each}
-        </select>
-      </label>
+        <Picker
+          data-skill-bot
+          title="For"
+          {choices}
+          label={selected?.name ?? 'Choose a bot'}
+          value={botId}
+          onchange={(id) => (botId = id)}
+          bind:open={botPickerOpen}
+          field="{field} h-10"
+          placement="up"
+        >
+          {#snippet icon(choice)}
+            {#if choice.bot}<span class="flex shrink-0" aria-hidden="true"><BotAvatar bot={choice.bot} size={20} /></span>{/if}
+          {/snippet}
+        </Picker>
+      </div>
     </div>
+    {#if conflict}
+      {@const copy = conflict}
+      <div class="mt-4 flex flex-wrap items-center gap-2 text-caption" role="status">
+        <span class="min-w-0 flex-1 break-words">“{copy.name}” already covers {copy.botId ? app.bots.find((b) => b.id === copy.botId)?.name ?? 'this bot' : 'every bot'}. Edit that copy or choose another bot.</span>
+        <button class="btn" onclick={() => app.editSkill(copy)} data-skill-edit-copy>Edit saved copy</button>
+      </div>
+    {/if}
     <div class="mt-6 flex flex-wrap items-center gap-2">
       <span class="text-caption text-fg-4 max-sm:w-full">Never keep passwords or codes in a skill.</span>
       <button class="btn ml-auto" onclick={close}>{draft.id ? 'Cancel' : 'Discard'}</button>

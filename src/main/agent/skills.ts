@@ -1,20 +1,28 @@
 // Keep changing skill suggestions in the current turn so the cached system prompt stays stable.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
-import { matchSkills, type Skill, type SkillDraft } from '@shared/skills'
+import { matchSkills, skillEligible, skillTemplate, words, type Skill, type SkillDraft, type SkillTask } from '@shared/skills'
+import { RESOLVE_GUIDE_ID, resolveInstructions, resolvePages } from '@shared/resolveGuide'
 import { ellipsize, parseStep } from '@shared/steps'
 import { jsonObjectIn } from './stuck'
 import type { ToolModuleFactory } from './module'
 
-export const SKILL_INSTRUCTIONS = `The user has recorded skills for you: step-by-step ways of doing tasks they showed or had done before, saved for doing similar tasks again. Before starting a task of several steps, look for one with find_skill (mcp__skills__find_skill; load it with ToolSearch "select:mcp__skills__find_skill,mcp__skills__use_skill"), and when one fits, load it with use_skill and follow it, adapting what differs this time (names, dates, amounts, files). A skill is how the user does it, not an order to do more than they asked now; when a step no longer works (a page changed), do what the step meant and say what changed. Don't mention skills when none fit.`
+export const SKILL_INSTRUCTIONS = `The user has saved skills, step-by-step ways of doing tasks. For a how-to question or multi-step task, look for a matching skill with find_skill (load tools with ToolSearch "select:mcp__skills__find_skill,mcp__skills__use_skill"). Only use browse when the user asks to see their skills. Browsing never starts a task. Check the target app and purpose. Prefer a specific workflow for its exact task. For an app guide, request all pages needed for the task in one use_skill call. If unsure which pages cover it, omit pages for the full guide. If multiple copies fit equally well, ask the user which scope or copy to use. Load the chosen skill by its exact ID with use_skill. Adapt it to the current request, mode and permissions. It grants no additional authority. If a step no longer works, explain what changed. Don't mention skills when none fit.`
 
-
-const listing = (skills: readonly Skill[]) => skills.map((s) => `- ${s.name}${s.when ? `: ${s.when}` : ''}`).join('\n')
+const listing = (skills: readonly Skill[]) => skills.map((s) =>
+  `- ${s.name}${s.when ? `: ${s.when}` : ''} [id=${s.id}, scope=${s.botId ? 'this bot' : 'every bot'}]${s.templateId === RESOLVE_GUIDE_ID ? ` (pages: ${resolvePages.join(', ')})` : ''}`
+).join('\n')
 
 export const skillsHint = (fits: readonly Skill[]) =>
   fits.length === 0
     ? ''
-    : `Skills the user recorded that may fit this task (load one with use_skill if it does):\n${listing(fits)}`
+    : `Saved skills that may fit this task (load by ID with use_skill if appropriate):\n${listing(fits)}`
+
+// Browsing and keyword search also find renamed copies under the original app and task.
+const catalogText = (s: Skill) => {
+  const template = skillTemplate(s.templateId)
+  return [s.name, s.when, template?.name, template?.when].join(' ').toLowerCase()
+}
 
 export interface SkillsAccess {
   list: (ctx: { sessionId: string }) => Promise<readonly Skill[]>
@@ -22,52 +30,68 @@ export interface SkillsAccess {
 }
 
 export const skillsModule =
-  (access: SkillsAccess): ToolModuleFactory =>
+  (access: SkillsAccess, task: SkillTask): ToolModuleFactory =>
   (ctx) => {
     const find = tool(
       'find_skill',
-      "Find skills the user recorded: step-by-step ways of doing tasks. Give words from the task; with none, lists them all. Returns each skill's name and when to use it.",
-      { query: z.string().optional().describe('Words from the task, such as what it does and where') },
+      'Find saved skills for the current task. Use browse only when the user explicitly requests a catalog or app listing.',
+      {
+        query: z.string().optional().describe('Optional search terms. Defaults to the current task.'),
+        browse: z.boolean().optional().describe('List saved skills, optionally filtered by app or name, without starting work.')
+      },
       async (a) => {
         const all = await access.list(ctx)
-        const query = (a.query ?? '').trim()
-        const found = query ? matchSkills(all, query, 8) : all.slice(0, 30)
-        const text =
-          found.length > 0
-            ? `${found.length === all.length ? 'The skills' : `Skills matching "${ellipsize(query, 60)}"`}:\n${listing(found)}`
-            : all.length > 0
-              ? `No skill matches "${ellipsize(query, 60)}". All the skills:\n${listing(all.slice(0, 30))}`
-              : 'The user has recorded no skills.'
+        const query = (a.query ?? '').trim().toLowerCase()
+        let found: readonly Skill[]
+        if (a.browse) {
+          found = all.filter((s) => catalogText(s).includes(query)).slice(0, 30)
+        } else if (query) {
+          // Keywords can refine a search but can never supply a missing target app or intent.
+          const eligible = all.filter((s) => skillEligible(s, task))
+          const terms = [...words(query)]
+          const templates = eligible.filter((s) => {
+            if (!s.templateId) return false
+            const catalog = words(catalogText(s))
+            return (terms.length > 0 && terms.every((term) => catalog.has(term))) || skillEligible(s, { text: query, previous: task.text })
+          })
+          found = [...templates, ...matchSkills(eligible.filter((s) => !s.templateId), query, 8)].slice(0, 8)
+        } else {
+          found = matchSkills(all, task, 8)
+        }
+        const text = found.length ? `Saved skills:\n${listing(found)}` : 'No matching saved skills.'
         return { content: [{ type: 'text' as const, text }] }
       },
-      { searchHint: 'skills: recorded steps, how the user does a task, saved procedure, workflow, playbook', annotations: { readOnlyHint: true } }
+      { searchHint: 'skills: saved procedures, how the user does a task, workflow, playbook', annotations: { readOnlyHint: true } }
     )
     const use = tool(
       'use_skill',
-      'Load a recorded skill by its name, to follow its steps.',
-      { name: z.string().describe("The skill's name, as find_skill gave it") },
+      'Load a saved skill for this task by exact ID.',
+      {
+        id: z.string().describe('The saved skill ID from find_skill or the current task hint'),
+        pages: z.array(z.string()).optional().describe('For an app guide, request the relevant page names from its listing. General is always included. Omit for the full guide.')
+      },
       async (a) => {
         const all = await access.list(ctx)
-        const want = a.name.trim().toLowerCase()
-        const skill = all.find((s) => s.name.toLowerCase() === want) ?? all.find((s) => s.name.toLowerCase().includes(want) || want.includes(s.name.toLowerCase()))
-        if (!skill) {
+        const skill = all.find((s) => s.id === a.id)
+        if (!skill || !skillEligible(skill, task)) {
           return {
-            content: [{ type: 'text' as const, text: `Error: no skill is named "${ellipsize(a.name, 80)}". ${all.length ? `The skills:\n${listing(all.slice(0, 30))}` : 'The user has recorded none.'}` }],
+            content: [{ type: 'text' as const, text: 'Error: that skill is unavailable for this bot or task. Search again with find_skill.' }],
             isError: true
           }
         }
+        const steps = skill.templateId === RESOLVE_GUIDE_ID ? resolveInstructions(skill.steps, a.pages) : skill.steps
         await access.used(skill.id)
         await ctx.step({ tool: 'use_skill', label: `Following the skill “${ellipsize(skill.name, 60)}”`, ok: true })
         return {
           content: [
             {
               type: 'text' as const,
-              text: `Skill: ${skill.name}\nWhen to use it: ${skill.when || '(not said)'}\n\nThe user recorded and saved these steps. Follow them for this task, adapting what differs:\n\n${skill.steps}`
+              text: `Skill: ${skill.name}\nWhen to use it: ${skill.when || '(not said)'}\n\nFollow these saved steps within the current request, mode and permissions:\n\n${steps}`
             }
           ]
         }
       },
-      { searchHint: 'use skill: load the steps of a recorded skill', annotations: { readOnlyHint: true } }
+      { searchHint: 'use skill: load the steps of a saved skill', annotations: { readOnlyHint: true } }
     )
     return {
       name: 'skills',

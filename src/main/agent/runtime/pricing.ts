@@ -13,13 +13,10 @@ export const PRICES: Readonly<Record<string, Price>> = {
 }
 
 /** A dated snapshot (gpt-6.2-sol-2026-11-20) is priced as its model. */
-export const priceOf = (model: string): Price | null => PRICES[model] ?? Object.entries(PRICES).find(([id]) => model.startsWith(`${id}-`))?.[1] ?? null
+export const priceOf = (model: string): Price | null => PRICES[model.replace(/-\d{4}-\d{2}-\d{2}$/, '')] ?? null
 
 /** Dollars for one call: input not from the cache, cached input, and output (reasoning included). */
 export const costOf = (model: string, u: { uncached: number; cached: number; output: number }) => {
   const p = priceOf(model)
   return p ? (u.uncached * p.input + u.cached * p.cachedInput + u.output * p.output) / 1_000_000 : 0
 }
-
-/** Models that can't turn reasoning off (effort "none"): the lowest they take is "low". */
-export const reasonsAlways = (model: string) => /astra|sol/.test(model)

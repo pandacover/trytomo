@@ -17,6 +17,16 @@
   import { fade, fly } from './lib/motion'
   import { app, tabKey } from './lib/store.svelte'
 
+  // A saved key can change even while hasOpenAIKey stays true. Keep the last successful
+  // catalog across unrelated settings edits and transient connection failures.
+  const account = $derived.by(() => {
+    const view = app.settings
+    return view && JSON.stringify([view.accountRevision, view.settings.auth, view.hasOpenAIKey, view.chatgpt])
+  })
+  $effect(() => {
+    if (account) untrack(() => void app.refreshModels(true))
+  })
+
   let ready = $state(false)
   let resizing = $state(false)
   // Pixel width, kept by the panel's contents while it slides in and out.

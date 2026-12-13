@@ -39,8 +39,8 @@
     ]
   })
   const stage = $derived(empty && voice.home !== 'off')
-  // A chat from before Claude keeps its old model id; it now runs on the default.
-  const model = $derived(isOpenAIModel(app.chat.model) ? app.chat.model : (app.settings?.settings.defaultModel ?? ''))
+  // Match the runtime's thread → bot → app fallback, including chats with legacy ids.
+  const model = $derived([app.chat.model, app.currentBot?.model].find(isOpenAIModel) ?? app.settings?.settings.defaultModel ?? '')
   /** Group by thread because the primary view combines several. Bot posts do not answer queued messages. */
   const queued = $derived.by(() => {
     const out = new Set<string>()

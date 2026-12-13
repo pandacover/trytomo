@@ -2,9 +2,9 @@
 // Each post becomes a new turn, queued if the recipient is already replying.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
-import type { Bot, BotPatch, Effort } from '@shared/types'
+import type { Bot, BotPatch } from '@shared/types'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, cleanRules, ruleValue } from '@shared/rules'
-import { MODELS, isOpenAIModel, modelName } from '@shared/models'
+import { EFFORTS, MODELS, isOpenAIModel, modelName } from '@shared/models'
 import { ellipsize } from '@shared/steps'
 import { guarded, type RunContext, type ToolModuleFactory, type ToolResult } from './module'
 
@@ -33,7 +33,7 @@ const BOT_TOOLS = ['create_bot', 'edit_bot']
 const load = (names: readonly string[]) => `ToolSearch "select:${names.map((n) => `mcp__team__${n}`).join(',')}"`
 const LOAD = load(TOOLS)
 
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const satisfies readonly Effort[]
+export { EFFORTS }
 
 export interface BotInput {
   bot?: string | undefined
@@ -61,7 +61,7 @@ export const botPatchFrom = (input: BotInput, before: Bot | null): { patch: BotP
     const m = input.model.trim()
     const low = m.toLowerCase()
     const id = MODELS.find((x) => x.id === m || x.name.toLowerCase() === low || x.name.toLowerCase().split(' ').includes(low))?.id ?? m
-    if (!isOpenAIModel(id)) return { error: `“${m}” isn't an OpenAI model. The models: ${MODELS.map((x) => `${x.name} (${x.id})`).join(', ')}.` }
+    if (!isOpenAIModel(id)) return { error: `“${m}” isn't an OpenAI model. Examples: ${MODELS.map((x) => `${x.name} (${x.id})`).join(', ')}.` }
     patch.model = id
   }
   if (input.effort?.trim()) {
@@ -215,8 +215,8 @@ export const teamModule =
     // Making and changing bots: the primary, in its chat with the user, where the user approves.
     const botFields = {
       instructions: z.string().optional().describe('Its standing instructions (its system prompt). The first line says what it is for: the roster shows it'),
-      model: z.string().optional().describe(`An OpenAI model, by id or name: ${MODELS.map((m) => `${m.id} (${m.note})`).join('; ')}. Left out, the app's default`),
-      effort: z.enum(EFFORTS).optional().describe('How long it thinks: low, medium (the usual), high, xhigh, max'),
+      model: z.string().optional().describe(`An OpenAI model ID or a familiar name, for example ${MODELS.map((m) => m.id).join(', ')}. Left out, the app's default`),
+      effort: z.enum(EFFORTS).optional().describe('How long it thinks, when supported by the model (usually medium)'),
       tools: z
         .array(z.string())
         .optional()
