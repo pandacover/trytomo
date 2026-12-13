@@ -7,8 +7,9 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 ## What it does
 
 - Lists chat models from your ChatGPT plan or OpenAI API key. Choose the model and reasoning effort beside the message box.
-- Stores every chat in SQLite, with search, pins, renames, and a draft per chat.
-- Branches a chat when you edit a message or regenerate a reply. **Fork** copies a chat up to any message into a new one.
+- Keeps a conversation and draft for each bot in SQLite. Press `Ctrl+K` to find a bot and `Ctrl+N` to start a new topic with the current bot.
+- Lets you choose a doodle or upload a picture in **Settings → Bots**. Pick a landscape in **Settings → Appearance**. Each has a day and night version.
+- Branches a chat when you edit a message or regenerate a reply.
 - Keeps a reply going when you reload or close the window. If the app quits mid-reply, **Continue** resumes it.
 - Remembers facts about you across chats. The **Memory** tab in Settings lists every version and restores any of them.
 - Takes images, PDFs, and text files up to 25 MB each. The model reads images and PDFs itself.
@@ -42,7 +43,7 @@ If your shell sets `ELECTRON_RUN_AS_NODE=1`, unset it first. Otherwise Electron 
 
 Tomo reads the active account’s model list at startup, when account settings change and whenever you open a model picker. New models appear when the provider lists them. If refresh fails, the picker keeps the last list for this session or shows built-in choices. ChatGPT controls which models are visible. API keys return models for multiple endpoints, so Tomo filters known non-chat models. Some models may have limited tool or reasoning support.
 
-In the main conversation the choices update your primary bot. In a job they apply to that thread, including forks. Choose **Use default** to reset the job’s effort. In **Settings → Bots**, choose a default for each bot. When the provider supplies effort levels, Tomo uses those. Otherwise it estimates supported levels from the model family. Cost estimates are only available for models with known pricing.
+Open the model picker in the composer to choose a model and reasoning effort together. In the main conversation the choices update your primary bot. With other bots they apply to your direct conversation. Choose **Default** to reset the conversation’s effort. In **Settings → Bots**, choose a default for each bot. When the provider supplies effort levels, Tomo uses those. Otherwise it estimates supported levels from the model family. Cost estimates are only available for models with known pricing.
 
 ## Skills
 
@@ -52,9 +53,9 @@ Try “Show me how to match these shots in DaVinci Resolve” or “In Resolve, 
 
 ## Computer use
 
-Open **Settings › Bots**, choose Tomo or a worker, and enable **Computer**. The tools menu beside the composer shows what the current bot can use and links to these settings. Review the bot’s rules for seeing the screen, acting, running commands and changing files. You can allow, require approval or block individual capabilities. A worker uses its own permissions. Open its job thread to follow progress, answer a request or stop that job.
+Open **Settings › Bots**, choose Tomo or a worker, and enable **Computer**. The **+** menu in the composer shows what the current bot can use and links to these settings. Review the bot’s rules for seeing the screen, acting, running commands and changing files. You can allow, require approval or block individual capabilities. A worker uses its own permissions. Answer requests in chat. When a bot delegates work, the result comes back as a report.
 
-Before sending, choose **Auto**, **Show me** or **Do it** in the tools menu. Your choice applies to the next request, including work handed to another bot. In Auto, “show me how” starts a lesson and a follow-up like “next” keeps the current mode. Use the mode switch in a running reply to change course.
+Before sending, choose **Auto**, **Show me** or **Do it** in the **+** menu. Your choice applies to the next request, including work handed to another bot. In Auto, “show me how” starts a lesson and a follow-up like “next” keeps the current mode. Use the mode switch in a running reply to change course.
 
 - **Show me** guides you through one action at a time. Drag the instruction box if it covers something. Choose **Done**, **Can’t find it** or **Do it for me** in the chat or on the overlay. You can also type what happened.
 - **Do it** lets the bot operate your apps. It can run short sequences with local checks between steps. If you take over the mouse, tell the bot when to continue.
@@ -64,7 +65,7 @@ Before sending, choose **Auto**, **Show me** or **Do it** in the tools menu. You
 
 Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Linux uses screenshots and keyboard or pixel input. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
 
-Computer jobs default to at most Low effort on Sol and Luna and Medium on other models. You can override this in the job.
+Computer jobs default to at most Low effort on Sol and Luna and Medium on other models. You can override the effort in the model picker.
 
 ## Other devices
 
@@ -120,7 +121,7 @@ The release workflow signs macOS builds with a self-signed certificate (`build/c
 
 Messages form a tree through `parent_id`. Edits, regenerations, and forks add messages and never change existing ones.
 
-`python scripts/make-icons.py` (Pillow and NumPy) regenerates the logo and icons from `assets/logo-source.png`.
+`python scripts/make-icons.py` (Pillow with WebP support) regenerates the app and website logos and icons from `assets/logo-source.png`.
 
 ## License
 

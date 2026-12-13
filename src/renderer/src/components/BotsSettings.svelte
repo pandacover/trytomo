@@ -6,13 +6,13 @@
   import { onDestroy } from 'svelte'
   import type { Bot } from '@shared/types'
   import { MODULES, RULE_GROUPS, ruleValue, type ModuleId, type RuleGroup, type RuleId, type Rules, type Verdict } from '@shared/rules'
-  import { AVATAR_TINTS, avatarOf, type AvatarTint } from '@shared/bots'
-  import { shortcut } from '@/lib/keys'
+  import { AVATAR_TINTS, avatarOf } from '@shared/bots'
   import { debounced } from '@/lib/debounce'
   import { fade } from '@/lib/motion'
   import { takeSettingsBot } from '@/lib/settingsNav'
   import { app } from '@/lib/store.svelte'
   import { tip } from '@/lib/tooltip'
+  import { DOODLES } from './BotDoodle.svelte'
   import BotAvatar from './BotAvatar.svelte'
   import Icon, { type IconName } from './Icon.svelte'
   import ModelPicker from './ModelPicker.svelte'
@@ -137,9 +137,8 @@
     await app.setPrimary(selectedId)
   }
 
-  // The avatar: the fox (the primary's), an initial on a tint, or a picture.
+  // The avatar: the fox (the primary's), a doodle, or a picture.
   const avatar = $derived(avatarOf(draft.avatar))
-  const TINT_LABELS: Record<AvatarTint, string> = { plain: 'Plain', blue: 'Blue', green: 'Green', red: 'Red', warm: 'Warm' }
   let picker: HTMLInputElement | undefined = $state()
   /** A picture, cropped square from its centre and shrunk to 96 px, as a small data URL. */
   const pickImage = async (file: File | undefined) => {
@@ -162,12 +161,10 @@
 <section id="settings-bots">
   <header class="pane-head">
     <h3 class="t-title">Bots</h3>
-    <p>
-      Who answers you, and what each may do on its own. {primaryName} hands work to the other bots, and they report back. Anything a rule says to ask about comes to you on an approval card.
-    </p>
+    <p>Choose how each bot responds and what it can do on its own.</p>
   </header>
 
-  <div class="mb-6 flex flex-wrap items-center gap-2">
+  <div class="mb-3 flex flex-wrap items-center gap-2">
     {#if app.bots.length > 1}
       <div class="contents" role="radiogroup" aria-label="Bot">
         {#each app.bots as b (b.id)}
@@ -182,39 +179,37 @@
           </button>
         {/each}
       </div>
+    {:else}
+      <h4 class="t-heading">Profile</h4>
     {/if}
-    <button class="flex h-8 items-center gap-1 rounded-full px-2 text-fg-3 transition-colors hover:bg-wash hover:text-fg" data-add-bot use:tip={`A worker: ${primaryName} hands it jobs, and you can talk to it directly`} onclick={add}>
+    <button class="btn ml-auto" data-add-bot onclick={add}>
       <Icon name="plus" size={16} />Add a bot
     </button>
   </div>
 
   <div data-bot={selected?.id}>
-    <div class="sec-head"><h4 class="t-heading">Identity</h4></div>
     <div class="group-card">
       <div class="srow">
-        <div class="l">
-          <b>Name</b>
-          <span>
-            {#if selected?.isPrimary}
-              Hears everything you say without picking a job (typed, or with <span class="whitespace-nowrap">{shortcut('M')}</span>), opens a job for each topic, and hands jobs to the other bots.
-            {:else}
-              A worker: {primaryName} hands it jobs, and it reports back. Open any of its threads to talk to it directly.
-            {/if}
-          </span>
-        </div>
-        <div class="flex shrink-0 items-center gap-2">
-          <input
-            value={draft.name}
-            oninput={(e) => set('name', e.currentTarget.value.slice(0, 40))}
-            aria-label="Bot name"
-            class="h-10 w-[200px] rounded-md bg-card px-4 font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow focus:shadow-[inset_0_0_0_1px_var(--line-2)]"
-          />
-          {#if selected?.isPrimary}<span class="tag">Primary</span>{/if}
+        <div class="flex min-w-0 flex-1 items-center gap-4">
+          <BotAvatar bot={draft} size={56} />
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="bot-name" class="font-medium">Name</label>
+              {#if selected?.isPrimary}<span class="tag">Primary</span>{/if}
+            </div>
+            <input
+              id="bot-name"
+              value={draft.name}
+              oninput={(e) => set('name', e.currentTarget.value.slice(0, 40))}
+              aria-label="Bot name"
+              class="mt-1.5 h-10 w-full max-w-[320px] rounded-xl bg-card px-3 font-medium shadow-[inset_0_0_0_1px_var(--line)] outline-none transition-shadow focus:shadow-[inset_0_0_0_1px_var(--accent)]"
+            />
+          </div>
         </div>
       </div>
       <div class="srow">
-        <div class="l"><b>Avatar</b><span>{selected?.isPrimary ? 'The fox, the first letter of its name, or a picture' : 'The first letter of its name on a colour, or a picture'}</span></div>
-        <div class="flex shrink-0 items-center gap-2" role="radiogroup" aria-label="Avatar">
+        <div class="l"><b>Avatar</b><span>Choose a doodle or upload a picture.</span></div>
+        <div class="grid max-w-full grid-cols-7 gap-1" role="radiogroup" aria-label="Avatar">
           {#if selected?.isPrimary}
             <button role="radio" class="swatch" aria-checked={avatar.kind === 'mascot'} aria-label="The fox" use:tip={'The fox'} onclick={() => set('avatar', 'mascot')}>
               <BotAvatar bot={{ name: draft.name, avatar: 'mascot' }} size={32} />
@@ -224,9 +219,9 @@
             <button
               role="radio"
               class="swatch"
-              aria-checked={avatar.kind === 'initial' && avatar.tint === t}
-              aria-label={TINT_LABELS[t]}
-              use:tip={TINT_LABELS[t]}
+              aria-checked={avatar.kind === 'doodle' && avatar.tint === t}
+              aria-label={DOODLES[t]}
+              use:tip={DOODLES[t]}
               data-tint={t}
               onclick={() => set('avatar', t === 'plain' ? null : `tint:${t}`)}
             >
@@ -237,7 +232,7 @@
             {#if avatar.kind === 'image'}
               <BotAvatar bot={draft} size={32} />
             {:else}
-              <span class="grid size-8 place-items-center rounded-full text-fg-3 shadow-[inset_0_0_0_1px_var(--ring-2)]"><Icon name="camera" size={16} /></span>
+              <Icon name="camera" size={20} class="text-fg-3" />
             {/if}
           </button>
           <input bind:this={picker} type="file" accept="image/png,image/jpeg,image/webp" class="hidden" onchange={(e) => void pickImage(e.currentTarget.files?.[0])} />
@@ -245,16 +240,16 @@
       </div>
       {#if selected && !selected.isPrimary}
         <div class="srow">
-          <div class="l"><b>Primary</b><span>Make {draft.name || 'it'} the bot that hears everything you say and hands out the work</span></div>
+          <div class="l"><b>Primary bot</b><span>Let {draft.name || 'this bot'} coordinate the other bots in place of {primaryName}.</span></div>
           <button class="btn shrink-0" data-make-primary onclick={makePrimary}>Make primary</button>
         </div>
         <div class="srow">
           {#if confirmingDelete}
-            <div class="l" in:fade={{ duration: 120 }}><b>Delete {draft.name || 'this bot'}?</b><span>Its threads and what it said stay, unsigned.</span></div>
+            <div class="l" in:fade={{ duration: 120 }}><b>Delete {draft.name || 'this bot'}?</b><span>Past messages will lose the bot’s name.</span></div>
             <button class="btn quiet shrink-0" onclick={() => (confirmingDelete = false)}>Keep</button>
             <button class="btn danger shrink-0" data-confirm-delete onclick={remove}>Delete</button>
           {:else}
-            <div class="l"><b>Delete</b><span>Stops what it is doing; its threads stay, readable</span></div>
+            <div class="l"><b>Delete bot</b><span>Stops the bot and keeps past messages.</span></div>
             <button class="btn danger shrink-0" data-delete-bot onclick={() => (confirmingDelete = true)}>Delete bot</button>
           {/if}
         </div>
@@ -264,7 +259,7 @@
     <div class="sec-head"><h4 class="t-heading">Model</h4></div>
     <div class="group-card">
       <div class="srow">
-        <div class="l"><b>Model</b><span>Replies run on this unless a job picks its own</span></div>
+        <div class="l"><b>Default model</b><span>You can change it in the composer.</span></div>
         <div class="w-[200px] shrink-0"><ModelPicker block value={draft.model ?? ''} onchange={(id) => set('model', id)} /></div>
       </div>
       <div class="srow">
@@ -272,7 +267,7 @@
           <b>Reasoning effort</b>
           <span>
             Higher effort can take longer and cost more.
-            {#if computerOn}Computer jobs default to at most Medium (Low on Sol and Luna). You can override this in the job.{/if}
+            {#if computerOn}Computer use defaults to at most Medium, or Low on Sol and Luna.{/if}
           </span>
         </div>
         <div class="w-[200px] shrink-0">
@@ -295,8 +290,8 @@
         <div class="srow !flex-col !items-stretch !gap-2">
           <span class="text-caption text-fg-3">
             {selected?.isPrimary
-              ? 'Sent with every reply. A job can replace them with its own from the button at its top right.'
-              : `What it is for and how it works. Its first line tells ${primaryName} what to hand it.`}
+              ? 'Tell your primary bot how to respond and when to involve other bots.'
+              : `Describe this bot’s role. The first line helps ${primaryName} decide when to involve it.`}
           </span>
           <textarea
             value={draft.instructions ?? ''}
@@ -420,23 +415,24 @@
   .rrow.off .lbl {
     opacity: 0.5;
   }
-  /* An avatar choice: a ring around the one picked, clear of it by the canvas. */
   .swatch {
     display: grid;
     place-items: center;
-    width: var(--h-sm);
-    height: var(--h-sm);
-    border-radius: 9999px;
-    transition: box-shadow 120ms;
+    width: min(40px, 100%);
+    height: 40px;
+    border-radius: 12px;
+    transition: background-color 120ms, box-shadow 120ms;
   }
   .swatch:hover {
-    box-shadow:
-      0 0 0 2px var(--canvas),
-      0 0 0 3px var(--line-2);
+    background: var(--wash);
   }
   .swatch[aria-checked='true'] {
-    box-shadow:
-      0 0 0 2px var(--canvas),
-      0 0 0 3.5px var(--fg);
+    background: var(--glass-bg);
+    box-shadow: 0 0 0 1.5px var(--accent);
+  }
+  @container (max-width: 350px) {
+    .swatch {
+      width: 36px;
+    }
   }
 </style>

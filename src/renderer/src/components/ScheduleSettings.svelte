@@ -14,12 +14,6 @@
   onMount(() => void app.loadSchedules())
 
   const jobOf = (id: string | null) => (id ? (app.jobs.find((j) => j.id === id) ?? null) : null)
-  const openJob = (id: string | null) => {
-    const job = jobOf(id)
-    if (!job) return
-    app.settingsOpen = false
-    void app.openJob(job)
-  }
   /** The page a watch looks at, to open in the browser. */
   const watchUrl = (s: Schedule) => (s.watch ? (s.watch.kind === 'url' ? s.watch.url : `https://${watchAddress(s.watch)}`) : '')
   /** What a watch read last, as name and value pairs. */
@@ -54,7 +48,7 @@
                 </b>
                 <span>
                   Checked {watchEvery(s)}{state?.checkedAt ? ` · last ${ago(state.checkedAt, app.minute)}` : ''}{s.runs ? ` · woke ${s.runs}×` : ''} ·
-                  {#if job}<button class="underline decoration-line-2 underline-offset-2 hover:text-fg" onclick={() => openJob(job.id)}>{job.title}</button>{:else}wakes {bot?.name ?? 'it'} in its chat{/if}
+                  {#if job}{job.title}{:else}wakes {bot?.name ?? 'it'} in its chat{/if}
                 </span>
                 {#if readings(s).length}
                   <span class="!mt-2 !flex flex-wrap gap-1" data-watch-values>
@@ -83,7 +77,7 @@
               <span>
                 {ruleText(s)}{s.runs ? ` · ran ${s.runs}×` : ''} ·
                 {#if s.newJob}a new job each run{#if s.title} (“{s.title}”){/if}{:else if job}
-                  <button class="underline decoration-line-2 underline-offset-2 hover:text-fg" onclick={() => openJob(job.id)}>{job.title}</button>{:else}its job{/if}
+                  {job.title}{:else}its job{/if}
               </span>
               <span class="!mt-2 line-clamp-3 whitespace-pre-wrap !text-fg-2">{s.message}</span>
               {#if s.lastError}<span class="!text-danger">Last run failed: {s.lastError}</span>{/if}

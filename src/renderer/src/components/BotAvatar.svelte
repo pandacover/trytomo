@@ -13,9 +13,7 @@
 </script>
 
 <script lang="ts">
-  // A bot's picture: Tomo's fox (the Mascot, avatar 'mascot'), a picture, or the name's first letter
-  // on one of a few tints of the theme's own colours (@shared/bots). With `presence`, a dot at its
-  // foot says what the bot is doing: thinking, working, waiting for you, stuck or done (idle: none).
+  import BotDoodle from './BotDoodle.svelte'
   import { avatarOf } from '@shared/bots'
   import type { Bot } from '@shared/types'
   import Mascot, { type MascotState } from './Mascot.svelte'
@@ -31,26 +29,17 @@
   const avatar = $derived(bot ? avatarOf(bot.avatar) : ({ kind: 'mascot' } as const))
   // The fox thinks along while its bot does.
   const mascotState = $derived<MascotState>(state || (presence === 'thinking' || presence === 'working' ? 'thinking' : ''))
-  // The letter takes a step of the type scale, not a fraction of the size: caption up to 28, body to 40.
-  const letter = $derived(size <= 28 ? 'var(--t-caption)' : size <= 40 ? 'var(--t-body)' : 'var(--t-title)')
   // The presence dot: 8 (6 on the smallest avatars), cut out of the avatar by a 2px ring.
   const dot = $derived(size < 16 ? 6 : 8)
 </script>
 
 <span class="relative inline-grid shrink-0 {klass}" style="width: {size}px; height: {size}px" data-presence={presence ?? undefined}>
   {#if avatar.kind === 'mascot'}
-    <span class="bot-avatar grid size-full place-items-center rounded-full bg-bubble select-none">
-      <Mascot size="84%" state={mascotState} alt={bot?.name ?? 'Tomo'} />
-    </span>
+    <Mascot size="100%" state={mascotState} alt={bot?.name ?? 'Tomo'} />
   {:else if avatar.kind === 'image'}
-    <img class="bot-avatar size-full rounded-full object-cover select-none" src={avatar.url} alt={bot!.name} draggable="false" />
+    <img class="bot-avatar size-full rounded-sm object-cover select-none" src={avatar.url} alt={bot!.name} draggable="false" />
   {:else}
-    <span
-      class="bot-avatar tint-{avatar.tint} grid size-full place-items-center rounded-full font-medium select-none"
-      style="font-size: {letter}; line-height: 1"
-      role="img"
-      aria-label={bot!.name}>{bot!.name.slice(0, 1).toUpperCase()}</span
-    >
+    <BotDoodle tint={avatar.tint} name={bot!.name} />
   {/if}
   {#if presence && presence !== 'idle'}
     <i class="presence {presence}" style="width: {dot}px; height: {dot}px" aria-label={PRESENCE_LABELS[presence]}></i>
@@ -58,29 +47,6 @@
 </span>
 
 <style>
-  .bot-avatar {
-    box-shadow: 0 0 0 1px var(--ring);
-  }
-  .tint-plain {
-    background: var(--wash);
-    color: var(--fg-2);
-  }
-  .tint-blue {
-    background: color-mix(in srgb, var(--blue) 16%, var(--card));
-    color: var(--blue-fg);
-  }
-  .tint-green {
-    background: color-mix(in srgb, var(--ok) 15%, var(--card));
-    color: var(--ok);
-  }
-  .tint-red {
-    background: color-mix(in srgb, var(--danger) 13%, var(--card));
-    color: var(--danger);
-  }
-  .tint-warm {
-    background: var(--thumb);
-    color: var(--fg-2);
-  }
   /* The presence dot sits on the avatar's foot, cut out of it by a ring in the colour behind it
      (--presence-ring: the sidebar sets its own). */
   .presence {

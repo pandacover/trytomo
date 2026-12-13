@@ -42,6 +42,10 @@ interface Store {
   outbox: unknown[]
   pending: { text: string }[]
   opening: string | null
+  selectedBotId: string | undefined
+  presence: Record<string, string>
+  changingBot: boolean
+  openBot(bot: Bot): Promise<void>
   shownId: string | null
   streaming: boolean
   stoppingHere: boolean
@@ -446,6 +450,39 @@ describe('opening chats', () => {
     await opened
     expect(app.view!.session.id).toBe('b')
     expect(app.opening).toBeNull()
+  })
+
+  test('a bot waiting on a question shows its latest activity again once answered', () => {
+    app.onEvent({ type: 'presence', presence: { a: 'working', b: 'idle' } })
+    app.onEvent({ type: 'asks', asks: [{ botId: 'a', sessionId: 'unlisted', kind: 'choice' }] })
+    expect(app.presence).toEqual({ a: 'waiting', b: 'idle' })
+    app.onEvent({ type: 'presence', presence: { a: 'thinking', b: 'working' } })
+    expect(app.presence.a).toBe('waiting')
+    app.onEvent({ type: 'asks', asks: [] })
+    expect(app.presence.a).toBe('thinking')
+  })
+
+  test('opening a new bot highlights it immediately and ignores a stale first response', async () => {
+    const a = bot({ id: 'a', isPrimary: false })
+    const b = bot({ id: 'b', isPrimary: false })
+    app.bots = [bot(), a, b]
+    app.sessions = [thread('direct-b', { botId: b.id, jobId: null })]
+    const direct = (id: string) => {
+      const view = viewOf('direct-' + id)
+      view.session.botId = id
+      view.session.jobId = null
+      return view
+    }
+    const slow = Promise.withResolvers<SessionView>()
+    handlers.set('bots.chat', (id: string) => id === a.id ? slow.promise : Promise.resolve(direct(id)))
+    const first = app.openBot(a)
+    expect(app.selectedBotId).toBe(a.id)
+    expect(app.changingBot).toBe(true)
+    await app.openBot(b)
+    slow.resolve(direct(a.id))
+    await first
+    expect(app.view?.session.botId).toBe(b.id)
+    expect(app.changingBot).toBe(false)
   })
 
   test('a slow first open does not win over a quicker second one', async () => {

@@ -11,7 +11,7 @@
   import { meter } from '@/lib/meter.svelte'
   import PauseCard from './PauseCard.svelte'
   import StepList from './StepList.svelte'
-  import type { Job, PathNode } from '@shared/types'
+  import type { PathNode } from '@shared/types'
   import BotAvatar from './BotAvatar.svelte'
   import { collapse, fade, fly } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
@@ -30,7 +30,6 @@
     last = false,
     far = false,
     primary = false,
-    job = null,
     showAuthor = false,
     queued = false
   }: {
@@ -40,7 +39,6 @@
     far?: boolean
     /** The primary view combines jobs and disables branch edits. */
     primary?: boolean
-    job?: Job | null
     showAuthor?: boolean
     queued?: boolean
   } = $props()
@@ -211,12 +209,12 @@
 {:else if message.post?.kind === 'topic'}
   <div class="msg flex items-center gap-4 {far ? 'far' : ''}" role="separator" aria-label="New topic" data-topic in:fade={{ duration: fresh ? 200 : 0 }}>
     <span class="flex-1 border-t border-line"></span>
-    <span class="mono-label shrink-0" use:tip={`${app.primaryBot?.name ?? 'Tomo'} starts afresh from here`}>New topic</span>
+    <span class="mono-label shrink-0" use:tip={`${app.currentBot?.name ?? 'Tomo'} starts afresh from here`}>New topic</span>
     <span class="flex-1 border-t border-line"></span>
   </div>
 {:else if message.post || (message.role === 'user' && message.authorBotId)}
   <div class="msg {far ? 'far' : ''}">
-    <PostCard {message} job={primary ? job : null} {fresh} />
+    <PostCard {message} {fresh} />
     {#if queued}{@render queuedNote('mt-2 pl-2')}{/if}
   </div>
 {:else if message.role === 'user'}
@@ -298,10 +296,6 @@
       <div class="flex h-6 min-w-0 items-center gap-2 text-body" data-reply-author>
         <BotAvatar bot={author} size={24} state={streaming ? 'thinking' : ''} presence={showAuthor && streaming ? (app.presence[author.id] ?? null) : null} />
         <span class="shrink-0 font-medium text-fg">{author.name}</span>
-        {#if job}
-          <span class="text-fg-4">·</span>
-          <button class="min-w-0 truncate text-fg-3 transition-colors hover:text-fg" use:tip={job.summary ?? 'Open this job'} onclick={() => app.openJob(job)}>{job.title}</button>
-        {/if}
       </div>
     {/if}
     {#each blocks as block, i (i)}
@@ -427,9 +421,6 @@
         {#if !primary}
           <button class="icon-btn" use:tip={'Regenerate · makes a branch'} disabled={busy} onclick={() => app.regenerate(message.id)}>
             <Icon name="refresh" size={16} />
-          </button>
-          <button class="icon-btn" use:tip={'Fork into a new job from here'} onclick={() => app.fork(message.id)}>
-            <Icon name="fork" size={16} />
           </button>
         {/if}
         {#if stat || message.usage}

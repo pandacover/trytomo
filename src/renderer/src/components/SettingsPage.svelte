@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tip } from '@/lib/tooltip'
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, tick } from 'svelte'
   import type { MemoryRecord, MemoryRevision, MemoryRun, MemoryVersion, MemoryWriter, ReconcilerRun, Settings, UpdateState } from '@shared/types'
   import { shortcut } from '@/lib/keys'
   import { modelName } from '@shared/models'
-  import { CODE_FONTS, READING_FONTS, READING_SIZES, UI_FONTS, appearance, type FontOption, type ReadingSize } from '@/lib/appearance.svelte'
+  import { BACKGROUNDS, CODE_FONTS, READING_FONTS, READING_SIZES, UI_FONTS, appearance, type FontOption, type ReadingSize } from '@/lib/appearance.svelte'
   import { fade, pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { debounced } from '@/lib/debounce'
@@ -23,8 +23,9 @@
   import McpSettings from './McpSettings.svelte'
   import ScheduleSettings from './ScheduleSettings.svelte'
   import BotAvatar from './BotAvatar.svelte'
+  import Mascot from './Mascot.svelte'
   import { takeSettingsTab } from '@/lib/settingsNav'
-  import { mascotUrl } from './Mascot.svelte'
+  import logo from '@/assets/logo.png'
 
   let form = $state<Settings>({ ...app.settings!.settings })
   let keys = $state({ openaiKey: '', elevenLabsKey: '' })
@@ -35,28 +36,34 @@
 
   // One tab at a time, picked from the list on the left. Missing the API key it needs, the account comes first.
   type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'devices' | 'about'
-  const tabs: Array<{ id: Tab; label: string; icon: IconName }> = [
-    { id: 'account', label: 'Account', icon: 'key' },
-    { id: 'usage', label: 'Usage', icon: 'gauge' },
-    { id: 'bots', label: 'Bots', icon: 'sliders' },
-    { id: 'skills', label: 'Skills', icon: 'record' },
-    { id: 'scheduled', label: 'Scheduled', icon: 'clock' },
-    { id: 'connections', label: 'Connections', icon: 'plug' },
-    { id: 'secrets', label: 'Secrets', icon: 'lock' },
-    { id: 'model', label: 'Model', icon: 'sparkle' },
-    { id: 'memory', label: 'Memory', icon: 'brain' },
-    { id: 'voice', label: 'Voice', icon: 'mic' },
-    { id: 'appearance', label: 'Appearance', icon: 'type' },
-    { id: 'devices', label: 'Devices', icon: 'monitor' },
-    { id: 'about', label: 'About', icon: 'info' }
+  const tabs: Array<{ id: Tab; label: string; icon: IconName; keywords: string }> = [
+    { id: 'account', label: 'Account', icon: 'key', keywords: 'sign in login chatgpt api key openai elevenlabs' },
+    { id: 'usage', label: 'Usage', icon: 'gauge', keywords: 'limits plan cost tokens' },
+    { id: 'bots', label: 'Bots', icon: 'sliders', keywords: 'name avatar doodle primary model effort instructions tools rules permissions' },
+    { id: 'skills', label: 'Skills', icon: 'record', keywords: 'templates record steps' },
+    { id: 'scheduled', label: 'Scheduled', icon: 'clock', keywords: 'automation tasks reminders' },
+    { id: 'connections', label: 'Connections', icon: 'plug', keywords: 'mcp servers integrations' },
+    { id: 'secrets', label: 'Secrets', icon: 'lock', keywords: 'passwords credentials' },
+    { id: 'model', label: 'Model', icon: 'sparkle', keywords: 'small summaries artifacts' },
+    { id: 'memory', label: 'Memory', icon: 'brain', keywords: 'history facts lessons review' },
+    { id: 'voice', label: 'Voice', icon: 'mic', keywords: 'microphone speech language transcription' },
+    { id: 'appearance', label: 'Appearance', icon: 'sun', keywords: 'theme light dark wallpaper landscape background fonts reading size pin keep on top' },
+    { id: 'devices', label: 'Devices', icon: 'monitor', keywords: 'remote access phone pairing' },
+    { id: 'about', label: 'About', icon: 'info', keywords: 'version updates' }
   ]
-  // The same tabs in three labelled groups: who you are, what the bots are and may do, and the app.
+  // Filter only the navigation so an unfinished edit stays open while searching.
   const groups: Array<{ label: string; ids: Tab[] }> = [
-    { label: 'Account', ids: ['account', 'usage'] },
-    { label: 'Bots', ids: ['bots', 'skills', 'scheduled', 'connections', 'secrets'] },
-    { label: 'App', ids: ['model', 'memory', 'voice', 'appearance', 'devices', 'about'] }
+    { label: 'Personal', ids: ['account', 'usage', 'appearance', 'voice'] },
+    { label: 'Workspace', ids: ['bots', 'skills', 'scheduled', 'model', 'memory'] },
+    { label: 'System', ids: ['connections', 'secrets', 'devices', 'about'] }
   ]
   const tabOf = (id: Tab) => tabs.find((t) => t.id === id)!
+  let search = $state('')
+  const query = $derived(search.trim().toLowerCase())
+  const matches = $derived(groups.map((group) => ({
+    label: group.label,
+    items: group.ids.map(tabOf).filter((t) => `${t.label} ${t.keywords}`.toLowerCase().includes(query))
+  })).filter((group) => group.items.length))
   const requestedTab = takeSettingsTab()
   const asked = tabs.find((t) => t.id === requestedTab)?.id
   const metered = !asked && meter.takeTab()
@@ -65,8 +72,23 @@
   let listing = $state(app.narrow && !asked && !metered)
   const show = (id: Tab) => {
     tab = id
+    search = ''
     listing = false
     scroller?.scrollTo({ top: 0 })
+  }
+  const searchKey = async (e: KeyboardEvent) => {
+    if (e.isComposing) return
+    if (e.key === 'Escape' && search) {
+      e.preventDefault()
+      search = ''
+    } else if (e.key === 'Enter' && query) {
+      const results = matches.flatMap((group) => group.items)
+      const first = results.find((t) => t.label.toLowerCase().startsWith(query)) ?? results[0]
+      if (!first) return
+      show(first.id)
+      await tick()
+      scroller?.focus()
+    }
   }
 
   // Plain settings save on their own, shortly after the last change.
@@ -190,18 +212,6 @@
     confirmPurge = null
     if (why === id) why = null
     if (await app.editMemory(() => window.api.memory.purge(id))) app.toast('Deleted it and its history', 'info')
-  }
-
-  /**
-   * Opens where a version came from, over Settings: a source is a job's thread (what was said there,
-   * or to Tomo about that job), or Tomo's own conversation.
-   */
-  const openSource = (sessionId: string) => {
-    close()
-    const job = app.jobByThread.get(sessionId)
-    if (job) void app.openJob(job)
-    else if (sessionId === app.primaryId) void app.openPrimary()
-    else void app.open(sessionId)
   }
 
   // [[Links]] read as the names they are.
@@ -333,7 +343,7 @@
                 <span class="font-label text-fg-4">{when(v.createdAt)}</span>
                 <span>
                   {WRITERS[v.writer]}{#if v.sourceSessionId}{' '}{v.writer === 'user' ? 'from' : 'in'}
-                    {#if v.sourceTitle}<button class="text-fg-2 underline decoration-fg-4 underline-offset-2 hover:text-fg" use:tip={'Open this job'} onclick={() => openSource(v.sourceSessionId!)}>{v.sourceTitle}</button>{:else}a job that has since been deleted{/if}{:else if v.sourceJobId}{' '}on a job that has since been deleted{/if}
+                    {#if v.sourceTitle}{v.sourceTitle}{:else}a job that has since been deleted{/if}{:else if v.sourceJobId}{' '}on a job that has since been deleted{/if}
                 </span>
                 {#if v.removedRev === null}<span class="mono-label ml-auto">Current</span>{/if}
               </div>
@@ -399,36 +409,46 @@
 
 <!-- Clear of the app bar, where the window's own buttons are. -->
 <div class="settings-wrap fixed inset-0 z-50 grid place-items-center p-6 pt-[var(--card-top)] max-sm:p-0" role="dialog" aria-modal="true" aria-label="Settings" data-listing={listing || undefined}>
-  <button use:dimsBar class="absolute inset-0 bg-scrim backdrop-blur-[4px]" aria-label="Close settings" transition:fade={{ duration: 250 }} onclick={close}></button>
+  <button use:dimsBar class="absolute inset-0 bg-indigo-950/15 backdrop-blur-[5px] dark:bg-slate-950/35" aria-label="Close settings" transition:fade={{ duration: 150 }} onclick={close}></button>
   <section
     use:focusSelf
     tabindex="-1"
-    class="settings-card glass-strong relative flex h-[min(720px,calc(var(--vvh,100vh)-var(--card-top)-24px))] w-[min(960px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none max-sm:h-full max-sm:w-full max-sm:rounded-none max-sm:pt-[var(--safe-t)]"
-    transition:pop={{ duration: 300 }}
+    class="settings-card relative flex h-[min(748px,calc(var(--vvh,100vh)-var(--card-top)-24px))] w-[min(992px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none max-sm:h-full max-sm:w-full max-sm:rounded-none max-sm:pt-[var(--safe-t)]"
+    transition:pop={{ duration: 170 }}
   >
-    <nav class="settings-nav flex w-[224px] shrink-0 flex-col overflow-y-auto bg-[var(--glass-side)] px-2 py-6 max-sm:pb-[calc(24px+var(--safe-b))]" aria-label="Settings sections">
-      <div class="flex items-center justify-between pb-6">
-        <h2 class="t-title px-2">Settings</h2>
+    <nav style:--scene={`url("${appearance.background.preview[theme.resolved]}")`} class="settings-nav flex w-[clamp(192px,24vw,244px)] shrink-0 flex-col px-3 pt-6" aria-label="Settings sections">
+      <div class="mb-4 flex items-center justify-between px-2">
+        <h2 class="t-title flex items-center gap-2"><Mascot size={32} />Settings</h2>
         <button class="icon-btn sm:!hidden" aria-label="Close settings" onclick={close}><Icon name="x" size={16} /></button>
       </div>
-      {#each groups as g, gi (g.label)}
-        <div class="flex flex-col {gi > 0 ? 'mt-6' : ''}" role="group" aria-label={g.label}>
-          <div class="t-label px-2 pb-2" aria-hidden="true">{g.label}</div>
-          {#each g.ids.map(tabOf) as t (t.id)}
-            <button
-              aria-current={tab === t.id ? 'page' : undefined}
-              class="flex h-8 w-full shrink-0 items-center gap-2 rounded-md px-2 text-left whitespace-nowrap transition-colors max-sm:h-11 {tab === t.id && !app.narrow
-                ? 'glass text-fg'
-                : 'text-fg-2 hover:bg-wash'}"
-              onclick={() => show(t.id)}
-            >
-              <Icon name={t.icon} size={16} class={tab === t.id ? 'text-fg' : 'text-fg-3'} />
-              {t.label}
-              <Icon name="chevronRight" size={16} class="ml-auto text-fg-4 sm:hidden" />
-            </button>
-          {/each}
-        </div>
-      {/each}
+      <label class="settings-search flex h-9 shrink-0 items-center gap-2 rounded-xl px-3 text-fg-3">
+        <Icon name="search" size={16} />
+        <input
+          type="search" aria-label="Search settings" placeholder="Search settings" bind:value={search}
+          class="min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-fg-3"
+          onkeydown={searchKey}
+        />
+      </label>
+      <div class="mt-2 min-h-0 overflow-y-auto overscroll-contain pb-[calc(24px+var(--safe-b))]">
+        {#each matches as g (g.label)}
+          <div class="flex flex-col pt-3" role="group" aria-label={g.label}>
+            <div class="t-label px-3 pb-1" aria-hidden="true">{g.label}</div>
+            {#each g.items as t (t.id)}
+              <button
+                aria-current={tab === t.id ? 'page' : undefined}
+                class="settings-link flex h-9 w-full items-center gap-3 rounded-xl px-3 text-left text-fg-2 transition-colors hover:bg-wash max-sm:h-11"
+                onclick={() => show(t.id)}
+              >
+                <Icon name={t.icon} size={17} />
+                {t.label}
+                <Icon name="chevronRight" size={16} class="ml-auto text-fg-4 sm:hidden" />
+              </button>
+            {/each}
+          </div>
+        {:else}
+          <p role="status" class="px-3 pt-5 text-fg-3">No matching settings</p>
+        {/each}
+      </div>
     </nav>
 
     <div class="settings-body relative min-w-0 flex-1">
@@ -439,7 +459,7 @@
         <Icon name="chevronLeft" size={16} />Settings
       </button>
       <!-- Outside the scroller, so Close stays put while the page scrolls under it. -->
-      <div class="absolute top-8 right-10 z-10 flex items-center gap-2 max-sm:top-3 max-sm:right-3" data-settings-close>
+      <div class="absolute top-6 right-6 z-10 flex items-center gap-2 max-sm:top-3 max-sm:right-3" data-settings-close>
         <span class="text-caption text-fg-3" aria-live="polite">
           {#if status === 'saving'}<span in:fade>Saving…</span>{:else if status === 'saved'}<span class="flex items-center gap-1" in:fade><Icon name="check" size={16} /> Saved</span>{/if}
         </span>
@@ -448,12 +468,12 @@
         </button>
       </div>
 
-    <div bind:this={scroller} class="settings-pane relative h-full overflow-y-auto px-10 pt-8 pb-12 text-body max-sm:px-4 max-sm:pt-16 max-sm:pb-[calc(48px+var(--safe-b))]" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
+    <div bind:this={scroller} tabindex="-1" class="settings-pane relative h-full overflow-y-auto px-[clamp(20px,3vw,40px)] pt-8 pb-12 text-body outline-none max-sm:px-4 max-sm:pt-16 max-sm:pb-[calc(48px+var(--safe-b))]" data-settings-scroller onscroll={() => (scrolled = (scroller?.scrollTop ?? 0) > 8)}>
       {#if tab === 'account'}
         <section id="settings-account">
           <header class="pane-head">
             <h3 class="t-title">Account</h3>
-            <p>Replies run on OpenAI's models. Sign in with ChatGPT to use your plan, or use an OpenAI API key.</p>
+            <p>Choose how Tomo connects to OpenAI.</p>
           </header>
           <div class="group-card">
             <div class="srow">
@@ -508,8 +528,8 @@
                     <a href={k.link} target="_blank" rel="noreferrer" class="inline-flex items-center gap-1 text-fg-2 hover:text-fg">Get a key <Icon name="external" size={12} /></a>
                   </span>
                 </div>
-                <div class="flex shrink-0 items-center gap-2">
-                  <label class="flex h-10 w-[240px] items-center gap-2 rounded-md px-4 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--line-2)]">
+                <div class="flex w-full max-w-[320px] items-center gap-2">
+                  <label class="flex h-10 min-w-0 flex-1 items-center gap-2 rounded-xl bg-card px-3 shadow-[inset_0_0_0_1px_var(--line)] focus-within:shadow-[inset_0_0_0_1px_var(--accent)]">
                     <input
                       type="password"
                       bind:value={keys[k.id]}
@@ -560,11 +580,11 @@
         <section id="settings-model">
           <header class="pane-head">
             <h3 class="t-title">Model</h3>
-            <p>The small model and what replies can make. Each bot's own model is in Bots, and each job can pick its own in the composer.</p>
+            <p>Manage summaries and interactive replies. Choose each bot’s default model in Bots.</p>
           </header>
           <div class="group-card">
             <div class="srow">
-              <div class="l"><b>Small model</b><span>Keeps each job's one-line summary up to date. Luna is enough, at a fraction of a cent a call. With none, jobs keep no summary.</span></div>
+              <div class="l"><b>Small model</b><span>Writes short summaries of conversations. Choose None to turn summaries off.</span></div>
               <div class="w-[200px] shrink-0"><ModelPicker block value={form.titleModel} onchange={(id) => (form.titleModel = id)} noneLabel="None" /></div>
             </div>
             <div class="srow">
@@ -804,16 +824,47 @@
         <section id="settings-appearance">
           <header class="pane-head">
             <h3 class="t-title">Appearance</h3>
-            <p>How Tomo looks. Stored on this device.</p>
+            <p>Customize how Tomo looks on this device.</p>
           </header>
-          <div class="sec-head"><h4 class="t-heading">Look</h4></div>
           <div class="group-card">
             <div class="srow">
-              <div class="l"><b>Theme</b><span>Dark uses the near-black Agents palette</span></div>
+              <div class="l"><b>Theme</b><span>Each landscape has a day and night view.</span></div>
               <Segmented options={themes} value={theme.pref} onpick={(v) => theme.set(v as ThemePref)} />
             </div>
-            <div class="srow">
-              <div class="l"><b>Keep on top</b><span>The window stays above other apps on this desktop. The pin in the chat's top bar does the same.</span></div>
+            <div class="srow !block">
+              <fieldset>
+                <legend class="font-medium">Background</legend>
+                <div class="scene-picker mt-3 grid grid-cols-2 gap-3">
+                  {#each BACKGROUNDS as scene (scene.id)}
+                    {@const selected = appearance.background.id === scene.id}
+                    <label class="relative cursor-pointer text-center text-caption">
+                      <input
+                        type="radio"
+                        name="background"
+                        class="peer sr-only"
+                        value={scene.id}
+                        checked={selected}
+                        onchange={() => appearance.set('background', scene.id)}
+                      />
+                      <img
+                        class="mb-2 aspect-[4/3] w-full rounded-xl object-cover transition-shadow peer-checked:ring-2 peer-checked:ring-accent peer-checked:ring-offset-2 peer-checked:ring-offset-canvas peer-focus-visible:outline-2 peer-focus-visible:outline-offset-4"
+                        src={scene.preview[theme.resolved]}
+                        draggable="false"
+                        alt=""
+                      />
+                      {#if selected}
+                        <span class="absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full bg-accent text-white shadow-sm">
+                          <Icon name="check" size={14} />
+                        </span>
+                      {/if}
+                      <span class={selected ? 'font-medium text-fg' : 'text-fg-3'}>{scene.label}</span>
+                    </label>
+                  {/each}
+                </div>
+              </fieldset>
+            </div>
+            <div class="srow !flex-nowrap">
+              <div class="l"><b>Keep on top</b><span>Keep Tomo above other windows.</span></div>
               {@render toggle(form.alwaysOnTop, 'Keep on top', () => (form.alwaysOnTop = !form.alwaysOnTop))}
             </div>
             <div class="srow">
@@ -824,7 +875,7 @@
 
           <div class="sec-head">
             <h4 class="t-heading">Fonts</h4>
-            <button class="btn quiet sm end" onclick={() => appearance.reset()}>Reset fonts</button>
+            <button class="btn quiet sm end" onclick={() => appearance.resetFonts()}>Reset fonts</button>
           </div>
           <div class="group-card">
             <div class="srow !block">
@@ -857,7 +908,7 @@
             <h3 class="t-title">About</h3>
           </header>
           <div class="mb-8 flex items-center gap-4">
-            <img src={mascotUrl} alt="" width="56" height="56" class="size-14 shrink-0 select-none" draggable="false" />
+            <img src={logo} alt="" width="56" height="56" class="size-14 shrink-0 select-none" draggable="false" />
             <p class="text-fg-3">Tomo {u?.current ?? ''}</p>
           </div>
           <div class="group-card">
@@ -900,6 +951,130 @@
 </div>
 
 <style>
+  .settings-card {
+    --veil: rgb(247 248 255 / .53);
+    --sheet: rgb(251 251 255 / .47);
+    --fg: #222136;
+    --fg-2: #39374d;
+    --fg-3: #59596f;
+    --fg-4: #6c6c82;
+    --accent: #6655ce;
+    --solid: #514698;
+    --solid-hover: #443a85;
+    --line: rgb(55 49 94 / .1);
+    --line-2: rgb(55 49 94 / .25);
+    --glass-bg: rgb(255 255 255 / .52);
+    --glass-edge: rgb(255 255 255 / .69);
+    --glass-ring: rgb(67 52 94 / .07);
+    --shadow-sm: 0 2px 6px rgb(45 45 90 / .035);
+    color: var(--fg);
+    background: var(--veil);
+    backdrop-filter: blur(24px) saturate(125%);
+    box-shadow: 0 0 0 1px var(--glass-edge), 0 24px 90px -20px rgb(26 19 60 / .32);
+  }
+  :global([data-theme='dark']) .settings-card {
+    --veil: rgb(16 18 38 / .64);
+    --sheet: rgb(25 26 48 / .48);
+    --fg: #f7f6ff;
+    --fg-2: #e0dfef;
+    --fg-3: #bbbcd3;
+    --fg-4: #a4a4bc;
+    --accent: #a699ff;
+    --solid: #c2baff;
+    --solid-hover: #d2ccff;
+    --on-solid: #231e43;
+    --line: rgb(203 199 255 / .12);
+    --line-2: rgb(203 199 255 / .26);
+    --card: #262840;
+    --canvas: #1b1d33;
+    --glass-bg: rgb(164 166 232 / .09);
+    --glass-edge: rgb(240 238 255 / .12);
+    --glass-ring: rgb(200 200 255 / .08);
+  }
+  .settings-nav {
+    position: relative;
+    isolation: isolate;
+  }
+  .settings-nav::before {
+    content: '';
+    position: absolute;
+    inset: auto 0 0;
+    height: min(46%, 300px);
+    z-index: -1;
+    background: var(--scene) 55% 60% / cover;
+    mask-image: linear-gradient(transparent, rgb(0 0 0 / .22) 65%, rgb(0 0 0 / .68));
+  }
+  .settings-search {
+    background: var(--wash);
+    box-shadow: inset 0 0 0 1px var(--glass-ring);
+  }
+  .settings-search:focus-within {
+    box-shadow: inset 0 0 0 1.5px var(--accent);
+  }
+  .settings-link[aria-current] {
+    background: color-mix(in srgb, var(--card) 70%, transparent);
+    box-shadow: inset 0 1px var(--glass-edge), 0 1px 4px var(--glass-ring);
+    color: var(--solid);
+    font-weight: 600;
+  }
+  .settings-link:focus-visible {
+    outline-offset: -2px;
+  }
+  .settings-body {
+    background: var(--sheet);
+    box-shadow: inset 1px 0 var(--glass-edge);
+  }
+  .settings-pane {
+    container-type: inline-size;
+    overscroll-behavior: contain;
+  }
+  .settings-pane :global(.group-card) {
+    border-radius: 16px;
+    margin-bottom: 24px;
+  }
+  .settings-pane :global(.srow) {
+    padding: 16px 20px;
+    gap: 12px 20px;
+  }
+  .settings-pane :global(.l > span) {
+    margin-top: 3px;
+    font-size: 13px;
+    line-height: 18px;
+  }
+  .settings-pane :global(.pane-head .t-title) {
+    font-size: 24px;
+    line-height: 32px;
+    letter-spacing: -.035em;
+    font-weight: 600;
+  }
+  .settings-pane :global(.seg button[aria-checked='true']) {
+    background: var(--card);
+    color: var(--solid);
+    box-shadow: 0 1px 4px var(--ring);
+  }
+  .settings-pane :global(.seg.verdicts button.block[aria-checked='true']) {
+    color: var(--danger);
+  }
+  .settings-pane :global(.switch[aria-checked='true']) {
+    background: var(--accent);
+  }
+  .settings-pane :global(.switch[aria-checked='true']::after) {
+    background: white;
+  }
+  @container (min-width: 510px) {
+    .scene-picker {
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+  }
+  @container (max-width: 460px) {
+    .settings-pane :global(.srow) {
+      padding: 14px;
+    }
+    .settings-pane :global(.rrow) {
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  }
   /* On a short screen (a phone on its side), Settings fills it, beside its list of sections. */
   @media (max-height: 520px) and (min-width: 640px) {
     .settings-wrap {
@@ -924,22 +1099,24 @@
     :not([data-listing]) > section > .settings-nav {
       display: none;
     }
-    .settings-pane :global(.pane-head) {
-      padding-right: 0;
-    }
   }
   /*
    * One page anatomy for every tab (the tabs in their own components use these classes too): the
    * title, its description under it, then sections, each a heading and one card of rows
-   * (.group-card, .srow, .l in app.css). Sections sit 32 apart (the card's margin).
+   * (.group-card, .srow, .l in app.css).
    */
   .settings-pane :global(.pane-head) {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    margin-bottom: 32px;
+    margin-bottom: 24px;
     /* Room for Saved and Close, which stay put at the top right. */
-    padding-right: 96px;
+    padding-right: 72px;
+  }
+  @media (max-width: 639.98px) {
+    .settings-pane :global(.pane-head) {
+      padding-right: 0;
+    }
   }
   .settings-pane :global(.pane-head > p) {
     max-width: 60ch;

@@ -387,84 +387,84 @@
 
 <section class="flex h-full min-w-0 flex-col" aria-label="Browser">
   <!-- The panel toggle at the right of the app bar closes it. -->
-  <header class="flex h-12 shrink-0 items-center gap-2 bg-canvas px-2">
+  <header class="flex h-12 shrink-0 items-center gap-2 px-2">
     {@render tabs()}
   </header>
 
-  <!-- The address, then what you can do with the page: capture it, or point at part of it. -->
-  <div class="flex shrink-0 items-center gap-2 bg-canvas px-2 pb-2" data-browser-bar>
-    <form
-      class="flex h-10 min-w-0 flex-1 items-center pr-4"
-      onsubmit={(e) => {
-        e.preventDefault()
-        go()
-      }}
-    >
-      <button type="button" class="icon-btn" use:tip={'Back'} disabled={!app.browser.canBack || app.control.active} onclick={() => view?.goBack()}><Icon name="chevronLeft" size={16} /></button>
-      <button type="button" class="icon-btn" use:tip={'Forward'} disabled={!app.browser.canForward || app.control.active} onclick={() => view?.goForward()}><Icon name="chevronRight" size={16} /></button>
-      <button type="button" class="icon-btn" use:tip={app.browser.loading ? 'Stop loading' : 'Reload'} disabled={app.control.active} onclick={() => (app.browser.loading ? view?.stop() : view?.reload())}>
-        <Icon name={app.browser.loading ? 'x' : 'refresh'} size={16} />
-      </button>
-      {#if app.browser.loading}
-        <span class="mx-2 size-2 shrink-0 animate-pulse rounded-full bg-fg-3"></span>
-      {:else if app.browser.url.startsWith('https:')}
-        <span class="mx-2 grid shrink-0 place-items-center text-ok"><Icon name="lock" size={16} /></span>
-      {/if}
-      <input
-        bind:value={address}
-        onfocus={(e) => {
-          editingAddress = true
-          e.currentTarget.select()
+  <div class="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
+    <!-- The address, then what you can do with the page: capture it, or point at part of it. -->
+    <div class="flex shrink-0 items-center gap-2 px-2 py-1" data-browser-bar>
+      <form
+        class="flex h-10 min-w-0 flex-1 items-center pr-4"
+        onsubmit={(e) => {
+          e.preventDefault()
+          go()
         }}
-        onblur={() => (editingAddress = false)}
-        disabled={app.control.active}
-        placeholder="Search or enter address"
-        aria-label="Address"
-        spellcheck="false"
-        class="ml-2 min-w-0 flex-1 bg-transparent font-mono text-caption text-fg-2 outline-none placeholder:text-fg-4"
-      />
-      {#if app.control.active}
-        <span class="ml-2 inline-flex shrink-0 items-center gap-2 text-caption font-medium text-blue-fg"><i class="size-2 rounded-full bg-blue [animation:rec-pulse_1.2s_infinite]"></i>Tomo is browsing</span>
-      {/if}
-    </form>
-    <div class="flex shrink-0 items-center">
-      <button class="icon-btn {mode === 'select' ? '!bg-wash !text-fg' : ''}" aria-pressed={mode === 'select'} use:tip={'Comment on an element'} disabled={isBlank || app.control.active} onclick={() => setMode('select')}>
-        <Icon name="pointer" size={16} />
-      </button>
-      <button class="icon-btn {mode === 'draw' ? '!bg-wash !text-fg' : ''}" aria-pressed={mode === 'draw'} use:tip={'Draw to comment'} disabled={isBlank || app.control.active} onclick={() => setMode('draw')}>
-        <Icon name="pen" size={16} />
-      </button>
-      <button class="icon-btn" use:tip={'Screenshot to message'} disabled={isBlank || busyCapture} onclick={screenshot}><Icon name="camera" size={16} /></button>
-      <button
-        class="icon-btn {recording ? '!bg-danger !text-white' : ''}"
-        use:tip={recording ? 'Stop recording' : 'Record video'}
-        disabled={isBlank && !recording}
-        onclick={() => (recording ? stopRecording() : startRecording())}
       >
-        <Icon name={recording ? 'stop' : 'record'} size={16} />
-      </button>
-      {#if recording}<span class="pl-2 font-mono text-caption text-fg-2 tabular-nums" in:fade>{clock}</span>{/if}
-    </div>
-  </div>
-
-  {#if app.control.active}
-    <div class="flex bg-canvas px-2 pb-2" transition:fly={{ y: -4, duration: 180 }}>
-      <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-blue-wash pr-1 pl-4 text-body">
-        <span class="min-w-0 flex-1 truncate text-fg">{app.control.label || 'The assistant is using the browser'}</span>
-        <button class="btn solid sm" onclick={() => app.takeOverBrowser()}>Take over</button>
+        <button type="button" class="icon-btn" use:tip={'Back'} disabled={!app.browser.canBack || app.control.active} onclick={() => view?.goBack()}><Icon name="chevronLeft" size={16} /></button>
+        <button type="button" class="icon-btn" use:tip={'Forward'} disabled={!app.browser.canForward || app.control.active} onclick={() => view?.goForward()}><Icon name="chevronRight" size={16} /></button>
+        <button type="button" class="icon-btn" use:tip={app.browser.loading ? 'Stop loading' : 'Reload'} disabled={app.control.active} onclick={() => (app.browser.loading ? view?.stop() : view?.reload())}>
+          <Icon name={app.browser.loading ? 'x' : 'refresh'} size={16} />
+        </button>
+        {#if app.browser.loading}
+          <span class="mx-2 size-2 shrink-0 animate-pulse rounded-full bg-fg-3"></span>
+        {:else if app.browser.url.startsWith('https:')}
+          <span class="mx-2 grid shrink-0 place-items-center text-ok"><Icon name="lock" size={16} /></span>
+        {/if}
+        <input
+          bind:value={address}
+          onfocus={(e) => {
+            editingAddress = true
+            e.currentTarget.select()
+          }}
+          onblur={() => (editingAddress = false)}
+          disabled={app.control.active}
+          placeholder="Search or enter address"
+          aria-label="Address"
+          spellcheck="false"
+          class="ml-2 min-w-0 flex-1 bg-transparent font-mono text-caption text-fg-2 outline-none placeholder:text-fg-4"
+        />
+        {#if app.control.active}
+          <span class="ml-2 inline-flex shrink-0 items-center gap-2 text-caption font-medium text-blue-fg"><i class="size-2 rounded-full bg-blue [animation:rec-pulse_1.2s_infinite]"></i>Tomo is browsing</span>
+        {/if}
+      </form>
+      <div class="flex shrink-0 items-center">
+        <button class="icon-btn {mode === 'select' ? '!bg-wash !text-fg' : ''}" aria-pressed={mode === 'select'} use:tip={'Comment on an element'} disabled={isBlank || app.control.active} onclick={() => setMode('select')}>
+          <Icon name="pointer" size={16} />
+        </button>
+        <button class="icon-btn {mode === 'draw' ? '!bg-wash !text-fg' : ''}" aria-pressed={mode === 'draw'} use:tip={'Draw to comment'} disabled={isBlank || app.control.active} onclick={() => setMode('draw')}>
+          <Icon name="pen" size={16} />
+        </button>
+        <button class="icon-btn" use:tip={'Screenshot to message'} disabled={isBlank || busyCapture} onclick={screenshot}><Icon name="camera" size={16} /></button>
+        <button
+          class="icon-btn {recording ? '!bg-danger !text-white' : ''}"
+          use:tip={recording ? 'Stop recording' : 'Record video'}
+          disabled={isBlank && !recording}
+          onclick={() => (recording ? stopRecording() : startRecording())}
+        >
+          <Icon name={recording ? 'stop' : 'record'} size={16} />
+        </button>
+        {#if recording}<span class="pl-2 font-mono text-caption text-fg-2 tabular-nums" in:fade>{clock}</span>{/if}
       </div>
     </div>
-  {:else if mode !== 'none'}
-    <div class="flex bg-canvas px-2 pb-2" transition:fly={{ y: -4, duration: 160 }}>
-      <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-wash pr-1 pl-4 text-body text-fg-2">
-        <span class="min-w-0 flex-1 truncate">{mode === 'draw' ? 'Draw around what you want to point at.' : 'Click an element to comment on it.'}</span>
-        <button class="btn sm" onclick={() => setMode('none')}>Done</button>
-      </div>
-    </div>
-  {/if}
 
-  <div class="relative min-h-0 flex-1 bg-canvas px-2 pb-2">
-    <div bind:this={stage} class="relative h-full overflow-hidden rounded-lg {isBlank ? '' : 'bg-white'}">
+    {#if app.control.active}
+      <div class="flex px-2 pb-2" transition:fly={{ y: -4, duration: 180 }}>
+        <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-blue-wash pr-1 pl-4 text-body">
+          <span class="min-w-0 flex-1 truncate text-fg">{app.control.label || 'The assistant is using the browser'}</span>
+          <button class="btn solid sm" onclick={() => app.takeOverBrowser()}>Take over</button>
+        </div>
+      </div>
+    {:else if mode !== 'none'}
+      <div class="flex px-2 pb-2" transition:fly={{ y: -4, duration: 160 }}>
+        <div class="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-full bg-wash pr-1 pl-4 text-body text-fg-2">
+          <span class="min-w-0 flex-1 truncate">{mode === 'draw' ? 'Draw around what you want to point at.' : 'Click an element to comment on it.'}</span>
+          <button class="btn sm" onclick={() => setMode('none')}>Done</button>
+        </div>
+      </div>
+    {/if}
+
+    <div bind:this={stage} class="relative min-h-0 flex-1 overflow-hidden {isBlank ? '' : 'bg-white'}">
       <webview bind:this={view} src={initialSrc} partition="persist:browser" class="absolute inset-0 size-full"></webview>
 
       {#if isBlank && !app.control.active}

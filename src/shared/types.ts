@@ -1,4 +1,5 @@
 import type { ChatModel, Effort } from './models'
+import type { ArtifactBlock } from './artifacts'
 import type { Connection } from './sync'
 import type { ComputerDoing, ComputerMode, ComputerWait, ComputerSnapshot, LessonAnswer } from './computer'
 import type { UsageEvent, UsageView } from './usage'
@@ -162,7 +163,7 @@ export interface ListedSession extends Session {
 export interface Bot {
   id: string
   name: string
-  /** Avatar formats are mascot, null for initials, tint:<name>, or image:<data URL>. */
+  /** Avatar formats are mascot, null for the default doodle, tint:<name>, or image:<data URL>. */
   avatar: string | null
   instructions: string | null
   model: string | null
@@ -539,6 +540,8 @@ export interface Api {
   }
   bots: {
     list(): Promise<Bot[]>
+    chat(id: string, newTopic?: boolean): Promise<SessionView>
+    reportArtifacts(reportId: string): Promise<ArtifactBlock[]>
     update(id: string, patch: BotPatch): Promise<Bot[]>
     /** A new worker bot; returns every bot, the new one last. */
     create(patch: BotPatch): Promise<Bot[]>

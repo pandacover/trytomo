@@ -11,7 +11,7 @@ type Forwards = { [N in keyof Api]: Pick<Api[N], Calls<Api[N]>> }
 /** Each namespace lists exactly its promise methods: one missing or one too many fails typecheck. */
 export const CALLS: { [N in keyof Api]: Record<Calls<Api[N]>, true> } = {
   sessions: { list: true, markRead: true, create: true, get: true, rename: true, remove: true, update: true, fork: true, exportLog: true },
-  bots: { list: true, update: true, create: true, remove: true, setPrimary: true, stopApproving: true, approve: true, presence: true },
+  bots: { list: true, chat: true, reportArtifacts: true, update: true, create: true, remove: true, setPrimary: true, stopApproving: true, approve: true, presence: true },
   jobs: { list: true, primary: true, send: true, newTopic: true, setStatus: true, detail: true, stopApproving: true, approve: true, remove: true, settle: true },
   skills: { list: true, draft: true, save: true, remove: true },
   asks: { list: true, answer: true, secrets: true, removeSecret: true },

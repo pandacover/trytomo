@@ -742,7 +742,7 @@ export const makeDb = (file: string) => {
       transaction(() => {
         const gone = Number(
           run(
-            `delete from sessions where kind != 'primary' and not exists (
+            `delete from sessions where kind != 'primary' and (job_id is not null or bot_id is null) and not exists (
                select 1 from messages m where m.session_id = sessions.id and m.role != 'root')`
           ).changes
         )

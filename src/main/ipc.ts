@@ -237,6 +237,18 @@ const handlers: Record<string, Handler> = {
     }),
 
   'bots:list': () => dbUse((d) => d.listBots()),
+  'bots:reportArtifacts': (id) => dbUse((d) => d.reportArtifacts(str(id, 'reportId'))),
+  'bots:chat': (id, fresh) =>
+    Effect.gen(function* () {
+      const db = yield* Db
+      const chat = yield* Chat
+      const session = yield* db.require('Bot chat', (d) => d.botChat(str(id, 'id')))
+      if (fresh === true) {
+        const mark = yield* db.use((d) => d.newTopic(session.id))
+        if (mark) yield* chat.topicMade(mark.id)
+      }
+      return yield* chat.view(session.id)
+    }),
   'bots:update': (id, patch) => dbUse((d) => (d.updateBot(str(id, 'id'), botPatch(patch)), d.listBots())),
   'bots:create': (patch) => Team.use((t) => t.createBot(botPatch(patch))),
   'bots:remove': (id) => Team.use((t) => t.removeBot(str(id, 'id'))),

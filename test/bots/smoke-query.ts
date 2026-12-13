@@ -31,14 +31,14 @@ const script: Script = async function* (t) {
   if (system.includes('this is your one continuous chat with the user')) {
     if (fromBot) {
       // Its own report, back in the chat: the outcome in a line.
-      yield* t.text(`The cat page is ready: open the job to see it.\n\n${END}`)
+      yield* t.text(`The cat page is ready.\n\n${END}`)
       yield t.result()
       return
     }
     if (/make a page/i.test(said)) {
       const r = yield* t.tool('mcp__team__start_job', { bot: 'yourself', task: `Make a page about cats with a heading, for the user. They asked: ${said}`, title: 'Cat page' })
       const ok = (r.result?.content ?? []).some((c) => (c.text ?? '').startsWith('Opened'))
-      yield* t.text(ok ? `I'm on it: making the cat page in its own thread.\n\n${END}` : `That didn't work.\n\n${END}`)
+      yield* t.text(ok ? `I'm on it: making the cat page.\n\n${END}` : `That didn't work.\n\n${END}`)
       yield t.result()
       return
     }

@@ -1,13 +1,11 @@
 <script lang="ts" module>
-  import fox from '@/assets/logo.png'
-
   /** '' at rest, 'listening' while the mic is open, 'thinking' while a reply or a transcript is on its way. */
   export type MascotState = '' | 'listening' | 'thinking'
-  /** The mascot's image (a transparent 512 px fox), for code that wants the picture alone, such as an avatar. */
-  export const mascotUrl = fox
 </script>
 
 <script lang="ts">
+  import fox from '@/assets/fox.svg'
+
   /*
    * Tomo's mascot, the fox. It carries the voice states the orb used to: still at rest; listening, it
    * swells and glows with the voice's `level` (or breathes while the mic opens); thinking, it sways
@@ -45,7 +43,7 @@
   aria-label={alt || undefined}
   aria-hidden={alt ? undefined : 'true'}
 >
-  <img src={fox} alt="" draggable="false" />
+  <img src={fox} data-doodle="Fox" alt="" draggable="false" />
 </span>
 
 <style>

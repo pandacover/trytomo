@@ -25,7 +25,7 @@ const REPORT_CHARS = 8000
 export const reportText = (content: string) =>
   splitSteps(content)
     .flatMap((s) => (s.type === 'text' ? parseContent(s.content) : []))
-    .map((b) => (b.type === 'artifact' ? `(Made “${b.title}”: it's in the job's thread.)` : b.content.trim()))
+    .map((b) => (b.type === 'artifact' ? (b.complete ? `(Artifact “${b.title}”)` : '') : b.content.trim()))
     .filter(Boolean)
     .join('\n\n')
     .slice(0, REPORT_CHARS)
@@ -270,7 +270,7 @@ export class Team extends Context.Service<
                 text: self
                   ? `Opened the job “${title}” (id ${job.id}) and started on it yourself, in its own thread.${teaching} Don't do the work here as well, and don't wait or check on it: its report arrives in your conversation with the user as a turn of its own when it is done. Tell the user you're on it and carry on.`
                   : `Opened the job “${title}” (id ${job.id}) and handed it to ${doer.name}, who has started on it in its own thread.${teaching} You don't need to wait or check on it: its report arrives in your conversation with the user as a turn of its own when it is done. Tell the user who is on it and carry on.`,
-                step: { tool: 'team_start_job', label: self ? `Started “${title}” in its own thread` : `Handed “${title}” to ${doer.name}`, ok: true }
+                step: { tool: 'team_start_job', label: self ? `Started “${title}”` : `Handed “${title}” to ${doer.name}`, ok: true }
               } satisfies TeamResult
             })
           ),

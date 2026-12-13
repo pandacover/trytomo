@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Bot, BotPatch, Effort, Job, JobStatus, JobUsage, Message, MessageStatus, PathNode, Post, Role, Session } from '@shared/types'
 import { AVATAR_TINTS } from '@shared/bots'
+import { parseContent, type ArtifactBlock } from '@shared/artifacts'
 import { cleanModules, cleanRules } from '@shared/rules'
 import { isTopicStart } from '../agent/history'
 import { type Sql, groupBy, parseJson } from './sql'
@@ -423,7 +424,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     primaryBot,
     getBot,
     listBots,
-    /** A new worker: no tool modules and default rules until Settings gives it some; an initial on the next tint. */
+    /** A new worker: no tool modules and default rules until Settings gives it some; the next avatar tint. */
     createBot: (patch: BotPatch): Bot =>
       transaction(() => {
         const id = randomUUID()
@@ -455,7 +456,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
         // Words letting a primary approve for the user were said to that bot: they don't pass to another.
         run('update bots set is_primary = 0, approves_for_user = null, updated_at = ? where id = ?', Date.now(), old.id)
         run('update bots set is_primary = 1, updated_at = ? where id = ?', Date.now(), id)
-        run(`update sessions set bot_id = ? where kind = 'primary' or (kind = 'shared' and bot_id = ?)`, id, old.id)
+        run(`update sessions set bot_id = ? where kind = 'primary' or (kind = 'shared' and job_id is not null and bot_id = ?)`, id, old.id)
       }),
     workerThread,
     /** The bots on a job: its owner, then those with a thread of their own on it, then any that posted there. */
@@ -477,6 +478,20 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     },
     seqOf,
     jobOfTurn,
+    // Resolve only on demand. Never copy HTML into the model's report or every primary refresh.
+    reportArtifacts: (reportId: string): ArtifactBlock[] => {
+      const job = jobOfTurn(reportId)
+      if (!job) return []
+      const row = one<{ content: string }>(
+        `select reply.content from messages report
+         join sessions worker on worker.job_id = ? and worker.kind = 'worker' and worker.bot_id = report.author_bot_id
+         join messages reply on reply.session_id = worker.id and reply.seq < report.seq
+         where report.id = ? and report.post_kind = 'report' and reply.role = 'assistant' and reply.post_kind is null
+         order by reply.seq desc limit 1`,
+        job.id, reportId
+      )
+      return row ? parseContent(row.content).filter((b): b is ArtifactBlock => b.type === 'artifact' && b.complete) : []
+    },
     setTurnJob: (messageId: string, jobId: string) => {
       run('update messages set about_job_id = ? where id = ?', jobId, messageId)
     },
@@ -558,6 +573,16 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       const row = one<{ bot_id: string | null }>('select bot_id from sessions where id = ?', sessionId)
       return (row?.bot_id ? getBot(row.bot_id) : undefined) ?? primaryBot()
     },
+    // A direct conversation has a bot but no job. Reopening it never picks up delegated work.
+    botChat: (botId: string) => transaction(() => {
+      const bot = getBot(botId)
+      if (!bot || bot.isPrimary) return undefined
+      const row = one<{ id: string }>(`select id from sessions where bot_id = ? and job_id is null and kind = 'shared' limit 1`, botId)
+      if (row) return getSession(row.id)
+      const chat = createSession({ title: bot.name, model: null, systemPrompt: null, forkedFromSessionId: null })
+      run('update sessions set bot_id = ? where id = ?', botId, chat.id)
+      return getSession(chat.id)
+    }),
     primarySession,
     listJobs: (): Job[] => all<JobRow>(`${JOB_SELECT} order by j.updated_at desc`).map(toJob),
     getJob,

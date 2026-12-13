@@ -810,7 +810,7 @@ describe('the pure parts', () => {
 
   test("a report is the reply's words, without its steps; an artifact is named, not carried", () => {
     expect(reportText('Looked.\n::step {"tool":"x","label":"Searched","ok":true}\nFound two flights.')).toBe('Looked.\n\nFound two flights.')
-    expect(reportText('Here it is.\n<artifact identifier="cats" title="Cats">\n<h1>Cats</h1>\n</artifact>\nDone.')).toBe("Here it is.\n\n(Made “Cats”: it's in the job's thread.)\n\nDone.")
+    expect(reportText('Here it is.\n<artifact identifier="cats" title="Cats">\n<h1>Cats</h1>\n</artifact>\nDone.')).toBe('Here it is.\n\n(Artifact “Cats”)\n\nDone.')
   })
 
   test('a thread waits on turns nothing answered: user turns after its last reply; posts answer nothing', () => {
