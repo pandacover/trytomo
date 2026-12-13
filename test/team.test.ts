@@ -326,6 +326,17 @@ describe('the team tools', () => {
     expect((await t.d((x) => x.listJobs())).map((j) => j.title)).toEqual(['open job'])
   })
 
+  test('a second worker brought into a lesson inherits the user’s Show me choice', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout', modules: [] })
+    const builder = await t.addBot({ name: 'Builder', modules: [] })
+    await t.run(Jobs.use((j) => j.send({ text: 'start Scout | ask Builder | Open settings', attachmentIds: [], requestedMode: 'teach' })))
+    await t.until(async () => t.tomoAnswers().length === 1, 'the report')
+    await t.until(t.idle, 'the workers finishing')
+    const job = (await t.d((x) => x.listJobs().find((j) => j.ownerBotId === scout.id)))!
+    for (const b of [scout, builder]) expect((await t.d((x) => x.workerThread(job.id, b.id)))?.computerMode).toBe('teach')
+  })
+
   test('a worker asking a worker with more access is held for the user, then passed on; it reports once the answer is in', async () => {
     const t = setup()
     const scout = await t.addBot({ name: 'Scout', modules: [] })

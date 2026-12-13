@@ -22,10 +22,22 @@
     return () => clearTimeout(t)
   })
 
+  let stopping = $state<string | null>(null)
+  const answer = async (kind: 'stop' | 'cant_find' | 'hand_over' | 'done') => {
+    if (held || wait?.kind !== 'teach' || app.computerWait?.id !== wait.id || stopping === wait.id) return
+    const { id, sessionId, messageId } = wait
+    if (kind === 'stop') stopping = id
+    await app.answerLesson({ id, sessionId, messageId, kind })
+    if (stopping === id) stopping = null
+  }
+  const active = (e: KeyboardEvent) =>
+    wait?.kind === 'approval' && !held && app.computerWait?.id === wait.id && !e.defaultPrevented &&
+    !e.isComposing && !e.repeat && !document.querySelector('[aria-modal="true"]')
+
   /** Keys pressed with focus in the card: Enter approves, Escape denies. */
   const oncardkey = (e: KeyboardEvent) => {
-    if (wait.kind !== 'approval') return
-    if (e.key === 'Enter' && modKey(e)) {
+    if (!active(e)) return
+    if (e.key === 'Enter' && modKey(e) && !e.altKey && !e.shiftKey) {
       e.preventDefault()
       e.stopPropagation()
       if (armed) void app.approve(wait.id, true)
@@ -41,15 +53,17 @@
    * closing a dialog, a panel or an edit), so it waits until every handler has seen the key.
    */
   const onwindowkey = (e: KeyboardEvent) => {
-    if (wait.kind !== 'approval') return
-    if (e.key === 'Enter' && modKey(e)) {
+    if (!active(e)) return
+    if (e.key === 'Enter' && modKey(e) && !e.altKey && !e.shiftKey) {
+      const target = e.target
+      if (target instanceof Element && target.closest('textarea, input, select, button, a, [contenteditable], [role="dialog"], [role="alertdialog"], [inert]')) return
       e.preventDefault()
       if (armed) void app.approve(wait.id, true)
-    } else if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
+    } else if (e.key === 'Escape') {
       const id = wait.id
       setTimeout(() => {
         if (e.defaultPrevented || document.querySelector('[aria-modal="true"]')) return
-        if (wait.kind === 'approval' && wait.id === id) void app.approve(id, false)
+        if (app.computerWait?.id === id && wait?.id === id) void app.approve(id, false)
       })
     }
   }
@@ -101,7 +115,7 @@
     {:else}
       <div>
         <p id="wait-title" class="t-heading text-pretty text-fg">{wait.instruction}</p>
-        <p class="text-body text-fg-3">Do it on screen, then press Done. Or type what happened, or “just do it”.</p>
+        <p class="text-body text-fg-3">Press Done or tell me what happened. “Do it for me” lets me take control.</p>
       </div>
       {#if wait.total <= MAX_DASHES}
         <div class="flex gap-1" aria-hidden="true">{#each Array(wait.total) as _, i (i)}<i class="h-1 flex-1 rounded-full {i < wait.step ? 'bg-solid' : 'bg-line'}"></i>{/each}</div>
@@ -126,8 +140,10 @@
           </button>
         {/key}
       {:else}
-        <button class="btn quiet" onclick={() => app.stop()}>Stop lesson</button>
-        <button class="btn solid" onclick={() => app.teachDone(wait.id)}>Done</button>
+        <button class="btn quiet" disabled={stopping === wait.id} onclick={() => answer('stop')}>{stopping === wait.id ? 'Stopping…' : 'Stop lesson'}</button>
+        <button class="btn quiet" onclick={() => answer('cant_find')}>Can’t find it</button>
+        <button class="btn quiet" onclick={() => answer('hand_over')}>Do it for me</button>
+        <button class="btn solid" onclick={() => answer('done')}>Done</button>
       {/if}
     </div>
   </div>

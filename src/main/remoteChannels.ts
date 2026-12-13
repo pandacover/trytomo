@@ -130,6 +130,8 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
 
   'computer:supported': ok,
   'computer:waiting': ok,
+  'computer:snapshot': ok,
+  'computer:answer': ok,
   'computer:approve': ok,
   'computer:teachDone': ok,
   'computer:setMode': ok,

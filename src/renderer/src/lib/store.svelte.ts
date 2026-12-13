@@ -1,7 +1,8 @@
 import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { parseContentCached, type ArtifactBlock } from '@shared/artifacts'
+import { parseStep } from '@shared/steps'
 import { Latest, Optimist } from './optimistic'
-import type { ComputerDoing, ComputerMode, ComputerWait } from '@shared/computer'
+import { stopShortcutLabel, type ComputerDoing, type ComputerMode, type ComputerWait, type LessonAnswer, type LessonTarget } from '@shared/computer'
 import type { UpdateState } from '@shared/types'
 import type { Connection } from '@shared/sync'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
@@ -28,6 +29,8 @@ import type {
   SettingsView,
   StreamEvent
 } from '@shared/types'
+
+type ComputerEvent = Extract<StreamEvent, { type: 'computer' | 'computerShortcut' | 'computerMode' | 'computerDoing' | 'done' }>
 
 const api = window.api
 
@@ -61,6 +64,8 @@ export interface ChatArtifact {
 
 /** Unsent composer text, keyed by chat id ('' is the new chat). `at` orders drafts in the sidebar. */
 export interface Draft {
+  lesson?: LessonTarget
+  requestedMode?: ComputerMode
   text: string
   at: number
 }
@@ -240,12 +245,60 @@ class AppState {
   /** The computer tool each running reply is using now, by message id (live only; never saved). */
   computerDoing = new SvelteMap<string, ComputerDoing>()
   computerModes = new SvelteMap<string, ComputerMode>()
-  teaching = $derived(
-    this.computerWait?.kind === 'teach' &&
-      (this.computerWait.sessionId === this.view?.session.id ||
-        // Talking to Tomo, a message answers a Show-me step waiting in any thread (Jobs.send).
-        this.isPrimary)
+  computerOwners = new SvelteMap<string, string>()
+  pointAvailable = $state(false)
+  shortcutRegistered = $state(false)
+  hostMac = $state(false)
+  stopShortcut = $derived(this.shortcutRegistered ? stopShortcutLabel(this.hostMac) : null)
+  lesson = $derived(
+    this.computerWait?.kind === 'teach' && (this.computerWait.sessionId === this.view?.session.id || this.isPrimary)
+      ? this.computerWait
+      : null
   )
+
+  // Replay live state changes over a delayed snapshot without another round trip. A newer
+  // resync replaces this buffer and invalidates the older response.
+  private loadingComputer: ComputerEvent[] | null = null
+  private async loadComputer() {
+    const events: ComputerEvent[] = []
+    this.loadingComputer = events
+    const s = await api.computer.snapshot().catch(() => null)
+    if (events !== this.loadingComputer) return
+    this.loadingComputer = null
+    if (!s) return
+    this.computerSupported = s.supported
+    this.pointAvailable = s.pointAvailable && !api.remote.here
+    this.hostMac = s.hostMac
+    this.shortcutRegistered = s.shortcutRegistered
+    this.computerWait = s.waiting
+    this.computerModes.clear()
+    this.computerOwners.clear()
+    this.computerDoing.clear()
+    for (const r of s.runs) {
+      this.computerOwners.set(r.messageId, r.sessionId)
+      this.computerModes.set(r.messageId, r.mode)
+      if (r.doing) this.computerDoing.set(r.messageId, r.doing)
+    }
+    for (const e of events) this.updateComputer(e)
+  }
+
+  private updateComputer(e: ComputerEvent) {
+    this.loadingComputer?.push(e)
+    if (e.type === 'computerShortcut') this.shortcutRegistered = e.registered
+    else if (e.type === 'computer') this.computerWait = e.waiting
+    else if (e.type === 'computerDoing') {
+      if (e.doing) this.computerDoing.set(e.messageId, e.doing)
+      else this.computerDoing.delete(e.messageId)
+    } else if (e.type === 'computerMode') {
+      this.computerOwners.set(e.messageId, e.sessionId)
+      this.computerModes.set(e.messageId, e.mode)
+    } else {
+      this.computerDoing.delete(e.messageId)
+      this.computerOwners.delete(e.messageId)
+      this.computerModes.delete(e.messageId)
+    }
+  }
+
   pointing = $state(false)
   /** Bumped each time a finished Point adds its attachments, so the composer can take focus. */
   pointAdded = $state(0)
@@ -445,18 +498,19 @@ class AppState {
     return open ? this.draftAttachments.length > 0 : (this.parked.get(key)?.length ?? 0) > 0
   }
 
-  setDraft(key: string, text: string) {
+  setDraft(key: string, text: string, lesson?: LessonTarget, requestedMode?: ComputerMode) {
     const prev = this.drafts.get(key)
-    if (prev?.text === text) return
+    const sameTarget = prev?.lesson?.id === lesson?.id && prev?.requestedMode === requestedMode
+    if (prev?.text === text && sameTarget) return
     if (!/\S/.test(text)) {
       if (!prev) return
       this.drafts.delete(key)
-    } else if (prev && this.newestDraft() === key && (key !== '' || draftTitle(prev.text) === draftTitle(text))) {
+    } else if (sameTarget && prev && this.newestDraft() === key && (key !== '' || draftTitle(prev.text) === draftTitle(text))) {
       // Preserve list identity when typing changes neither the draft order nor the sidebar title.
       prev.text = text
       prev.at = Date.now()
     } else {
-      this.drafts.set(key, { text, at: Date.now() })
+      this.drafts.set(key, { text, at: Date.now(), lesson, requestedMode })
     }
     clearTimeout(this.draftsTimer)
     this.draftsTimer = setTimeout(() => this.saveDrafts(), 300)
@@ -518,8 +572,7 @@ class AppState {
     api.browser.onEvent((e) => this.onBrowserEvent(e))
     api.updates.onEvent((s) => (this.update = s))
     api.remote.onConnection((s) => (this.connection = s))
-    void api.computer.supported().then((on) => (this.computerSupported = on))
-    void api.computer.waiting().then((w) => (this.computerWait = w))
+    void this.loadComputer()
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
     void api.updates.get().then((s) => (this.update = s))
     void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
@@ -543,7 +596,7 @@ class AppState {
 
   /** Reload after a remote restart or a gap too large for event replay. */
   private async resync() {
-    void api.computer.waiting().then((w) => (this.computerWait = w)).catch(() => {})
+    void this.loadComputer()
     void api.bots.presence().then((p) => (this.presence = p)).catch(() => {})
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
     await Promise.all([
@@ -1183,14 +1236,14 @@ class AppState {
     return () => (this.outbox = this.outbox.filter((o) => o.id !== out.id))
   }
 
-  async send(text: string, attachments: Attachment[]) {
+  async send(text: string, attachments: Attachment[], requestedMode?: ComputerMode) {
     let view = this.view
     const from = view?.session.id ?? ''
     const done = this.enqueue(from, text, attachments)
     try {
       const attachmentIds = attachments.map((a) => a.id)
       if (this.isPrimary) {
-        const result = await this.attempt(() => api.jobs.send({ text, attachmentIds }))
+        const result = await this.attempt(() => api.jobs.send({ text, attachmentIds, requestedMode }))
         if (!result) return false
         const reply = result.path.at(-1)?.message
         if (reply?.status === 'streaming') this.liveIds.add(reply.id)
@@ -1208,7 +1261,7 @@ class AppState {
       }
       const parentId = view.path.at(-1)?.message.id ?? view.session.rootId
       const sessionId = view.session.id
-      const result = await this.attempt(() => api.chat.send({ sessionId, parentId, text, attachmentIds }))
+      const result = await this.attempt(() => api.chat.send({ sessionId, parentId, text, attachmentIds, requestedMode }))
       if (created) {
         // Don't leave an empty chat behind when the first message didn't go through.
         if (!result) void api.sessions.remove(sessionId).catch(() => {})
@@ -1295,7 +1348,7 @@ class AppState {
   }
 
   /** Keep accepting final lines until the main process confirms the stop. */
-  private async stopReply(id: string) {
+  async stopReply(id: string) {
     await this.optimistic(
       `stop:${id}`,
       () => {
@@ -1340,11 +1393,15 @@ class AppState {
   }
 
   async approve(id: string, approved: boolean) {
-    await this.answerWait(id, () => api.computer.approve(id, approved))
+    if (!(await this.answerWait(id, () => api.computer.approve(id, approved))).ok) void this.loadComputer()
   }
 
-  async teachDone(id: string) {
-    await this.answerWait(id, () => api.computer.teachDone(id))
+  async answerLesson(input: LessonAnswer) {
+    const result = input.kind === 'stop'
+      ? await this.optimistic(`wait:${input.id}`, () => {}, () => api.computer.answer(input))
+      : await this.answerWait(input.id, () => api.computer.answer(input))
+    if (!result.ok) void this.loadComputer()
+    return result.ok
   }
 
   async setComputerMode(messageId: string, mode: ComputerMode) {
@@ -1361,7 +1418,7 @@ class AppState {
           else this.computerModes.set(messageId, was)
         }
       },
-      () => api.computer.setMode(this.sessionOf(messageId), messageId, mode)
+      () => api.computer.setMode(this.computerOwners.get(messageId) ?? this.sessionOf(messageId), messageId, mode)
     )
   }
 
@@ -1542,19 +1599,8 @@ class AppState {
         this.toast(`Forgot ${e.removed.length === 1 ? quote(e.removed[0]!) : `${e.removed.length} things about you`}`, 'info')
       return
     }
-    if (e.type === 'computer') {
-      this.computerWait = e.waiting
-      return
-    }
-    if (e.type === 'computerDoing') {
-      if (e.doing) this.computerDoing.set(e.messageId, e.doing)
-      else this.computerDoing.delete(e.messageId)
-      return
-    }
-    if (e.type === 'computerMode') {
-      this.computerModes.set(e.messageId, e.mode)
-      return
-    }
+    if (e.type === 'computerShortcut' || e.type === 'computer' || e.type === 'computerDoing' || e.type === 'computerMode')
+      return this.updateComputer(e)
     if (e.type === 'point') {
       if (api.remote.here) return
       this.pointing = e.active
@@ -1583,12 +1629,13 @@ class AppState {
     }
     if ((e.type === 'line' || e.type === 'done') && this.retrying.size > 0) this.retrying.delete(e.messageId)
     const message = this.find(e.messageId)
+    if (!message && e.type === 'line' && this.computerOwners.has(e.messageId) && parseStep(e.text)?.tool === 'computer_takeover')
+      this.toast('You have control. Send a new message to continue.', 'info')
     if (e.type === 'done') {
       // A reply ending in the open primary view also marks its underlying thread read.
       if (message) this.markRead(message.sessionId)
       this.stopping.delete(e.messageId)
-      this.computerDoing.delete(e.messageId)
-      this.computerModes.delete(e.messageId)
+      this.updateComputer(e)
       if (!message) this.liveIds.delete(e.messageId)
       this.refreshSessionsSoon()
     }

@@ -13,6 +13,14 @@
   import Icon from './Icon.svelte'
   import { sheet, within } from '@/lib/sheet'
 
+  import type { ComputerMode } from '@shared/computer'
+
+  let { requestedMode = $bindable() }: { requestedMode?: ComputerMode } = $props()
+  const modeOptions = [
+    { value: undefined, label: 'Auto' },
+    { value: 'teach', label: 'Show me' },
+    { value: 'do', label: 'Do it' }
+  ] as const
   const computerOn = $derived(app.chat.computerEnabled && app.computerSupported)
   const botName = $derived(app.currentBot?.name ?? 'Tomo')
   const tools = $derived([
@@ -117,6 +125,19 @@
       {#if app.computerSupported}
         <div class="menu-item static">
           <Icon name="monitor" size={16} />Computer<span class="state">{computerOn ? 'On' : 'Off'}</span>
+        </div>
+      {/if}
+      {#if app.computerSupported && (computerOn || (app.isPrimary && app.bots.some((b) => b.modules.includes('computer'))))}
+        <div class="menu-label">Computer mode for the next message</div>
+        <div class="flex gap-1 px-2 pb-2" role="group" aria-label="Computer mode">
+          {#each modeOptions as opt (opt.label)}
+            <button
+              class="btn sm flex-1"
+              class:solid={requestedMode === opt.value}
+              aria-pressed={requestedMode === opt.value}
+              onclick={() => { requestedMode = opt.value; open = false }}
+            >{opt.label}</button>
+          {/each}
         </div>
       {/if}
       <button class="menu-item" data-tools-settings onclick={toSettings}><Icon name="sliders" size={16} />Change in Settings › Bots</button>

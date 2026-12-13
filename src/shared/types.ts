@@ -1,5 +1,5 @@
 import type { Connection } from './sync'
-import type { ComputerDoing, ComputerMode, ComputerWait } from './computer'
+import type { ComputerDoing, ComputerMode, ComputerWait, ComputerSnapshot, LessonAnswer } from './computer'
 import type { UsageEvent, UsageView } from './usage'
 import type { ModuleId, Rules } from './rules'
 import type { McpCheck, McpImportResult, McpServerInput, McpServerView } from './mcp'
@@ -90,6 +90,8 @@ export interface Message {
   usage: Usage | null
   /** For user turns, null means the user wrote it. Bots can also send turns to workers. */
   authorBotId: string | null
+  /** An explicit choice on this request, preserved for retries and delegation. */
+  requestedMode?: ComputerMode
   /** Bot posts and topic boundaries share the same storage. */
   post: Post | null
 }
@@ -407,7 +409,8 @@ export type StreamEvent =
   | { type: 'computer'; waiting: ComputerWait }
   /** The computer tool a reply is running now, live (null once it ends); never saved. */
   | { type: 'computerDoing'; messageId: string; doing: ComputerDoing | null }
-  | { type: 'computerMode'; messageId: string; mode: ComputerMode }
+  | { type: 'computerMode'; messageId: string; sessionId: string; mode: ComputerMode }
+  | { type: 'computerShortcut'; registered: boolean }
   | { type: 'jobs' }
   | { type: 'bots' }
   | { type: 'schedules' }
@@ -546,7 +549,7 @@ export interface Api {
     list(): Promise<Job[]>
     /** The primary bot's conversation: its turns from every job thread, oldest first. */
     primary(): Promise<SessionView>
-    send(input: { text: string; attachmentIds: string[] }): Promise<SessionView>
+    send(input: { text: string; attachmentIds: string[]; requestedMode?: ComputerMode }): Promise<SessionView>
     newTopic(): Promise<SessionView>
     setStatus(id: string, status: JobStatus): Promise<void>
     detail(id: string): Promise<JobDetail>
@@ -591,7 +594,7 @@ export interface Api {
     reconcile(): Promise<MemoryView>
   }
   chat: {
-    send(input: { sessionId: string; parentId: string; text: string; attachmentIds: string[] }): Promise<SessionView>
+    send(input: { sessionId: string; parentId: string; text: string; attachmentIds: string[]; requestedMode?: ComputerMode }): Promise<SessionView>
     edit(input: { sessionId: string; messageId: string; text: string; attachmentIds: string[] }): Promise<SessionView>
     regenerate(input: { sessionId: string; assistantId: string }): Promise<SessionView>
     continue(input: { sessionId: string; assistantId: string }): Promise<SessionView>
@@ -648,6 +651,8 @@ export interface Api {
   computer: {
     supported(): Promise<boolean>
     waiting(): Promise<ComputerWait>
+    snapshot(): Promise<ComputerSnapshot>
+    answer(input: LessonAnswer): Promise<void>
     approve(id: string, approved: boolean): Promise<void>
     teachDone(id: string): Promise<void>
     setMode(sessionId: string, messageId: string, mode: ComputerMode): Promise<void>

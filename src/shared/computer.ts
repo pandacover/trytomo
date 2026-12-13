@@ -31,3 +31,15 @@ export type ComputerWait =
   | { kind: 'approval'; id: string; title: string; detail: string; sessionId: string; messageId: string }
   | { kind: 'teach'; id: string; instruction: string; step: number; total: number; sessionId: string; messageId: string }
   | null
+
+export type LessonTarget = Pick<NonNullable<ComputerWait>, 'id' | 'messageId' | 'sessionId'>
+export type LessonAnswer = LessonTarget & ({ kind: 'said'; text: string } | { kind: 'done' | 'cant_find' | 'hand_over' | 'stop' })
+
+export interface ComputerSnapshot {
+  runs: Array<{ messageId: string; sessionId: string; mode: ComputerMode; doing: ComputerDoing | null }>
+  waiting: ComputerWait
+  supported: boolean
+  pointAvailable: boolean
+  shortcutRegistered: boolean
+  hostMac: boolean
+}

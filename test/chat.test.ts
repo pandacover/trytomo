@@ -948,18 +948,26 @@ describe('computer use', () => {
     expect(t.overlay.last().teach?.instruction).toBe('Click Display')
     t.overlay.press('done')
     await settle(atStep(2))
-    // Typed while a step waits: an answer to the step, not a new message.
-    await t.run(sendTo(s, id, "There's no Night light in my menu"))
+    const snapshot = () => t.run(Chat.use((c) => Effect.sync(c.computerSnapshot)))
+    const second = t.lastWait()!
+    expect(await snapshot()).toMatchObject({
+      waiting: second, runs: [{ sessionId: s.id, messageId: id, mode: 'teach', doing: { label: 'Step 2 of 3' } }]
+    })
+    const reply = (step: string, text: string, sessionId = s.id) =>
+      Chat.use((c) => c.answerLesson({ id: step, sessionId, messageId: id, kind: 'said', text }))
+    expect((await t.run(Effect.flip(reply(second.id, 'done', 'elsewhere')))).message).toContain('step has ended')
+    await t.run(reply(second.id, "There's no Night light in my menu"))
     await settle(atStep(3))
-    await t.run(sendTo(s, id, 'done'))
+    expect((await t.run(Effect.flip(reply(second.id, 'done')))).message).toContain('step has ended')
+    await t.run(reply(t.lastWait()!.id, 'done'))
     await t.waitForDone(1)
 
+    expect(await snapshot()).toMatchObject({ waiting: null, runs: [] })
     expect(denied).toContain('The user wants to learn this')
-    expect(results).toEqual([
-      'The user did it. Look at the screen before the next step.',
-      `The user said: "There's no Night light in my menu"`,
-      'The user did it. Look at the screen before the next step.'
-    ])
+    expect(results[0]).toContain('The user did it.')
+    expect(results[0]).toContain('Screenshot 1024x576px')
+    expect(results[1]).toBe(`The user said: "There's no Night light in my menu"`)
+    expect(results[2]).toContain('Screenshot 1024x576px')
     expect(t.replies()).toHaveLength(1)
     const after = await t.run(Chat.use((c) => c.view(s.id)))
     expect(after.path).toHaveLength(2)
@@ -972,6 +980,37 @@ describe('computer use', () => {
       ].join('\n')
     )
     expect(t.overlay.last().teach).toBeNull()
+  })
+
+  test('a stop targets the exact lesson while an independent chat can still finish', async () => {
+    const gate = Promise.withResolvers<void>()
+    const t = withComputer(async function* (t) {
+      if (t.call.prompt.at(-1)?.text?.startsWith('[mode: teach]')) {
+        yield* t.tool('mcp__computer__look_at_screen')
+        yield* t.tool('mcp__computer__teach_step', { instruction: 'Click Display', step: 1, total: 2, x: 100, y: 100 })
+      } else {
+        await gate.promise
+      }
+      yield* t.text('Finished.')
+      yield t.result()
+    })
+    const s = await t.run(computerChat)
+    const other = await t.run(computerChat)
+    const view = await t.run(Chat.use((c) => c.send({ sessionId: s.id, parentId: s.rootId, text: 'Écran', attachmentIds: [], requestedMode: 'teach' })))
+    expect(view.path[0]!.message.requestedMode).toBe('teach')
+    await settle(() => t.lastWait()?.kind === 'teach')
+    const target = t.lastWait()!
+    await t.run(sendTo(other, other.rootId, 'Choose'))
+    await settle(() => t.replies().length === 2)
+    expect(t.lastWait()).toEqual(target)
+    await t.run(Chat.use((c) => c.answerLesson({ kind: 'stop', id: target.id, messageId: target.messageId, sessionId: s.id })))
+    await t.waitForDone(1)
+    expect((await messageOf(t, s.id)).status).toBe('stopped')
+    expect(t.overlay.last().teach).toBeNull()
+    expect((await messageOf(t, other.id)).status).toBe('streaming')
+    gate.resolve()
+    await t.waitForDone(2)
+    expect((await messageOf(t, other.id)).status).toBe('complete')
   })
 
   test('each message picks the mode: "show me how" teaches, "just do it" mid-step hands over, a follow-up keeps the mode', async () => {
@@ -994,7 +1033,8 @@ describe('computer use', () => {
     await t.run(sendTo(s, s.rootId, 'Show me how to turn on dark mode'))
     await settle(() => t.lastWait()?.kind === 'teach')
     expect(tagOf(0)).toBe('teach')
-    await t.run(sendTo(s, await lastId(), 'Just do it for me'))
+    const w = t.lastWait()!
+    await t.run(Chat.use((c) => c.answerLesson({ id: w.id, sessionId: s.id, messageId: w.messageId, kind: 'said', text: 'Just do it for me' })))
     await t.waitForDone(1)
     expect(click).toBe('allow')
     expect(await modeSaved()).toBe('do')
@@ -1033,7 +1073,15 @@ describe('computer use', () => {
     expect(modes()).toEqual(['teach'])
     t.overlay.press('cant_find')
     await settle(() => { const w = t.lastWait(); return w?.kind === 'teach' && w.step === 2 })
+    // The approval takes visual priority. Switching still releases this lesson and leaves the other request alone.
+    const pending = t.run(ComputerUse.use((c) => c.ask({ sessionId: 'other', messageId: 'another' }, 'Permission', 'Check')))
+    await settle(() => t.lastWait()?.kind === 'approval')
+    const approval = t.lastWait()!
     await t.run(Chat.use((c) => c.setComputerMode({ sessionId: s.id, messageId: id, mode: 'do' })))
+    expect(await t.run(ComputerUse.use((c) => Effect.sync(c.teachWait)))).toBeNull()
+    expect(t.lastWait()).toEqual(approval)
+    await t.run(ComputerUse.use((c) => c.approve(approval.id, false)))
+    await pending
     await t.waitForDone(1)
     expect(modes()).toEqual(['teach', 'do'])
     expect(results[0]).toContain("The user pressed \"Can't find it\"")

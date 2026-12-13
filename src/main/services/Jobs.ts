@@ -1,7 +1,7 @@
 // The primary conversation stays in one session. Delegating work opens a job,
 // whose reports come back to the primary as new turns.
 import { Context, Effect, FiberMap, Layer } from 'effect'
-import type { Job, JobStatus, SessionView } from '@shared/types'
+import type { Job, JobStatus, Message, SessionView } from '@shared/types'
 import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
 import { Agent } from '../agent/driver'
 import { ComputerUse } from '../computer'
@@ -18,7 +18,7 @@ export class Jobs extends Context.Service<
   Jobs,
   {
     readonly primary: Effect.Effect<SessionView, DbError>
-    readonly send: (input: { text: string; attachmentIds: string[] }) => Effect.Effect<SessionView, JobsError>
+    readonly send: (input: { text: string; attachmentIds: string[]; requestedMode?: Message['requestedMode'] }) => Effect.Effect<SessionView, JobsError>
     readonly newTopic: Effect.Effect<SessionView, DbError>
     readonly setStatus: (jobId: string, status: JobStatus) => Effect.Effect<void, DbError>
     readonly quiet: Effect.Effect<Job[], DbError>
@@ -53,21 +53,11 @@ export class Jobs extends Context.Service<
         return { session, path: d.primaryPath(session.id) }
       })
 
-      const send = Effect.fn('Jobs.send')(function* (input: { text: string; attachmentIds: string[] }) {
+      const send = Effect.fn('Jobs.send')(function* (input: { text: string; attachmentIds: string[]; requestedMode?: Message['requestedMode'] }) {
         if (!input.text.trim() && input.attachmentIds.length === 0) return yield* new InvalidInput({ message: 'Message is empty' })
-        // A Show-me step waits in one of the bot's threads: the message answers it there (Chat.send does).
-        const waiting = computer.waiting()
-        if (waiting?.kind === 'teach' && input.text.trim()) {
-          const thread = yield* db.use((d) => d.getSession(waiting.sessionId))
-          if (thread) {
-            const parentId = yield* db.use((d) => d.activeLeaf(thread))
-            yield* chat.add({ sessionId: thread.id, parentId, text: input.text, attachmentIds: [] })
-            return yield* primary
-          }
-        }
         const session = yield* db.use((d) => d.primarySession())
         const parentId = yield* db.use((d) => d.activeLeaf(session))
-        yield* chat.add({ sessionId: session.id, parentId, text: input.text, attachmentIds: input.attachmentIds, via: session.id })
+        yield* chat.add({ ...input, sessionId: session.id, parentId, via: session.id })
         return yield* primary
       })
 

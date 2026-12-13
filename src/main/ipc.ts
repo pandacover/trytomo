@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { BrowserWindow, app, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import { Cause, Effect, type ManagedRuntime } from 'effect'
 import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, ProviderId, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
+import type { ComputerMode, LessonAnswer } from '@shared/computer'
 import { isOpenAIModel } from '@shared/models'
 import { cleanModules, cleanRules } from '@shared/rules'
 import { cleanAvatar } from '@shared/bots'
@@ -95,6 +96,17 @@ const askAnswer = (v: unknown): AskAnswer => {
 const str = (v: unknown, name: string): string => {
   if (typeof v !== 'string') throw new TypeError(`${name} must be a string`)
   return v
+}
+const computerMode = (mode: unknown): ComputerMode => {
+  if (mode !== 'teach' && mode !== 'do') throw new TypeError('Invalid computer mode')
+  return mode
+}
+const lessonAnswer = (v: LessonAnswer): LessonAnswer => {
+  const target = { id: str(v.id, 'id'), sessionId: str(v.sessionId, 'sessionId'), messageId: str(v.messageId, 'messageId') }
+  const kind = v.kind
+  if (kind === 'said') return { ...target, kind, text: str(v.text, 'text') }
+  if (kind === 'done' || kind === 'cant_find' || kind === 'hand_over' || kind === 'stop') return { ...target, kind }
+  throw new TypeError('Invalid lesson answer')
 }
 type Rect = { x: number; y: number; width: number; height: number }
 const rect = (v: unknown): Rect | undefined => {
@@ -231,7 +243,11 @@ const handlers: Record<string, Handler> = {
 
   'jobs:list': () => dbUse((d) => d.listJobs()),
   'jobs:primary': () => Jobs.use((j) => j.primary),
-  'jobs:send': (input) => Jobs.use((j) => j.send({ text: str(input.text, 'text'), attachmentIds: ids(input.attachmentIds) })),
+  'jobs:send': (input) => Jobs.use((j) => j.send({
+    text: str(input.text, 'text'),
+    attachmentIds: ids(input.attachmentIds),
+    requestedMode: input.requestedMode === undefined ? undefined : computerMode(input.requestedMode)
+  })),
   'jobs:newTopic': () => Jobs.use((j) => j.newTopic),
   'jobs:setStatus': (id, status) => Jobs.use((j) => j.setStatus(str(id, 'id'), status === 'done' ? 'done' : 'open')),
   'jobs:detail': (id) => Team.use((t) => t.detail(str(id, 'id'))),
@@ -287,6 +303,7 @@ const handlers: Record<string, Handler> = {
   'chat:send': (input) =>
     Chat.use((chat) =>
       chat.send({
+        requestedMode: input.requestedMode === undefined ? undefined : computerMode(input.requestedMode),
         sessionId: str(input.sessionId, 'sessionId'),
         parentId: str(input.parentId, 'parentId'),
         text: str(input.text, 'text'),
@@ -435,11 +452,13 @@ const handlers: Record<string, Handler> = {
     }),
 
   'computer:supported': () => ComputerUse.use((c) => Effect.succeed(c.supported)),
+  'computer:snapshot': () => Chat.use((c) => Effect.sync(c.computerSnapshot)),
+  'computer:answer': (input) => Chat.use((c) => c.answerLesson(lessonAnswer(input))),
   'computer:waiting': () => ComputerUse.use((c) => Effect.sync(c.waiting)),
   'computer:approve': (id, approved) => ComputerUse.use((c) => c.approve(str(id, 'id'), approved === true)),
   'computer:teachDone': (id) => ComputerUse.use((c) => c.teachDone(str(id, 'id'))),
   'computer:setMode': (sessionId, messageId, mode) =>
-    Chat.use((c) => c.setComputerMode({ sessionId: str(sessionId, 'sessionId'), messageId: str(messageId, 'messageId'), mode: mode === 'teach' ? 'teach' : 'do' }))
+    Chat.use((c) => c.setComputerMode({ sessionId: str(sessionId, 'sessionId'), messageId: str(messageId, 'messageId'), mode: computerMode(mode) }))
 }
 
 /** Calls made while the app quits are never answered; the window closes before it could use one. */

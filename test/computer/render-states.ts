@@ -281,6 +281,48 @@ const renderInElectron = async (outDir: string) => {
     overlay.show(false, teach({ x: 120, y: 180, width: Math.min(W - 240, 840), height: 40 }, 1, 2, 'Click the address bar.', 'wide_1'), null), 14, 80)
   overlay.show(false, null, null)
 
+  // A browser tab under the normal notch stays clickable. Check actual hit rectangles in both
+  // processes after camera, target, instruction size and viewport changes.
+  const checkTab = async (name: string, tab: Rect, step: number, camera: boolean) => {
+    const instruction = step === 1 ? 'Click this tab.' : 'Find the outlined tab in the row at the top of your browser. Click it once to switch to this page. '.repeat(step === 2 ? 20 : 1)
+    send({ acting: false, teach: { rect: tab, instruction, step, total: 3, id: name },
+      notch: { text: 'Your turn', waiting: true, camera: camera ? { width: 200, height: 37 } : null } })
+    await shot(name, '.notch, .callout')
+    const page = await hits()
+    const reported = hitLog.at(-1)?.rects ?? []
+    const controls = await box('.notch .actions, .callout .row')
+    if (!controls || controls.y < -1 || controls.y + controls.height > H + 1) throw new Error(`${name}: buttons offscreen`)
+    sequences[name] = { page, reported, tab }
+    for (const boxes of [page, reported]) {
+      if (boxes.length !== 2) throw new Error(`${name}: missing lesson controls`)
+      for (const r of boxes) {
+        if (r.x < -1 || r.y < -1 || r.x + r.width > W + 1 || r.y + r.height > H + 1)
+          throw new Error(`${name}: lesson controls offscreen`)
+        if (r.x < tab.x + tab.width && tab.x < r.x + r.width && r.y < tab.y + tab.height && tab.y < r.y + r.height)
+          throw new Error(`${name}: lesson controls intercept the tab`)
+      }
+    }
+  }
+  const tab = { x: Math.round(W / 2 - 50), y: 5, width: 100, height: 30 }
+  await checkTab('teach-top-center', tab, 1, false)
+  await checkTab('teach-moved-camera', { ...tab, x: tab.x + 70 }, 2, true)
+  const card = (await box('.callout'))!
+  const move = { x: Math.round((card.x + 20) * scale), y: Math.round((card.y + 15) * scale) }
+  const end = { x: Math.round((W - 200) * scale), y: Math.round((H - 120) * scale) }
+  wc().sendInputEvent({ type: 'mouseDown', ...move, button: 'left', clickCount: 1 })
+  wc().sendInputEvent({ type: 'mouseMove', ...end, modifiers: ['leftbuttondown'] })
+  wc().sendInputEvent({ type: 'mouseUp', ...end, button: 'left', clickCount: 1 })
+  await settle()
+  if (!(await box('.callout.pinned'))) throw new Error('could not pin the lesson controls')
+  wc().setZoomFactor(scale * 1.2)
+  await settle()
+  ;({ W, H } = await wc().executeJavaScript('({ W: innerWidth, H: innerHeight })'))
+  await checkTab('teach-pin-smaller-display', { ...tab, x: Math.round(W / 2 - 50) }, 3, false)
+  wc().setZoomFactor(scale)
+  await settle()
+  ;({ W, H } = await wc().executeJavaScript('({ W: innerWidth, H: innerHeight })'))
+  overlay.show(false, null, null)
+
   // Resending the same approval must preserve the timer and the armed state.
   const armChecks: unknown[] = []
   for (const pushAfter of [300, APPROVE_ARM_MS + 100]) {

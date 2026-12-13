@@ -15,12 +15,11 @@
    */
   const bridge = (window as unknown as { computerOverlay: ComputerOverlayBridge }).computerOverlay
 
-  type Box = { x: number; y: number; w: number; h: number }
+  import { clamp, notchPosition, pinnedPosition, type Box } from './layout'
   const PAD = 6
   const holeOf = (r: { x: number; y: number; width: number; height: number }): Box => ({ x: r.x - PAD, y: r.y - PAD, w: r.width + PAD * 2, h: r.height + PAD * 2 })
-  const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
-  /** Keeps a position 8 px inside the screen. */
-  const clamp = (v: number, max: number) => Math.min(Math.max(8, v), max - 8)
+  let vw = $state(window.innerWidth)
+  let vh = $state(window.innerHeight)
 
   const reduce = window.matchMedia('(prefers-reduced-motion: reduce)')
   /** Enter and leave: short eased fades; things that come from an edge slide from it. */
@@ -47,14 +46,13 @@
 
   /** Where the user dragged the callout, and the grab point while they drag it. */
   let pin = $state<{ left: number; top: number } | null>(null)
-  let drag: { dx: number; dy: number } | null = null
+  let drag = $state<{ dx: number; dy: number } | null>(null)
   let calloutEl: HTMLElement | undefined = $state()
 
   const show = (next: OverlayState) => {
     // Where the user dragged the callout holds for the rest of the lesson (a lesson starts at
     // step 1), unless it would cover the next target.
     if (next.teach?.step === 1 && st.teach?.step !== 1) pin = null
-    if (pin && next.teach && calloutEl && overlaps({ x: pin.left, y: pin.top, w: calloutEl.offsetWidth, h: calloutEl.offsetHeight }, holeOf(next.teach.rect))) pin = null
     st = next
   }
   $effect(() => {
@@ -115,7 +113,8 @@
   }
   $effect(() => {
     void st
-    void pin
+    void pinned
+    void dock
     void tick().then(() => {
       report()
       follow()
@@ -202,8 +201,15 @@
 
   /** Past this many steps the progress dashes would overflow the callout; the count alone says it. */
   const MAX_DASHES = 8
-  const CALLOUT_W = 320
+  const calloutWidth = $derived(Math.min(320, vw - 16))
   const GAP = 12
+  // Let long instructions scroll before they crowd the status bar or the highlighted control.
+  const calloutLimit = $derived.by(() => {
+    const full = vh - 16 - (n ? 42 : 0)
+    if (!hole) return full
+    const room = Math.max(hole.y, vh - hole.y - hole.h) - GAP - 8 - (n ? 42 : 0)
+    return Math.min(full, Math.max(150, room))
+  })
   /** The callout's rendered height (a guess until it has rendered once). */
   let calloutH = $state(124)
   /**
@@ -235,20 +241,31 @@
   // Above, it hangs from its bottom edge (lifted by its own height), so its height never moves it.
   const callout = $derived.by(() => {
     if (!hole) return null
-    const vw = window.innerWidth
-    const vh = window.innerHeight
     const h = calloutH
-    const left = Math.min(Math.max(16, hole.x), vw - CALLOUT_W - 16)
-    const at = (l: number, top: number, side: 'below' | 'above' | 'beside' | 'inside') => ({ left: clamp(l, vw - CALLOUT_W), top: clamp(top, vh - h), side, lift: false })
+    const left = Math.min(Math.max(16, hole.x), vw - calloutWidth - 16)
+    const at = (l: number, top: number, side: 'below' | 'above' | 'beside' | 'inside') => ({ left: clamp(l, vw - calloutWidth), top: clamp(top, vh - h), side, lift: false })
     if (hole.y + hole.h + GAP + h + 8 <= vh) return at(left, hole.y + hole.h + GAP, 'below')
-    if (hole.y - GAP - h >= 8) return { left: clamp(left, vw - CALLOUT_W), top: Math.min(hole.y - GAP, vh - 8), side: 'above' as const, lift: true }
+    if (hole.y - GAP - h >= 8) return { left: clamp(left, vw - calloutWidth), top: Math.min(hole.y - GAP, vh - 8), side: 'above' as const, lift: true }
     // Beside: level with the middle of the part of the target that's on screen.
     const top = (Math.max(0, hole.y) + Math.min(vh, hole.y + hole.h)) / 2 - h / 2
-    if (hole.x + hole.w + GAP + CALLOUT_W + 8 <= vw) return at(hole.x + hole.w + GAP, top, 'beside')
-    if (hole.x - GAP - CALLOUT_W >= 8) return at(hole.x - GAP - CALLOUT_W, top, 'beside')
+    if (hole.x + hole.w + GAP + calloutWidth + 8 <= vw) return at(hole.x + hole.w + GAP, top, 'beside')
+    if (hole.x - GAP - calloutWidth >= 8) return at(hole.x - GAP - calloutWidth, top, 'beside')
     return at(hole.x + GAP, hole.y + GAP, 'inside')
   })
+
+  const pinned = $derived(pinnedPosition(pin, vw, vh, calloutWidth, calloutH, hole, !!drag))
+  let panelHeight = $state(0)
+  const dock = $derived.by(() => {
+    const card = callout ? {
+      x: pinned?.left ?? callout.left,
+      y: pinned?.top ?? (callout.top - (callout.lift ? calloutH : 0)),
+      w: calloutWidth, h: calloutH
+    } : null
+    return notchPosition(vw, vh, n?.camera ?? null, panelHeight, hole, card)
+  })
 </script>
+
+<svelte:window bind:innerWidth={vw} bind:innerHeight={vh} />
 
 {#if st.acting}
   <!-- Computer use is driving: a hairline in the orb colours around the screen. The chat says what it's doing. -->
@@ -263,9 +280,10 @@
   </div>
   <div
     class="callout cu-paper"
-    class:pinned={!!pin}
+    class:pinned={!!pinned}
     class:placed
-    style="left:{pin?.left ?? callout.left}px;top:{pin?.top ?? callout.top}px;translate:0 {callout.lift && !pin ? '-100%' : '0'};width:{CALLOUT_W}px"
+    style:max-height={`${calloutLimit}px`}
+    style="left:{pinned?.left ?? callout.left}px;top:{pinned?.top ?? callout.top}px;translate:0 {callout.lift && !pinned ? '-100%' : '0'};width:{calloutWidth}px"
     role="dialog"
     tabindex="-1"
     aria-label="Step {t.step} of {t.total}"
@@ -276,7 +294,7 @@
     onpointermove={onmove}
     onpointerup={onup}
     onpointercancel={onup}
-    in:fade={{ duration: 220, y: callout.side === 'above' && !pin ? -6 : 6 }}
+    in:fade={{ duration: 220, y: callout.side === 'above' && !pinned ? -6 : 6 }}
     out:fade={{ duration: 160 }}
   >
     <div class="meta">
@@ -303,7 +321,9 @@
        right. An approval opens it downwards (the same element, so nothing re-enters). -->
   <div
     class="notch cu-ink"
-    class:camera={!!n.camera}
+    class:camera={dock.camera}
+    class:bottom={dock.y > 0}
+    style:left={`${dock.x}px`}
     class:asking
     style={n.camera ? `--cam-w:${n.camera.width}px;--cam-h:${n.camera.height}px` : ''}
     role={ask ? 'alertdialog' : 'status'}
@@ -318,7 +338,7 @@
         <!-- A new status fades in where the last one was, which goes at once: two never overlap. -->
         <span class="text-slot">{#key n.text}<span class="text" in:fade={{ duration: 120 }}>{n.text}</span>{/key}</span>
       </button>
-      {#if n.camera}<span class="housing" aria-hidden="true"></span>{/if}
+      {#if dock.camera}<span class="housing" aria-hidden="true"></span>{/if}
       <span class="actions">
         <!-- Point: mark something on screen for the next message (PointLayer.svelte). -->
         <button class="cu-btn small" onclick={() => bridge.press('point')} title="Point at something on screen for your next message">
@@ -330,7 +350,7 @@
       </span>
     </div>
     <!-- An approval waits: asked right here, answered through the same call as the chat's card. -->
-    <div class="body" inert={!ask}>
+    <div class="body" bind:offsetHeight={panelHeight} inert={!ask}>
       <div class="body-in">
         {#if shownAsk}
           <p class="ask-title" id="ask-title" bind:this={titleEl}>{shownAsk.title}</p>
@@ -458,6 +478,9 @@
 
   .callout {
     position: fixed;
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
     padding: 14px 16px;
     border-radius: var(--cu-r-card);
     cursor: grab;
@@ -503,6 +526,7 @@
     justify-self: end;
   }
   .callout p {
+    overflow-y: auto;
     margin: 8px 0 12px;
     font-family: var(--cu-display);
     font-size: 18px;
@@ -513,7 +537,9 @@
     overflow-wrap: break-word;
   }
   .row {
+    flex-shrink: 0;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
   }
@@ -533,14 +559,16 @@
   .notch {
     position: fixed;
     top: 0;
-    left: 0;
-    right: 0;
-    margin: 0 auto;
     /* One width for every state, so the notch never jumps as its text changes. */
     width: 460px;
     max-width: calc(100vw - 24px);
     border-radius: 0 0 20px 20px;
     overflow: hidden;
+  }
+  .notch.bottom {
+    top: auto;
+    bottom: 0;
+    border-radius: 20px 20px 0 0;
   }
   .head {
     display: flex;

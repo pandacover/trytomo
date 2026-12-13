@@ -151,10 +151,18 @@ export class Team extends Context.Service<
       const fail = (text: string): TeamResult => ({ ok: false, text, step: null })
 
       /** Deliver a post to the recipient’s own thread, creating it if necessary. */
-      const deliver = (job: Job, from: Bot, to: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
+      const deliver = (job: Job, from: Bot, to: Bot, text: string, kind: Post['kind'], files: readonly string[] = [], guide = false) =>
         Effect.gen(function* () {
           const thread = sync((d) => d.workerThread(job.id, to.id, true))
           if (!thread) return null
+          // A second worker brought into a walkthrough must inherit the same restriction, even
+          // if the task arrives as a steering message in the middle of an existing reply.
+          if (guide) {
+            sync((d) => d.updateSession(thread.id, { computerMode: 'teach' }))
+            for (const r of chat.running()) {
+              if (r.sessionId === thread.id) yield* chat.setComputerMode({ ...r, mode: 'teach' })
+            }
+          }
           const turn = yield* chat.queue({ sessionId: thread.id, text, from: from.id, post: { kind, to: to.id, state: null }, attachmentIds: files })
           const state: 'started' | 'steering' | 'held' = turn.started ? 'started' : turn.steering ? 'steering' : 'held'
           return { id: thread.id, state, messageId: turn.messageId }
@@ -236,9 +244,11 @@ export class Team extends Context.Service<
               const task = input.task.trim()
               if (!task) return fail('The task is empty.')
               const title = titleFrom(input.title?.trim() || task)
-              // Infer mode from user wording when omitted. The delegated task is bot-authored.
-              const userWords = answering.find((m) => !m.authorBotId)?.content
-              const mode = input.mode ?? (userWords ? decideMode(userWords, 'do') : 'do')
+              // Preserve an explicit choice and never let a bot turn a walkthrough into input.
+              const user = answering.find((m) => !m.authorBotId)
+              const previous = sync((d) => d.getSession(ctx.sessionId)?.computerMode ?? 'do')
+              const guidance = user && decideMode(user.content, previous) === 'teach'
+              const mode = user?.requestedMode ?? (guidance ? 'teach' : input.mode ?? 'do')
               const { job } = sync((d) =>
                 d.createJob({ title, botId: doer.id, threadBotId: me.id, parentJobId: input.subTask ? (ctx.jobId ?? null) : null })
               )
@@ -328,6 +338,7 @@ export class Team extends Context.Service<
               const brought: string[] = []
               const threads: string[] = []
               const fates: string[] = []
+              const guide = sync((d) => d.getSession(ctx.sessionId)?.computerMode === 'teach')
               for (const b of recipients) {
                 const self = b.id === me.id
                 if (b.isPrimary && !self) {
@@ -335,7 +346,7 @@ export class Team extends Context.Service<
                   continue
                 }
                 if (!onJob.includes(b.id)) brought.push(b.name)
-                const thread = yield* deliver(job, me, b, text, 'message')
+                const thread = yield* deliver(job, me, b, text, 'message', [], guide)
                 if (!thread) continue
                 threads.push(thread.id)
                 const name = self ? 'Your own thread on the job' : b.name

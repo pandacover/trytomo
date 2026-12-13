@@ -3,10 +3,9 @@
 // instead. Keep the window focusable so Chromium doesn't eat the first click (MA_NOACTIVATEANDEAT).
 import { join } from 'node:path'
 import { app, BrowserWindow, globalShortcut, ipcMain, screen, type Display, type Rectangle } from 'electron'
-import { STOP_SHORTCUT } from '@shared/computer'
 import type { OverlayRect, OverlayState, OverlayTeach } from '../../preload/computer-overlay'
 import type { TeachTarget } from './interaction'
-import { type Activity, type OverlayAnswer, type OverlayPort, cameraHousing } from './port'
+import { type Activity, type OverlayAnswer, type OverlayPort, cameraHousing, stopBinding } from './port'
 
 /** The platform reports rects in input space (physical pixels on Windows); the overlay works in DIPs. */
 const toDip = (r: Rectangle): Rectangle => (process.platform === 'win32' ? screen.screenToDipRect(null, r) : r)
@@ -19,6 +18,7 @@ export interface ElectronOverlayOptions {
   page?: string
   /** Gives focus back to the app the user was in, after they pressed or dragged something on the overlay. */
   refocus?: () => void
+  onShortcut?: (registered: boolean) => void
 }
 
 /**
@@ -54,13 +54,13 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
   let protecting = false
   const answerListeners: Array<(a: OverlayAnswer) => void> = []
   const stopListeners: Array<() => void> = []
-  let holdingKey = false
   let pointOn: Display | null = null
   const pointListeners: Array<() => void> = []
   const lostListeners: Array<() => void> = []
   const pressed = () => {
     for (const f of stopListeners) f()
   }
+  const shortcut = stopBinding(globalShortcut, pressed, opts.onShortcut)
   /** The overlay's controls as the renderer last reported them (DIPs, window-relative). */
   let hits: OverlayRect[] = []
   let taking = false
@@ -252,16 +252,10 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     onPointPress: (f) => void pointListeners.push(f),
     onPageLost: (f) => void lostListeners.push(f),
     showChat,
-    stopKey: (on) => {
-      if (on === holdingKey) return
-      holdingKey = on
-      if (!on) return globalShortcut.unregister(STOP_SHORTCUT)
-      if (!globalShortcut.register(STOP_SHORTCUT, pressed)) console.warn(`[computer] ${STOP_SHORTCUT} is held by another app; Stop works from the chat only`)
-    },
+    ...shortcut,
     onStopKey: (f) => void stopListeners.push(f),
     dispose: () => {
-      if (holdingKey) globalShortcut.unregister(STOP_SHORTCUT)
-      holdingKey = false
+      shortcut.stopKey(false)
       app.off('browser-window-created', onCreated)
       app.off('browser-window-focus', refocused)
       app.off('browser-window-blur', refocused)

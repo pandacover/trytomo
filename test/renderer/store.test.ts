@@ -49,6 +49,11 @@ interface Store {
   retrying: Map<string, number>
   drafts: Map<string, unknown>
   computerWait: unknown
+  loadComputer(): Promise<void>
+  computerModes: Map<string, string>
+  computerOwners: Map<string, string>
+  computerDoing: Map<string, unknown>
+  stopShortcut: string | null
   mcpServers: McpServerView[]
   schedules: { id: string }[]
   settings: any
@@ -252,6 +257,29 @@ describe('pinning, finishing and approvals', () => {
     expect(app.primaryBot!.approvesForUser).toBeNull()
     await done
     expect(app.primaryBot!.approvesForUser).toBe('approve things for me')
+  })
+
+  test('a fresh snapshot restores a live computer job and clears ended jobs on resync', async () => {
+    const running = { sessionId: 'a', messageId: 'r1', mode: 'teach', doing: { label: 'Step 2' } }
+    const waiting = { kind: 'teach', id: 'wait', sessionId: 'a', messageId: 'r1' }
+    handlers.set('computer.snapshot', async () => ({ runs: [running], waiting, hostMac: true, shortcutRegistered: true }))
+    await app.loadComputer()
+    expect(app.computerOwners.get('r1')).toBe('a')
+    expect(app.computerModes.get('r1')).toBe('teach')
+    expect(app.computerDoing.get('r1')).toEqual(running.doing)
+    expect(app.computerWait).toEqual(waiting)
+    expect(app.stopShortcut).toBe('⌃ ⌥ Esc')
+    const pending = app.loadComputer()
+    app.onEvent({ type: 'computerMode', sessionId: 'a', messageId: 'r1', mode: 'do' })
+    app.onEvent({ type: 'computer', waiting: null })
+    await pending
+    expect(app.computerModes.get('r1')).toBe('do')
+    expect(app.computerWait).toBeNull()
+    handlers.set('computer.snapshot', async () => ({ runs: [], waiting: null, hostMac: false, shortcutRegistered: false }))
+    await app.loadComputer()
+    expect(app.computerOwners.size + app.computerModes.size + app.computerDoing.size).toBe(0)
+    expect(app.computerWait).toBeNull()
+    expect(app.stopShortcut).toBeNull()
   })
 
   test('answering a computer approval hides its card at once; a failed answer brings it back', async () => {

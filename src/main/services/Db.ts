@@ -197,7 +197,8 @@ export const MIGRATIONS: string[] = [
   // Avoid scanning all messages on every sidebar refresh or reconciler tick.
   `create index if not exists messages_streaming on messages(session_id) where status = 'streaming';
   create index if not exists attachments_path on attachments(path);
-  alter table messages add column about_job_id text;`
+  alter table messages add column about_job_id text;`,
+  `alter table messages add column requested_mode text;`
 ]
 
 interface SessionRow {
@@ -241,6 +242,7 @@ interface MessageRow {
   post_kind: string | null
   post_to: string | null
   post_state: string | null
+  requested_mode: ComputerMode | null
 }
 
 interface AttachmentRow {
@@ -444,6 +446,7 @@ export const makeDb = (file: string) => {
       attachments: (atts.get(r.id) ?? []).map(publicAttachment),
       usage: parseJson<Usage | null>(r.usage, null),
       authorBotId: r.author_bot_id,
+      ...(r.requested_mode ? { requestedMode: r.requested_mode } : {}),
       post: postOf(r)
     }))
   }
@@ -462,8 +465,8 @@ export const makeDb = (file: string) => {
     const id = randomUUID()
     const now = Date.now()
     run(
-      `insert into messages (id, session_id, parent_id, role, content, status, line_count, model, created_at, author_bot_id, post_kind, post_to, post_state)
-       values (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+      `insert into messages (id, session_id, parent_id, role, content, status, line_count, model, created_at, author_bot_id, post_kind, post_to, post_state, requested_mode)
+       values (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       m.sessionId,
       m.parentId,
@@ -475,7 +478,8 @@ export const makeDb = (file: string) => {
       m.authorBotId ?? null,
       m.post?.kind ?? null,
       m.post?.to ?? null,
-      m.post?.state ?? null
+      m.post?.state ?? null,
+      m.requestedMode ?? null
     )
     const parent = prepare('update messages set active_child_id = ? where id = ? and session_id = ?').run(id, m.parentId, m.sessionId)
     if (!parent.changes) throw new Error('Message parent not found in this session')
@@ -674,6 +678,7 @@ export const makeDb = (file: string) => {
           status: m.status === 'streaming' ? 'interrupted' : m.status,
           model: m.model,
           authorBotId: m.authorBotId,
+          requestedMode: m.requestedMode,
           post: m.post
         })
         run(

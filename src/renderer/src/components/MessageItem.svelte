@@ -5,8 +5,6 @@
   import { parseContentCached, type ContentBlock } from '@shared/artifacts'
   import { modelName } from '@shared/models'
   import { splitSteps, type Step } from '@shared/steps'
-  import { stopShortcutLabel } from '@shared/computer'
-  import { isMac } from '@/lib/keys'
   import AskCard from './AskCard.svelte'
   import ComputerWaitCard from './ComputerWaitCard.svelte'
   import LimitPause from './LimitPause.svelte'
@@ -371,10 +369,18 @@
         Connection dropped. Reconnecting{reconnecting > 1 ? ` (try ${reconnecting})` : ''}…
       </div>
     {/if}
+    {#if blocks.some((block) => block.type === 'steps' && block.steps.some((step) => step.tool === 'computer_takeover'))}
+      <p class="text-body text-fg-2" role="status">You have control. Send a new message to continue.</p>
+    {/if}
     {#if computerRun}
       <div class="-mt-2 flex h-6 items-center gap-2 text-caption text-fg-3" in:fade={{ duration: 200 }} out:collapse>
-        <span class="inline-flex items-center gap-1 text-fg-2" aria-label={stopShortcutLabel(isMac)}>{#each stopShortcutLabel(isMac).split(' ') as k (k)}<kbd class="kbd" aria-hidden="true">{k}</kbd>{/each}</span>
-        <span>stops it from any app</span>
+        {#if app.stopShortcut}
+          <span class="inline-flex items-center gap-1 text-fg-2" aria-label={app.stopShortcut}>{#each app.stopShortcut.split(' ') as k (k)}<kbd class="kbd" aria-hidden="true">{k}</kbd>{/each}</span>
+          <span>{window.api.remote.here ? 'on the host stops it' : 'stops it from any app'}</span>
+        {:else}
+          <span class="truncate" use:tip={'The host could not register the shortcut. Another app may already use it.'}>Stop shortcut unavailable</span>
+          <button class="btn sm" onclick={() => app.stopReply(message.id)}>Stop</button>
+        {/if}
         {#if mode}
           <button
             class="btn sm ml-auto"

@@ -27,7 +27,10 @@ try {
   await page.getByRole('switch', { name: 'Computer', checked: true }).waitFor()
   await page.keyboard.press('Escape')
   await page.locator('button[data-tools~="computer"]').waitFor()
-  ok((await page.getByRole('radiogroup', { name: 'Computer mode' }).count()) + (await page.getByRole('radio', { name: 'Show me' }).count()) === 0, 'the composer has no Do it / Show me control')
+  await page.locator('button[data-tools]').click()
+  await page.getByRole('group', { name: 'Computer mode' }).getByRole('button', { name: 'Show me' }).click()
+  await page.locator('button[data-tools]').click()
+  await page.getByRole('group', { name: 'Computer mode' }).getByRole('button', { name: 'Auto' }).click()
 
   // Point before any computer reply: the overlay window is made for it, and its page still hears Point.
   ok(!app.windows().some((w) => w.url().includes('computer-overlay.html')), 'no overlay window before computer use has run')
@@ -87,8 +90,12 @@ try {
   await sleep(150)
   ok((await card.count()) === 1, 'Ctrl+Enter right away does nothing')
   await sleep(700)
+  await composer.press('Control+Enter')
+  await sleep(150)
+  ok((await card.count()) === 1, 'Ctrl+Enter in the composer leaves an armed approval alone')
+  await card.focus()
   await page.keyboard.press('Control+Enter')
-  await until(async () => (await lastReply().innerText()).includes('Deleted them.'), 'Ctrl+Enter approves once armed')
+  await until(async () => (await lastReply().innerText()).includes('Deleted them.'), 'Ctrl+Enter on the armed card approves')
 
   await send('Show me how to turn on night light')
   const step = page.locator('[data-computer-wait="teach"]:not([inert])')
@@ -149,8 +156,13 @@ try {
   await until(async () => (await notch.count()) === 1 && (await notch.innerText()).includes('Your turn · Step 1 of 3'), 'the notch shows the step waiting on the user')
   await capture('overlay-notch', { url: 'computer-overlay.html' })
 
+  // A delayed handoff phrase cannot follow the lesson to another step or become a new message.
+  await composer.fill('Just do it for me')
   await done.click()
   await until(async () => /Step 2 of 3/i.test(await step.innerText()), "the overlay's Done ends the step")
+  await composer.press('Enter')
+  ok((await composer.inputValue()) === 'Just do it for me' && /Step 2 of 3/i.test(await step.innerText()), 'an outdated lesson answer stays in the draft')
+  await composer.fill('')
   await until(async () => (await overlay.locator('.callout p').innerText()) === 'Click Night light', 'the next step shows on the overlay')
   // A hidden window runs the new callout's 6 px rise only as captures force frames.
   await capture('overlay-step-2', { url: 'computer-overlay.html' })
@@ -184,6 +196,13 @@ try {
   await overlay.getByRole('button', { name: 'Do it for me' }).click()
   await until(async () => (await lastReply().innerText()).includes('Changed the scale.'), 'Do it for me hands over: the reply may act')
   ok(fake('click').length === clicksBefore + 1, 'and its click reached the platform')
+
+  // With no access to the overlay the same controls are reachable by keyboard in the chat.
+  await send('Show me how to change the scale')
+  await step.getByRole('button', { name: 'Can’t find it' }).press('Enter')
+  await until(async () => (await lastReply().innerText()).includes("Couldn't find it"), 'the chat asks for help on this step')
+  await step.getByRole('button', { name: 'Do it for me' }).press('Enter')
+  await until(async () => (await lastReply().innerText()).includes('Changed the scale.'), 'the chat hands over this step')
 
   // The mode chip switches a running reply: from showing to doing, mid-step.
   await send('Show me how to pin the tab')
@@ -397,6 +416,7 @@ try {
   await sleep(500)
   const left = await draft()
   ok(left.length === 0, `removing a Point's image removes its note too (left: ${left.join(', ') || 'none'})`)
+  ok(!kit.errors.some((e) => e.includes('TypeError')), 'no renderer exceptions on a stale or closing card')
   const overlayGot = [...new Set(await app.evaluate(() => globalThis.overlayGot))]
   ok(overlayGot.length > 0 && overlayGot.every((c) => c.startsWith('computer-overlay:')), `the overlay's window was sent only its own messages, none of the chat's (${overlayGot.join(', ')})`)
 } finally {

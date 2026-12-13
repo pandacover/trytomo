@@ -182,6 +182,7 @@ export interface NewMessage {
   status: MessageStatus
   model?: string | null
   authorBotId?: string | null
+  requestedMode?: Message['requestedMode']
   post?: Post | null
 }
 

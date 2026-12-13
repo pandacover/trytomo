@@ -185,7 +185,7 @@ describe('unread threads', () => {
     raw.exec(
       `alter table sessions drop column read_at; alter table sessions drop column activity_at;
        alter table attachments drop column video; alter table attachments drop column transcript; alter table jobs drop column approves_for_user; alter table bots drop column approves_for_user;
-       drop table schedule_runs; drop table schedules; drop table skills; alter table messages drop column about_job_id;
+       drop table schedule_runs; drop table schedules; drop table skills; alter table messages drop column about_job_id; alter table messages drop column requested_mode;
        pragma user_version = ${at}`
     )
     raw.close()

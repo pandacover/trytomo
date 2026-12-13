@@ -25,7 +25,7 @@ export const CALLS: { [N in keyof Api]: Record<Calls<Api[N]>, true> } = {
   stt: { microphone: true, transcribe: true },
   artifacts: { publish: true },
   browser: { attach: true, screenshot: true, capture: true, elementAt: true, screencast: true, shown: true, saveRecording: true, recordReply: true },
-  computer: { supported: true, waiting: true, approve: true, teachDone: true, setMode: true, point: true },
+  computer: { supported: true, waiting: true, snapshot: true, answer: true, approve: true, teachDone: true, setMode: true, point: true },
   usage: { get: true, cancelPause: true },
   appWindow: {},
   updates: { get: true, check: true, download: true, install: true },

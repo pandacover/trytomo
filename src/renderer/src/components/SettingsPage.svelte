@@ -57,7 +57,8 @@
     { label: 'App', ids: ['model', 'memory', 'voice', 'appearance', 'devices', 'about'] }
   ]
   const tabOf = (id: Tab) => tabs.find((t) => t.id === id)!
-  const asked = tabs.find((t) => t.id === takeSettingsTab())?.id
+  const requestedTab = takeSettingsTab()
+  const asked = tabs.find((t) => t.id === requestedTab)?.id
   const metered = !asked && meter.takeTab()
   let tab = $state<Tab>(asked ?? (metered ? 'usage' : (app.settings!.settings.auth === 'apiKey' ? !app.settings!.hasOpenAIKey : !app.settings!.chatgpt) ? 'account' : 'bots'))
   // On a phone the list of sections is a page of its own: picking one opens it, Back returns.
