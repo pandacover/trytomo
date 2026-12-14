@@ -16,7 +16,7 @@
   import Markdown from './Markdown.svelte'
   import NeedsLabel from './NeedsLabel.svelte'
 
-  let { message, fresh = false }: { message: Message; fresh?: boolean } = $props()
+  let { message, fresh = false, repeatedReport = false }: { message: Message; fresh?: boolean; repeatedReport?: boolean } = $props()
 
   const botBy = (id: string | null) => (id ? (app.bots.find((b) => b.id === id) ?? null) : null)
   const author = $derived(botBy(message.authorBotId))
@@ -87,7 +87,14 @@
         {/if}
       </div>
     {:else}
-      <Markdown source={message.content} streaming={false} live={false} />
+      {#if repeatedReport}
+        <details data-repeat-report>
+          <summary class="cursor-pointer text-body text-fg-2 hover:text-fg">Report from the job above</summary>
+          <Markdown source={message.content} streaming={false} live={false} />
+        </details>
+      {:else}
+        <Markdown source={message.content} streaming={false} live={false} />
+      {/if}
       {#if app.isPrimary && kind === 'report' && /\((?:Artifact|Made) “/.test(message.content)}
         <button class="btn" data-report-artifact onclick={() => app.openReportArtifacts(message.id)}>
           <Icon name="window" size={16} />Open artifact

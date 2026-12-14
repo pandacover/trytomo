@@ -347,8 +347,7 @@ export class Chat extends Context.Service<
 
       const view = Effect.fn('Chat.view')(function* (sessionId: string) {
         const session = yield* db.require('Session', (d) => d.getSession(sessionId))
-        const path = yield* db.use((d) => d.activePath(session))
-        return { session, path }
+        return yield* db.use((d) => ({ session, path: d.activePath(session), activity: d.botActivity(session) }))
       })
 
       // Direct chat calls cannot choose the speaker or bypass the group's reply budget.

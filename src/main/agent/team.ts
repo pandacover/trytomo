@@ -18,6 +18,7 @@ export interface TeamDeps {
   ) => Promise<TeamResult>
   readonly message: (ctx: RunContext, input: { text: string; to?: string | undefined; thread?: string | undefined }, signal: AbortSignal) => Promise<TeamResult>
   readonly listJobs: (ctx: RunContext) => Promise<TeamResult>
+  readonly createGroup: (ctx: RunContext, input: z.infer<typeof groupInput>, signal: AbortSignal) => Promise<TeamResult>
   /** A new worker (no `bot`), or changes to the one `bot` names, once the user approves them. */
   readonly makeBot: (ctx: RunContext, input: BotInput, signal: AbortSignal) => Promise<TeamResult>
   /**
@@ -32,6 +33,16 @@ const APPROVE_TOOL = 'approve_for_user'
 const BOT_TOOLS = ['create_bot', 'edit_bot']
 const load = (names: readonly string[]) => `ToolSearch "select:${names.map((n) => `mcp__team__${n}`).join(',')}"`
 const LOAD = load(TOOLS)
+const groupInput = z.object({
+  title: z.string().trim().min(1).max(80),
+  members: z.array(z.string().trim().min(1)).min(2).max(12).describe('Bot names, including yourself if participating. The first member leads by default.'),
+  lead: z.string().optional().describe('Name of the member who leads'),
+  mode: z.enum(['direct', 'roundtable', 'collaborate']).optional(),
+  roles: z.record(z.string(), z.string().trim().max(120)).optional().describe('Optional short roles keyed by member name'),
+  max_replies: z.number().int().min(1).max(24).optional(),
+  timeout_seconds: z.number().int().min(10).max(1800).optional(),
+  max_cost: z.number().min(0.01).max(1000).optional().describe('Optional spending limit in USD')
+})
 
 export { EFFORTS }
 
@@ -121,8 +132,8 @@ export const rosterLines = (bots: readonly Bot[], me: Bot, connections?: Connect
     })
     .join('\n')
 
-/** Where a reply runs: the primary's chat with the user, a job's shared thread, or a bot's own thread on a job. */
-export type TeamPlace = 'chat' | 'thread' | 'own'
+/** Where a reply runs: a primary or direct bot chat, a shared job thread or a bot’s own job thread. */
+export type TeamPlace = 'chat' | 'thread' | 'own' | 'direct'
 
 /** Names a bot may give start_job to hand the work to itself. */
 export const SELF_NAMES = /^(yourself|myself|me|self|you|itself)$/i
@@ -176,6 +187,19 @@ export const teamModule =
   (deps: TeamDeps): ToolModuleFactory =>
   (ctx) => {
     const { me, primary, bots, place, connections } = deps.who(ctx)
+    const createGroup = tool(
+      'create_group',
+      'Create an empty group chat after user approval. Direct starts with the lead, roundtable collects independent answers, collaborate lets members take turns.',
+      groupInput.shape,
+      (a) => guarded(ctx, () => deps.createGroup(ctx, a, ctx.signal)),
+      { searchHint: 'create_group: make a new group chat with several bots' }
+    )
+    const groupHelp = `When the user asks for a group chat, load ${load(['create_group'])} and call create_group(title, members, lead, mode). It shows an approval card before creating the group. No messages are sent.`
+    if (place === 'direct') return {
+      name: 'team',
+      instructions: `You are ${me.name}, one of the user's bots, chatting directly with the user. ${groupHelp}\nOther bots available for groups: ${bots.filter(b => b.id !== me.id).map(b => b.name).join(', ')}.`,
+      server: createSdkMcpServer({ name: 'team', version: '1.0.0', tools: [createGroup] })
+    }
     const startJob = tool(
       'start_job',
       `Primary only. Opens a job and hands it a task: to one of the user's bots, or to yourself (bot "yourself") when no bot suits it or there are none. The work starts at once in the job's own thread, and its report arrives in your conversation with the user when it is done.`,
@@ -263,7 +287,7 @@ export const teamModule =
     const approveTools = me.isPrimary && place !== 'own' ? [approveForUser] : []
     return {
       name: 'team',
-      instructions: teamInstructions(me, primary, bots, place, connections),
-      server: createSdkMcpServer({ name: 'team', version: '1.0.0', tools: [startJob, message, listJobs, ...botTools, ...approveTools] })
+      instructions: teamInstructions(me, primary, bots, place, connections) + '\n' + groupHelp,
+      server: createSdkMcpServer({ name: 'team', version: '1.0.0', tools: [startJob, message, listJobs, createGroup, ...botTools, ...approveTools] })
     }
   }

@@ -59,6 +59,7 @@ const script: Script = async function* (t) {
     else if (line === 'try wait') out.push(say(yield* t.tool('mcp__team__wait', { timeout_seconds: 1 })))
     else if (line === 'open job') out.push(say(yield* t.tool('mcp__team__start_job', { bot: 'Builder', task: 'Something new' })))
     else if (line === 'list') out.push(say(yield* t.tool('mcp__team__list_jobs', {})))
+    else if ((m = /^group (.+)$/.exec(line))) out.push(say(yield* t.tool('mcp__team__create_group', JSON.parse(m[1]!))))
     else if ((m = /^(create|edit) (\{.+\})$/.exec(line))) out.push(say(yield* t.tool(`mcp__team__${m[1]}_bot`, JSON.parse(m[2]!))))
     else if ((m = /^approve (\{.+\})$/.exec(line))) out.push(say(yield* t.tool('mcp__team__approve_for_user', JSON.parse(m[1]!))))
     else if ((m = /^(?:gate|slow) (\w+)/.exec(line))) {
@@ -99,6 +100,32 @@ const shape = async (t: T) => {
 }
 
 describe('the team tools', () => {
+  test('bot chat shows the live job request and reply without adding either to the direct branch', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout' })
+    const direct = await t.d((d) => d.botChat(scout.id)!)
+    const view = () => t.run(Chat.use((c) => c.view(direct.id)))
+    await t.send('start Scout | slow activity')
+    await t.until(async () => (await view()).activity?.at(-1)?.message.status === 'streaming', 'worker started')
+    const live = await view()
+    expect(live.path).toEqual([])
+    expect(live.activity?.map((n) => n.message.role)).toEqual(['user', 'assistant'])
+    expect(live.activity?.[0]?.message).toMatchObject({ content: 'slow activity', post: { kind: 'task' }, authorBotId: 'tomo' })
+    expect(live.activity?.[1]?.source).toEqual({ title: 'slow activity', kind: 'job' })
+    const workerId = live.activity![1]!.message.sessionId
+    expect(workerId).not.toBe(direct.id)
+    gate('activity').resolve()
+    await t.until(async () => t.tomoAnswers().length > 0)
+    await t.until(t.idle)
+    expect((await view()).activity?.at(-1)?.message).toMatchObject({ id: live.activity![1]!.message.id, status: 'complete', content: expect.stringContaining('activity finished') })
+    await t.run(Chat.use((c) => c.send({ sessionId: direct.id, parentId: direct.rootId, text: 'private question', attachmentIds: [] })))
+    await t.until(t.idle)
+    expect(promptText(t.replies().at(-1)!)).not.toContain('slow activity')
+    expect((await view()).path[0]?.message.parentId).toBe(direct.rootId)
+    await t.run(Jobs.use((j) => j.removeThread(workerId)))
+    expect((await view()).activity).toEqual([])
+  })
+
   test("Tomo's chat always has the team tools; a job's thread gets them once there is a worker; no wait tool", async () => {
     const t = setup()
     await t.send('hello')
@@ -693,6 +720,36 @@ describe('the primary makes and changes bots, with the user’s OK', () => {
     return w
   }
   const lastSaid = async (t: T) => (await t.conversation()).at(-1)!.message.content
+
+  test('primary and direct worker chats can propose a group, with approval and roster validation', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout' })
+    const groups = () => t.d((x) => x.listSessions().filter((s) => s.group))
+    const input = { title: 'Design', members: ['Tomo', 'Scout'], lead: 'scout', mode: 'collaborate', roles: { Scout: 'Designer' } }
+    await t.send('group ' + JSON.stringify(input))
+    const first = await card(t)
+    expect(first.detail).toContain('Scout (lead) — Designer')
+    expect(await groups()).toHaveLength(0)
+    await t.run(ComputerUse.use((c) => c.approve(first.id, false)))
+    await t.until(t.idle)
+    expect(await groups()).toHaveLength(0)
+
+    const direct = await t.d((d) => d.botChat(scout.id)!)
+    await t.run(Chat.use((c) => c.send({ sessionId: direct.id, parentId: direct.rootId, text: 'group ' + JSON.stringify(input), attachmentIds: [] })))
+    const next = await card(t)
+    expect(next.title).toContain('Scout wants to create')
+    expect(systemOf(t.replies().at(-1)!)).not.toContain('start_job')
+    await t.run(ComputerUse.use((c) => c.approve(next.id, true)))
+    await t.until(t.idle)
+    expect(await groups()).toMatchObject([{ title: 'Design', group: {
+      memberIds: ['tomo', scout.id], leadId: scout.id, mode: 'collaborate', roles: { [scout.id]: 'Designer' }, maxReplies: 6, timeoutSeconds: 180
+    } }])
+    expect(t.events.some((e) => e.type === 'sessions')).toBe(true)
+    await t.send('group ' + JSON.stringify({ ...input, members: ['Scout', 'scout'] }))
+    await t.until(t.idle)
+    expect(await lastSaid(t)).toContain('selected twice')
+    expect(await groups()).toHaveLength(1)
+  })
 
   test('create_bot shows what it makes, and makes it only once approved; the window is told', async () => {
     const t = setup()

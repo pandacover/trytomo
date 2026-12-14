@@ -208,7 +208,10 @@ export const MIGRATIONS: string[] = [
   `alter table sessions add column effort text;`,
   GROUPS_MIGRATION,
   GROUP_SKILLS_MIGRATION,
-  GROUP_MEMORY_MIGRATION
+  GROUP_MEMORY_MIGRATION,
+  // Look up delivered tasks without scanning every ordinary chat message.
+  `create index messages_delivered on messages(session_id, id)
+     where role = 'user' and (author_bot_id is not null or post_kind is not null) and via_session_id is null;`
 ]
 
 interface SessionRow {
@@ -621,6 +624,55 @@ export const makeDb = (file: string) => {
 
   const activePath = (session: Session): PathNode[] => pathNodes(session, activeIds(session))
 
+  /** Show delivered turns, never duplicate shared posts. Group questions appear
+   * once, with only this bot's contributions. None of these rows enter the
+   * direct branch. Keep the original IDs for streaming and approval cards. */
+  const botActivity = (chat: Session): PathNode[] => {
+    if (!chat.botId || chat.jobId || chat.kind === 'group') return []
+    const turns = all<{ id: string; session_id: string; question: string | null }>(
+      `select m.id, m.session_id, null as question
+         from messages m indexed by messages_delivered join sessions s on s.id = m.session_id
+        where s.bot_id = ? and s.job_id is not null and m.role = 'user'
+          and (m.author_bot_id is not null or m.post_kind is not null) and m.via_session_id is null
+       union all
+       select m.id, m.session_id,
+              (select q.id from messages q where q.session_id = m.session_id and q.role = 'user' and q.seq < m.seq order by q.seq desc limit 1)
+         from messages m join sessions s on s.id = m.session_id
+        where m.author_bot_id = ? and s.kind = 'group' and m.role = 'assistant' and m.post_kind is null
+          and (m.status <> 'complete' or m.content <> '')`,
+      chat.botId, chat.botId
+    )
+    const sources = new Map<string, NonNullable<PathNode['source']>>()
+    const selected = new Set<string>()
+    for (const [id, rows] of groupBy(turns, (r) => r.session_id, (r) => r)) {
+      const session = getSession(id)
+      if (!session) continue
+      const group = session.kind === 'group'
+      sources.set(id, { title: session.title, kind: group ? 'group' : 'job' })
+      const wanted = new Map(rows.map((r) => [r.id, r.question]))
+      const ids = activeIds(session)
+      for (const [i, mid] of ids.entries()) {
+        if (!wanted.has(mid)) continue
+        selected.add(mid)
+        const question = wanted.get(mid)
+        if (question) selected.add(question)
+        // A queued or steered turn may have another request after it.
+        if (!group && ids[i + 1]) selected.add(ids[i + 1]!)
+      }
+    }
+    if (!selected.size) return []
+    // Fetch all sources together, including any pending lines and attachments.
+    const rows = all<MessageRow>(
+      `select * from messages where id in (select value from json_each(?))
+        and ((role = 'assistant' and post_kind is null) or role = 'user') order by created_at, seq`, JSON.stringify([...selected])
+    )
+    return toMessages(rows).flatMap((message) => {
+      const source = sources.get(message.sessionId)!
+      if (source.kind === 'job' && message.role === 'user' && !message.authorBotId && !message.post) return []
+      return [{ message, source, siblingIndex: 0, siblingIds: [message.id] }]
+    })
+  }
+
   const activeTail = (session: Session, count: number): PathNode[] => count > 0 ? pathNodes(session, activeIds(session).slice(-count)) : []
 
   /** The last `count` messages of `messageId`'s lineage (the node included, the root not), root first. */
@@ -744,6 +796,7 @@ export const makeDb = (file: string) => {
   return {
     ...jobs,
     ...groups,
+    botActivity,
     deleteBot: (id: string) => transaction(() => {
       const removed = jobs.deleteBot(id)
       if (removed) removeMember(id)

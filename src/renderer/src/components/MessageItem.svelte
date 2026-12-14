@@ -28,6 +28,7 @@
 
   let {
     node,
+    previous,
     last = false,
     far = false,
     primary = false,
@@ -37,6 +38,7 @@
     queued = false
   }: {
     node: PathNode
+    previous?: PathNode | undefined
     last?: boolean
     /** Well before the end of the chat: skips layout and paint while off-screen (app.css .far). */
     far?: boolean
@@ -48,6 +50,11 @@
     queued?: boolean
   } = $props()
   const message = $derived(node.message)
+  // Self-assigned jobs return a report of the reply we just displayed.
+  // Keep the full card if the original reply is missing, incomplete or elsewhere.
+  const repeatedReport = $derived(primary && message.post?.kind === 'report' && !!node.jobId &&
+    previous?.source?.kind === 'job' && previous.message.role === 'assistant' && previous.message.status === 'complete' &&
+    previous.message.authorBotId === message.authorBotId && app.sessions.some((s) => s.id === previous.message.sessionId && s.jobId === node.jobId))
   let userText = $state<HTMLDivElement>()
   $effect(() => {
     if (userText && app.groupMentionPattern && message.content.includes('@'))
@@ -73,13 +80,14 @@
         )
       : []
   )
+  const branchable = $derived(!node.source && !primary && !app.group)
   const busy = $derived(app.streaming)
   const wait = $derived(app.computerWait?.messageId === message.id ? app.computerWait : null)
   const asked = $derived(app.askIn(message.id))
   // The Stop shortcut works while another app covers the chat; say so while a computer reply runs.
   // Tomo's own conversation never uses the computer: that work runs in a job's thread.
   const computerRun = $derived(streaming && !primary && app.computerSupported &&
-    (app.group ? app.computerOwners.has(message.id) : app.chat.computerEnabled))
+    (app.group || node.source ? app.computerOwners.has(message.id) : app.chat.computerEnabled))
   const doing = $derived(streaming && !wait ? (app.computerDoing.get(message.id) ?? null) : null)
   /** Keep the finished Show-me card inert briefly so consecutive steps reuse it without flickering. */
   const WAIT_HOLD = 200
@@ -134,10 +142,15 @@
       if (b.type === 'artifact' && b.complete && !announced.has(b.identifier)) {
         announced.add(b.identifier)
         // Don't pull focus away from the browser while the agent is using it.
-        if (!app.browsingHere) app.showArtifact({ identifier: b.identifier, messageId: message.id })
+        if (!node.source && !app.browsingHere) app.showArtifact({ identifier: b.identifier, messageId: message.id })
       }
     }
   })
+
+  const openArtifact = async (identifier: string) => {
+    if (node.source) await app.open(message.sessionId)
+    if (app.view?.session.id === message.sessionId || !node.source) app.showArtifact({ identifier, messageId: message.id })
+  }
 
   const copy = async () => {
     await copyText(message.content)
@@ -230,7 +243,7 @@
   </div>
 {:else if message.post || (message.role === 'user' && message.authorBotId)}
   <div class="msg {message.post?.kind === 'report' ? '-mx-4' : ''} {far ? 'far' : ''}">
-    <PostCard {message} {fresh} />
+    <PostCard {message} {fresh} {repeatedReport} />
     {#if queued}{@render queuedNote('mt-2 pl-2')}{/if}
   </div>
 {:else if message.role === 'user'}
@@ -286,7 +299,7 @@
 
     {#if !editing}
       <div class="flex h-8 shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100" data-user-actions>
-        {#if !primary && !app.group}
+        {#if branchable}
           <BranchSwitcher {node} disabled={busy} />
           <button class="icon-btn" use:tip={'Edit · makes a branch'} disabled={busy} onclick={startEdit}><Icon name="edit" size={16} /></button>
         {/if}
@@ -329,7 +342,7 @@
           class="tcard group/card relative flex w-full max-w-[400px] items-center gap-4 overflow-hidden p-2 pr-4 text-left"
           disabled={!block.complete}
           aria-current={active || undefined}
-          onclick={() => app.showArtifact({ identifier: block.identifier, messageId: message.id })}
+          onclick={() => openArtifact(block.identifier)}
         >
           <span class="grid size-12 shrink-0 place-items-center rounded-sm text-fg-2" style="background: var(--thumb)"><Icon name="window" size={16} /></span>
           <span class="min-w-0 flex-1">
@@ -411,6 +424,8 @@
          limit (stopped, with a pause that continues by itself at the reset, LimitPause). -->
     {#if limitPause}
       <LimitPause pause={limitPause} />
+    {:else if message.status === 'paused' && node.source}
+      <button class="btn sm self-start" onclick={() => app.open(message.sessionId)}>Paused · Open thread to continue</button>
     {:else if message.status === 'paused'}
       <PauseCard messageId={message.id} reason={message.error} {busy} />
     {:else if message.status === 'interrupted' || message.status === 'stopped' || message.status === 'error'}
@@ -422,7 +437,7 @@
         <span class="flex items-center gap-2">
           {#if groupRetry}
             <button class="btn sm" data-group-retry disabled={busy || app.groupBusy.has(app.shownId)} onclick={() => app.resumeGroup(message.id)}>Retry</button>
-          {:else if !app.group}
+          {:else if !app.group && !node.source}
             <button class="btn sm" disabled={busy} onclick={() => app.regenerate(message.id)}>Retry</button>
             {#if message.status !== 'error' || message.content}
               <button class="btn solid sm" disabled={busy} data-resume={message.status === 'interrupted' || undefined} onclick={() => app.continueReply(message.id)}
@@ -440,9 +455,9 @@
           ? 'opacity-100'
           : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}"
       >
-        {#if !primary && !app.group}<BranchSwitcher {node} disabled={busy} />{/if}
+        {#if branchable}<BranchSwitcher {node} disabled={busy} />{/if}
         <button class="icon-btn" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}><Icon name={copied ? 'check' : 'copy'} size={16} /></button>
-        {#if !primary && !app.group}
+        {#if branchable}
           <button class="icon-btn" use:tip={'Regenerate · makes a branch'} disabled={busy} onclick={() => app.regenerate(message.id)}>
             <Icon name="refresh" size={16} />
           </button>

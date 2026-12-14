@@ -383,11 +383,15 @@ export interface PathNode {
   siblingIndex: number
   /** In the primary's conversation: the job a bot's report or message there (and the answer to it) is about. */
   jobId?: string | null
+  /** Present on read-only rows shown in a bot chat from another conversation. */
+  source?: { title: string; kind: 'job' | 'group' }
 }
 
 export interface SessionView {
   session: Session
   path: PathNode[]
+  /** Kept separate from the editable branch, its send target and model context. */
+  activity?: PathNode[]
 }
 
 export type { Effort } from './models'
@@ -710,6 +714,7 @@ export interface Api {
     get(): Promise<SettingsView>
     update(patch: SettingsPatch): Promise<SettingsView>
     openConfigFile(): Promise<void>
+    deleteAllData(): Promise<void>
   }
   chatgpt: {
     /** Opens ChatGPT's sign-in page in the browser and resolves once the user has signed in there. */

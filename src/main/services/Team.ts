@@ -217,11 +217,48 @@ export class Team extends Context.Service<
       const deps: TeamDeps = {
         who: (ctx) =>
           sync((d) => {
-            const kind = d.getSession(ctx.sessionId)?.kind
-            const place: TeamPlace = kind === 'primary' ? 'chat' : kind === 'worker' ? 'own' : 'thread'
+            const session = d.getSession(ctx.sessionId)
+            const place: TeamPlace = session?.kind === 'primary' ? 'chat' : session?.kind === 'worker' ? 'own' : session?.jobId ? 'thread' : 'direct'
             const bots = d.listBots()
             return { me: d.botOf(ctx.sessionId), primary: d.primaryBot(), bots, place, connections: connections(bots) }
           }),
+
+        createGroup: async (ctx, input, signal) => {
+          const { me, bots } = deps.who(ctx)
+          const resolve = (name: string) => {
+            if (SELF_NAMES.test(name.trim())) return me
+            const matches = bots.filter((bot) => same(bot.name, name) || bot.id === name)
+            return matches.length === 1 ? matches[0] : undefined
+          }
+          const members: Bot[] = []
+          for (const name of input.members) {
+            const bot = resolve(name)
+            if (!bot) return fail(`Could not identify one bot named “${name}”. Available bots: ${nameList(bots)}.`)
+            if (members.some((b) => b.id === bot.id)) return fail(`${bot.name} was selected twice. Choose different bots.`)
+            members.push(bot)
+          }
+          const lead = input.lead === undefined ? members[0] : resolve(input.lead)
+          if (!lead || !members.includes(lead)) return fail('Choose a lead from the group.')
+          const roles: Record<string, string> = {}
+          for (const [name, role] of Object.entries(input.roles ?? {})) {
+            const bot = resolve(name)
+            if (!bot || !members.includes(bot)) return fail(`Choose a member for the role assigned to “${name}”.`)
+            if (role) roles[bot.id] = role
+          }
+          const { title, mode = 'direct', max_replies: maxReplies = 6, timeout_seconds: timeoutSeconds = 180, max_cost: maxCost = null } = input
+          const detail = [
+            ...members.map((b) => `${b.name}${b === lead ? ' (lead)' : ''}${roles[b.id] ? ' — ' + roles[b.id] : ''}`),
+            `Mode: ${mode} · ${maxReplies} replies · ${timeoutSeconds}s${maxCost === null ? '' : ' · $' + maxCost}`
+          ].join('\n')
+          const approved = await Effect.runPromise(computer.ask(
+            { sessionId: ctx.sessionId, messageId: ctx.messageId }, `${me.name} wants to create the group “${title}”`, detail
+          ), { signal }).catch(() => false)
+          if (!approved || signal.aborted) return fail('Group creation was declined. Nothing was created.')
+          const group = sync((d) => d.createGroup({ title, memberIds: members.map((b) => b.id), leadId: lead.id, roles, mode, maxReplies, timeoutSeconds, maxCost }))
+          broadcaster.send({ type: 'sessions' })
+          return { ok: true, text: `Created “${group.title}” in Groups with ${nameList(members)}. The user can open it in the sidebar.`,
+            step: { tool: 'team_group', label: `Created group “${group.title}”`, detail: nameList(members), ok: true } }
+        },
 
         startJob: (ctx, input) =>
           Effect.runPromise(
@@ -492,7 +529,7 @@ export class Team extends Context.Service<
 
       // The primary always needs delegation tools, even with no other bots.
       const module = teamModule(deps)
-      chat.provideTools((session: Session) => (session.kind === 'primary' || (session.jobId && sync((d) => d.listBots().length) > 1) ? [module] : []))
+      chat.provideTools((session: Session) => (session.kind === 'primary' || (session.botId && sync((d) => d.listBots().length) > 1) ? [module] : []))
 
       /** Report a worker’s reply to the sender, then let Chat drain held turns. */
       const report = (messageId: string, status: string, limited = false) =>

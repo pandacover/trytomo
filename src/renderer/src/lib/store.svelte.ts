@@ -202,7 +202,22 @@ class AppState {
   /** Optimistic sends stay here until confirmed. On failure the composer restores text and files. */
   outbox = $state<Outgoing[]>([])
   pending = $derived(this.outbox.filter((o) => o.sessionId === (this.view?.session.id ?? '')))
-  emptyChat = $derived(this.pending.length === 0 && (!this.view?.path.length || this.view.path.at(-1)?.message.post?.kind === 'topic'))
+  // Merge only for display. In particular the last activity row must never
+  // become the parent of a direct message or the start of a skill recording.
+  timeline = $derived.by(() => {
+    const path = this.view?.path ?? []
+    const activity = this.view?.activity
+    if (!activity?.length) return path
+    const out: PathNode[] = []
+    let i = 0
+    for (const node of path) {
+      while (i < activity.length && activity[i]!.message.createdAt < node.message.createdAt) out.push(activity[i++]!)
+      out.push(node)
+    }
+    return out.concat(activity.slice(i))
+  })
+  private activityById = $derived(new Map(this.view?.activity?.map((n) => [n.message.id, n.message])))
+  emptyChat = $derived(this.pending.length === 0 && (!this.timeline.length || this.timeline.at(-1)?.message.post?.kind === 'topic'))
   /** The chat being opened: the sidebar marks it at once, before its messages load. */
   opening = $state<string | null>(null)
   private openingBot = $state<string | null>(null)
@@ -1312,6 +1327,9 @@ class AppState {
     }
     this.artifactSources = sources
     this.view = { ...view, path }
+    for (const { message } of view.activity ?? []) {
+      if (message.status === 'streaming') void this.backfill(message.id)
+    }
     const jobId = view.session.kind === 'primary' ? null : view.session.jobId
     if (jobId !== this.jobDetail?.job.id) this.jobDetail = null
     if (jobId) void this.loadJobDetail(jobId)
@@ -1446,7 +1464,7 @@ class AppState {
     for (const n of view.path) if (n.message.status === 'streaming') this.liveIds.add(n.message.id)
     const here = this.view?.session.id ?? ''
     // An action on a turn of the primary's conversation answers with its thread; the conversation stays open.
-    if (this.isPrimary && view.session.kind !== 'primary') await this.reloadView()
+    if (here === from && view.session.id !== from) await this.reloadView()
     else if (here === from || here === view.session.id) this.setView(view)
     // The real message is visible. Retire its stand-in without waiting for the sidebar.
     void this.refreshSessions()
@@ -1680,7 +1698,7 @@ class AppState {
     const path = this.view?.path
     const row = this.sent.get(messageId)
     const message = row && path?.[row.index]?.message
-    return message?.id === messageId ? message : undefined
+    return message?.id === messageId ? message : this.activityById.get(messageId)
   }
 
   /** A draft can survive starting a fresh topic. Its reply target cannot. */
@@ -1798,7 +1816,7 @@ class AppState {
     }
     if (trim) {
       // Rebuild the indexes after the primary's rolling window discards old turns.
-      this.setView({ session: view.session, path: view.path.slice(trim) })
+      this.setView({ ...view, path: view.path.slice(trim) })
     } else {
       if (!this.isPrimary) this.markRead(e.sessionId)
       for (const { message } of nodes) if (message.status === 'streaming') void this.backfill(message.id)
@@ -1823,12 +1841,21 @@ class AppState {
       this.changes++
       const removed = new Set(e.sessionIds)
       if (removed.has(this.opening ?? this.view?.session.id ?? '')) void this.openPrimary()
-      else if (this.isPrimary) void this.requestRefresh()
+      else if (this.isPrimary || this.view?.activity?.some((n) => removed.has(n.message.sessionId))) void this.requestRefresh()
       this.refreshSessionsSoon()
       return
     }
     if (e.type === 'thread') {
       this.changes++
+      const chat = this.view?.session
+      if (chat?.botId && !chat.jobId && e.sessionId !== chat.id) {
+        // New worker threads can arrive before the sidebar knows about them.
+        const source = this.sessions.find((s) => s.id === e.sessionId)
+        const relevant = e.groupReply ? e.groupReply.authorBotId === chat.botId
+          : e.groupRun ? !source || source.group?.memberIds.includes(chat.botId)
+          : !source || source.botId === chat.botId || source.group?.memberIds.includes(chat.botId) || this.isPrimary
+        if (relevant) void this.requestRefresh()
+      }
       if (e.groupRun && e.groupTailId) {
         this.refreshSessionsSoon()
         const view = this.view
@@ -1867,7 +1894,7 @@ class AppState {
       this.refreshSessionsSoon()
       if (this.jobDetail && this.view?.session.id === e.sessionId) void this.loadJobDetail(this.jobDetail.job.id)
       if (this.appendTurn(e)) return
-      if (this.view?.session.id === e.sessionId || (this.isPrimary && !e.turn)) void this.requestRefresh()
+      if (this.view?.session.id === e.sessionId) void this.requestRefresh()
       return
     }
     if (e.type === 'sessions') {
@@ -1971,7 +1998,7 @@ class AppState {
       if (message && e.groupRun && group?.run?.status === 'running' && group.run.sourceId === e.groupRun.sourceId &&
         group.run.replies < e.groupRun.replies) group.run = e.groupRun
       // A reply ending in the open primary view also marks its underlying thread read.
-      if (message) this.markRead(message.sessionId)
+      if (message && !this.activityById.has(message.id)) this.markRead(message.sessionId)
       this.stopping.delete(e.messageId)
       this.updateComputer(e)
       if (!message) this.liveIds.delete(e.messageId)

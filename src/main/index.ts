@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { query } from './agent/runtime'
-import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, safeStorage, session, shell, webContents } from 'electron'
+import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, safeStorage, session, shell, webContents, dialog } from 'electron'
 import { Cause, Effect, Layer, ManagedRuntime } from 'effect'
 import { adUrlPatterns } from '@shared/blocklist'
 import type { BrowserEvent, SettingsPatch, StreamEvent } from '@shared/types'
@@ -13,6 +13,7 @@ import { setAppMenu } from './menu'
 import { artifactPage, handleProtocols, registerSchemes } from './protocols'
 import { type RemoteAccess, makeRemote } from './remote'
 import { SYNCED, echoes } from './remoteChannels'
+import { completeReset } from './reset'
 import { makeSyncLog } from './syncLog'
 import { initUpdater, offerMoveToApplications } from './updater'
 import { AppPaths } from './services/AppPaths'
@@ -411,6 +412,15 @@ app.on('web-contents-created', (_event, contents) => {
 })
 
 app.whenReady().then(async () => {
+  try {
+    await completeReset(app.getPath('userData'), async () => {
+      await Promise.all([session.defaultSession, session.fromPartition(BROWSER_PARTITION)].map((s) => s.clearData()))
+    })
+  } catch (error) {
+    dialog.showErrorBox('Could not finish deleting Tomo data', `Close any apps using Tomo’s files and reopen Tomo to retry.\n\n${String(error)}`)
+    app.exit(1)
+    return
+  }
   // MCP servers started from the Dock or Finder need the login shell's PATH (agent/mcp.ts).
   void readLoginPath()
   const rt = makeRuntime()
