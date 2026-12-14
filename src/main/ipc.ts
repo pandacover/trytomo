@@ -3,7 +3,8 @@ import * as os from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, app, dialog, ipcMain, shell, systemPreferences } from 'electron'
 import { Cause, Effect, type ManagedRuntime } from 'effect'
-import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, ProviderId, NewAttachmentInput, RecordReply, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
+import { z } from 'zod'
+import type { AudioAnalysis, BotPatch, IpcResult, MemoryView, ProviderId, NewAttachmentInput, RecordReply, Session, SessionPatch, SettingsPatch, SettingsView } from '@shared/types'
 import type { ComputerMode, LessonAnswer } from '@shared/computer'
 import { isOpenAIModel } from '@shared/models'
 import { cleanModules, cleanRules } from '@shared/rules'
@@ -28,6 +29,7 @@ import { Asks } from './services/Asks'
 import type { AskAnswer } from '@shared/asks'
 import { skillTemplate, type SkillDraft } from '@shared/skills'
 import { Jobs } from './services/Jobs'
+import { Groups } from './services/Groups'
 import { EFFORTS, SettingsStore } from './services/SettingsStore'
 import { ChatGpt } from './services/ChatGpt'
 import { McpStore } from './services/McpStore'
@@ -38,7 +40,7 @@ import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
 
-export type MainServices = Db | ChatGpt | Chat | Jobs | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Skills | Asks | Browser | ComputerUse | Usage | Reconciler
+export type MainServices = Db | ChatGpt | Chat | Jobs | Groups | Team | Scheduler | Attachments | SettingsStore | McpStore | Agent | ElevenLabs | Speech | Skills | Asks | Browser | ComputerUse | Usage | Reconciler
 
 const botPatch = (v: unknown): BotPatch => {
   const p = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>
@@ -165,6 +167,24 @@ const memoryView = Effect.gen(function* () {
 
 const dbUse = <A>(f: (d: DbApi) => A) => Db.use((db) => db.use(f))
 
+// Never silently discard an invalid recipient and send to the lead instead.
+const groupInput = z.object({
+  skillId: z.string().min(1).optional(),
+  computer: z.object({ operatorId: z.string().min(1), mode: z.enum(['do', 'teach']).optional() }).strict().optional(),
+  sessionId: z.string().min(1),
+  text: z.string(),
+  attachmentIds: z.array(z.string().min(1)),
+  mode: z.enum(['direct', 'roundtable', 'collaborate']).optional(),
+  recipientIds: z.array(z.string().min(1)).min(1).max(12).optional(),
+  replyTo: z.string().min(1).optional()
+})
+
+const groupView = (change: (d: DbApi) => Session) =>
+  dbUse((d) => {
+    const session = change(d)
+    return { session, path: d.activePath(session) }
+  })
+
 const editMemory = (f: (d: DbApi) => unknown) => dbUse(f).pipe(Effect.andThen(memoryView))
 
 /**
@@ -236,6 +256,17 @@ const handlers: Record<string, Handler> = {
       return yield* (yield* Chat).view(fork.id)
     }),
 
+  'groups:memory': (id) => dbUse((d) => d.groupMemory(str(id, 'id'))),
+  'groups:changeMemory': (id, change) => dbUse((d) => d.changeGroupMemory(str(id, 'id'), change)),
+  'groups:create': (settings) => groupView((d) => d.createGroup(settings)),
+  'groups:update': (id, settings) => groupView((d) => d.updateGroup(str(id, 'id'), settings)),
+  'groups:archive': (id, archived) => groupView((d) => d.archiveGroup(str(id, 'id'), archived)),
+  'groups:newTopic': (id) => groupView((d) => d.newGroupTopic(str(id, 'id'))),
+  'groups:send': (input) => Groups.use((g) => g.send(groupInput.parse(input))),
+  'groups:continue': (id) => Groups.use((g) => g.continue(str(id, 'id'))),
+  'groups:retry': (id, messageId) => Groups.use((g) => g.retry(str(id, 'id'), str(messageId, 'messageId'))),
+  'groups:stop': (id) => Groups.use((g) => g.stop(str(id, 'id'))),
+
   'bots:list': () => dbUse((d) => d.listBots()),
   'bots:reportArtifacts': (id) => dbUse((d) => d.reportArtifacts(str(id, 'reportId'))),
   'bots:chat': (id, fresh) =>
@@ -286,13 +317,14 @@ const handlers: Record<string, Handler> = {
   'skills:draft': (input) => {
     const i = (input && typeof input === 'object' ? input : {}) as Record<string, unknown>
     return Skills.use((s) =>
-      s.draft({ sessionId: str(i.sessionId, 'sessionId'), fromMessageId: typeof i.fromMessageId === 'string' ? i.fromMessageId : null, note: typeof i.note === 'string' ? i.note : null })
+      s.draft({ latestRun: i.latestRun === true, updateId: typeof i.updateId === 'string' ? i.updateId : undefined, sessionId: str(i.sessionId, 'sessionId'), fromMessageId: typeof i.fromMessageId === 'string' ? i.fromMessageId : null, note: typeof i.note === 'string' ? i.note : null })
     )
   },
   'skills:save': (draft) => {
     const d = (draft && typeof draft === 'object' ? draft : {}) as Record<string, unknown>
     const clean: SkillDraft = {
       templateId: skillTemplate(d.templateId)?.templateId,
+      ...(d.groupId !== undefined ? { groupId: str(d.groupId, 'groupId') } : {}),
       ...(typeof d.id === 'string' ? { id: d.id } : {}),
       name: str(d.name, 'name'),
       when: typeof d.when === 'string' ? d.when : '',

@@ -6,13 +6,20 @@
   import { copyText } from '@/lib/clipboard'
   import { blockRenderer } from '@/lib/markdown'
   import { highlighter } from '@/lib/highlight.svelte'
+  import { highlightMessage } from '@/lib/mentionHighlights'
 
-  let { source, streaming = false, live = false }: { source: string; streaming?: boolean; live?: boolean } = $props()
+  let { source, streaming = false, live = false, mentions }: { source: string; streaming?: boolean; live?: boolean; mentions?: RegExp | null } = $props()
 
   const render = blockRenderer()
   const blocks = $derived(render(source, streaming, highlighter.hljs !== null))
   let el: HTMLDivElement | undefined = $state()
   let seen = 0
+
+  $effect(() => {
+    if (!mentions || !el || !source.includes('@')) return
+    void blocks
+    return highlightMessage(el, mentions)
+  })
 
   // The block being written is rebuilt on every line, so CSS animations would replay on
   // it. Instead, ease in only the blocks that did not exist before this line.

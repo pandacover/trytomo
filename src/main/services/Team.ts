@@ -110,10 +110,15 @@ export class Team extends Context.Service<
       let presenceTimer: ReturnType<typeof setTimeout> | undefined
       const presenceWith = (d: DbApi) => {
         const waiting = computer.waiting()
+        const running = chat.running()
         return presenceOf({
           bots: d.listBots(),
-          running: chat.running(),
-          waitingBot: waiting ? d.botOf(waiting.sessionId).id : null,
+          running,
+          // A group has many authors. A handoff can await approval even after
+          // the originating reply finished and left the active list.
+          waitingBot: waiting
+            ? running.find((r) => r.messageId === waiting.messageId)?.botId ?? d.getMessage(waiting.messageId)?.authorBotId ?? d.botOf(waiting.sessionId).id
+            : null,
           latest: d.latestReply,
           now: Date.now()
         })

@@ -34,6 +34,7 @@ import { isSensitive } from './memory'
 import { Db } from './services/Db'
 import { Usage } from './usage/Usage'
 import { Jobs } from './services/Jobs'
+import { Groups } from './services/Groups'
 import { Reconciler } from './services/Reconciler'
 import { Team } from './services/Team'
 import { Scheduler } from './services/Scheduler'
@@ -285,6 +286,7 @@ const makeRuntime = () => {
   const timing = Number.isFinite(minPause) && minPause >= 0 ? { minPauseMs: minPause, marginMs: Math.min(minPause, 15_000) } : {}
   const usage = Usage.layer((e) => sendAll('usage:event', e), timing).pipe(Layer.provide(providers))
   const chat = Chat.layer.pipe(Layer.provide(Layer.mergeAll(providers, computer, usage)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
+  const groups = Groups.layer.pipe(Layer.provide(Layer.mergeAll(providers, usage, computer, chat)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
   const jobs = Jobs.layer.pipe(
     Layer.provideMerge(chat),
     Layer.provide(Layer.merge(providers, computer)),
@@ -307,7 +309,7 @@ const makeRuntime = () => {
       for (const win of BrowserWindow.getAllWindows()) pinWindow(win, s.alwaysOnTop)
     }
   }).pipe(Layer.provide(Layer.mergeAll(jobs, providers, computer)), Layer.provide(Layer.succeed(Broadcaster, broadcaster)))
-  return ManagedRuntime.make(Layer.mergeAll(jobs, team, scheduler, videos, mcpTools, skills, asks, appTools, providers, computer, usage, reconciler))
+  return ManagedRuntime.make(Layer.mergeAll(jobs, groups, team, scheduler, videos, mcpTools, skills, asks, appTools, providers, computer, usage, reconciler))
 }
 
 let runtime: ManagedRuntime.ManagedRuntime<MainServices | AppPaths, unknown> | null = null

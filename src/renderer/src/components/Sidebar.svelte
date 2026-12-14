@@ -5,6 +5,7 @@
   import { shortcut } from '@/lib/keys'
   import { SIDEBAR_WIDTH, app } from '@/lib/store.svelte'
   import BotAvatar, { PRESENCE_LABELS } from './BotAvatar.svelte'
+  import GroupAvatar from './GroupAvatar.svelte'
   import Icon from './Icon.svelte'
   import StatusGlyph from './StatusGlyph.svelte'
   import UpdateButton from './UpdateButton.svelte'
@@ -15,6 +16,8 @@
   let vw = $state(window.innerWidth)
   const width = $derived(app.narrow ? Math.min(320, Math.round(vw * 0.85)) : app.sidebarWidth)
   const compact = $derived(app.narrow && !app.isPrimary && !!app.view)
+  const archived = $derived(app.groups.filter((s) => s.group?.archived))
+  let showArchived = $state(false)
 
   const clampWidth = (px: number) => Math.round(Math.max(208, Math.min(420, window.innerWidth - 640, px)))
   app.sidebarWidth = clampWidth(app.sidebarWidth)
@@ -65,7 +68,7 @@
     <Icon name="sidebar" size={16} />
   </button>
   {#if !compact || app.sidebarOpen}
-    <button class="icon-btn" data-new-topic use:tip={{ text: 'New chat', kbd: shortcut('N') }} onclick={() => app.newSession()}>
+    <button class="icon-btn" disabled={!!app.group && (app.streaming || app.group.archived)} data-new-topic use:tip={{ text: 'New chat', kbd: shortcut('N') }} onclick={() => app.newSession()}>
       <Icon name="compose" size={16} />
     </button>
   {/if}
@@ -101,10 +104,47 @@
   <div class="side-inner flex h-full flex-col px-2" style="width: {width}px; padding-top: var(--card-top); padding-bottom: calc(8px + var(--safe-b))">
     <button class="nav-item search" onclick={() => (app.findOpen = true)}>
       <Icon name="search" size={16} />
-      <span class="min-w-0 flex-1 truncate">Search bots</span>
+      <span class="min-w-0 flex-1 truncate">{app.groups.length ? 'Search' : 'Search bots'}</span>
       <kbd class="studio-kbd">{shortcut('K')}</kbd>
     </button>
     <div class="-mx-1 mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 py-1" data-roster>
+      <div class="flex h-8 shrink-0 items-center gap-1 px-2">
+        <span class="t-label mr-auto">Groups</span>
+        {#if archived.length}
+          <button class="btn quiet sm" aria-expanded={showArchived} data-group-archived onclick={() => (showArchived = !showArchived)}>
+            Archived · {archived.length} <Icon name="chevronDown" size={12} class={showArchived ? 'rotate-180' : ''} />
+          </button>
+        {/if}
+        <button class="icon-btn" data-new-group use:tip={'New group'} aria-label="New group" onclick={() => (app.groupEditor = 'new')}>
+          <Icon name="plus" size={18} />
+        </button>
+      </div>
+      {#if showArchived}
+        {#each archived as session (session.id)}
+          <div class="flex h-8 items-center gap-2 px-2 text-fg-3">
+            <span class="flex-1 truncate">{session.title}</span>
+            <button class="btn sm" data-group-restore={session.title} onclick={() => app.archiveGroup(session.id, false)}>Restore</button>
+          </div>
+        {/each}
+      {/if}
+      {#each app.groups as session (session.id)}
+        {#if session.group && !session.group.archived}
+          {@const active = app.shownId === session.id}
+          {@const running = session.group.run?.status === 'running'}
+          <button class="nav-item" class:on={active} aria-current={active ? 'page' : undefined}
+            data-roster-group={session.title} onclick={() => app.openGroup(session.id)}>
+            <GroupAvatar ids={session.group.memberIds} />
+            <span class="min-w-0 flex-1 truncate {active ? 'font-bold' : 'font-medium'}">{session.title}</span>
+            {#if app.hasDraft(session.id)}<span class="text-blue" use:tip={'Unsent draft'}><Icon name="pen" size={16} /></span>{/if}
+            {#if running}
+              <StatusGlyph glyph="working" label="Discussing" />
+            {:else if !active && (session.state.activityAt ?? 0) > (session.state.readAt ?? 0)}
+              <span class="size-2 shrink-0 rounded-full bg-blue" use:tip={'Unread replies'}></span>
+            {/if}
+          </button>
+        {/if}
+      {/each}
+      <div class="t-label px-2 pt-2">Bots</div>
       {#each app.bots as bot (bot.id)}
         {@const presence = app.presence[bot.id] ?? 'idle'}
         {@const primary = bot.isPrimary}
@@ -175,9 +215,10 @@
     transition: color 120ms, transform 120ms;
   }
   .nav-item:hover,
-  [data-roster-bot].on {
+  .nav-item.on {
     color: var(--fg);
   }
+  [data-roster-group]:hover,
   [data-roster-bot]:hover {
     transform: translateX(2px);
   }

@@ -24,6 +24,14 @@ const send = async (text) => {
 const click = (selector) => page.locator(selector).first().evaluate((el) => el.click())
 const replies = () => page.locator('[data-reply-scope]:not([data-post])')
 const lastReply = () => replies().last()
+const reportAligned = async () => {
+  const report = page.locator('[data-post="report"]').last()
+  const [card, body, reply, box] = await Promise.all([
+    report.boundingBox(), report.locator('.prose-chat').boundingBox(),
+    lastReply().locator('.prose-chat').first().boundingBox(), page.locator('.composer').boundingBox()
+  ])
+  return card.x === box.x && card.width === box.width && body.x === reply.x && body.width === reply.width
+}
 const dividers = () => page.locator('[data-topic]').count()
 const centered = () => page.locator('.composer').evaluate((el) => {
   const box = el.getBoundingClientRect()
@@ -81,9 +89,11 @@ try {
   await until(centered, 'back with Tomo')
   await send('make a page about cats')
   await until(async () => (await lastReply().innerText()).includes('The cat page is ready.'), 'the delegated task reports back', 15000)
+  await until(reportAligned, 'report text aligns with the reply and its edges match the composer')
   await click('[data-report-artifact]')
   await page.locator('[data-panel-tab="artifact:cats"]').waitFor()
   await capture('report')
+  await until(reportAligned, 'report and composer stay aligned beside the artifact panel')
   await click('[data-panel-close="artifact:cats"]')
   await page.keyboard.press('Control+n')
   await until(centered, 'new primary topic')

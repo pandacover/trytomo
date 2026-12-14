@@ -46,7 +46,7 @@
       {/each}
     </div>
   {/if}
-  <button class="menu-item" data-tools-settings onclick={toSettings}><Icon name="sliders" size={16} />Manage tools</button>
+  <button class="menu-item" data-tools-settings onclick={toSettings}><Icon name="settings" size={16} />Manage tools</button>
   {#if app.primaryBot}
     <div class="menu-sep"></div>
     <div class="approval" use:tip={app.primaryBot.approvesForUser}>

@@ -8,6 +8,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 
 - Lists chat models from your ChatGPT plan or OpenAI API key. Choose the model and reasoning effort beside the message box.
 - Keeps a conversation and draft for each bot in SQLite. Press `Ctrl+K` to find a bot and `Ctrl+N` to start a new topic with the current bot.
+- Brings 2–12 bots into a [group chat](docs/group-chat.md). Address one bot, compare independent answers or let members discuss a question. Click the group name to manage roles, memory, skills and activity. Choose a computer operator for a single request from **+**.
 - Lets you choose a doodle or upload a picture in **Settings → Bots**. Pick a landscape in **Settings → Appearance**. Each has a day and night version.
 - Branches a chat when you edit a message or regenerate a reply.
 - Keeps a reply going when you reload or close the window. If the app quits mid-reply, **Continue** resumes it.

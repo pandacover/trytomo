@@ -2,7 +2,7 @@
   import { tip } from '@/lib/tooltip'
   import { untrack } from 'svelte'
   import type { ComputerMode, LessonTarget } from '@shared/computer'
-  import type { Attachment } from '@shared/types'
+  import type { Attachment, Bot, GroupMode } from '@shared/types'
   import { modKey, shortcut } from '@/lib/keys'
   import { fade, pop, slide } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
@@ -15,6 +15,10 @@
   import { computerEffort, lowerEffort } from '@shared/models'
   import ComposerModelMenu from './ComposerModelMenu.svelte'
   import ComposerAddMenu from './ComposerAddMenu.svelte'
+  import { mentions, mentionOffsets } from '@/lib/mentions'
+  import { highlightDraft, nativeDraftHighlights } from '@/lib/mentionHighlights'
+  import GroupMentions from './GroupMentions.svelte'
+  import Picker from './Picker.svelte'
   import RecordingStrip from './RecordingStrip.svelte'
 
   let {
@@ -54,11 +58,55 @@
   const listening = $derived(voice.phase === 'recording' || voice.phase === 'starting' || voice.phase === 'transcribing')
 
   const busy = $derived(app.streaming)
+  const group = $derived(app.group)
+  let quoted = $state<string>()
+  let picks = $state<string[]>([])
+  let menu = $state<ReturnType<typeof GroupMentions>>()
+  let dismissed = $state<string>()
+  const addressed = $derived(group ? mentions(text, app.groupMembers, picks) : null)
+  // Bound work on each keystroke even when a large file is pasted into the input.
+  const preview = $derived(group ? text.slice(0, 65_536) : '')
+  const marks = $derived(mentionOffsets(preview, app.groupMentionPattern))
+  let backdrop = $state<HTMLDivElement>()
+  const syncScroll = () => {
+    if (textarea && backdrop) backdrop.scrollTop = textarea.scrollTop
+  }
+  $effect(() => {
+    if (nativeDraftHighlights && textarea) return highlightDraft(textarea, marks)
+    if (marks.length) syncScroll()
+  })
+  const quote = $derived(quoted && group ? app.groupQuote(quoted) : null)
+  const recipient = $derived(app.groupMembers.find((b) => b.id === quote?.authorBotId))
+  const lead = $derived(app.groupMembers.find((b) => b.id === group?.leadId))
+  const to = $derived(addressed?.recipients.length ? addressed.recipients : recipient ? [recipient] : [])
+  const directBot = $derived(app.groupOperator ?? lead)
+  const operatorConflict = $derived(!!app.groupComputer && to.length > 0 && !to.some((b) => b.id === app.groupComputer?.operatorId))
+  const modes = $derived([
+    { id: 'direct', name: 'Direct', note: (directBot?.name ?? 'The lead') + ' or the bots you @mention' },
+    { id: 'roundtable', name: 'Roundtable', note: 'Ask all ' + app.groupMembers.length + ' members independently' },
+    { id: 'collaborate', name: 'Collaborate', note: 'Discuss together for up to ' + group?.maxReplies + ' turns' }
+  ])
+  const modeLabel = $derived(app.groupMode === 'direct' ? 'Direct · ' + (directBot?.name ?? 'Lead') :
+    app.groupMode === 'roundtable' ? 'Roundtable · ' + app.groupMembers.length : 'Collaborate · ' + group?.maxReplies)
+  const blocked = $derived(!!group && (app.groupReadOnly || app.groupBusy.has(key) || app.pending.length > 0 ||
+    operatorConflict || (!!app.groupComputer && !app.groupOperator) || (!!app.groupSkillId && !app.groupSkill)))
+  const partialMention = $derived(!!addressed && addressed.at >= 0)
+  const chooseMember = (bot: Bot) => {
+    if (!addressed || !textarea) return
+    const prefix = text.slice(0, addressed.at) + '@' + bot.name + ' '
+    picks = [...addressed.recipients.map((b) => b.id), bot.id]
+    applyEdit(textarea, { value: prefix + text.slice(addressed.end).trimStart(), start: prefix.length, end: prefix.length })
+  }
+
+  export const replyToGroup = (id: string) => {
+    quoted = id
+    textarea?.focus()
+  }
   // A test, not text.trim(): that copied the whole draft on every key, and a paste can be megabytes.
   const hasText = $derived(/\S/.test(text))
   // Messages sent during a reply queue until it ends.
-  const sendsWhileBusy = $derived(!!app.view && (hasText || app.draftAttachments.length > 0))
-  const canSend = $derived((hasText || app.draftAttachments.length > 0) && uploading === 0 && app.analyzing.size === 0 && (!busy || sendsWhileBusy))
+  const sendsWhileBusy = $derived(!group && !!app.view && (hasText || app.draftAttachments.length > 0))
+  const canSend = $derived(!blocked && !partialMention && (hasText || app.draftAttachments.length > 0) && uploading === 0 && app.analyzing.size === 0 && (!busy || sendsWhileBusy))
   // undefined follows the current step until drafting starts. null means a separate message.
   let target = $state<LessonTarget | null | undefined>(undefined)
   let requestedMode = $state<ComputerMode>()
@@ -72,7 +120,7 @@
   const computerRuns = $derived(
     app.isPrimary ? [...app.computerOwners].filter(([, id]) => app.sessions.some((s) => s.id === id && s.jobId)) : []
   )
-  const computerOn = $derived(app.chat.computerEnabled && app.computerSupported)
+  const computerOn = $derived((group ? !!app.groupOperator : app.chat.computerEnabled) && app.computerSupported)
   const botEffort = $derived(app.currentBot?.effort ?? app.settings?.settings.effort ?? 'medium')
   const defaultEffort = $derived(computerOn ? lowerEffort(botEffort, computerEffort(model)) : botEffort)
   const stopping = $derived(busy && !answering && !sendsWhileBusy)
@@ -101,6 +149,9 @@
       text = draft?.text ?? ''
       target = draft ? draft.lesson ?? null : undefined
       requestedMode = draft?.requestedMode
+      quoted = draft?.replyTo
+      picks = []
+      dismissed = undefined
       app.unparkAttachments(next)
     })
   })
@@ -115,7 +166,8 @@
     const value = text
     const lesson = target ?? undefined
     const mode = requestedMode
-    untrack(() => loaded !== null && app.setDraft(loaded, value, lesson, mode))
+    const replyTo = quoted
+    untrack(() => loaded !== null && app.setDraft(loaded, value, lesson, mode, replyTo))
   })
   // The draft was thrown away from the sidebar (or its chat deleted).
   $effect(() => {
@@ -161,14 +213,15 @@
   }
 
   /** Restore failed sends above any newer draft in the original chat. */
-  const giveBack = (chat: string, body: string, files: Attachment[], lesson?: LessonTarget, mode?: ComputerMode) => {
+  const giveBack = (chat: string, body: string, files: Attachment[], lesson?: LessonTarget, mode?: ComputerMode, replyTo?: string) => {
     const here = chat === key
     const back = [body, here ? text : app.draftText(chat)].filter((s) => /\S/.test(s)).join('\n\n')
     if (here) {
       text = back
       target = lesson ?? null
       requestedMode = mode
-    } else app.setDraft(chat, back, lesson, mode)
+      quoted = replyTo
+    } else app.setDraft(chat, back, lesson, mode, replyTo)
     app.attachTo(chat, files)
   }
 
@@ -188,16 +241,32 @@
     const chat = key
     const body = text
     const files = app.draftAttachments
+    const route = group ? {
+      mode: to.length ? 'direct' as const : app.groupMode,
+      recipientIds: to.length ? to.map((bot) => bot.id) : undefined,
+      replyTo: quote?.id,
+      computer: app.groupComputer ? { ...app.groupComputer } : undefined,
+      skillId: app.groupSkillId
+    } : undefined
+    if (group) app.clearGroupTools()
+    quoted = undefined
+    picks = []
     text = ''
     app.draftAttachments = []
     const mode = requestedMode
     requestedMode = undefined
-    if (!(await app.send(body, files, mode))) giveBack(chat, body, files, undefined, mode)
+    if (!(await app.send(body, files, mode, route))) giveBack(chat, body, files, undefined, mode, route?.replyTo)
   }
 
   // On a touch screen the keyboard has no Shift+Enter: Return starts a new line there, and the send button sends.
   const returnSends = !isTouch()
   const onkeydown = (e: KeyboardEvent) => {
+    if (menu && (e.key === 'Escape' || menu.navigate(e))) {
+      if (e.key === 'Escape') dismissed = text
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && returnSends) {
       e.preventDefault()
       void submit()
@@ -241,7 +310,7 @@
   }
 
   const onWindowKey = (e: KeyboardEvent) => {
-    if (app.settingsOpen || app.findOpen) return
+    if (app.settingsOpen || app.findOpen || app.groupEditor || app.skillDraft) return
     if (modKey(e) && e.key.toLowerCase() === 'm') {
       e.preventDefault()
       // Holding the keys down must not flip the mic on and off.
@@ -301,7 +370,38 @@
   </div>
 {/if}
 
-<div bind:this={root} class="composer @container relative z-0 w-full rounded-2xl text-left transition-shadow duration-200" class:focused>
+<div bind:this={root} class="composer @container relative z-0 w-full rounded-2xl text-left transition-shadow duration-200" class:focused class:hidden={app.groupReadOnly && !busy}>
+  {#if addressed && partialMention && dismissed !== text && focused}
+    <GroupMentions bind:this={menu} choices={addressed.choices} pick={chooseMember} />
+  {/if}
+  {#if group && (app.groupComputer || app.groupSkillId)}
+    <div class="mx-3 mt-3 flex flex-wrap items-center gap-2 text-caption">
+      {#if app.groupComputer}
+        <button class="btn sm min-w-0 max-w-full" data-group-computer aria-label="Remove computer access"
+          use:tip={'Remove computer access'} onclick={() => (app.groupComputer = undefined)}>
+          <Icon name="monitor" size={14} />
+          <span class="truncate">{app.groupOperator?.name ?? 'Unavailable'} · {app.groupComputer.mode === 'teach' ? 'Show me' : app.groupComputer.mode === 'do' ? 'Do it' : 'Computer · Auto'}</span>
+          <Icon name="x" size={14} />
+        </button>
+      {/if}
+      {#if app.groupSkillId}
+        <button class="btn sm min-w-0 max-w-full" data-group-skill-chip aria-label="Remove skill" use:tip={'Remove skill'}
+          onclick={() => (app.groupSkillId = undefined)}>
+          <Icon name="sparkle" size={14} /><span class="truncate">{app.groupSkill?.name ?? 'Unavailable skill'}</span><Icon name="x" size={14} />
+        </button>
+      {/if}
+      {#if operatorConflict}
+        <p class="text-danger" role="status">Include the operator in your @mentions or remove computer access.</p>
+      {/if}
+    </div>
+  {/if}
+  {#if quote}
+    <div class="mx-3 mt-3 flex items-center gap-2 rounded-sm bg-wash py-1 pl-2 pr-1 text-caption">
+      <Icon name="reply" size={16} class="shrink-0" />
+      <span class="truncate"><b>{recipient?.name ?? 'Reply'}</b> · {quote.content.slice(0, 140)}</span>
+      <button class="icon-btn xs ml-auto" aria-label="Cancel reply" onclick={() => (quoted = undefined)}><Icon name="x" size={16} /></button>
+    </div>
+  {/if}
   {#if app.recordingHere || app.draftingSkill}
     <div transition:slide={{ duration: 200 }}><RecordingStrip /></div>
   {/if}
@@ -349,18 +449,24 @@
     </div>
   {/if}
   <div class="relative">
+    {#if !nativeDraftHighlights && marks.length && !listening}
+      <!-- Older remote browsers can paint just the backgrounds behind the native input. -->
+      <div bind:this={backdrop} aria-hidden="true" class="mention-backdrop pointer-events-none absolute inset-0 overflow-y-auto px-4 pt-4 pb-1 text-reading break-words whitespace-pre-wrap text-transparent select-none">{#each marks as mark, i}{preview.slice(marks[i - 1]?.end ?? 0, mark.start)}<span>{preview.slice(mark.start, mark.end)}</span>{/each}{preview.slice(marks.at(-1)?.end)}{preview.endsWith('\n') ? '\u200b' : ''}</div>
+    {/if}
     <textarea
       bind:this={textarea}
+      onscroll={syncScroll}
       bind:value={text}
       use:listEditing
       {onkeydown}
       {onpaste}
-      onfocus={() => (focused = true)}
+      onfocus={() => { focused = true; dismissed = undefined }}
       onblur={() => (focused = false)}
       rows="1"
       enterkeyhint={returnSends ? 'send' : 'enter'}
-      placeholder={toStep && !outdated ? 'Tell it what happened, or press Done' : placeholder}
-      class="fit block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listening
+      placeholder={toStep && !outdated ? 'Tell it what happened, or press Done' :
+        quote ? 'Reply or @mention another member' : group ? 'Message the group or start with @' : placeholder}
+      class="fit relative block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listening
         ? 'invisible'
         : ''}"
     ></textarea>
@@ -389,12 +495,23 @@
     />
     <ComposerAddMenu bind:requestedMode onattach={() => fileInput?.click()} point={computerOn && app.pointAvailable} onpointadded={() => textarea?.focus()} />
     <span class="ml-auto"></span>
-    <ComposerModelMenu
-      {model}
-      {onmodel}
-      effort={app.isPrimary ? botEffort : app.chat.effort}
-      inherited={app.isPrimary ? undefined : defaultEffort}
-    />
+    {#if group}
+      {#if to.length || partialMention}
+        <span class="min-w-0 truncate px-2 text-body font-medium text-fg-2" data-group-target>
+          {partialMention ? 'Choose a member' : 'To ' + to.map((b) => b.name).join(', ')}
+        </span>
+      {:else}
+        <Picker title="Group mode" value={app.groupMode} choices={modes} label={modeLabel} placement="up" data-group-mode
+          onchange={(id) => { app.chooseGroupMode(id as GroupMode); textarea?.focus() }} />
+      {/if}
+    {:else}
+      <ComposerModelMenu
+        {model}
+        {onmodel}
+        effort={app.isPrimary ? botEffort : app.chat.effort}
+        inherited={app.isPrimary ? undefined : defaultEffort}
+      />
+    {/if}
     <button
       bind:this={micButton}
       class="relative grid size-10 shrink-0 place-items-center rounded-full text-fg-2 transition-colors select-none hover:bg-wash"
@@ -419,6 +536,7 @@
       class="grid size-10 shrink-0 place-items-center rounded-full transition-[background-color,color,transform] duration-150 active:scale-[0.94] {(stopping && !app.stoppingHere) || canSend || answering
         ? 'bg-solid text-on-solid hover:bg-solid-hover'
         : 'bg-wash text-fg-4'}"
+      data-group-stop={group && stopping ? '' : undefined}
       aria-busy={stopping && app.stoppingHere}
       use:tip={stopping
         ? app.stoppingHere
@@ -458,6 +576,15 @@
   /* CSS sizing avoids a forced layout on every keystroke. */
   .fit {
     field-sizing: content;
+  }
+  .mention-backdrop {
+    scrollbar-color: transparent transparent;
+  }
+  .mention-backdrop span {
+    background-color: var(--mention-bg);
+  }
+  :global(:root[data-touch]) .mention-backdrop {
+    font-size: max(16px, 1em);
   }
   .listen {
     height: calc(var(--reading-lh) + 16px);

@@ -176,6 +176,12 @@ export class Chat extends Context.Service<
     /** A card that consumes a message returns true, preventing a new turn. */
     readonly answerMessages: (take: (sessionId: string, text: string) => boolean) => void
     readonly running: () => RunningReply[]
+    /** Share activity, lesson controls and the Stop shortcut with a group-owned fiber. */
+    readonly groupActivity: (reply: Omit<RunningReply, 'working'>, mode: Mode | null, stopGroup: Effect.Effect<void>) => {
+      mode: () => Mode
+      tool: (on: boolean) => void
+      close: () => void
+    }
     /** Called whenever a reply starts, ends, or starts or stops a tool call. Returns the unsubscribe. */
     readonly onActivity: (listener: () => void) => () => void
     readonly edit: (input: {
@@ -253,7 +259,8 @@ export class Chat extends Context.Service<
         if (run.mode === mode) return true
         run.mode = mode
         computer.modeChanged(messageId, mode)
-        saveMode(sessionId, mode)
+        if (groupStops.has(messageId)) Effect.runSync(db.use((d) => d.setGroupComputerMode(sessionId, mode)).pipe(Effect.ignore))
+        else saveMode(sessionId, mode)
         broadcaster.send({ type: 'computerMode', messageId, sessionId, mode })
         return true
       }
@@ -301,10 +308,36 @@ export class Chat extends Context.Service<
       let lastMemoryRun: MemoryRun | null = null
       const replyEnds = new Set<(end: { messageId: string; status: MessageStatus; limited?: boolean }) => void>()
       const runningReplies = new Map<string, RunningReply>()
+      const groupStops = new Map<string, Effect.Effect<void>>()
       /** How each running reply adds a step line, for what happens to it from outside (Tomo approving for the user). */
       const replySteps = new Map<string, ReplyHooks['step']>()
       const activity = new Set<() => void>()
       const active = () => activity.forEach((l) => l())
+      const startActivity = (reply: Omit<RunningReply, 'working'>, mode: Mode | null, stopGroup?: Effect.Effect<void>) => {
+        const { messageId, sessionId } = reply
+        if (stopGroup) groupStops.set(messageId, stopGroup)
+        runningReplies.set(messageId, { ...reply, working: false })
+        if (mode) {
+          computerReplies.set(messageId, { messageId, sessionId, mode, doing: null })
+          broadcaster.send({ type: 'computerMode', messageId, sessionId, mode })
+        }
+        active()
+        return {
+          mode: () => computerReplies.get(messageId)?.mode ?? 'teach',
+          tool: (on: boolean) => {
+            const r = runningReplies.get(messageId)
+            if (!r || r.working === on) return
+            r.working = on
+            active()
+          },
+          close: () => endActivity(messageId)
+        }
+      }
+      const endActivity = (messageId: string) => {
+        groupStops.delete(messageId)
+        computerReplies.delete(messageId)
+        if (runningReplies.delete(messageId)) active()
+      }
       const reportMemory = (sessionId: string, run: Omit<MemoryRun, 'at' | 'added' | 'removed' | 'dropped'> & Partial<MemoryRun>) => {
         lastMemoryRun = { at: Date.now(), added: [], removed: [], dropped: [], ...run }
         broadcaster.send({ type: 'memory', sessionId, added: lastMemoryRun.added, removed: lastMemoryRun.removed })
@@ -318,7 +351,15 @@ export class Chat extends Context.Service<
         return { session, path }
       })
 
+      // Direct chat calls cannot choose the speaker or bypass the group's reply budget.
+      const singleBotSession = Effect.fn('Chat.singleBotSession')(function* (id: string) {
+        const session = yield* db.require('Session', (d) => d.getSession(id))
+        if (session.kind === 'group') return yield* new InvalidInput({ message: 'Use the group discussion controls for this chat.' })
+        return session
+      })
+
       const messageIn = Effect.fn('Chat.messageIn')(function* (sessionId: string, messageId: string) {
+        yield* singleBotSession(sessionId)
         const message = yield* db.require('Message', (d) => d.getMessage(messageId))
         if (message.sessionId !== sessionId)
           return yield* new InvalidInput({ message: 'Message belongs to another session' })
@@ -553,10 +594,7 @@ export class Chat extends Context.Service<
             .map((s) => s.trim())
             .filter(Boolean)
             .join('\n\n')
-          if (mode) {
-            computerReplies.set(assistant.id, { messageId: assistant.id, sessionId: session.id, mode, doing: null })
-            broadcaster.send({ type: 'computerMode', messageId: assistant.id, sessionId: session.id, mode })
-          }
+          const activity = startActivity({ messageId: assistant.id, sessionId: session.id, botId: bot.id }, mode)
           const hooks: ReplyHooks = {
             text: (delta) => Effect.runSync(Effect.forEach(buffer.push(delta), emit, { discard: true })),
             step: (step) => Effect.runPromise(endLine.pipe(Effect.andThen(emit(stepLine(step))))),
@@ -565,18 +603,11 @@ export class Chat extends Context.Service<
             rateLimit: (info) => {
               limit = signalFrom(info) ?? limit
             },
-            tool: (on) => {
-              const r = runningReplies.get(assistant.id)
-              if (!r || r.working === on) return
-              r.working = on
-              active()
-            },
+            tool: activity.tool,
             retry: (attempt) => broadcaster.send({ type: 'retrying', messageId: assistant.id, attempt }),
             ...(session.kind === 'worker' ? { steer: () => steer(session.id, nameOf, task) } : {})
           }
           replySteps.set(assistant.id, hooks.step)
-          runningReplies.set(assistant.id, { messageId: assistant.id, sessionId: session.id, botId: bot.id, working: false })
-          active()
           /** Retry once from the transcript if a session vanished or lost its checkpoint. */
           const attempt = (first: boolean) =>
             Effect.gen(function* () {
@@ -641,9 +672,8 @@ export class Chat extends Context.Service<
               const stopped = stopRequested.delete(assistant.id)
               // What it never took in is answered next, in the prompt of the reply that answers it (afterEnd).
               inbox.delete(assistant.sessionId)
-              computerReplies.delete(assistant.id)
               replySteps.delete(assistant.id)
-              if (runningReplies.delete(assistant.id)) active()
+              endActivity(assistant.id)
               meter?.replyEnded({ sessionId: assistant.sessionId, messageId: assistant.id, model, startedAt, endedAt: Date.now(), cost: runCost })
               const end = (status: MessageStatus, error: string | null, tailPartial: boolean) =>
                 finish(assistant.id, status, error, tailPartial, usage, model).pipe(Effect.andThen(afterEnd(assistant.sessionId, status)))
@@ -800,7 +830,7 @@ export class Chat extends Context.Service<
       })
 
       const queue = Effect.fn('Chat.queue')(function* (input: { sessionId: string; text: string; from: string; post?: Post | null; via?: string | null; attachmentIds?: readonly string[] }) {
-        const session = yield* db.require('Session', (d) => d.getSession(input.sessionId))
+        const session = yield* singleBotSession(input.sessionId)
         const { parentId, busy } = yield* db.use((d) => ({ parentId: d.activeLeaf(session), busy: d.streamingIds(session.id).length > 0 }))
         const turn = yield* insertUserTurn({
           sessionId: session.id,
@@ -846,7 +876,7 @@ export class Chat extends Context.Service<
       }
 
       const drain = Effect.fn('Chat.drain')(function* (sessionId: string) {
-        const session = yield* db.require('Session', (d) => d.getSession(sessionId))
+        const session = yield* singleBotSession(sessionId)
         const settings = yield* settingsStore.get.pipe(Effect.orElseSucceed(() => null))
         const assistant = yield* db.use((d) => {
           if (d.streamingIds(session.id).length > 0) return null
@@ -914,6 +944,8 @@ export class Chat extends Context.Service<
 
       const stop = (messageId: string) =>
         Effect.gen(function* () {
+          const group = groupStops.get(messageId)
+          if (group) return yield* group
           if (!(yield* FiberMap.has(generations, messageId))) return
           stopRequested.add(messageId)
           // Input in progress is cut off and its waits are denied before the reply goes.
@@ -937,8 +969,9 @@ export class Chat extends Context.Service<
           if (!w || w.id !== input.id || w.sessionId !== input.sessionId || w.messageId !== input.messageId)
             return yield* new InvalidInput({ message: 'That step has ended. Review your answer before sending it again.' })
           if (input.kind === 'stop') {
+            const group = groupStops.has(w.messageId)
             yield* stop(w.messageId)
-            yield* drain(w.sessionId).pipe(Effect.ignore)
+            if (!group) yield* drain(w.sessionId).pipe(Effect.ignore)
             return
           }
           if (input.kind === 'hand_over' || (input.kind === 'said' && handsOver(input.text)))
@@ -963,7 +996,7 @@ export class Chat extends Context.Service<
           db
             .use((d) => {
               const session = d.getSession(request.owner.sessionId)
-              if (!session) return null
+              if (!session || session.kind === 'group') return null
               const job = session.jobId ? d.getJob(session.jobId) : undefined
               const primary = d.primaryBot()
               // The job's own words first, else what the user let it approve everywhere (new jobs and threads too).
@@ -1015,6 +1048,7 @@ export class Chat extends Context.Service<
         provideTools: (provider) => void providers.push(provider),
         answerMessages: (take) => void answerers.push(take),
         running: () => [...runningReplies.values()].map((r) => ({ ...r })),
+        groupActivity: startActivity,
         onActivity: (listener) => {
           activity.add(listener)
           return () => void activity.delete(listener)

@@ -103,10 +103,10 @@ export const summarizeSteps = (content: string): string =>
     .join('\n')
 
 /** Tools of the app's own that a run of steps can be named for, when they are all it used: schedules and watches, questions, settings. */
-const OWN_RUNS: Array<{ tools: ReadonlySet<string>; name: string; icon: 'clock' | 'chat' | 'sliders' }> = [
+const OWN_RUNS: Array<{ tools: ReadonlySet<string>; name: string; icon: 'clock' | 'chat' | 'settings' }> = [
   { tools: new Set(['schedule_task', 'list_schedules', 'cancel_schedule', 'watch_for_change']), name: 'Schedules', icon: 'clock' },
   { tools: new Set(['ask']), name: 'Questions', icon: 'chat' },
-  { tools: new Set(['app']), name: 'Settings', icon: 'sliders' }
+  { tools: new Set(['app']), name: 'Settings', icon: 'settings' }
 ]
 
 /** The name and icon of a run of steps that used only one of the app's own tool sets, or null. */

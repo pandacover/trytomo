@@ -126,6 +126,13 @@ describe('what a paired device may call', () => {
   })
   it('echoes what a call changed to the other places Tomo is open', () => {
     expect(echoes('chat:send', [{ sessionId: 's1' }], null)).toEqual([{ type: 'thread', sessionId: 's1' }])
+    for (const op of ['create', 'update', 'archive', 'newTopic']) {
+      expect(echoes('groups:' + op, [], { session: { id: 'g' } })).toEqual([{ type: 'thread', sessionId: 'g' }, { type: 'sessions' }])
+    }
+    // A running discussion already emits its own progress to all connected devices.
+    expect(echoes('groups:send', [{ sessionId: 'g' }], null)).toEqual([])
+    expect(echoes('groups:changeMemory', ['g', { type: 'save', body: 'Private' }], null)).toEqual([{ type: 'group-memory', sessionId: 'g' }])
+    expect(echoes('groups:memory', ['g'], null)).toEqual([])
     expect(echoes('jobs:send', [{}], { session: { id: 'p' } })).toEqual([{ type: 'thread', sessionId: 'p' }, { type: 'jobs' }])
     expect(echoes('sessions:markRead', ['s1'], null)).toEqual([{ type: 'sessions' }])
     expect(echoes('sessions:get', ['s1'], null)).toEqual([])

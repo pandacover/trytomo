@@ -44,12 +44,14 @@ export const collectLog = (d: DbApi, sessionId: string): LogData | undefined => 
   if (!session) return undefined
   const job = session.jobId ? (d.getJob(session.jobId) ?? null) : null
   const sessions = job ? d.jobThreads(job.id) : [session]
+  const threads = sessions.map((s) => ({ session: s, messages: d.threadLog(s.id), shown: d.activePath(s).map((n) => n.message.id) }))
+  const members = session.group && new Set([...session.group.memberIds, ...threads[0]!.messages.map((m) => m.authorBotId)])
   return {
     job,
-    threads: sessions.map((s) => ({ session: s, messages: d.threadLog(s.id), shown: d.activePath(s).map((n) => n.message.id) })),
+    threads,
     primary: job ? primaryTurns(d, job) : [],
     // A picture avatar is a data URL: of no use in a log.
-    bots: d.listBots().map((b) => (b.avatar?.startsWith('image:') ? { ...b, avatar: 'image' } : b)),
+    bots: d.listBots().filter((b) => !members || members.has(b.id)).map((b) => (b.avatar?.startsWith('image:') ? { ...b, avatar: 'image' } : b)),
     notes: job ? d.jobNotes(job.id) : []
   }
 }
@@ -352,7 +354,7 @@ export const renderLog = (input: RenderInput): string => {
   }
 
   const message = (m: LoggedMessage, n: number, shown: Set<string>) => {
-    const who = m.role === 'user' ? (m.authorBotId ? `${nameOf(m.authorBotId)} (a bot's turn)` : 'User') : (nameOf(m.authorBotId) ?? 'Tomo')
+    const who = m.role === 'user' ? (m.authorBotId ? `${nameOf(m.authorBotId)} (a bot's turn)` : 'User') : (m.formerAuthor ?? nameOf(m.authorBotId) ?? 'Tomo')
     const what = m.post ? `${m.post.kind}${m.post.to ? ` to ${nameOf(m.post.to)}` : ''}${m.post.state ? `, ${m.post.state}` : ''}` : m.role === 'assistant' ? 'reply' : null
     const facts = [
       when(m.createdAt),
@@ -393,7 +395,8 @@ export const renderLog = (input: RenderInput): string => {
   }
 
   for (const { session, messages, shown } of data.threads) {
-    const kind = session.kind === 'worker' ? `${nameOf(session.botId)}'s own thread` : session.kind === 'primary' ? "the primary's conversation" : `shared thread, answered by ${nameOf(session.botId) ?? 'Tomo'}`
+    const kind = session.group ? `group chat with ${session.group.memberIds.map(nameOf).join(', ') || 'no remaining members'}`
+      : session.kind === 'worker' ? `${nameOf(session.botId)}'s own thread` : session.kind === 'primary' ? "the primary's conversation" : `shared thread, answered by ${nameOf(session.botId) ?? 'Tomo'}`
     out.push(`## Thread: ${session.title}`, '', `${kind} · id \`${session.id}\` · ${messages.length} messages`, '')
     const onBranch = new Set(shown)
     messages.forEach((m, i) => message(m, i + 1, onBranch))

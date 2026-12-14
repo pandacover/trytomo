@@ -69,7 +69,12 @@
   }
   /** Whose reply waits: the bot of the thread the approval came from (the primary when none is set). */
   const bot = $derived.by(() => {
-    const id = app.sessions.find((t) => t.id === wait.sessionId)?.botId
+    const session = app.sessions.find((t) => t.id === wait.sessionId)
+    if (session?.group || (app.group && app.view?.session.id === wait.sessionId)) {
+      const id = app.find(wait.messageId)?.authorBotId ?? session?.group?.run?.operatorId
+      return app.bots.find((b) => b.id === id) ?? { name: session?.title ?? 'Group operator', avatar: null }
+    }
+    const id = session?.botId
     return (id ? app.bots.find((b) => b.id === id) : null) ?? app.primaryBot
   })
   /** A shortcut as key chips: "Ctrl ↵" → Ctrl, ↵. */

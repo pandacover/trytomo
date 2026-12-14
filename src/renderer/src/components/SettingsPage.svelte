@@ -39,7 +39,7 @@
   const tabs: Array<{ id: Tab; label: string; icon: IconName; keywords: string }> = [
     { id: 'account', label: 'Account', icon: 'key', keywords: 'sign in login chatgpt api key openai elevenlabs' },
     { id: 'usage', label: 'Usage', icon: 'gauge', keywords: 'limits plan cost tokens' },
-    { id: 'bots', label: 'Bots', icon: 'sliders', keywords: 'name avatar doodle primary model effort instructions tools rules permissions' },
+    { id: 'bots', label: 'Bots', icon: 'members', keywords: 'name avatar doodle primary model effort instructions tools rules permissions' },
     { id: 'skills', label: 'Skills', icon: 'record', keywords: 'templates record steps' },
     { id: 'scheduled', label: 'Scheduled', icon: 'clock', keywords: 'automation tasks reminders' },
     { id: 'connections', label: 'Connections', icon: 'plug', keywords: 'mcp servers integrations' },

@@ -13,6 +13,9 @@
 
   const elapsed = $derived(app.recording ? Math.max(0, Math.floor((now - app.recording.startedAt) / 1000)) : 0)
   const actions = $derived(app.recordedActions)
+  const count = $derived(app.group
+    ? actions === 0 ? 'No replies yet' : actions === 1 ? '1 reply' : `${actions} replies`
+    : actions === 0 ? 'No actions yet' : `${actions} action${actions === 1 ? '' : 's'}`)
 </script>
 
 <div class="strip" data-recording aria-live="polite">
@@ -24,11 +27,11 @@
     <span class="font-medium text-fg">Recording a skill</span>
     <span class="meta">
       <span class="tabular-nums">{clock(elapsed)}</span>
-      <span class="count"><span aria-hidden="true">·</span> {actions === 0 ? 'No actions yet' : `${actions} action${actions === 1 ? '' : 's'}`}</span>
+      <span class="count"><span aria-hidden="true">·</span> {count}</span>
     </span>
     <span class="ml-auto flex shrink-0 items-center gap-2">
       <button class="btn quiet sm" data-recording-cancel use:tip={'Stop recording and keep nothing'} onclick={() => app.cancelRecording()}>Discard</button>
-      <button class="btn solid sm" data-recording-save use:tip={'Stop, and draft the steps for you to check'} onclick={() => void app.finishRecording()}>Save skill</button>
+      <button class="btn solid sm" data-recording-save disabled={!!app.group && (app.streaming || actions === 0)} use:tip={'Stop, and draft the steps for you to check'} onclick={() => void app.finishRecording()}>Save skill</button>
     </span>
   {/if}
 </div>
@@ -95,6 +98,9 @@
     }
   }
   /* Narrow: the action count gives way before the buttons do. */
+  @container (max-width: 350px) {
+    .strip { flex-wrap: wrap; }
+  }
   @container (max-width: 560px) {
     .count {
       display: none;

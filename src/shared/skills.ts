@@ -17,8 +17,9 @@ export interface Skill {
   when: string
   /** Saved Markdown instructions, including any editable pages of an app guide. */
   steps: string
-  /** The bot it is for, or null for every bot. */
+  /** Group and bot scopes are exclusive. Without either scope a skill is for every bot. */
   botId: string | null
+  groupId?: string
   /** The chat it was recorded in (gone if that chat was deleted). */
   sourceSessionId: string | null
   uses: number
@@ -35,6 +36,7 @@ export interface SkillDraft {
   when: string
   steps: string
   botId: string | null
+  groupId?: string
   sourceSessionId: string | null
 }
 
@@ -52,6 +54,7 @@ export const cleanDraft = (d: SkillDraft): SkillDraft | null => {
   return {
     ...(d.id ? { id: d.id } : {}),
     ...(skillTemplate(d.templateId) ? { templateId: d.templateId } : {}),
+    ...(d.groupId ? { groupId: d.groupId } : {}),
     name, when, steps, botId: d.botId, sourceSessionId: d.templateId ? null : d.sourceSessionId
   }
 }
@@ -59,7 +62,7 @@ export const cleanDraft = (d: SkillDraft): SkillDraft | null => {
 // A shared copy overlaps every bot. Allow separate customizations for disjoint bots.
 export const existingTemplate = (skills: readonly Skill[], draft: SkillDraft) =>
   draft.templateId && skills.find((s) =>
-    s.id !== draft.id && s.templateId === draft.templateId && (!s.botId || !draft.botId || s.botId === draft.botId)
+    s.id !== draft.id && s.templateId === draft.templateId && s.groupId === draft.groupId && (!s.botId || !draft.botId || s.botId === draft.botId)
   )
 
 /** Task text comes from the reply's own thread. A tool's search query cannot change the target. */

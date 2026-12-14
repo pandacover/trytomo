@@ -1,4 +1,5 @@
 <script lang="ts">
+  import GroupAvatar from './GroupAvatar.svelte'
   import BotAvatar from './BotAvatar.svelte'
   import { shortcut } from '@/lib/keys'
   import { app } from '@/lib/store.svelte'
@@ -9,8 +10,13 @@
   let sel = $state(0)
   let list: HTMLDivElement | undefined = $state()
 
+  const label = $derived(app.groups.length ? 'Search bots and groups' : 'Search bots')
   const q = $derived(query.trim().toLowerCase())
-  const hits = $derived(app.bots.filter((bot) => bot.name.toLowerCase().includes(q)))
+  const hits = $derived([
+    ...app.bots.filter((bot) => bot.name.toLowerCase().includes(q)),
+    ...app.groups.filter((s) => !s.group?.archived && s.title.toLowerCase().includes(q))
+      .map((s) => ({ id: s.id, name: s.title, members: s.group!.memberIds }))
+  ])
   $effect(() => {
     void q
     sel = 0
@@ -20,7 +26,8 @@
   const pick = (e: typeof hits[number] | undefined) => {
     if (!e) return
     close()
-    void app.openBot(e)
+    if ('members' in e) void app.openGroup(e.id)
+    else void app.openBot(e)
   }
 
   const parts = (title: string) => {
@@ -55,23 +62,23 @@
   const focus = (el: HTMLInputElement) => el.focus()
 </script>
 
-<Modal z={55} width={640} top popMs={220} card="glass-strong !overflow-hidden rounded-2xl" scrimLabel="Close search" onclose={close} role="dialog" aria-label="Search bots">
+<Modal z={55} width={640} top popMs={220} card="glass-strong !overflow-hidden rounded-2xl" scrimLabel="Close search" onclose={close} role="dialog" aria-label={label}>
     <div class="flex h-16 items-center gap-2 px-6 text-fg-3 shadow-[inset_0_-1px_0_var(--line)]">
       <Icon name="search" size={16} />
       <input
         use:focus
         bind:value={query}
         {onkeydown}
-        placeholder="Search bots"
+        placeholder={label}
         autocomplete="off"
-        aria-label="Search bots"
+        aria-label={label}
         class="min-w-0 flex-1 bg-transparent text-heading text-fg outline-none placeholder:text-fg-4"
       />
       <kbd class="studio-kbd">Esc</kbd>
     </div>
-    <div bind:this={list} class="max-h-[400px] min-h-0 flex-1 overflow-y-auto p-2" role="listbox" aria-label="Bots">
+    <div bind:this={list} class="max-h-[400px] min-h-0 flex-1 overflow-y-auto p-2" role="listbox" aria-label={label}>
       {#if !hits.length}
-        <div class="px-4 py-6 text-center text-body text-fg-3">No matching bots</div>
+        <div class="px-4 py-6 text-center text-body text-fg-3">No matching bots or groups</div>
       {/if}
       {#each hits as e, i (e.id)}
         {@const [a, m, b] = parts(e.name)}
@@ -82,8 +89,13 @@
           onpointermove={(ev) => hover(ev, i)}
           onclick={() => pick(e)}
         >
-          <BotAvatar bot={e} size={24} presence={app.presence[e.id]} />
+          {#if 'members' in e}
+            <GroupAvatar ids={e.members} />
+          {:else}
+            <BotAvatar bot={e} size={24} presence={app.presence[e.id]} />
+          {/if}
           <span class="min-w-0 flex-1 truncate">{a}{#if m}<mark class="bg-transparent font-semibold text-fg">{m}</mark>{/if}{b}</span>
+          {#if 'members' in e}<span class="text-caption text-fg-3">Group</span>{/if}
         </button>
       {/each}
     </div>
