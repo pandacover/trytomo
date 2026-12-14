@@ -85,6 +85,7 @@ export class Jobs extends Context.Service<
             d.forgetJob(jobId)
             return gone
           })
+          broadcaster.send({ type: 'removed', sessionIds: threads.map((t) => t.id) })
           yield* forget(orphans).pipe(Effect.ignore)
           changed()
           broadcaster.send({ type: 'schedules' })
@@ -95,7 +96,9 @@ export class Jobs extends Context.Service<
         Effect.gen(function* () {
           const jobId = yield* db.use((d) => d.getSession(sessionId)?.jobId ?? null)
           for (const id of yield* db.use((d) => d.streamingIds(sessionId))) yield* chat.stop(id)
-          yield* forget(yield* db.use((d) => d.deleteSession(sessionId))).pipe(Effect.ignore)
+          const orphans = yield* db.use((d) => d.deleteSession(sessionId))
+          broadcaster.send({ type: 'removed', sessionIds: [sessionId] })
+          yield* forget(orphans).pipe(Effect.ignore)
           if (jobId && (yield* db.use((d) => d.jobThreads(jobId).length === 0))) yield* remove(jobId)
         })
 

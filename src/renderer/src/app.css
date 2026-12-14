@@ -316,11 +316,11 @@ body {
   backdrop-filter: blur(18px) saturate(125%);
   box-shadow: inset -1px 0 var(--pane-edge);
 }
+/* Keep the chat mounted behind the full-width panel without showing it through the panel. */
+[data-chat]:has(+ [data-panel][data-overlay]) {
+  visibility: hidden;
+}
 @media (max-width: 640px) {
-  /* Keep the chat mounted behind the full-width panel without showing it through the panel. */
-  [data-chat]:has(+ [data-panel='open']) {
-    visibility: hidden;
-  }
   .frosted-pane::before {
     background: color-mix(in srgb, var(--canvas) 52%, var(--pane-tint));
   }
@@ -362,8 +362,25 @@ body {
   overscroll-behavior: none;
 }
 :root[data-remote] #app {
-  height: var(--vvh, 100%);
+  height: var(--vvh, 100dvh);
   transform: translateY(var(--vv-top, 0px));
+}
+:root[data-remote][data-touch] #app {
+  container: mobile-viewport / size;
+}
+/* Keep the scene's crop fixed as the keyboard opens and the address bar moves. */
+:root[data-remote][data-touch] .workspace {
+  overflow: clip;
+}
+:root[data-remote][data-touch] .workspace::before {
+  bottom: auto;
+  height: max(100%, 100lvh);
+}
+:root[data-remote][data-touch] .right-pane {
+  padding-right: var(--safe-r);
+}
+:root[data-remote][data-touch] [data-panel][data-overlay] .right-pane {
+  padding-left: var(--safe-l);
 }
 /* Touch controls always expose actions. Restrict hover reveals to @media (hover: hover) or Safari consumes the first tap. */
 @media (hover: none) {
@@ -431,7 +448,7 @@ body {
   width: auto !important;
   min-width: 0 !important;
   max-width: none !important;
-  max-height: calc(var(--vvh, 100dvh) - var(--bar-h) - 16px) !important;
+  max-height: calc(var(--vvh, 100dvh) - var(--bar-h) - var(--safe-b) - 16px) !important;
   margin: 0 !important;
   overflow-y: auto !important;
   overscroll-behavior: contain;
@@ -497,6 +514,19 @@ body {
   .modal.top .modal-card,
   .modal.top-phone .modal-card {
     max-height: calc(var(--vvh, 100dvh) - var(--bar-h) - 20px - var(--safe-b));
+  }
+}
+/* Landscape phones can have less than 200px left above the keyboard. */
+@container mobile-viewport (height < 360px) {
+  .modal,
+  .modal.top,
+  .modal.top-phone {
+    padding: calc(8px + var(--safe-t)) calc(12px + var(--safe-r)) calc(8px + var(--safe-b)) calc(12px + var(--safe-l));
+  }
+  .modal .modal-card,
+  .modal.top .modal-card,
+  .modal.top-phone .modal-card {
+    max-height: calc(var(--vvh, 100dvh) - 16px - var(--safe-t) - var(--safe-b));
   }
 }
 .app-drag {

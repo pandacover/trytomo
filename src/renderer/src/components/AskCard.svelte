@@ -86,7 +86,7 @@
       <span class="shrink-0">Private</span>
     {:else}
       <BotAvatar bot={bot ?? app.primaryBot ?? { name: who, avatar: null }} size={16} />
-      <span class="shrink-0">{who} asks</span>
+      <span class="truncate">{who} asks</span>
     {/if}
     {#if from}<span class="truncate">· {from}</span>{/if}
     <span class="end">
@@ -161,7 +161,8 @@
             aria-label={ask.label}
             data-secret-input
           />
-          <button type="button" class="icon-btn mr-1" aria-label={shown ? 'Hide' : 'Show'} aria-pressed={shown} onclick={() => (shown = !shown)}>
+          <button type="button" class="icon-btn mr-1" aria-label={shown ? 'Hide' : 'Show'} aria-pressed={shown}
+            onmousedown={(e) => e.preventDefault()} onclick={() => (shown = !shown)}>
             <Icon name={shown ? 'eyeOff' : 'eye'} size={16} />
           </button>
         </div>
@@ -189,6 +190,17 @@
 </div>
 
 <style>
+  :global([data-touch]) .btn {
+    min-height: 40px;
+  }
+  :global([data-touch] [data-ask-elsewhere]) .ask {
+    max-height: max(96px, calc(var(--vvh, 100dvh) - var(--bar-h) - 180px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .ask {
+    overflow-wrap: anywhere;
+  }
   .opt {
     transition: background-color 120ms ease;
   }

@@ -12,7 +12,7 @@
   import GroupSkills from './GroupSkills.svelte'
   import Icon from './Icon.svelte'
 
-  let { session, group, tabs }: { session: Session; group: GroupInfo; tabs: Snippet } = $props()
+  let { session, group, tabs, overlay }: { overlay: boolean; session: Session; group: GroupInfo; tabs: Snippet } = $props()
   const sections = [
     ['members', 'Members'], ['memory', 'Memory'], ['skills', 'Skills'], ['activity', 'Activity']
   ] as const
@@ -23,7 +23,7 @@
   <header class="flex h-12 shrink-0 items-center gap-2 px-2">
     {@render tabs()}
   </header>
-  <div class="mx-auto flex min-h-0 w-full max-w-[600px] flex-1 flex-col">
+  <div class="details mx-auto flex min-h-0 w-full max-w-[600px] flex-1 flex-col">
     <div class="flex min-h-12 items-center gap-2 px-5">
       <h2 class="t-title min-w-0 flex-1 truncate">{session.title}</h2>
       {#if !group.archived}
@@ -43,7 +43,7 @@
       {/each}
     </nav>
     {#key app.groupSection}
-      <div class="min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 pt-5 pb-12 text-body">
+      <div class="body min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-5 pt-5 pb-12 text-body">
         {#if app.groupSection === 'members'}
           <p class="text-fg-2">Only the operator you choose in the composer can use your computer. Access ends with that request.</p>
           <div class="divide-y divide-line">
@@ -84,9 +84,9 @@
         {:else if app.groupSection === 'memory'}
           <GroupMemory id={session.id} {group} />
         {:else if app.groupSection === 'skills'}
-          <GroupSkills id={session.id} />
+          <GroupSkills id={session.id} {overlay} />
         {:else}
-          <GroupActivity {group} />
+          <GroupActivity {group} {overlay} />
         {/if}
       </div>
     {/key}
@@ -94,6 +94,14 @@
 </section>
 
 <style>
+  /* In landscape with the keyboard up, let the header scroll away with the content. */
+  @container mobile-viewport (height < 360px) {
+    [data-group-details] { overflow-y: auto; overscroll-behavior: contain; }
+    .details, .body { flex: none; }
+    .body { overflow: visible; }
+  }
+  :global([data-touch]) .body :global(:is(.btn, .icon-btn, summary)) { min-height: 40px; }
+  :global([data-touch]) .body :global(.icon-btn) { min-width: 40px; }
   .section {
     padding: 10px 4px;
     color: var(--fg-3);

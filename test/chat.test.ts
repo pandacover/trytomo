@@ -104,6 +104,17 @@ const sendTo = (session: { id: string }, parentId: string, text: string, attachm
   Chat.use((c) => c.send({ sessionId: session.id, parentId, text, attachmentIds }))
 
 describe('replies', () => {
+  test('a delayed send follows the completed turn from another device without branching', async () => {
+    const t = setup(reply)
+    const s = await t.run(newSession)
+    await t.run(sendTo(s, s.rootId, 'Desktop'))
+    await t.waitForDone(1)
+    const next = await t.run(sendTo(s, s.rootId, 'Phone'))
+    expect(next.path.slice(0, 3).map(n => n.message.content)).toEqual(['Desktop', 'ok', 'Phone'])
+    expect(next.path[2]!.message.parentId).toBe(next.path[1]!.message.id)
+    await t.waitForDone(2)
+  })
+
   test('a thread can override the bot’s effort, fork with it, and return to the default', async () => {
     const t = setup(reply)
     const s = await t.run(newSession)

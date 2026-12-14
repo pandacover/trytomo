@@ -11,6 +11,7 @@ import { decide as decideAccess } from '../agent/rules'
 import { ComputerUse, decideMode, effortFor, modeTag } from '../computer'
 import { type ConfigError, type DbError, type MissingApiKey, ProviderError, errorMessage, quiet } from '../errors'
 import { addressedText, discussion, discussionOutput, groupHistory, groupInstructions, HISTORY_MESSAGES, PARALLEL_REPLIES } from '../groupDiscussion'
+import { turnEvent } from '../turnEvent'
 import { Usage } from '../usage/Usage'
 import { Attachments } from './Attachments'
 import { askWith, authWith, Broadcaster, Chat } from './Chat'
@@ -362,7 +363,9 @@ export class Groups extends Context.Service<Groups, {
       return yield* Effect.uninterruptible(Effect.gen(function* () {
         const { view, round } = yield* db.use((d) => begin(d, id, request, settings, computer.supported))
         yield* FiberMap.run(running, id, Effect.interruptible(execute(round, auth)))
-        changed(id, round.run, round.initial.at(-1)!.id)
+        const tail = round.initial.at(-1)!.id
+        if ('send' in request) broadcaster.send({ ...turnEvent(view), groupRun: { ...round.run }, groupTailId: tail })
+        else changed(id, round.run, tail)
         return view
       }))
     })

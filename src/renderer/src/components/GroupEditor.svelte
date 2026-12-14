@@ -3,6 +3,7 @@
   import type { GroupMode, Session } from '@shared/types'
   import { app } from '@/lib/store.svelte'
   import { openSettingsAt } from '@/lib/settingsNav'
+  import { isTouch } from '@/lib/device'
   import { tip } from '@/lib/tooltip'
   import BotAvatar from './BotAvatar.svelte'
   import Icon from './Icon.svelte'
@@ -53,12 +54,12 @@
       saving = false
     }
   }
-  const focus = (el: HTMLInputElement) => el.focus()
+  const focus = (el: HTMLInputElement) => { if (!isTouch()) el.focus() }
 </script>
 
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape') { e.preventDefault(); close() } }} />
 
-<Modal z={55} width={480} top="phone" card="glass-strong rounded-2xl !overflow-hidden" onclose={close} role="dialog" aria-labelledby="group-heading">
+<Modal z={55} width={480} top="phone" card="glass-strong rounded-2xl" onclose={close} role="dialog" aria-labelledby="group-heading">
   <div class="flex items-center justify-between px-6 pt-5 max-sm:px-4">
     <h2 class="t-title" id="group-heading">{session ? 'Edit group' : 'New group'}</h2>
     <button class="icon-btn" aria-label="Close" onclick={close}><Icon name="x" size={16} /></button>
@@ -75,7 +76,7 @@
     </div>
   {:else}
     <form class="flex min-h-0 flex-col" onsubmit={(e) => { e.preventDefault(); void save() }}>
-      <div class="min-h-0 space-y-4 overflow-y-auto px-6 py-4 max-sm:px-4">
+      <div class="fields min-h-0 space-y-4 overflow-y-auto px-6 py-4 max-sm:px-4">
         <label class="block">
           <span class="t-label mb-1.5 block">Group name</span>
           <input id="group-title" use:focus bind:value={title} maxlength={80} placeholder="Design studio" autocomplete="off" />
@@ -88,7 +89,7 @@
           {#if app.bots.length > 8}
             <input type="search" class="mb-1" placeholder="Find a bot" aria-label="Find a bot" bind:value={query} />
           {/if}
-          <div class="-mx-1 max-h-52 overflow-y-auto overscroll-contain p-1">
+          <div class="max-h-52 overflow-y-auto overscroll-contain py-1">
             {#each choices as bot (bot.id)}
               {@const selected = members.includes(bot.id)}
               {@const leads = leadId === bot.id}
@@ -149,6 +150,12 @@
 </Modal>
 
 <style>
+  @container mobile-viewport (height < 360px) {
+    form { flex: none; }
+    .fields { overflow: visible; }
+  }
+  :global([data-touch]) form :is(input, button, summary) { min-height: 40px; }
+  :global([data-touch]) section :global(.seg button) { min-height: 36px; }
   input {
     width: 100%;
     height: var(--h-md);

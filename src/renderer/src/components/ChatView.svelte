@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte'
+  import { isTouch } from '@/lib/device'
   import { isOpenAIModel } from '@shared/models'
   import { fly } from '@/lib/motion'
   import { app, standIn } from '@/lib/store.svelte'
@@ -139,13 +140,28 @@
   })
   const shown = $derived(view ? (from > 0 ? view.path.slice(from) : view.path) : [])
 
+  // A keyboard resize must keep the field being edited in view, even far above the newest reply.
+  const followFocus = () => {
+    const field = document.activeElement
+    if (!isTouch() || !scroller || !scroller.contains(field) || !(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return false
+    const view = scroller.getBoundingClientRect()
+    const top = view.top + parseFloat(getComputedStyle(scroller).scrollPaddingTop)
+    const bottom = view.bottom - 8 - (dock && getComputedStyle(dock).visibility !== 'hidden' ? dock.clientHeight : 0)
+    const rect = field.getBoundingClientRect()
+    const actions = field.closest('.msg')?.querySelector('[data-edit-actions], .tcard-actions')?.getBoundingClientRect()
+    const end = actions && actions.bottom - rect.top <= bottom - top ? actions.bottom : rect.bottom
+    if (rect.top < top) scroller.scrollTop += rect.top - top
+    else if (end > bottom) scroller.scrollTop += Math.min(end - bottom, rect.top - top)
+    return true
+  }
+
   // Observe size before paint so late images and newly laid out messages also keep the bottom pinned.
   let thread: HTMLDivElement | undefined = $state()
   $effect(() => {
     const el = thread
     if (!el) return
     const observer = new ResizeObserver(() => {
-      if (pinned) toBottom()
+      if (!followFocus() && pinned) toBottom()
     })
     observer.observe(el)
     return () => observer.disconnect()
@@ -158,7 +174,7 @@
     const observer = new ResizeObserver(([entry]) => {
       // The content box excludes the scrollbar, including when it appears mid-chat.
       threadWidth = entry!.contentRect.width
-      if (pinned) toBottom()
+      if (!followFocus() && pinned) toBottom()
     })
     observer.observe(el)
     // Explicitly cancel the smooth scroll. Chromium can continue it through wheel input.
@@ -196,15 +212,16 @@
     pinned = true
     seenTop = seenHeight = 0
     // An equal-height fork does not trigger the resize observer.
-    void tick().then(() => toBottom())
+    void tick().then(() => { if (!followFocus()) toBottom() })
     untrack(() => {
       if (id !== opened) {
         opened = id
         nearTop = false
         voice.leaveHome()
-        box?.focus()
+        if (!isTouch()) box?.focus()
         return
       }
+      if (isTouch()) return
       // Never steal focus from a secret field. Subsequent keystrokes could be saved as a draft.
       const last = view?.path.at(-1)?.message
       const active = document.activeElement
@@ -244,7 +261,7 @@
     <div class="min-h-0 flex-1"></div>
   {:else if view}
     <div class="relative min-h-0 flex-1 transition-opacity duration-150 {app.opening !== null && app.opening !== view.session.id ? 'opacity-50' : ''}" data-opening={app.opening !== null && app.opening !== view.session.id ? '' : undefined}>
-      <div bind:this={scroller} {onscroll} class="thread h-full overflow-y-auto thread-fade" class:group-thread={!!app.group}>
+      <div bind:this={scroller} {onscroll} onfocusin={followFocus} class="thread h-full overflow-y-auto thread-fade" class:group-thread={!!app.group}>
         <div bind:this={thread} class="chat-column flex flex-col gap-8 px-4 {app.group ? 'pt-6' : 'pt-16'}" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
           {#each shown as node, i (node.message.id)}
             <MessageItem
@@ -270,7 +287,7 @@
       {#if !pinned}
         <!-- Centred by a wrapper so the fly transition's transform doesn't fight the centring. -->
         <!-- Under the composer's layer, so the composer's popovers (the model list) cover it. -->
-        <div class="pointer-events-none absolute inset-x-0 z-[2] flex justify-center" style="bottom: {dockH + 16}px" transition:fly={{ y: 6, duration: 160 }}>
+        <div class="jump pointer-events-none absolute inset-x-0 z-[2] flex justify-center" style="bottom: {dockH + 16}px" transition:fly={{ y: 6, duration: 160 }}>
           <button class="btn glass-float pointer-events-auto !shadow-[inset_0_1px_0_var(--glass-edge),0_0_0_1px_var(--glass-ring),var(--shadow-float)]" onclick={scrollToEnd}>
             <Icon name="arrowDown" size={16} /> Scroll to end
           </button>
@@ -284,7 +301,7 @@
     bind:clientHeight={dockH}
     class="dock z-[3] w-full shrink-0 {empty ? 'relative px-8 max-sm:px-3' : 'absolute bottom-0 left-0'}"
     style:width={!empty && threadWidth ? `${threadWidth}px` : undefined}
-    style:padding-bottom={empty ? '0px' : `calc(${app.narrow ? 12 : 24}px + var(--safe-b))`}
+    style:padding-bottom={empty ? '0px' : `calc(var(--dock-gap, ${app.narrow ? 12 : 24}px) + var(--safe-b))`}
   >
    <div class={empty ? 'mx-auto max-w-[720px]' : 'chat-column'}>
     {#if askElsewhere && !elsewhere}
@@ -324,6 +341,28 @@
     }
   }
   .group-thread { --fade-start: 0px; }
+  :global(:root[data-touch]) .thread {
+    scroll-padding-top: calc(var(--fade-start, var(--bar-h)) + 8px);
+  }
+  :global(:root[data-touch]) :is([data-ask-elsewhere], [data-approval-elsewhere]) {
+    max-height: max(80px, calc(var(--vvh, 100dvh) - var(--bar-h) - 172px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  @container mobile-viewport (height < 300px) {
+    .dock { --dock-gap: 6px; }
+    .jump { display: none; }
+    /* Landscape fields run out of room before the keyboard is fully open. */
+    .canvas:has(.thread:focus-within) .dock { visibility: hidden; }
+  }
+  /* Leave the editor and its actions above the software keyboard. Keep the padding
+     in the scroll area stable as the field gains and loses focus. */
+  :global(:root[data-keyboard]) .canvas:has(.thread:focus-within) :is(.dock, .jump) {
+    visibility: hidden;
+  }
+  :global(:root[data-keyboard]) .canvas:has(.thread:focus-within) .thread {
+    mask-image: none;
+  }
   .thread-fade {
     mask-image: linear-gradient(to bottom, transparent var(--fade-start, var(--bar-h)), #000 calc(var(--fade-start, var(--bar-h)) + 22px), #000 calc(100% - 46px), transparent calc(100% - 16px));
   }

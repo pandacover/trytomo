@@ -63,7 +63,7 @@
 </script>
 
 <Modal z={55} width={640} top popMs={220} card="glass-strong !overflow-hidden rounded-2xl" scrimLabel="Close search" onclose={close} role="dialog" aria-label={label}>
-    <div class="flex h-16 items-center gap-2 px-6 text-fg-3 shadow-[inset_0_-1px_0_var(--line)]">
+    <div class="flex h-16 shrink-0 items-center gap-2 px-6 text-fg-3 shadow-[inset_0_-1px_0_var(--line)]">
       <Icon name="search" size={16} />
       <input
         use:focus
@@ -75,6 +75,7 @@
         class="min-w-0 flex-1 bg-transparent text-heading text-fg outline-none placeholder:text-fg-4"
       />
       <kbd class="studio-kbd">Esc</kbd>
+      <span class="hidden pointer-coarse:block"><button class="icon-btn" aria-label="Close search" onclick={close}><Icon name="x" size={16} /></button></span>
     </div>
     <div bind:this={list} class="max-h-[400px] min-h-0 flex-1 overflow-y-auto p-2" role="listbox" aria-label={label}>
       {#if !hits.length}
@@ -85,7 +86,7 @@
         <button
           role="option"
           aria-selected={i === sel}
-          class="flex h-10 w-full items-center gap-2 rounded-md px-2 text-left {i === sel ? 'bg-wash text-fg' : 'text-fg-2'}"
+          class="flex h-10 pointer-coarse:h-11 w-full items-center gap-2 rounded-md px-2 text-left {i === sel ? 'bg-wash text-fg' : 'text-fg-2'}"
           onpointermove={(ev) => hover(ev, i)}
           onclick={() => pick(e)}
         >

@@ -1,5 +1,6 @@
 // Unlisted IPC channels are denied remotely. Echo changes to other clients through the ordered sync log.
-import type { StreamEvent } from '@shared/types'
+import { turnEvent } from './turnEvent'
+import type { SessionView, StreamEvent } from '@shared/types'
 import { type McpServerView, parseMcpImport } from '@shared/mcp'
 
 type Echo = (args: unknown[], value: unknown) => StreamEvent[]
@@ -12,6 +13,11 @@ const sessionArg: Echo = (args) => thread(str((args[0] as { sessionId?: unknown 
 const idArg: Echo = (args) => thread(str(args[0]))
 /** A call that answers with a thread's view: the thread it made or showed. */
 const viewed: Echo = (_args, value) => thread(str((value as { session?: { id?: unknown } } | null)?.session?.id))
+const sent: Echo = (args, value) => {
+  const view = value as SessionView | null
+  if (view?.session && Array.isArray(view.path)) return [turnEvent(view)]
+  return view?.session ? viewed(args, value) : sessionArg(args, value)
+}
 const groupChanged: Allowed = { echo: (args, value) => [...viewed(args, value), { type: 'sessions' }] }
 
 const ok: Allowed = {}
@@ -58,7 +64,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
 
   'jobs:list': ok,
   'jobs:primary': ok,
-  'jobs:send': { echo: (a, v) => [...viewed(a, v), { type: 'jobs' }] },
+  'jobs:send': { echo: (a, v) => [...sent(a, v), { type: 'jobs' }] },
   'jobs:newTopic': { echo: (a, v) => [...viewed(a, v), { type: 'jobs' }] },
   'jobs:setStatus': jobs,
   'jobs:detail': ok,
@@ -89,7 +95,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'memory:restore': memory,
   'memory:reconcile': memory,
 
-  'chat:send': { echo: sessionArg },
+  'chat:send': { echo: sent },
   'chat:edit': { echo: sessionArg },
   'chat:regenerate': { echo: sessionArg },
   'chat:continue': { echo: sessionArg },

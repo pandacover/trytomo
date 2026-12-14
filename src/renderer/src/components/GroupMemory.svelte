@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { GroupInfo, MemoryRecord } from '@shared/types'
   import { GROUP_NOTE_LIMIT, type GroupMemory, type GroupMemoryChange, type GroupNote } from '@shared/groupMemory'
+  import { isTouch } from '@/lib/device'
   import { app } from '@/lib/store.svelte'
   import { openSettingsAt } from '@/lib/settingsNav'
   import { tip } from '@/lib/tooltip'
@@ -53,8 +54,11 @@
   const edit = (note?: GroupNote) => {
     editing = note
     body = note?.body ?? ''
-    input?.focus()
-    input?.scrollIntoView({ block: 'nearest' })
+    // Finishing or cancelling an edit should not reopen the soft keyboard.
+    if (note || !isTouch()) {
+      input?.focus({ preventScroll: true })
+      input?.scrollIntoView({ block: 'nearest' })
+    }
   }
   const save = async () => {
     if (!body.trim()) return

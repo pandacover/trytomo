@@ -256,6 +256,15 @@ describe('devices over remote access', () => {
     expect(runs.filter((r) => r.client === a.name).map((r) => r.args[1])).toEqual(['A', 'B'])
   })
 
+  it('requests a fresh snapshot when initial reads expired before the first connection', async () => {
+    const a = device('initial', { WebSocket: pagedSocket('tomo_remote=nope', base), offlineLimitMs: 60, heartbeatMs: 15 })
+    await expect(a.c.call('jobs:primary', [])).rejects.toThrow("Can't reach Tomo")
+    ;(a.c as unknown as { WS: typeof WebSocket }).WS = pagedSocket(cookie, base)
+    await until(() => a.c.connection === 'online')
+    expect(a.resyncs).toHaveLength(1)
+    expect(runs.filter(r => r.client === a.name)).toEqual([])
+  })
+
   it('expires stale queued writes on reconnect even when the timer has not run', async () => {
     const a = device('asleep', { offlineLimitMs: 50, heartbeatMs: 60_000 })
     await until(() => a.c.connection === 'online')
@@ -301,22 +310,55 @@ describe('devices over remote access', () => {
   it('lets go of the answers a page says it has had, once it says so in its hello', async () => {
     const open = async (hello: Record<string, unknown>) => {
       const ws = new (pagedSocket(cookie, base))(`ws://127.0.0.1:${port}/api/sync`)
-      const got: Array<{ t: string }> = []
+      const got: Array<{ t: string; result?: IpcResult<unknown> }> = []
       ws.onmessage = (e) => got.push(JSON.parse(String(e.data)))
       await new Promise((r) => (ws.onopen = r))
       ws.send(JSON.stringify({ t: 'hello', client: 'raw-client-2', epoch: null, seq: 0, ...hello }))
       ws.send(JSON.stringify({ t: 'call', id: 1, channel: 'sessions:rename', args: ['s', 'twice'] }))
       await until(() => got.some((m) => m.t === 'ret'))
       ws.close()
+      return got.find(m => m.t === 'ret')!.result
     }
     const ran = () => runs.filter((r) => r.client === 'raw-client-2').length
     await open({})
     // Still unanswered as far as the page knows: answered from the first run.
     await open({ done: 1 })
     expect(ran()).toBe(1)
-    // It had that answer: the id is free (a page numbering from 1 again after a reload would reuse it).
-    await open({ done: 2 })
-    expect(ran()).toBe(2)
+    // The response is gone. A reload uses a new client ID, so this old ID
+    // cannot authorize a second execution even if a stale socket retries it.
+    expect(await open({ done: 2 })).toMatchObject({ ok: false, error: { tag: 'UnknownOutcome' } })
+    expect(ran()).toBe(1)
+  })
+
+  it('never repeats a completed write after dropped responses and cache pressure', async () => {
+    const a = device('pressure')
+    await until(() => a.c.connection === 'online')
+    const ws = (a.c as unknown as { ws: WebSocket }).ws
+    ws.onmessage = () => {}
+    const prompt = a.c.call('jobs:send', [{ text: 'once' }])
+    const requests = Array.from({ length: 220 }, () => a.c.call('sessions:list', []))
+    await until(() => runs.filter(r => r.client === a.name).length === 221)
+    drop(a.c)
+    await Promise.all([prompt, ...requests])
+    expect(runs.filter(r => r.channel === 'jobs:send' && r.client === a.name)).toHaveLength(1)
+  })
+
+  it('rejects a too-large UTF-8 call locally and keeps the next call usable', async () => {
+    const a = device('large')
+    await expect(a.c.call('chat:send', [{ text: '界'.repeat(3_000_000) }])).rejects.toThrow('too large')
+    await a.c.call('sessions:list', [])
+    expect(runs.filter(r => r.client === a.name).map(r => r.channel)).toEqual(['sessions:list'])
+  })
+
+  it('switches to a snapshot for an oversized replay and delivers the pending prompt', async () => {
+    const a = device('large-replay')
+    await until(() => a.c.connection === 'online')
+    drop(a.c)
+    await until(() => a.c.connection !== 'online')
+    log.publish('chat:event', { type: 'line', text: 'x'.repeat(128 * 1024) })
+    await a.c.call('jobs:send', [{ text: 'send now' }])
+    expect(a.resyncs).toHaveLength(1)
+    expect(runs.filter(r => r.client === a.name)).toHaveLength(1)
   })
 
   it('reloads a page that was gone longer than the log reaches back', async () => {

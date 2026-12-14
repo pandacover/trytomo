@@ -756,6 +756,7 @@ export class Chat extends Context.Service<
           post?: Post | null
           /** Leave it unanswered for now (a reply still runs in the thread): `drain` answers it. */
           hold?: boolean
+          append?: boolean
         }
       ) {
         if (!input.text.trim() && input.attachmentIds.length === 0)
@@ -767,9 +768,12 @@ export class Chat extends Context.Service<
           session.title === NEW_SESSION_TITLE && !session.forkedFromSessionId && !fromBot ? titleFrom(input.text || 'Attachment') : null
         // A failed send must leave the draft's uploads unbound and the original branch visible.
         const { user, assistant, files, previous } = yield* db.use((d) => d.transaction(() => {
+          // An ordinary send follows the conversation even if another device finished a
+          // turn while this one was in transit. Only edits deliberately create siblings.
+          const parentId = input.append ? d.activeLeaf(session) : input.parentId
           const user = d.insertMessage({
             sessionId: input.sessionId,
-            parentId: input.parentId,
+            parentId,
             role: 'user',
             content: input.text,
             status: 'complete',
@@ -780,8 +784,9 @@ export class Chat extends Context.Service<
           d.bindAttachments(input.attachmentIds, user.id)
           if (input.via) d.markVia(user.id, input.via)
           if (placeholder) d.updateSession(session.id, { title: placeholder })
-          const assistant = input.hold ? null : newReply(d, session, settings, user.id)
-          const parent = d.getMessage(input.parentId)
+          const hold = input.append ? d.streamingIds(session.id).length > 0 : input.hold
+          const assistant = hold ? null : newReply(d, session, settings, user.id)
+          const parent = d.getMessage(parentId)
           return {
             user,
             assistant,
@@ -812,17 +817,10 @@ export class Chat extends Context.Service<
       const add = Effect.fn('Chat.add')(function* (input: SendInput) {
         yield* messageIn(input.sessionId, input.parentId)
         if (input.text.trim() && input.attachmentIds.length === 0 && answerers.some((take) => take(input.sessionId, input.text))) return view(input.sessionId)
-        const leaf = yield* db.use((d) => {
-          const session = d.getSession(input.sessionId)
-          return session && d.streamingIds(session.id).length > 0 ? d.activeLeaf(session) : null
-        })
-        if (leaf) {
-          const held = yield* insertUserTurn({ ...input, parentId: leaf, hold: true })
-          // The reply may have drained before the insert. Try again in case it missed this turn.
-          if (yield* drain(input.sessionId).pipe(Effect.orElseSucceed(() => false))) return view(input.sessionId)
-          return held.view
-        }
-        return (yield* insertUserTurn(input)).view
+        const turn = yield* insertUserTurn({ ...input, append: true })
+        // A running reply might have ended while the new turn was being queued.
+        if (!turn.started && (yield* drain(input.sessionId).pipe(Effect.orElseSucceed(() => false)))) return view(input.sessionId)
+        return turn.view
       })
 
       const send = Effect.fn('Chat.send')(function* (input: Parameters<typeof add>[0]) {

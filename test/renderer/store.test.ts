@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test'
 import './svelteModules'
+import { turnEvent } from '../../src/main/turnEvent'
 import { thread, job } from './fixtures'
 import type { Bot, Job, ListedSession, Message, PathNode, SessionView } from '../../src/shared/types'
 import type { McpServerView } from '../../src/shared/mcp'
@@ -352,6 +353,78 @@ describe('deleting', () => {
 })
 
 describe('sending', () => {
+  test('an incoming prompt and its first streamed line appear without a snapshot round trip', () => {
+    const view = viewOf('a', [...app.view!.path.map(n => n.message),
+      message('u2', 'user', { parentId: 'r1', activeChildId: 'r2' }),
+      message('r2', 'assistant', { parentId: 'u2', status: 'streaming', lineCount: 0, content: '' })])
+    const event = turnEvent(view)
+    expect(event.turn?.nodes.map(n => n.message.id)).toEqual(['u2', 'r2'])
+    app.onEvent(event)
+    app.onEvent({ type: 'line', messageId: 'r2', index: 0, text: 'hello' })
+    expect(app.view!.path.map(n => n.message.content)).toEqual(['user u1', 'assistant r1', 'user u2', 'hello'])
+    expect(calls).not.toContain('sessions.get')
+  })
+
+  test('a burst starts one immediate read and coalesces further changes into one follow-up', async () => {
+    const slow = Promise.withResolvers<SessionView>()
+    handlers.set('sessions.get', () => slow.promise)
+    for (let i = 0; i < 60; i++) app.onEvent({ type: 'thread', sessionId: 'a' })
+    expect(calls.filter(c => c === 'sessions.get')).toHaveLength(1)
+    handlers.set('sessions.get', async () => viewOf('a', [message('final', 'user')]))
+    slow.resolve(viewOf('a'))
+    await tick()
+    expect(calls.filter(c => c === 'sessions.get')).toHaveLength(2)
+    expect(app.view?.path.at(-1)?.message.id).toBe('final')
+  })
+
+  test('an interrupted navigation cannot consume a replayed change before opening its target', async () => {
+    const slow = Promise.withResolvers<SessionView>()
+    handlers.set('sessions.get', () => slow.promise)
+    const opening = app.open('b')
+    app.onEvent({ type: 'thread', sessionId: 'b' })
+    handlers.set('sessions.get', async () => viewOf('b', [message('current', 'user')]))
+    slow.resolve(viewOf('b'))
+    await opening
+    await tick()
+    expect(app.view?.path.at(-1)?.message.id).toBe('current')
+  })
+
+  test('after replay a cached send result reconciles against the newer primary view', async () => {
+    const primary = (...ids: string[]) => {
+      const view = viewOf('p', ids.map(id => message(id, 'user')))
+      view.session.kind = 'primary'
+      return view
+    }
+    app.setView(primary())
+    const pending = Promise.withResolvers<SessionView>()
+    handlers.set('jobs.send', () => pending.promise)
+    handlers.set('jobs.primary', async () => primary('phone', 'desk'))
+    const sending = app.send('phone', [])
+    app.onEvent(turnEvent(primary('phone', 'desk')))
+    await tick()
+    pending.resolve(primary('phone'))
+    await sending
+    await tick()
+    expect(app.view?.path.map(n => n.message.id)).toEqual(['phone', 'desk'])
+  })
+
+  test('an unavailable primary never creates or deletes a fallback thread', async () => {
+    app.view = null
+    handlers.set('jobs.primary', fails('Offline'))
+    expect(await app.send('hello', [])).toBe(false)
+    expect(calls).not.toContain('sessions.create')
+    expect(calls).not.toContain('sessions.remove')
+  })
+
+  test('a remote deletion closes the affected conversation', async () => {
+    const primary = viewOf('p')
+    primary.session.kind = 'primary'
+    handlers.set('jobs.primary', async () => primary)
+    app.onEvent({ type: 'removed', sessionIds: ['a'] })
+    await tick()
+    expect(app.view?.session.id).toBe('p')
+  })
+
   test('a slow sidebar refresh never leaves the pending message beside the real one', async () => {
     const sidebar = Promise.withResolvers<ListedSession[]>()
     handlers.set('sessions.list', () => sidebar.promise)

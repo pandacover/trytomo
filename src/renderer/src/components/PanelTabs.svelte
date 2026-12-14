@@ -44,9 +44,9 @@
   }}
 />
 
-<div class="relative mr-auto flex min-w-0 items-center gap-2" bind:this={root}>
+<div class="relative mr-auto flex min-w-0 items-center gap-2" bind:this={root} data-panel-tabs>
   {#if app.shownTabs.length > 0}
-    <div class="tabs flex min-w-0 overflow-x-auto" role="tablist" aria-label="Panel">
+    <div class="tabs flex min-w-0 overflow-x-auto" role="tablist" aria-label="Panel" data-hscroll>
       {#each app.shownTabs as t (tabKey(t))}
         {@const key = tabKey(t)}
         {@const on = key === activeKey}
@@ -79,7 +79,7 @@
     class="icon-btn shrink-0"
     aria-haspopup="menu"
     aria-expanded={open}
-    use:tip={open ? null : 'Open the browser or an artifact'}
+    use:tip={open ? null : window.api.remote.here ? 'Open an artifact' : 'Open the browser or an artifact'}
     data-panel-add
     onclick={toggle}
   >
@@ -104,6 +104,8 @@
 </div>
 
 <style>
+  :global([data-touch]) [data-panel-tab] { min-width: 108px; height: 40px; }
+  :global([data-touch]) [data-panel-close] { min-width: 36px; min-height: 36px; }
   .tabs {
     scrollbar-width: none;
   }

@@ -171,11 +171,11 @@
           <button
             role="radio"
             aria-checked={b.id === selectedId}
-            class="flex h-8 items-center gap-2 rounded-full pr-4 pl-1 font-medium transition-colors {b.id === selectedId ? 'glass text-fg' : 'text-fg-2 hover:bg-wash'}"
+            class="flex h-8 max-w-full items-center gap-2 rounded-full pr-4 pl-1 font-medium transition-colors {b.id === selectedId ? 'glass text-fg' : 'text-fg-2 hover:bg-wash'}"
             data-bot-pick={b.name}
             onclick={() => pick(b.id)}
           >
-            <BotAvatar bot={b} size={24} presence={app.presence[b.id] ?? null} />{b.name}
+            <BotAvatar bot={b} size={24} presence={app.presence[b.id] ?? null} /><span class="truncate">{b.name}</span>
           </button>
         {/each}
       </div>
@@ -367,7 +367,7 @@
       {@const off = g.needs !== null && !draft.modules.includes(g.needs)}
       {@const open = openGroups.includes(g.id)}
       <div class="grp" data-rule-group={g.id}>
-        <button class="flex h-12 w-full items-center gap-2 px-4 text-left transition-colors hover:bg-wash" aria-expanded={open} onclick={() => toggleGroup(g.id)}>
+        <button class="flex min-h-12 w-full items-center gap-2 px-4 py-2 text-left transition-colors hover:bg-wash" aria-expanded={open} onclick={() => toggleGroup(g.id)}>
           <Icon name={GROUP_ICONS[g.id] ?? 'shield'} size={16} class="shrink-0 text-fg-3" />
           <span class="font-medium text-fg">{g.label}</span>
           <span class="flex flex-1 items-center justify-end gap-2 text-caption text-fg-3">
@@ -431,8 +431,10 @@
     box-shadow: 0 0 0 1.5px var(--accent);
   }
   @container (max-width: 350px) {
-    .swatch {
-      width: 36px;
+    [aria-label='Avatar'] {
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      width: 100%;
+      justify-items: center;
     }
   }
 </style>

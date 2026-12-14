@@ -11,6 +11,6 @@
 
 <div class={['seg', verdicts && 'verdicts']} role="radiogroup" aria-label={label}>
   {#each options as o (o.id)}
-    <button role="radio" aria-checked={value === o.id} class:block={verdicts && o.id === 'block'} onclick={() => onpick(o.id)}>{o.label}</button>
+    <button type="button" role="radio" aria-checked={value === o.id} class:block={verdicts && o.id === 'block'} onclick={() => onpick(o.id)}>{o.label}</button>
   {/each}
 </div>

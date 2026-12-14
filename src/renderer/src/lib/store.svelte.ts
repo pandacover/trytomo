@@ -282,9 +282,6 @@ class AppState {
   private parked = new SvelteMap<string, Attachment[]>()
   private draftsTimer: ReturnType<typeof setTimeout> | undefined
 
-  /** A new chat has no database row until its first message. */
-  fresh = $state<SessionPatch>({})
-
   memory = $state<MemoryView | null>(null)
 
   // Panel tabs belong to each chat. Hidden panels retain their tabs.
@@ -435,9 +432,9 @@ class AppState {
   }
 
   chat = $derived({
-    model: this.view ? (this.isPrimary ? (this.primaryBot?.model ?? null) : this.view.session.model) : (this.fresh.model ?? null),
-    effort: this.view ? (this.isPrimary ? null : this.view.session.effort) : this.fresh.effort,
-    systemPrompt: this.view ? this.view.session.systemPrompt : (this.fresh.systemPrompt ?? null),
+    model: (this.isPrimary ? this.primaryBot?.model : this.view?.session.model) ?? null,
+    effort: this.isPrimary ? null : this.view?.session.effort,
+    systemPrompt: this.view?.session.systemPrompt ?? null,
     // What the chat's bot can use (Settings › Bots), not a switch of the chat's own.
     browserEnabled: this.currentBot?.modules.includes('browser') ?? false,
     computerEnabled: this.currentBot?.modules.includes('computer') ?? false
@@ -670,19 +667,23 @@ class AppState {
     api.remote.onConnection((s) => (this.connection = s))
     void this.loadComputer()
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})
-    void api.updates.get().then((s) => (this.update = s))
+    void api.updates.get().then((s) => (this.update = s)).catch(() => {})
     void api.bots.presence().then((p) => (this.activity = p)).catch(() => {})
     addEventListener('beforeunload', () => this.saveDrafts())
     setInterval(() => (this.minute = Date.now()), 60_000)
     void this.loadSchedules()
     void this.loadSkills()
+    const before = this.changes
     const [listed, , , primary] = await Promise.all([this.refreshSessions(), this.loadSettings(), this.loadBots(), this.attempt(() => api.jobs.primary())])
     // The new chat's unsent draft (from before bots) is now said to the primary.
     const loose = this.drafts.get('')
     if (loose && primary && !this.drafts.has(primary.session.id)) this.drafts.set(primary.session.id, loose)
     // Prune only after both lists load. A failed read would erase drafts.
     if (listed && primary) this.pruneDrafts(primary.session.id)
-    if (primary) this.setView(primary)
+    if (primary && !this.view) {
+      this.setView(primary)
+      if (before !== this.changes) this.requestRefresh()
+    }
   }
 
   pruneDrafts(primaryId: string) {
@@ -704,7 +705,7 @@ class AppState {
       this.loadMcp(),
       this.loadSecrets(),
       ...(this.memory ? [this.loadMemory()] : []),
-      this.reloadView(),
+      this.view ? this.reloadView() : this.openPrimary(),
       ...(this.jobDetail ? [this.loadJobDetail(this.jobDetail.job.id)] : [])
     ])
   }
@@ -1036,6 +1037,7 @@ class AppState {
 
   /** Highlight immediately. Only the latest navigation can replace the view. */
   private async navigate(id: string | null, load: () => Promise<SessionView>, botId?: string) {
+    const before = this.changes
     const ticket = this.nav.take()
     this.opening = id
     this.openingBot = botId ?? null
@@ -1043,7 +1045,11 @@ class AppState {
     if (!ticket.current()) return
     this.opening = null
     this.openingBot = null
-    if (view) this.setView(view)
+    if (view) {
+      this.setView(view)
+      // A replay or a concurrent send may have arrived while this chat was opening.
+      if (before !== this.changes) this.requestRefresh()
+    }
   }
 
   private reloads = new Latest()
@@ -1227,12 +1233,17 @@ class AppState {
   async refreshSessions() {
     const load = this.sessionsLoad.take()
     clearTimeout(this.sessionsTimer)
+    this.sessionsTimer = undefined
     const [list] = await Promise.all([this.attempt(() => api.sessions.list()), this.refreshJobs()])
     if (!list || !load.current()) return false
     const now = new Set(list.map((s) => s.id))
     const gone = new Set(this.sessions.flatMap((s) => (now.has(s.id) ? [] : [s.id])))
     this.sessions = keepRows(this.sessions, list)
-    if (gone.size > 0) this.prunePanels(gone)
+    if (gone.size > 0) {
+      this.prunePanels(gone)
+      const open = this.view?.session
+      if (open && open.kind !== 'primary' && gone.has(open.id) && !this.opening) void this.openPrimary()
+    }
     return true
   }
 
@@ -1240,8 +1251,7 @@ class AppState {
   private sessionsLoad = new Latest()
   private sessionsTimer: ReturnType<typeof setTimeout> | undefined
   private refreshSessionsSoon() {
-    clearTimeout(this.sessionsTimer)
-    this.sessionsTimer = setTimeout(() => void this.refreshSessions(), 150)
+    this.sessionsTimer ??= setTimeout(() => void this.refreshSessions(), 150)
   }
 
   markRead(id: string) {
@@ -1392,12 +1402,12 @@ class AppState {
   }
 
   async updateSession(patch: SessionPatch) {
-    const view = this.view
-    // The new chat isn't saved yet; its settings are applied when it is.
-    if (!view) {
-      this.fresh = { ...this.fresh, ...patch }
-      return
+    if (!this.view) {
+      await this.openPrimary()
+      if (!this.isPrimary) return
     }
+    const view = this.view
+    if (!view) return
     // In the primary conversation these are the bot's defaults. Jobs have local overrides.
     const { model, effort, ...rest } = patch
     if (this.isPrimary && (model !== undefined || effort !== undefined) && this.primaryBot) {
@@ -1449,8 +1459,16 @@ class AppState {
   }
 
   async send(text: string, attachments: Attachment[], requestedMode?: ComputerMode, route?: Omit<GroupSend, 'sessionId' | 'text' | 'attachmentIds'>) {
-    let view = this.view
-    const from = view?.session.id ?? ''
+    // A failed initial load is not a request to create a disposable job. Recover
+    // the conversation first. In particular, a lost answer must never delete a send.
+    if (!this.view) {
+      await this.openPrimary()
+      if (!this.isPrimary) return false
+    }
+    const view = this.view
+    if (!view) return false
+    const before = this.changes
+    const from = view.session.id
     const done = this.enqueue(from, text, attachments)
     try {
       const attachmentIds = attachments.map((a) => a.id)
@@ -1468,26 +1486,15 @@ class AppState {
         void this.refreshSessions()
         return true
       }
-      const created = !view
-      if (!view) {
-        view = (await this.attempt(() => api.sessions.create())) ?? null
-        if (!view) return false
-        const fresh = $state.snapshot(this.fresh)
-        const id = view.session.id
-        if (Object.keys(fresh).length > 0) await this.attempt(() => api.sessions.update(id, fresh))
-      }
       const parentId = view.path.at(-1)?.message.id ?? view.session.rootId
       const sessionId = view.session.id
       const result = await this.attempt(() => api.chat.send({ sessionId, parentId, text, attachmentIds, requestedMode }))
-      if (created) {
-        // Don't leave an empty chat behind when the first message didn't go through.
-        if (!result) void api.sessions.remove(sessionId).catch(() => {})
-        else this.fresh = {}
-      }
       await this.afterTurn(result, from)
       return result !== undefined
     } finally {
       done()
+      // A cached reply to a retried send can predate a change delivered during replay.
+      if (before !== this.changes && this.view?.session.id === from) this.requestRefresh()
     }
   }
 
@@ -1743,19 +1750,60 @@ class AppState {
     return m !== undefined
   }
 
-  /** Threads a bot changed, reloaded together a moment later. */
-  private touched = new Set<string>()
-  private touchTimer: ReturnType<typeof setTimeout> | undefined
-  private threadChanged(sessionId: string) {
-    this.touched.add(sessionId)
-    clearTimeout(this.touchTimer)
-    this.touchTimer = setTimeout(() => {
-      const open = this.view?.session
-      if (open && (open.kind === 'primary' || this.touched.has(open.id))) void this.reloadView()
-      this.touched.clear()
-      if (this.jobDetail) void this.loadJobDetail(this.jobDetail.job.id)
-      void this.refreshSessions()
-    }, 80)
+  private changes = 0
+  private refreshing = false
+  private refreshAgain = false
+
+  /** Coalesce invalidations while a read is in flight. A sustained stream of events
+   * must neither cancel every completed read nor postpone the first one. */
+  private async requestRefresh() {
+    if (this.refreshing) {
+      this.refreshAgain = true
+      return
+    }
+    this.refreshing = true
+    try {
+      do {
+        this.refreshAgain = false
+        await this.reloadView()
+      } while (this.refreshAgain)
+    } finally {
+      this.refreshing = false
+    }
+  }
+
+  /** Append a committed turn in this event, without waiting for another round trip.
+   * A different branch, gap or optimistic replacement needs a fresh snapshot. */
+  private appendTurn(e: Extract<StreamEvent, { type: 'thread' }>) {
+    const view = this.view
+    const turn = e.turn
+    if (!view || !turn || view.session.id !== e.sessionId) return false
+    const { nodes, first, after, length } = turn
+    const last = view.path.at(-1)?.message
+    if (!nodes.length || (last?.id ?? null) !== after || nodes.some(n => this.find(n.message.id))) return false
+    const trim = view.path.length + nodes.length - length
+    if (trim < 0 || (trim && !this.isPrimary) || (view.path[trim] ?? nodes[0])?.message.id !== first) return false
+    this.reloads.take()
+    // The invalidated read may also have contained an earlier change to the chat.
+    if (this.refreshing) this.refreshAgain = true
+    if (last && nodes[0]!.message.parentId === last.id) last.activeChildId = nodes[0]!.message.id
+    view.session.title = turn.title
+    view.session.updatedAt = turn.updatedAt
+    if (view.session.group && e.groupRun) view.session.group.run = e.groupRun
+    for (const node of nodes) {
+      const m = node.message
+      if (m.status === 'streaming') this.liveIds.add(m.id)
+      this.sent.set(m.id, { node, index: view.path.length })
+      view.path.push(node)
+    }
+    if (trim) {
+      // Rebuild the indexes after the primary's rolling window discards old turns.
+      this.setView({ session: view.session, path: view.path.slice(trim) })
+    } else {
+      if (!this.isPrimary) this.markRead(e.sessionId)
+      for (const { message } of nodes) if (message.status === 'streaming') void this.backfill(message.id)
+    }
+    return true
   }
 
   async loadJobDetail(jobId: string | null) {
@@ -1771,7 +1819,16 @@ class AppState {
       this.refreshSessionsSoon()
       return
     }
+    if (e.type === 'removed') {
+      this.changes++
+      const removed = new Set(e.sessionIds)
+      if (removed.has(this.opening ?? this.view?.session.id ?? '')) void this.openPrimary()
+      else if (this.isPrimary) void this.requestRefresh()
+      this.refreshSessionsSoon()
+      return
+    }
     if (e.type === 'thread') {
+      this.changes++
       if (e.groupRun && e.groupTailId) {
         this.refreshSessionsSoon()
         const view = this.view
@@ -1807,7 +1864,10 @@ class AppState {
         }
         // A gap, or a device that missed the start of the round, needs a snapshot.
       }
-      this.threadChanged(e.sessionId)
+      this.refreshSessionsSoon()
+      if (this.jobDetail && this.view?.session.id === e.sessionId) void this.loadJobDetail(this.jobDetail.job.id)
+      if (this.appendTurn(e)) return
+      if (this.view?.session.id === e.sessionId || (this.isPrimary && !e.turn)) void this.requestRefresh()
       return
     }
     if (e.type === 'sessions') {
@@ -1819,6 +1879,7 @@ class AppState {
       return
     }
     if (e.type === 'resync') {
+      this.changes++
       void this.resync()
       return
     }

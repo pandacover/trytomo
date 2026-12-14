@@ -62,6 +62,7 @@ try {
     p.on('console', (m) => m.type() === 'error' && !/401|ERR_INTERNET_DISCONNECTED|WebSocket/.test(m.text()) && errors.push(`${who}: ${m.text()}`))
   }
   watch(laptop, 'laptop')
+  const laptopCalls = callsOf(laptop)
   await laptop.goto(base)
   ok((await laptop.title()) === 'Pair with Tomo', 'an unpaired browser gets the pairing page')
   await laptop.fill('input[name=code]', code.match(/.{4}/g).join('-').toUpperCase())
@@ -81,6 +82,7 @@ try {
   await until(async () => (await win.evaluate(() => window.api.remote.status())).devices.length === 2, 'the computer lists both devices as connected')
 
   // A message from the phone: its reply streams on the phone, the laptop and the computer.
+  const fromPhone = laptopCalls.length
   await phone.fill('textarea', 'hello from the phone')
   // A phone's Return starts a new line: its send button sends.
   await phone.tap('button:has(.sr-only:text("Send"))')
@@ -89,11 +91,16 @@ try {
   await until(async () => (await text(win)).includes('Echo: hello from the phone'), "the computer's window shows it too")
   await until(async () => (await text(laptop)).includes('Second line.'), 'the reply streams to its end on the other device')
 
+  ok(!laptopCalls.slice(fromPhone).includes('jobs:primary'), 'the laptop renders the new turn without downloading the conversation')
+
   // From the computer: heard live on both devices.
+  const fromDesk = phoneCalls.length
   await win.fill('textarea', 'hello from the desk')
   await win.keyboard.press('Enter')
   await until(async () => (await text(phone)).includes('Echo: hello from the desk'), "the computer's message and reply show live on the phone")
   await until(async () => (await text(laptop)).includes('Echo: hello from the desk'), 'and on the laptop')
+
+  ok(!phoneCalls.slice(fromDesk).includes('jobs:primary'), 'the phone renders the desktop turn without downloading the conversation')
 
   // The order: every place shows the conversation in the same order.
   const order = async (p) => {

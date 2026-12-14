@@ -38,13 +38,13 @@
         {#if s.watch}
           {@const state = s.watchState}
           <div class="srow !items-start" data-schedule={s.id} data-watch>
-            <div class="flex min-w-0 flex-1 gap-4">
+            <div class="flex min-w-0 flex-[1_1_220px] gap-4">
               {#if bot}<span class="shrink-0"><BotAvatar {bot} size={24} /></span>{/if}
               <div class="l min-w-0">
-                <b class="!flex min-w-0 items-center gap-2">
+                <b class="!flex min-w-0 flex-wrap items-center gap-x-2">
                   <Icon name="eye" size={16} class="shrink-0 text-fg-3" />
-                  <span class="shrink-0">{bot?.name ?? 'A bot'} watches</span>
-                  <a class="min-w-0 truncate font-normal underline decoration-line-2 underline-offset-2 hover:text-fg" href={watchUrl(s)} target="_blank" rel="noreferrer" use:tip={watchUrl(s)}>{watchAddress(s.watch)}</a>
+                  <span class="min-w-0">{bot?.name ?? 'A bot'} watches</span>
+                  <a class="max-w-full min-w-0 truncate font-normal underline decoration-line-2 underline-offset-2 hover:text-fg" href={watchUrl(s)} target="_blank" rel="noreferrer" use:tip={watchUrl(s)}>{watchAddress(s.watch)}</a>
                 </b>
                 <span>
                   Checked {watchEvery(s)}{state?.checkedAt ? ` · last ${ago(state.checkedAt, app.minute)}` : ''}{s.runs ? ` · woke ${s.runs}×` : ''} ·
@@ -64,13 +64,13 @@
                 {#if s.lastError}<span class="!text-danger">Last wake failed: {s.lastError}</span>{/if}
               </div>
             </div>
-            <button class="btn quiet shrink-0 hover:!text-danger" use:tip={'Stop watching: it won’t check again'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
+            <button class="btn quiet ml-auto shrink-0 hover:!text-danger" use:tip={'Stop watching: it won’t check again'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
               <Icon name="x" size={16} />Stop
             </button>
           </div>
         {:else}
         <div class="srow !items-start" data-schedule={s.id}>
-          <div class="flex min-w-0 flex-1 gap-4">
+          <div class="flex min-w-0 flex-[1_1_220px] gap-4">
             {#if bot}<span class="shrink-0"><BotAvatar {bot} size={24} /></span>{/if}
             <div class="l min-w-0">
               <b>{bot?.name ?? 'A bot'} · {nextRunText(s.nextRunAt, app.minute)}</b>
@@ -83,7 +83,7 @@
               {#if s.lastError}<span class="!text-danger">Last run failed: {s.lastError}</span>{/if}
             </div>
           </div>
-          <button class="btn quiet shrink-0 hover:!text-danger" use:tip={'Stop it: it won’t run again'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
+          <button class="btn quiet ml-auto shrink-0 hover:!text-danger" use:tip={'Stop it: it won’t run again'} data-schedule-cancel onclick={() => void app.cancelSchedule(s.id)}>
             <Icon name="x" size={16} />Cancel
           </button>
         </div>

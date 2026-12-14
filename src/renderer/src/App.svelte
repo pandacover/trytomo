@@ -30,18 +30,14 @@
 
   let ready = $state(false)
   let resizing = $state(false)
-  // Pixel width, kept by the panel's contents while it slides in and out.
-  let panelWidth = $state(Math.round(window.innerWidth * 0.44))
-  // The chat keeps at least 388px beside the sidebar, whatever width the sidebar was dragged to.
-  // On a phone the panel covers the chat, edge to edge.
-  const clampPanel = (px: number) =>
-    app.narrow ? window.innerWidth : Math.round(Math.min(window.innerWidth - 388 - (app.sidebarOpen ? app.sidebarWidth : 0), Math.max(360, px)))
-  $effect(() => {
-    void app.narrow
-    void app.sidebarOpen
-    void app.sidebarWidth
-    panelWidth = clampPanel(untrack(() => panelWidth))
-  })
+  // A phone or split-screen tablet may have room for chat or the panel, but not both.
+  // Keep the user's preferred width through rotation and sidebar changes.
+  let viewportWidth = $state(window.innerWidth)
+  let preferredWidth = $state(Math.round(window.innerWidth * 0.44))
+  const available = $derived(viewportWidth - (app.sidebarOpen && !app.narrow ? app.sidebarWidth : 0))
+  const overlay = $derived(app.narrow || (window.api.remote.here && available < 388 + 360))
+  const clampPanel = (px: number) => Math.round(Math.min(available - 388, Math.max(360, px)))
+  const panelWidth = $derived(overlay ? available : clampPanel(preferredWidth))
   $effect(() => {
     const q = matchMedia('(max-width: 640px)')
     const follow = () => (app.narrow = q.matches)
@@ -86,7 +82,7 @@
         parked = false
         leaving = false
         if (!el) return
-        if (!reduce.matches) {
+        if (!overlay && !reduce.matches) {
           const s = (slide = el.animate(slideFrames(width, from, 1), { duration: SLIDE_MS * (1 - from) }))
           s.onfinish = () => {
             if (slide === s) slide = null
@@ -94,7 +90,7 @@
         }
         return
       }
-      if (!el || reduce.matches) {
+      if (!el || overlay || reduce.matches) {
         parked = true
         leaving = false
         return
@@ -150,20 +146,22 @@
     target.setPointerCapture(e.pointerId)
     resizing = true
     const move = (ev: PointerEvent) => {
-      panelWidth = clampPanel(window.innerWidth - ev.clientX)
+      if (!overlay) preferredWidth = clampPanel(window.innerWidth - ev.clientX)
     }
     const up = () => {
       resizing = false
       target.removeEventListener('pointermove', move)
       target.removeEventListener('pointerup', up)
+      target.removeEventListener('pointercancel', up)
     }
     target.addEventListener('pointermove', move)
     target.addEventListener('pointerup', up)
+    target.addEventListener('pointercancel', up)
   }
 
 </script>
 
-<svelte:window {onkeydown} onresize={() => (panelWidth = clampPanel(panelWidth))} />
+<svelte:window {onkeydown} bind:innerWidth={viewportWidth} />
 
 {#snippet panelTabs()}
   <PanelTabs />
@@ -183,20 +181,22 @@
         <ChatView />
         <div
           bind:this={panelEl}
-          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute inset-y-0 right-0 opacity-0' : app.narrow ? 'absolute inset-y-0 right-0 z-20' : 'relative'}"
-          style="width: {panelWidth}px"
+          class="flex shrink-0 justify-end overflow-hidden {parked ? 'pointer-events-none absolute inset-y-0 right-0 opacity-0' : overlay ? 'absolute inset-y-0 right-0 z-20' : 'relative'}"
+          style:width={overlay ? '100%' : `${panelWidth}px`}
           inert={!app.panelOpen}
           aria-hidden={!app.panelOpen || undefined}
+          data-overlay={overlay && !parked ? '' : undefined}
           data-panel={parked ? 'parked' : 'open'}
         >
           {#if app.panelOpen || leaving || app.browserAlive}
-            <div class="relative flex h-full shrink-0" style="width: {panelWidth}px">
+            <div class="relative flex h-full shrink-0" style:width={overlay ? '100%' : `${panelWidth}px`}>
               <!-- Extend the resize target past the visible hairline. -->
               <div
                 role="separator"
                 aria-orientation="vertical"
                 aria-label="Resize panel"
-                class="group absolute bottom-0 left-0 z-10 w-2 cursor-col-resize max-sm:hidden"
+                class="group absolute bottom-0 left-0 z-10 w-2 touch-none cursor-col-resize"
+                hidden={overlay}
                 style="top: var(--bar-h)"
                 onpointerdown={startResize}
               >
@@ -219,7 +219,7 @@
                     {#await import('./components/GroupPanel.svelte')}
                       <p class="p-5 text-body text-fg-3" role="status">Opening group details…</p>
                     {:then panel}
-                      <panel.default tabs={panelTabs} {session} {group} />
+                      <panel.default tabs={panelTabs} {session} {group} {overlay} />
                     {:catch}
                       <div class="space-y-3 p-5">
                         <p role="alert">Couldn’t load group details. Reopen the panel to try again.</p>
@@ -272,14 +272,14 @@
 <div class="pointer-events-none fixed inset-x-0 z-[70] flex flex-col items-center gap-2 px-4 bottom-[calc(24px+var(--safe-b))] max-sm:top-[calc(var(--bar-h)+8px)] max-sm:bottom-auto">
   {#each app.toasts as t (t.id)}
     <div
-      class="t-strong pointer-events-auto flex min-h-10 max-w-[560px] items-center gap-2 rounded-full bg-solid py-1 pr-1 pl-4 text-on-solid shadow-float"
+      class="t-strong flex min-h-10 max-w-[min(100%,560px)] items-center gap-2 rounded-full bg-solid py-1 pr-1 pl-4 text-on-solid shadow-float"
       role={t.kind === 'error' ? 'alert' : 'status'}
       in:fly={{ y: 16, duration: 300 }}
       out:fade={{ duration: 140 }}
     >
       {#if t.kind === 'error'}<Icon name="alert" size={16} />{/if}
       <span class="min-w-0 break-words">{t.text}</span>
-      <button class="grid size-8 shrink-0 place-items-center rounded-full opacity-60 hover:opacity-100" aria-label="Dismiss" onclick={() => app.dismiss(t.id)}>
+      <button class="pointer-events-auto grid size-8 shrink-0 place-items-center rounded-full opacity-60 hover:opacity-100" aria-label="Dismiss" onclick={() => app.dismiss(t.id)}>
         <Icon name="x" size={16} />
       </button>
     </div>

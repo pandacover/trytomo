@@ -3,7 +3,7 @@
   import { tip } from '@/lib/tooltip'
   import Icon from './Icon.svelte'
 
-  let { id }: { id: string } = $props()
+  let { id, overlay }: { id: string; overlay: boolean } = $props()
   const skills = $derived([
     ...app.groupSkills.filter((s) => s.groupId === id),
     ...app.groupSkills.filter((s) => !s.groupId),
@@ -11,11 +11,11 @@
   ])
   const select = (skillId: string) => {
     app.groupSkillId = skillId
-    if (app.narrow) app.togglePanel()
+    if (overlay) app.togglePanel()
   }
   const record = () => {
     app.startRecording()
-    if (app.narrow) app.togglePanel()
+    if (overlay) app.togglePanel()
   }
 </script>
 

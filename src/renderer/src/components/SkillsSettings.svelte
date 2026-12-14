@@ -16,9 +16,9 @@
 
 <section id="settings-skills">
   <header class="pane-head">
-    <div class="flex items-center gap-4">
+    <div class="flex items-center gap-4 max-sm:contents">
       <h3 class="t-title">Skills</h3>
-      <button class="btn ml-auto" onclick={() => app.newSkill()} data-skill-new><Icon name="plus" size={16} />New skill</button>
+      <button class="btn sm:ml-auto max-sm:order-last max-sm:mt-2 max-sm:self-start" onclick={() => app.newSkill()} data-skill-new><Icon name="plus" size={16} />New skill</button>
     </div>
     <p>
       Bots can follow saved steps on similar tasks. Start from a template, write your own, or choose Record a skill from the composer’s + menu.
