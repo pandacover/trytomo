@@ -1,5 +1,5 @@
 // node site/checks/site-check.mjs <playwright-core> <url> <outDir>: screenshots the site (full page, both themes,
-// desktop and phone) in headless Edge, and checks the page's working parts.
+// desktop and phone) in headless Chromium, and checks the page's working parts.
 import { createRequire } from 'node:module'
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -8,7 +8,7 @@ const [pwDir, url, outDir] = process.argv.slice(2)
 const require = createRequire(import.meta.url)
 const { chromium } = require(resolve(pwDir))
 mkdirSync(outDir, { recursive: true })
-const browser = await chromium.launch({ channel: 'msedge', headless: true })
+const browser = await chromium.launch({ executablePath: process.env.TOMO_BROWSER, headless: true })
 const fails = []
 const ok = (cond, what) => {
   console.log(`${cond ? 'ok' : 'FAIL'}: ${what}`)
@@ -35,7 +35,7 @@ for (const [label, viewport, scale] of [['desktop', { width: 1440, height: 900 }
     const broken = await page.evaluate(() => [...document.images].filter((i) => i.checkVisibility() && (!i.complete || i.naturalWidth === 0)).map((i) => i.src))
     ok(broken.length === 0, `${label}/${scheme}: every visible image loaded ${broken.join(' ')}`)
     const shown = await page.evaluate(() => [...document.querySelectorAll('img[src*="/shots/"]')].filter((i) => i.checkVisibility()).map((i) => i.src.split('/').pop()))
-    ok(shown.length > 0 && shown.every((s) => s.includes(`-${scheme}.`)), `${label}/${scheme}: only ${scheme} screenshots show (${shown.length})`)
+    ok(shown.length > 0 && shown.every((s) => s.includes(`-${scheme}`)), `${label}/${scheme}: only ${scheme} screenshots show (${shown.length})`)
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
     ok(overflow <= 0, `${label}/${scheme}: no sideways scroll (${overflow}px)`)
     await page.evaluate(() => scrollTo(0, 0))
@@ -44,11 +44,17 @@ for (const [label, viewport, scale] of [['desktop', { width: 1440, height: 900 }
     await page.screenshot({ path: join(outDir, `${label}-${scheme}-full.png`), fullPage: true })
 
     if (label === 'desktop' && scheme === 'light') {
-      // The tour's tabs swap the screenshot.
-      await page.getByRole('tab', { name: "Scout's thread" }).click()
-      await sleep(200)
-      const tourShot = await page.evaluate(() => [...document.querySelectorAll('#tour img')].filter((i) => i.checkVisibility()).map((i) => i.src.split('/').pop()))
-      ok(tourShot.length === 1 && tourShot[0] === 'browser-light.webp', `tour tab shows Scout's thread (${tourShot})`)
+      for (const name of ['Chat', 'Browser', 'Artifact', 'Group']) {
+        await page.getByRole('tab', { name }).click()
+        const shot = page.locator('#tour img:visible')
+        await shot.evaluate(img => img.decode())
+        ok((await shot.getAttribute('src')).endsWith(`/${name.toLowerCase()}-light.webp`), `tour shows ${name}`)
+      }
+      const [app, faq] = JSON.parse(await page.locator('script[type="application/ld+json"]').textContent())
+      const facts = await page.evaluate(async () => (await fetch(document.querySelector('link[rel=alternate]').href)).text())
+      ok(app.description.includes('OpenAI') && facts.includes(app.description), 'site and machine-readable summary agree')
+      ok(app.featureList.every(feature => facts.includes(feature)), 'all structured features are in llms.txt')
+      ok(faq.mainEntity.every(item => facts.includes(item.acceptedAnswer.text)), 'all FAQ answers are in llms.txt')
       // The theme switch overrides the OS, and is kept across a reload.
       await page.getByRole('radio', { name: 'Dark' }).first().click()
       ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', 'Dark switches the page to dark')
@@ -56,7 +62,7 @@ for (const [label, viewport, scale] of [['desktop', { width: 1440, height: 900 }
       ok((await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark', 'Dark is kept after a reload')
       const links = await page.evaluate(() => [...document.querySelectorAll('[data-download]')].map((a) => `${a.dataset.download} ${a.getAttribute('href')}`))
       console.log('download links:', links.join(' | '))
-      ok(links.length === 4 && links.every((l) => /github\.com\/pandacover\/chat-v2\//.test(l)), 'download buttons point at the GitHub releases')
+      ok(links.length === 4 && links.every((l) => /github\.com\/pandacover\/trytomo\//.test(l)), 'download buttons point at the GitHub releases')
     }
     ok(errors.length === 0, `${label}/${scheme}: no page errors ${errors.join(' ')}`)
     await ctx.close()

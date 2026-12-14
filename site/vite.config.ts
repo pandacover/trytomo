@@ -4,7 +4,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
 // Where the site is published, e.g. SITE_URL=https://tomo.example or
-// SITE_URL=https://pandacover.github.io/chat-v2 (a path becomes the base path). Canonical links,
+// SITE_URL=https://pandacover.github.io/trytomo (a path becomes the base path). Canonical links,
 // social cards, structured data and the sitemap need it to give absolute URLs; without it the build
 // still works and leaves those out.
 const site = process.env.SITE_URL ? new URL(process.env.SITE_URL) : null;

@@ -1,15 +1,15 @@
 <script lang="ts" module>
 	/** Each screenshot's full size in pixels (both themes are the same size; -sm files are half). */
 	export const SHOTS = {
-		home: [2400, 1500],
+		group: [2400, 1500],
 		chat: [2400, 1500],
 		browser: [2400, 1500],
 		artifact: [2400, 1500],
-		approval: [1443, 662],
-		teach: [1434, 490],
-		voice: [1561, 239],
-		bots: [1760, 1201],
-		sidebar: [507, 828]
+		approval: [1440, 568],
+		teach: [1440, 568],
+		voice: [1472, 300],
+		bots: [1984, 1496],
+		phone: [780, 1688]
 	} as const;
 	export type ShotName = keyof typeof SHOTS;
 </script>

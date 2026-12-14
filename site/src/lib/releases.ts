@@ -1,6 +1,7 @@
 // The newest release's installers, from GitHub's public API, read when the site is built
 // (lib/server/release.ts). If that fails, the buttons go to the releases page, which always has them.
-export const REPO = 'https://github.com/pandacover/chat-v2';
+const repository = 'pandacover/trytomo';
+export const REPO = `https://github.com/${repository}`;
 export const RELEASES = `${REPO}/releases/latest`;
 
 export interface Downloads {
@@ -28,7 +29,7 @@ export const pickDownloads = (release: Release): Downloads => {
 
 export const latestDownloads = async (fetcher: typeof fetch = fetch, headers: Record<string, string> = {}): Promise<Downloads> => {
 	try {
-		const res = await fetcher('https://api.github.com/repos/pandacover/chat-v2/releases/latest', {
+		const res = await fetcher(`https://api.github.com/repos/${repository}/releases/latest`, {
 			headers: { accept: 'application/vnd.github+json', ...headers }
 		});
 		if (!res.ok) return fallback;

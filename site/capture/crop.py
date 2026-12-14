@@ -4,21 +4,25 @@ import os, sys
 from PIL import Image
 src, dst = sys.argv[1], sys.argv[2]
 os.makedirs(dst, exist_ok=True)
-k = 1.44  # boxes are in 2000x1250 preview coordinates of the 2880x1800 captures
+k = 4  # crop boxes in a 720x450 preview of each 2880x1800 desktop capture
 jobs = {
-  'home': ('home', None, 2400),
-  'chat': ('tomo-chat', None, 2400),
-  'browser': ('job-thread', None, 2400),
-  'artifact': ('job-artifact', None, 2400),
-  'approval': ('approval-thread', (668, 336, 1670, 796), 1500),
-  'teach': ('teach-thread', (672, 300, 1668, 640), 1500),
-  'voice': ('voice', (628, 1062, 1712, 1228), 1600),
-  'bots': ('settings-bots', (389, 222, 1611, 1056), 1800),
-  'sidebar': ('teach-thread', (0, 0, 352, 575), 700),
+  'group': (None, 2400),
+  'chat': (None, 2400),
+  'browser': (None, 2400),
+  'artifact': (None, 2400),
+  'phone': (None, 780),
+  'approval': ((244, 111, 604, 253), 1440),
+  'teach': ((244, 214, 604, 356), 1440),
+  'voice': ((240, 374, 608, 449), 1472),
+  'bots': ((112, 43, 608, 417), 1984)
 }
 for theme in ('light', 'dark'):
-  for name, (srcname, box, width) in jobs.items():
-    im = Image.open(os.path.join(src, f'{srcname}-{theme}.png')).convert('RGB')
+  scene = 'forest-day' if theme == 'light' else 'forest-night'
+  background = Image.open(os.path.join(os.path.dirname(__file__), '../../src/renderer/src/assets', scene + '.webp'))
+  background.thumbnail((1440, 1440), Image.LANCZOS)
+  background.save(os.path.join(dst, f'forest-{theme}.webp'), 'WEBP', quality=75, method=6)
+  for name, (box, width) in jobs.items():
+    im = Image.open(os.path.join(src, f'{name}-{theme}.png')).convert('RGB')
     if box: im = im.crop(tuple(round(v * k) for v in box))
     if im.width > width: im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
     im.save(os.path.join(dst, f'{name}-{theme}.webp'), 'WEBP', quality=84, method=6)

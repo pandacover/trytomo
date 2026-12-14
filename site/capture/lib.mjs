@@ -21,7 +21,7 @@ export async function launch({ repo, pwDir, outDir, width = 1440, height = 900, 
     [join(here, 'site-query.ts'), 'site-query'],
     [join(repo, 'test/computer/e2e-platform.ts'), 'e2e-platform']
   ]) {
-    const r = spawnSync('bun', ['build', src, '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, `${name}.cjs`)}`], { stdio: 'inherit', shell: true })
+    const r = spawnSync('bun', ['build', src, '--target=node', '--format=cjs', '--external=electron', `--outfile=${join(work, `${name}.cjs`)}`], { stdio: 'inherit', shell: process.platform === 'win32' })
     if (r.status !== 0) throw new Error(`bundling ${name} failed`)
   }
   const page = readFileSync(join(here, 'page.html'))
@@ -36,15 +36,18 @@ export async function launch({ repo, pwDir, outDir, width = 1440, height = 900, 
       res.setHeader('content-type', 'application/json')
       res.end(JSON.stringify({ text: 'Find three quiet cafés near me with good wifi.' }))
     })
-  }).listen(0)
+  }).listen(0, '127.0.0.1')
   await new Promise((r) => server.once('listening', r))
   const port = server.address().port
   const data = join(work, 'data')
   mkdirSync(data)
-  writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '' }))
+  const remotePort = 18000 + Math.floor(Math.random() * 1000)
+  const base = `http://127.0.0.1:${remotePort}`
+  writeFileSync(join(data, 'config.json'), JSON.stringify({ titleModel: '', memoryModel: '', remotePort, remoteUrls: [base + '/'] }))
   const env = {
     ...process.env,
     CHAT_V2_HEADLESS: '1',
+    OPENAI_API_KEY: 'sk-test',
     CHAT_V2_FAKE_QUERY: join(work, 'site-query.cjs'),
     CHAT_V2_FAKE_COMPUTER: join(work, 'e2e-platform.cjs'),
     ELEVENLABS_BASE_URL: `http://127.0.0.1:${port}`,
@@ -86,7 +89,7 @@ export async function launch({ repo, pwDir, outDir, width = 1440, height = 900, 
     try {
       const png = await app.evaluate(async ({ BrowserWindow }) => {
         const w = BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('index.html'))
-        for (let i = 0; i < 6; i++) {
+        for (let i = 0; i < 3; i++) {
           await w.webContents.capturePage()
           await new Promise((r) => setTimeout(r, 150))
         }
@@ -96,7 +99,7 @@ export async function launch({ repo, pwDir, outDir, width = 1440, height = 900, 
       console.log('shot', name)
     } catch (e) {
       if (tries > 1) return capture(name, tries - 1)
-      console.log(`(no capture of ${name}: ${String(e).split('\n')[0]})`)
+      throw e
     }
   }
   const theme = async (t) => {
@@ -109,5 +112,5 @@ export async function launch({ repo, pwDir, outDir, width = 1440, height = 900, 
     await app.close().catch(() => {})
     server.close()
   }
-  return { app, win, capture, theme, size, close, log, errors, data }
+  return { app, win, capture, theme, size, close, log, errors, data, base }
 }
