@@ -1,53 +1,59 @@
-// What the hero demo does with a message. Four jobs are scripted end to end (the suggestions); any
-// other message gets an honest answer about who would take it in the app, read from its wording.
-export type BotId = 'tomo' | 'scout' | 'otto' | 'quill';
-export type Scripted = 'cafes' | 'downloads' | 'nightlight' | 'email';
-export type Intent = { kind: 'scripted'; script: Scripted } | { kind: 'freeform'; bot: BotId; teach: boolean };
+import type { MODES } from '../content';
 
-export const SUGGESTIONS: Array<{ script: Scripted; text: string }> = [
-	{ script: 'cafes', text: 'Find three quiet cafés near me with good wifi' },
-	{ script: 'downloads', text: 'Clear the old installers out of my Downloads' },
-	{ script: 'nightlight', text: 'Show me how to turn on Night light' },
-	{ script: 'email', text: 'Draft a thank-you email to my landlord' }
-];
+export const BOTS = { tomo: 'Tomo', scout: 'Scout', otto: 'Otto', quill: 'Quill' };
+export const CHATS = { club: 'Writing club', ...BOTS };
+export type BotId = keyof typeof BOTS;
+export type ChatId = keyof typeof CHATS;
+export type Mode = keyof typeof MODES;
+export const MEMBERS = ['tomo', 'scout', 'quill'] as const;
+type Member = (typeof MEMBERS)[number];
 
-const has = (text: string, re: RegExp) => re.test(text);
-
-export const intentOf = (raw: string): Intent => {
-	const text = raw.trim().toLowerCase();
-	if (has(text, /caf[eé]s?\b|coffee shop/)) return { kind: 'scripted', script: 'cafes' };
-	if (has(text, /installer|downloads\b/)) return { kind: 'scripted', script: 'downloads' };
-	if (has(text, /night ?light/)) return { kind: 'scripted', script: 'nightlight' };
-	if (has(text, /thank[- ]?you|landlord/) && has(text, /email|mail|note|letter|draft|write/)) return { kind: 'scripted', script: 'email' };
-
-	const teach = has(text, /^(please )?(show me|how (do|can|would) i|how to|walk me|teach me|guide me)\b/);
-	if (teach) return { kind: 'freeform', bot: 'otto', teach: true };
-	if (has(text, /\b(write|draft|email|letter|essay|summari[sz]e|rewrite|proofread|poem|reply to|cover letter|edit (my|this))\b/))
-		return { kind: 'freeform', bot: 'quill', teach: false };
-	if (
-		has(
-			text,
-			/\b(file|files|folder|desktop|install|uninstall|setting|settings|screenshot|rename|delete|clean ?up|organi[sz]e|open (the |my )?app|my computer|my laptop|my pc)\b/
-		)
-	)
-		return { kind: 'freeform', bot: 'otto', teach: false };
-	if (has(text, /\b(find|search|look up|look for|compare|best|research|price|prices|book|flight|flights|hotel|news|near me|recipe|where)\b/))
-		return { kind: 'freeform', bot: 'scout', teach: false };
-	return { kind: 'freeform', bot: 'tomo', teach: false };
+export const EXAMPLES = {
+	club: ['Which café should our writing club meet at?', '@Quill Write the invitation'],
+	tomo: ['Suggest a five-minute writing exercise'],
+	scout: ['Find three quiet cafés with good Wi-Fi'],
+	otto: ['Show me how to turn on Night light', 'Delete old installers from Downloads'],
+	quill: ['Draft a thank-you email to my landlord', 'Write the club invitation']
 };
 
-/** A short job title from what the visitor typed: its first words, capitalised. */
-export const titleOf = (raw: string, words = 6) => {
-	const parts = raw.trim().replace(/[.?!]+$/, '').split(/\s+/).slice(0, words);
-	const t = parts.join(' ');
-	return t.charAt(0).toUpperCase() + t.slice(1) + (raw.trim().split(/\s+/).length > words ? '…' : '');
-};
+// Only leading mentions address members. A mention overrides the mode for this turn.
+export function targets(raw: string): Member[] {
+	const result = new Set<Member>();
+	let rest = raw.trimStart();
+	while (rest.startsWith('@')) {
+		const name = /^@(\w+)\b[,\s:]*/.exec(rest);
+		const member = MEMBERS.find((id) => id === name?.[1]?.toLowerCase());
+		if (!name || !member) break;
+		result.add(member);
+		rest = rest.slice(name[0].length);
+	}
+	return [...result];
+}
 
-const escape = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+export function speakers(raw: string, mode: Mode): Member[] {
+	const addressed = targets(raw);
+	if (addressed.length) return addressed;
+	if (mode === 'Direct') return ['tomo'];
+	if (mode === 'Collaborate') return [...MEMBERS, 'tomo'];
+	return [...MEMBERS];
+}
 
-/** Markdown's **bold** in streamed prose; a marker that hasn't closed yet stays hidden. */
-export const inline = (text: string) => {
-	let s = escape(text);
-	s = s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
-	return s.replace(/\*\*[^*]*$/, (m) => m.slice(2)).replace(/\*+$/, '');
-};
+// A suggestion never silently switches the selected chat or grants a bot a tool.
+export function intentOf(chat: ChatId, text: string) {
+	if (chat === 'club') {
+		if (text.trimStart().startsWith('@') && !targets(text).length) return 'freeform';
+		if (/invit/i.test(text)) return 'invite';
+		if (/caf[eé]|coffee shop|meet/i.test(text)) return 'club';
+	}
+	if (chat === 'scout' && /caf[eé]|coffee shop/i.test(text)) return 'cafes';
+	if (chat === 'otto') {
+		if (/night ?light/i.test(text)) return 'nightlight';
+		if (/installer|downloads\b/i.test(text)) return 'downloads';
+	}
+	if (chat === 'quill') {
+		if (/invit/i.test(text)) return 'invite';
+		if (/thank[- ]?you|landlord/i.test(text)) return 'email';
+	}
+	if (chat === 'tomo' && /writing (exercise|prompt)/i.test(text)) return 'exercise';
+	return 'freeform';
+}

@@ -13,19 +13,19 @@ SITE_URL=https://your.domain GITHUB_TOKEN=… bun run build    # static site in 
 
 ## Building for publishing
 
-- **`SITE_URL`** is the address the site is published at, such as `https://tomo.example` or `https://pandacover.github.io/chat-v2` (a path becomes the base path). The canonical link, the social card image, the URLs in the structured data, the sitemap and the `Sitemap:` line in robots.txt are absolute, so they need it. Without it the build still works and leaves them out, with a warning.
+- **`SITE_URL`** is the address the site is published at, such as `https://tomo.example` or `https://pandacover.github.io/trytomo` (a path becomes the base path). The canonical link, the social card image, the URLs in the structured data, the sitemap and the `Sitemap:` line in robots.txt are absolute, so they need it. Without it the build still works and leaves them out, with a warning.
 - **`GITHUB_TOKEN`** (optional, CI has one) authenticates the build's single call to GitHub's releases API. Without a token, GitHub allows 60 calls an hour per address, and a build that hits the limit links the releases page instead of the installers.
 - The page makes no requests of its own to GitHub. **Rebuild after each release** so the buttons, the version and the structured data point at the new installers. Older installer links keep working until then.
 
 ## What it does
 
-- **Theme.** Light, Dark or System, as in the app's sidebar. The choice is kept in `localStorage` and applied before the first paint (`src/app.html`). Each screenshot has a light and a dark version, and only the one for the current theme shows.
-- **The hero demo** (`src/lib/demo`). Home's composer works. Four jobs are scripted the way the app runs them: Tomo hands the job to a bot, the sidebar shows the bot working, and the bot reports back. On the right prompts, the visitor answers an approval card or clicks Done through a Show-me walkthrough. Anything else the visitor types gets a plain answer saying which bot would take it in the app (`intent.ts`). Messages sent mid-reply are held and answered in turn, as in the app. Nothing leaves the page.
+- **Theme.** Light, Dark or System, as in the app’s Appearance settings. The choice is kept in `localStorage` and applied before the first paint (`src/app.html`). Each screenshot has a light and a dark version, and only the one for the current theme shows.
+- **The interactive demo** (`src/lib/demo`) keeps a separate conversation and draft for each example bot and the Writing club group. Switch between Direct, Roundtable and Collaborate or start a message with @ to address a group member. Scout makes a comparison card, Otto demonstrates approvals and lessons, and Quill drafts an email. The scripts run entirely on the page.
 - **Downloads.** The latest release is read at build time (`src/lib/server/release.ts`). The buttons link its Windows setup and Apple silicon DMG, and fall back to the releases page.
 
 ## Search and AI answer engines
 
-The page is prerendered, so crawlers that don't run scripts (most AI crawlers) get all of it. Everything it says about Tomo comes from `src/lib/content.ts`, and three outputs are built from that one file so they never disagree:
+The page is prerendered, so crawlers that don't run scripts (most AI crawlers) get all of it. The following outputs share product facts and answers from `src/lib/content.ts`.
 
 - the visible page, including the Questions section;
 - the JSON-LD in the page's head: a `SoftwareApplication` with its version, downloads, price, license and features, and a `FAQPage`;
@@ -35,7 +35,7 @@ The page is prerendered, so crawlers that don't run scripts (most AI crawlers) g
 
 ## Checks
 
-Run these from the repo root after a build. They need `playwright-core` and use Edge for the page checks and Chrome for Lighthouse. `serve.sh` restarts the preview server, because `vite preview` keeps the old HTML after a rebuild.
+Run these from the repo root after a build. The page checks and captures use `playwright-core` with its Chromium build. Set `TOMO_BROWSER` to use another Chromium executable. Lighthouse uses Chrome. `serve.sh` restarts the preview server, because `vite preview` keeps the old HTML after a rebuild.
 
 ```bash
 sh site/checks/serve.sh site
@@ -44,11 +44,9 @@ node site/checks/demo-check.mjs <playwright-core dir> http://localhost:4317/ <ou
 sh site/checks/lh.sh http://localhost:4317/ <outDir> <label>                           # Lighthouse, mobile and desktop
 ```
 
-Lighthouse on the built page (Nov 2026): mobile 95 Performance, 100 Accessibility, 100 Best Practices, 100 SEO; desktop 100 in all four. What remains on mobile is static file caching, which the host's headers decide: long cache lifetimes for `/_app/immutable/*` and `/shots/*`.
-
 ## Screenshots
 
-The images in `static/shots` are captures of the real app. `capture/` takes them in the built app with its window hidden. A scripted model, the fake computer platform and a mock web page stand in for the real ones, so nothing reaches the desktop or the network. Run it from the repo root:
+The capture script runs the built app in a hidden window with a temporary profile, scripted replies, a fake computer and a local café guide. It pairs a phone-sized browser over loopback for the mobile screenshot. The light capture also exports the app’s avatar SVGs. Run these commands from the repo root.
 
 ```bash
 bun run build

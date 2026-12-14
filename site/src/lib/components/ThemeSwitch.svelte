@@ -4,7 +4,7 @@
 	import Monitor from '@lucide/svelte/icons/monitor';
 	import { theme, type ThemePick } from '#lib/theme.svelte.js';
 
-	// Light, Dark, System: the switch at the foot of Tomo's sidebar.
+	// Light, Dark, System: the choices in Tomo’s Appearance settings.
 	const options: Array<{ id: ThemePick; label: string; icon: typeof Sun }> = [
 		{ id: 'light', label: 'Light', icon: Sun },
 		{ id: 'dark', label: 'Dark', icon: Moon },

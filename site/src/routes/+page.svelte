@@ -7,10 +7,10 @@
 	import Brain from '@lucide/svelte/icons/brain';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
 	import Plug from '@lucide/svelte/icons/plug';
-	import Coins from '@lucide/svelte/icons/coins';
-	import KeyRound from '@lucide/svelte/icons/key-round';
-	import RotateCw from '@lucide/svelte/icons/rotate-cw';
-	import ScrollText from '@lucide/svelte/icons/scroll-text';
+	import Clock from '@lucide/svelte/icons/clock';
+	import Book from '@lucide/svelte/icons/book-open';
+	import Film from '@lucide/svelte/icons/film';
+	import Palette from '@lucide/svelte/icons/palette';
 	import { Button } from '#lib/components/ui/button/index.js';
 	import * as Tabs from '#lib/components/ui/tabs/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
@@ -19,7 +19,7 @@
 	import HeroDemo from '#lib/demo/HeroDemo.svelte';
 	import BrandIcon from '#lib/components/BrandIcon.svelte';
 	import { REPO } from '#lib/releases.js';
-	import { DESCRIPTION, FAQ, FEATURES, HIGHLIGHTS, LICENSE_URL, NAME, SUMMARY } from '#lib/content.js';
+	import { DESCRIPTION, FAQ, FEATURES, HIGHLIGHTS, LICENSE_URL, MODES, NAME, SUMMARY } from '#lib/content.js';
 	import { absolute } from '#lib/site.js';
 	import { reveal } from '#lib/reveal.js';
 	import type { PageProps } from './$types';
@@ -33,45 +33,34 @@
 		mac = /Mac/i.test(navigator.platform) || /Macintosh/.test(navigator.userAgent);
 	});
 
-	// The tour: one job, from asking Tomo to what its bot made.
-	const tour: Array<{ id: string; label: string; shot: ShotName; alt: string; caption: string }> = [
+	const tour: Array<{ shot: ShotName; label: string; alt: string; caption: string }> = [
 		{
-			id: 'ask',
-			label: 'You and Tomo',
-			shot: 'chat',
-			alt: "Tomo's chat: the user asks for quiet cafés, Tomo hands it to Scout, and Scout's report comes back.",
-			caption: 'Ask Tomo. Anything that takes steps goes to a bot, in a thread of its own, while you carry on.'
+			shot: 'group', label: 'Group',
+			alt: 'Tomo, Scout and Quill each recommend a café for the writing club in Roundtable mode.',
+			caption: 'Bring 2–12 bots together. Give them roles, pick a lead and decide who answers each question.'
 		},
 		{
-			id: 'work',
-			label: "Scout's thread",
-			shot: 'browser',
-			alt: "Scout's thread on the job, with the built-in browser open beside it on a page of café reviews.",
-			caption: 'Bots browse in a built-in browser you can watch, and you can talk to any of them in their thread.'
+			shot: 'chat', label: 'Chat',
+			alt: 'Scout compares three quiet cafés in a direct chat.',
+			caption: 'Select a bot to pick up its conversation and unsent draft. Start a new topic with the same bot whenever you like.'
 		},
 		{
-			id: 'made',
-			label: 'What it made',
-			shot: 'artifact',
-			alt: 'The comparison card Scout made, open in the panel beside the thread.',
-			caption: 'Pages and cards a bot makes open beside the chat, with every version kept.'
+			shot: 'browser', label: 'Browser',
+			alt: 'Café reviews open in the built-in desktop browser beside Scout’s reply.',
+			caption: 'Give Scout access to the built-in browser and follow along as it looks up reviews.'
+		},
+		{
+			shot: 'artifact', label: 'Artifact',
+			alt: 'An HTML comparison card ranks three cafés by noise, Wi-Fi and seats with outlets.',
+			caption: 'Ask for a comparison card. Tomo opens the HTML in a sandboxed panel beside your chat, where you can switch between the preview and the code.'
 		}
 	];
-	let tab = $state('ask');
+	let tab = $state('group');
 
-	const ICONS = {
-		'git-branch': GitBranch,
-		brain: Brain,
-		paperclip: Paperclip,
-		plug: Plug,
-		coins: Coins,
-		'key-round': KeyRound,
-		'rotate-cw': RotateCw,
-		'scroll-text': ScrollText
-	};
+	const ICONS = { 'git-branch': GitBranch, brain: Brain, paperclip: Paperclip, plug: Plug, clock: Clock, book: Book, film: Film, palette: Palette };
 
 	// What search and AI answer engines read about the page (the same facts it shows: lib/content.ts).
-	const title = `${NAME}: a desktop app for Claude, with bots that browse and use your computer`;
+	const title = `${NAME} — Direct and group chats with AI bots for Windows and Mac`;
 	const home = absolute();
 	const ogImage = absolute('og.png');
 	const jsonLd = $derived(
@@ -92,7 +81,7 @@
 				featureList: HIGHLIGHTS,
 				sameAs: [REPO],
 				author: { '@type': 'Person', name: 'pandacover', url: 'https://github.com/pandacover' },
-				...(home ? { url: home, screenshot: ['chat', 'browser', 'artifact'].map((n) => absolute(`shots/${n}-light.webp`)) } : {}),
+				...(home ? { url: home, screenshot: tour.map(({ shot }) => absolute(`shots/${shot}-light.webp`)) } : {}),
 				...(ogImage ? { image: ogImage } : {})
 			},
 			{
@@ -118,7 +107,7 @@
 		<meta property="og:image" content={ogImage} />
 		<meta property="og:image:width" content="1200" />
 		<meta property="og:image:height" content="630" />
-		<meta property="og:image:alt" content="Tomo's chat, with its bots at work" />
+		<meta property="og:image:alt" content="Three bots comparing cafés in a Tomo group chat" />
 	{/if}
 	<meta name="twitter:card" content={ogImage ? 'summary_large_image' : 'summary'} />
 	<meta name="twitter:title" content={title} />
@@ -138,16 +127,16 @@
 	{/each}
 {/snippet}
 
-{#snippet feature(f: { span: string; title: string; text?: string; shot: ShotName; alt: string; narrow?: boolean; wide?: boolean })}
-	<div class="flex {f.span}" use:reveal>
-		<Card.Root class="w-full {f.wide ? 'lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)] lg:items-center' : ''}">
+{#snippet feature(f: { span?: string; title: string; text?: string; shot: ShotName; alt: string; narrow?: boolean })}
+	<div class="flex {f.span ?? ''}" use:reveal>
+		<Card.Root class="w-full">
 			<Card.Header>
 				<h3 class="display text-[26px] !leading-[1.15]">{f.title}</h3>
 				{#if f.text}<Card.Description class="text-[14.5px] leading-relaxed text-fg-3">{f.text}</Card.Description>{/if}
 			</Card.Header>
-			<Card.Content class="mt-auto pt-3 {f.wide ? 'lg:mt-0 lg:pt-0 lg:pl-0' : ''}">
+			<Card.Content class="mt-auto pt-3">
 				<div class="mx-auto overflow-hidden rounded-[14px] shadow-[0_0_0_1px_var(--ring)] {f.narrow ? 'max-w-[320px]' : ''}">
-					<Shot name={f.shot} alt={f.alt} sizes={f.narrow ? '320px' : f.wide ? '(min-width: 1024px) 680px, 90vw' : '(min-width: 1024px) 720px, 90vw'} />
+					<Shot name={f.shot} alt={f.alt} sizes={f.narrow ? '320px' : '(min-width: 1024px) 720px, 90vw'} />
 				</div>
 			</Card.Content>
 		</Card.Root>
@@ -175,33 +164,31 @@
 <main id="top" class="relative mx-2 overflow-hidden rounded-[20px] bg-canvas shadow-[0_0_0_1px_var(--ring),var(--shadow-sm)] sm:mx-3">
 	<div class="pointer-events-none absolute inset-0" style="background: var(--canvas-glow)"></div>
 
-	<!-- Home, as the app opens on it. -->
-	<section class="relative flex flex-col items-center px-5 pt-14 pb-6 text-center sm:pt-20">
-		<img src={asset('logo-176.webp')} alt="Tomo's fox" width="88" height="88" fetchpriority="high" class="size-[80px] sm:size-[88px]" />
-		<h1 class="display mt-6 mb-4 text-[44px] sm:text-[64px] lg:text-[76px]">What are we working on?</h1>
-		<p class="max-w-[560px] text-[16px] leading-relaxed text-fg-3 sm:text-[17px]">
-			Tomo is a desktop app for Claude. Tell it what you need, typed or spoken. Its bots browse, use your computer, and report back.
+	<section class="relative flex flex-col items-center px-4 pt-10 pb-6 text-center sm:pt-14">
+		<img src={asset('tomo.svg')} alt="" width="72" height="72" fetchpriority="high" class="size-14 sm:size-[72px]" />
+		<h1 class="display mt-4 mb-4 text-[42px] sm:text-[60px] lg:text-[72px]">Chat with one bot or a whole group.</h1>
+		<p class="max-w-[620px] text-[16px] leading-relaxed text-fg-3 sm:text-[17px]">
+			Give each bot its own instructions and tools. Ask for a second opinion, compare independent answers or let your bots work together.
 		</p>
-		<div class="mt-9 w-full"><HeroDemo /></div>
-		<div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
+		<div class="mt-6 flex flex-wrap items-center justify-center gap-2.5">
 			{@render downloadButtons('lg')}
 		</div>
-		<p class="mono-label mt-5">Free · MIT license{downloads.version ? ` · ${downloads.version}` : ''}</p>
+		<p class="mt-4 text-[13px] text-fg-3">Free and open source{downloads.version ? ` · ${downloads.version}` : ''} · Sign in with ChatGPT or use an OpenAI API key</p>
+		<div class="mt-8 w-full"><HeroDemo /></div>
 	</section>
 
-	<!-- Tomo at work: a job from start to finish, in the real app. -->
 	<section id="tour" class="relative mx-auto max-w-[1180px] px-4 pt-12 pb-24 sm:px-8">
 		<div class="mb-8 flex flex-col items-center text-center" use:reveal>
-			<h2 class="display text-[34px] sm:text-[48px]">One chat. A team behind it.</h2>
+			<h2 class="display text-[34px] sm:text-[48px]">Find a café for the writing club.</h2>
 		</div>
 		<Tabs.Root bind:value={tab} class="flex flex-col items-center">
-			<Tabs.List class="mb-6">
-				{#each tour as t (t.id)}
-					<Tabs.Trigger value={t.id}>{t.label}</Tabs.Trigger>
+			<Tabs.List aria-label="App tour" class="mb-6">
+				{#each tour as t (t.shot)}
+					<Tabs.Trigger value={t.shot} class="px-2 text-xs sm:px-3.5 sm:text-[13px]">{t.label}</Tabs.Trigger>
 				{/each}
 			</Tabs.List>
-			{#each tour as t (t.id)}
-				<Tabs.Content value={t.id} class="w-full">
+			{#each tour as t (t.shot)}
+				<Tabs.Content value={t.shot} class="w-full">
 					<figure>
 						<div class="overflow-hidden rounded-[18px] shadow-[var(--shadow-shot)]">
 							<Shot name={t.shot} alt={t.alt} />
@@ -211,58 +198,65 @@
 				</Tabs.Content>
 			{/each}
 		</Tabs.Root>
+		<div class="mt-10 grid gap-6 sm:grid-cols-3">
+			{#each Object.entries(MODES) as [mode, text] (mode)}
+				<div>
+					<h3 class="text-base font-medium">{mode}</h3>
+					<p class="mt-1 text-[14px] leading-relaxed text-fg-3">{text}</p>
+				</div>
+			{/each}
+		</div>
 	</section>
 
-	<!-- What it does, shown rather than told. -->
 	<section id="features" class="relative mx-auto max-w-[1180px] px-4 pb-24 sm:px-8">
 		<div class="mb-10 flex flex-col items-center text-center" use:reveal>
-			<h2 class="display text-[34px] sm:text-[48px]">It does it, or shows you how.</h2>
+			<h2 class="display text-[34px] sm:text-[48px]">Choose how your bots help.</h2>
 		</div>
 
 		<div class="grid gap-4 lg:grid-cols-6">
 			{@render feature({
 				span: 'lg:col-span-3',
-				title: "Asks before anything you can't take back.",
-				text: 'Deleting, sending, buying, installing. One key approves; Esc says no.',
+				title: 'Review an action before it runs.',
+				text: 'Enable Computer for a bot, then choose what it can do on its own, what needs your approval and what to block.',
 				shot: 'approval',
-				alt: "Otto's thread: an approval card, Delete 3 installers from Downloads, with Approve and Deny."
+				alt: 'Otto asks for approval to delete three named installers from Downloads.'
 			})}
 			{@render feature({
 				span: 'lg:col-span-3',
-				title: 'Or walks you through it.',
-				text: 'Say "show me how". It highlights each control on your screen and waits while you do it.',
+				title: 'Follow a step or hand it over.',
+				text: 'In the + menu, choose Auto, Show me or Do it. During a lesson, ask for help finding a control or let the bot finish.',
 				shot: 'teach',
-				alt: 'A Show me step: Open Settings, System, Display. Step 1 of 2, with Done.'
+				alt: 'Otto shows the first step for turning on Night light, with options for help or taking over.'
 			})}
 			{@render feature({
 				span: 'lg:col-span-2',
-				title: "See who's working, and what needs you.",
-				shot: 'sidebar',
-				alt: 'The sidebar: Tomo, Scout, Otto and Quill with their status, and three jobs.',
+				title: 'Pick up on your phone.',
+				text: 'Scan the QR code in Settings → Devices. Chats, files and approvals stay in sync while Tomo runs on your computer.',
+				shot: 'phone',
+				alt: 'The same café comparison in Scout’s chat on a paired phone.',
 				narrow: true
 			})}
-			{@render feature({
-				span: 'lg:col-span-4',
-				title: 'Make your own bots.',
-				text: "A name, a model, what it's for, and which tools it may use.",
-				shot: 'bots',
-				alt: "Settings, Bots: Scout's avatar, model and thinking level."
-			})}
-			{@render feature({
-				span: 'lg:col-span-6',
-				title: 'Talk instead of typing.',
-				text: 'Hold the mic, or press Ctrl M. The fox listens.',
-				shot: 'voice',
-				alt: 'The composer while listening, with the fox in place of the mic.',
-				wide: true
-			})}
+			<div class="grid gap-4 lg:col-span-4">
+				{@render feature({
+					title: 'Make a bot your own.',
+					text: 'Pick a doodle or upload a photo. Set a default model and reasoning effort, then adjust them in chat using the models available to your account.',
+					shot: 'bots',
+					alt: 'Scout’s bot profile with a frog avatar, a model picker and a reasoning effort control.'
+				})}
+				{@render feature({
+					title: 'Dictate a message.',
+					text: 'Hold the mic or press Ctrl+M to start and stop. Choose OpenAI or ElevenLabs in Voice settings.',
+					shot: 'voice',
+					alt: 'The message box recording voice input, with a timer and the Tomo fox.'
+				})}
+			</div>
 		</div>
 	</section>
 
 	<!-- The rest, in a line each. -->
 	<section class="relative mx-auto max-w-[1180px] px-4 pb-24 sm:px-8">
 		<div class="mb-10 flex flex-col items-center text-center" use:reveal>
-			<h2 class="display text-[34px] sm:text-[48px]">The details are done.</h2>
+			<h2 class="display text-[34px] sm:text-[48px]">Tools for everyday work.</h2>
 		</div>
 		<div class="grid gap-x-8 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
 			{#each FEATURES as e, i (e.title)}
@@ -297,20 +291,20 @@
 		<img src={asset('logo-176.webp')} alt="" width="72" height="72" loading="lazy" class="size-[72px]" />
 		<h2 class="display mt-6 mb-3 text-[38px] sm:text-[56px]">Say hi to Tomo.</h2>
 		<p class="max-w-[520px] text-[15.5px] leading-relaxed text-fg-3">
-			For Windows, and macOS on Apple silicon. It runs on your Claude sign-in or an Anthropic API key, and updates itself.
+			Download Tomo for Windows or an Apple silicon Mac. Sign in with ChatGPT or add an OpenAI API key in Settings → Account.
 		</p>
 		<div class="mt-8 flex flex-wrap items-center justify-center gap-2.5">
 			{@render downloadButtons('lg')}
 		</div>
 		<p class="mt-5 max-w-[460px] text-[12.5px] leading-relaxed text-fg-3">
-			The Mac app isn't notarized yet: the first time you open it, choose <span class="text-fg-2">Open Anyway</span> in Privacy & Security.
+			The Mac app isn’t notarized yet. On first open, choose <span class="text-fg-2">Open Anyway</span> in Privacy & Security.
 		</p>
 	</section>
 </main>
 
 <footer class="flex flex-wrap items-center gap-x-5 gap-y-3 px-5 py-7 text-[13px] text-fg-3 sm:px-6">
 	<span class="flex items-center gap-2 text-fg-2"><img src={asset('logo-176.webp')} alt="" width="18" height="18" loading="lazy" class="size-[18px]" />Tomo</span>
-	<span>Built on the Claude Agent SDK</span>
+	<span>Powered by OpenAI models</span>
 	<a href={LICENSE_URL} class="hover:text-fg">MIT license</a>
 	<a href={REPO} class="hover:text-fg">GitHub</a>
 	<!-- The bar has the theme switch on wider screens. -->
