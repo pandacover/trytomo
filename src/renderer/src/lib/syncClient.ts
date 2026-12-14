@@ -130,7 +130,8 @@ export class SyncClient {
       if (this.state === 'online') {
         // A still-open socket may have lost only its uplink. Probe ahead of the
         // prompt so even a large paste cannot hold up its own connectivity check.
-        if (channel === 'jobs:send' || channel === 'chat:send' || channel === 'groups:send') this.checkUplink()
+        // Leave headroom for a four-second round trip on a heavily throttled link.
+        if (channel === 'jobs:send' || channel === 'chat:send' || channel === 'groups:send') this.checkUplink(6000)
         this.sendCall(p)
       }
     })
@@ -143,13 +144,13 @@ export class SyncClient {
     if (!this.ws) return this.reconnectNow()
     if (this.ws.readyState === this.WS.CONNECTING) return Date.now() - this.connectedAt > 2000 ? this.reconnectNow() : undefined
     if (this.ws.readyState !== this.WS.OPEN) return this.reconnectNow()
-    this.checkUplink()
+    this.checkUplink(4000)
   }
 
-  private checkUplink() {
+  private checkUplink(timeoutMs: number) {
     if (this.probe || this.replaying || this.state !== 'online') return
     this.send({ t: 'ping' })
-    this.probe = setTimeout(() => this.drop(), 4000)
+    this.probe = setTimeout(() => this.drop(), timeoutMs)
   }
 
   private setState(s: Connection) {
