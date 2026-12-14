@@ -4,6 +4,7 @@
  * but no server, and a package here would be bundled into main (electron.vite.config.ts) with the
  * optional native parts `ws` reaches for.
  */
+import { MAX_CALL_BYTES } from '@shared/sync'
 import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -43,7 +44,7 @@ export const frame = (opcode: number, payload: Buffer | string): Buffer => {
  * Takes over an upgrade request's socket as a WebSocket, or answers 400 and returns undefined when
  * it isn't one. Messages over `maxMessage` bytes close the connection (1009).
  */
-export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buffer, maxMessage = 8 * 1024 * 1024): WebSocketConn | undefined => {
+export const acceptWebSocket = (req: IncomingMessage, socket: Duplex, head: Buffer, maxMessage = MAX_CALL_BYTES): WebSocketConn | undefined => {
   const key = req.headers['sec-websocket-key']
   if (String(req.headers.upgrade ?? '').toLowerCase() !== 'websocket' || typeof key !== 'string' || req.headers['sec-websocket-version'] !== '13') {
     socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')

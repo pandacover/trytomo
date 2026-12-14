@@ -3,15 +3,13 @@
 // growing wait, at once when the page comes back to the front or the network returns, and when the
 // computer has gone quiet too long (a phone that slept leaves a socket that looks open).
 //
-// Calls are sent in the order made. Made while offline, they wait for the connection (a while) and
-// go then; sent and unanswered when the connection dropped, they're sent again with the same id, and
-// the computer answers from the run it already had. Events are numbered: after a drop, the computer
-// sends what came after the last one this page saw, so the page catches up rather than reloading.
-// It reloads (`onResync`) only when it can't catch up: Tomo restarted, or the page was gone too long.
+// Flush queued calls in order on welcome, keeping each original ID across retries. With an early
+// welcome the server sends missed events next, then confirms the cursor with caughtUp. Recover
+// from a restart, replay gap or uncertain outcome by requesting fresh state through onResync.
 //
 // No DOM here beyond what it's given: tests run it against the real server.
 
-import { type ClientMessage, type Connection, HEARTBEAT_MS, SILENCE_MS, type ServerMessage } from '@shared/sync'
+import { type ClientMessage, type Connection, HEARTBEAT_MS, MAX_CALL_BYTES, SILENCE_MS, type ServerMessage } from '@shared/sync'
 import type { IpcResult } from '@shared/types'
 
 export interface SyncClientOptions {
@@ -72,6 +70,7 @@ export class SyncClient {
   private failures = 0
   private retryTimer: ReturnType<typeof setTimeout> | undefined
   private beat: ReturnType<typeof setInterval> | undefined
+  private replaying = false
   private probe: ReturnType<typeof setTimeout> | undefined
   /** A call failed while its outcome was unknown (sent, never answered): reload once back. */
   private doubt = false
@@ -121,10 +120,19 @@ export class SyncClient {
     const id = this.nextId++
     return new Promise<A>((resolve, reject) => {
       const message = JSON.stringify({ t: 'call', id, channel, args } satisfies ClientMessage)
+      if (message.length > MAX_CALL_BYTES / 3 && new TextEncoder().encode(message).byteLength > MAX_CALL_BYTES) {
+        reject(Object.assign(new Error('Message is too large. Attach the text as a file or send a smaller message.'), { name: 'TooLarge' }))
+        return
+      }
       const decision = ['computer:approve', 'computer:answer', 'computer:teachDone', 'computer:setMode'].includes(channel)
       const p: Pending = { id, message, resolve: resolve as (v: unknown) => void, reject, sentIn: null, at: Date.now(), decision }
       this.pending.set(id, p)
-      if (this.state === 'online') this.sendCall(p)
+      if (this.state === 'online') {
+        // A still-open socket may have lost only its uplink. Probe ahead of the
+        // prompt so even a large paste cannot hold up its own connectivity check.
+        if (channel === 'jobs:send' || channel === 'chat:send' || channel === 'groups:send') this.checkUplink()
+        this.sendCall(p)
+      }
     })
   }
 
@@ -135,13 +143,13 @@ export class SyncClient {
     if (!this.ws) return this.reconnectNow()
     if (this.ws.readyState === this.WS.CONNECTING) return Date.now() - this.connectedAt > 2000 ? this.reconnectNow() : undefined
     if (this.ws.readyState !== this.WS.OPEN) return this.reconnectNow()
-    // Open, as far as the browser knows: anything at all back within a few seconds says it's alive.
-    const asked = Date.now()
+    this.checkUplink()
+  }
+
+  private checkUplink() {
+    if (this.probe || this.replaying || this.state !== 'online') return
     this.send({ t: 'ping' })
-    clearTimeout(this.probe)
-    this.probe = setTimeout(() => {
-      if (this.heard < asked) this.drop()
-    }, 4000)
+    this.probe = setTimeout(() => this.drop(), 4000)
   }
 
   private setState(s: Connection) {
@@ -185,7 +193,7 @@ export class SyncClient {
     ws.onopen = () => {
       if (this.ws !== ws) return
       this.heard = Date.now()
-      this.send({ t: 'hello', client: this.o.client, epoch: this.epoch, seq: this.seq, done: this.done })
+      this.send({ t: 'hello', client: this.o.client, epoch: this.epoch, seq: this.seq, done: this.done, earlyWelcome: true })
     }
     ws.onmessage = (e: MessageEvent) => {
       if (this.ws !== ws) return
@@ -210,6 +218,16 @@ export class SyncClient {
   }
 
   private receive(m: ServerMessage) {
+    if (m.t === 'pong') {
+      clearTimeout(this.probe)
+      this.probe = undefined
+      return
+    }
+    if (m.t === 'caughtUp') {
+      this.replaying = false
+      this.seq = m.seq
+      return
+    }
     if (m.t === 'ev') {
       this.seq = m.seq
       this.o.onEvent(m.channel, m.payload)
@@ -221,7 +239,10 @@ export class SyncClient {
       this.pending.delete(m.id)
       const r = m.result as IpcResult<unknown>
       if (r.ok) p.resolve(r.value)
-      else p.reject(Object.assign(new Error(r.error.message), { name: r.error.tag }))
+      else {
+        p.reject(Object.assign(new Error(r.error.message), { name: r.error.tag }))
+        if (r.error.tag === 'UnknownOutcome') this.o.onResync()
+      }
       return
     }
     if (m.t === 'welcome') {
@@ -238,6 +259,7 @@ export class SyncClient {
       }
       const reload = m.reset !== null || restarted || this.doubt
       clearTimeout(this.connectTimer)
+      this.replaying = !!m.replaying
       this.epoch = m.epoch
       this.seq = m.seq
       this.failures = 0
@@ -259,6 +281,8 @@ export class SyncClient {
 
   private disconnect() {
     clearTimeout(this.probe)
+    this.probe = undefined
+    this.replaying = false
     clearTimeout(this.connectTimer)
     clearTimeout(this.retryTimer)
     this.retryTimer = undefined
@@ -308,7 +332,7 @@ export class SyncClient {
       // Each later call was queued no earlier, and they share the same drop time.
       if (now - Math.max(p.at, this.offlineSince) < this.offlineLimitMs) break
       this.pending.delete(p.id)
-      if (p.sentIn !== null) this.doubt = true
+      if (p.sentIn !== null || this.epoch === null) this.doubt = true
       p.reject(offlineError())
     }
   }

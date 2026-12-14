@@ -477,7 +477,15 @@ export type StreamEvent =
   | { type: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 'compact' | 'default' | 'large' }
   | { type: 'settings' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
-  | { type: 'thread'; sessionId: string; groupReply?: Message; groupRun?: GroupRun; groupTailId?: string }
+  | {
+      type: 'thread'
+      sessionId: string
+      turn?: { first: string; after: string | null; length: number; nodes: PathNode[]; title: string; updatedAt: number }
+      groupReply?: Message
+      groupRun?: GroupRun
+      groupTailId?: string
+    }
+  | { type: 'removed'; sessionIds: string[] }
   | { type: 'presence'; presence: Record<string, Presence> }
   /** Point: the user is marking part of the screen (active), or finished; a finished mark brings its image and note for the next message. */
   | { type: 'point'; active: boolean; attachments: Attachment[]; error?: string }

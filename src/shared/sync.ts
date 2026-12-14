@@ -4,14 +4,15 @@
 // The computer is the only source of truth. Everything main tells the windows goes into one log in
 // the order it happened (main/syncLog.ts), each entry numbered; every device hears the same entries
 // in the same order. A device says which number it saw last when it connects, and the computer
-// sends what came after: a dropped connection catches up instead of reloading. Only when the
-// computer restarted (a new `epoch`) or the device was gone longer than the log reaches back does
-// it reload what it shows.
+// sends what came after. A restart, missing history or large backlog requires a snapshot.
 //
-// Calls ride the same socket, in the order the page made them. Each has an id; a call resent after
-// a drop with an id the computer already ran gets the first run's answer, not a second run.
+// Calls have monotonically increasing IDs per page. Retried reads can run afresh. A repeated
+// write gets its original answer or an explicit error if the answer is no longer available.
 
 import type { IpcResult } from './types'
+
+/** UTF-8 bytes in a complete client WebSocket message, including its JSON envelope. */
+export const MAX_CALL_BYTES = 8 * 1024 * 1024
 
 export type ClientMessage =
   /**
@@ -19,7 +20,7 @@ export type ClientMessage =
    * none). `done`: every call of this page numbered below it has had its answer, which the computer
    * need not keep for a resend any more.
    */
-  | { t: 'hello'; client: string; epoch: string | null; seq: number; done?: number }
+  | { t: 'hello'; client: string; epoch: string | null; seq: number; done?: number; earlyWelcome?: boolean }
   | { t: 'call'; id: number; channel: string; args: unknown[] }
   | { t: 'ping' }
   /** The answer to the computer's ping, acknowledging calls as in hello. */
@@ -27,10 +28,12 @@ export type ClientMessage =
 
 export type ServerMessage =
   /**
-   * The answer to hello, before anything else. `reset` says the page couldn't be caught up and
-   * must reload what it shows: the computer restarted, or the page was gone too long.
+   * With earlyWelcome, the page can flush queued calls before downloading any replay.
+   * A reset means the page needs a snapshot instead.
    */
-  | { t: 'welcome'; epoch: string; seq: number; reset: null | 'restarted' | 'behind'; device: string }
+  | { t: 'welcome'; epoch: string; seq: number; reset: null | 'restarted' | 'behind'; device: string; replaying?: boolean }
+  /** Replay finished, including gaps left by the caller's own events. */
+  | { t: 'caughtUp'; seq: number }
   /** An entry of the log: what main sent the windows on `channel`. */
   | { t: 'ev'; seq: number; channel: string; payload: unknown }
   | { t: 'ret'; id: number; result: IpcResult<unknown> }

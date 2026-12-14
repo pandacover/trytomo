@@ -83,12 +83,12 @@ Tomo listens on `127.0.0.1:8138` (the port is in Settings). Open **Settings › 
 
 Scan a ready way's **QR code** with the phone: Tomo opens there, paired. Without a camera, open the address and type the pairing code. One code covers every way, and the browser stays paired. **New code** signs every device out. Settings lists the devices connected now, and which way each came in.
 
-How devices stay in sync:
+### How devices stay in sync
 
-- Each open page keeps one WebSocket to the computer (`/api/sync`), and reconnects by itself: at once when the page comes back to the front or the network returns, and when the computer has gone quiet for 40 seconds.
-- Everything the computer tells its window goes into one numbered log (`src/main/syncLog.ts`) in the order it happened, and every device hears it in that order. After a drop, a device says the last number it saw and is sent what came after, so it catches up instead of reloading. It reloads what it shows only if Tomo restarted meanwhile, or the device was away longer than the log reaches back (5,000 events).
-- Calls go up the same socket in the order you made them. Made while offline, they wait up to a minute and go once the connection is back; the page shows them at once, as it does in the window. A call resent after a drop runs once: the computer answers it from the run it already had.
-- What one device changes reaches the others as an event (`src/main/remoteChannels.ts` lists, for every call, whether a device may make it and what the others hear).
+- The sending device shows your prompt immediately. As soon as the computer saves it, other devices viewing that chat can display the new messages directly. A device on a different branch or missing part of the conversation gets a fresh copy.
+- Each open page uses one WebSocket to the computer (`/api/sync`). It checks the connection when you send, when the page returns to the foreground and when the network returns. It also reconnects after 40 seconds of silence.
+- The computer keeps an ordered log of up to 5,000 events or 16 MiB. After a drop, the page can send queued prompts while it catches up. If Tomo restarted or the missed events are unavailable or too large to replay, the page refreshes from the computer.
+- Calls made offline wait up to a minute. On reconnect, the computer recognizes repeated writes by their page and call IDs. If it can no longer confirm what happened, Tomo refreshes the conversation and asks you to check it before sending again.
 
 A browser that isn't paired only gets the pairing page, and wrong codes are limited to ten a minute. Calls over HTTP need a header other sites' pages can't send, and the WebSocket only opens from Tomo's own address. The built-in browser and Point stay on the computer. So do things that open a dialog or a file there, like Export log. Saving an image from a device downloads it instead. On a phone-sized screen the sidebar opens over the chat.
 

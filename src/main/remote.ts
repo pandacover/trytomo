@@ -57,7 +57,7 @@ export const showCode = (code: string): string => code.match(/.{1,4}/g)?.join('-
 /** zero's is zero_remote; cookies don't keep to a port, and both live at this machine's name. */
 const COOKIE = 'tomo_remote'
 /** What puts Tomo on a home screen: served before pairing (browsers often ask without the cookie), as it holds nothing private. */
-const PUBLIC = /^\/icon\.png$/
+const PUBLIC = /^\/(?:icon\.png|tomo\.svg)$/
 /**
  * Wrong codes answered a minute, from everyone together; past it they're turned away unread. The
  * right code always pairs, so a stranger on a public tunnel can't lock the owner out. That means
@@ -147,7 +147,7 @@ const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt
 const pairPage = (message?: string) => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#f5f3f1" media="(prefers-color-scheme: light)"><meta name="theme-color" content="#09090a" media="(prefers-color-scheme: dark)">
-<link rel="icon" href="/icon.png"><link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" type="image/svg+xml" href="/tomo.svg"><link rel="apple-touch-icon" href="/icon.png">
 <title>Pair with Tomo</title>
 <style>
   :root { color-scheme: light dark; --bg: #f5f3f1; --ink: #1c1917; --muted: #78716c; --line: #d6d3d1; --accent: #1c1917; --on: #fff; }
@@ -162,7 +162,7 @@ const pairPage = (message?: string) => `<!doctype html>
   .err { color: #d4473b; }
 </style></head>
 <body><main>
-  <img src="/icon.png" alt="">
+  <img src="/tomo.svg" alt="">
   <h1>Pair with Tomo</h1>
   <p>On your computer, open Tomo's Settings, then Remote access. Scan its QR code with this device's camera, or type the code it shows here. You pair once; this browser stays paired.</p>
   ${message ? `<p class="err" role="alert">${escapeHtml(message)}</p>` : ''}
@@ -263,26 +263,46 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
   }
 
   // Cache by page and call ID across connections so resending a call cannot repeat an action.
-  type Calls = { calls: Map<number, Promise<IpcResult<unknown>>>; expiry: Map<number, NodeJS.Timeout> }
+  type Calls = {
+    calls: Map<number, Promise<IpcResult<unknown>>>
+    expiry: Map<number, NodeJS.Timeout>
+    last: number
+    idle?: NodeJS.Timeout
+  }
+  // These snapshots have no side effects. A retried read should see what changed
+  // during the drop, and must not displace the result of an unacknowledged write.
+  const freshReads = new Set(['sessions:get', 'sessions:list', 'jobs:primary', 'jobs:list', 'chat:linesSince'])
   const ran = new Map<string, Calls>()
   const RAN_PER_CLIENT = 200
   /** A resend comes within the page's offline limit of the drop (a minute): answers are kept a while past that, then let go (some are whole threads). */
   const KEEP_ANSWER_MS = 3 * 60_000
+  // Call IDs increase within one page. Keep a compact high-water mark after dropping
+  // large results, including while a long-lived connection is silent.
+  const retire = (client: string, mine: Calls) => {
+    if (mine.calls.size || [...pages.values()].some((p) => p.client === client)) return
+    mine.idle ??= setTimeout(() => ran.delete(client), KEEP_ANSWER_MS).unref()
+  }
   const remove = (client: string, mine: Calls, id: number) => {
     clearTimeout(mine.expiry.get(id))
     mine.expiry.delete(id)
     mine.calls.delete(id)
-    if (!mine.calls.size) ran.delete(client)
+    retire(client, mine)
   }
   const run = (client: string, id: number, channel: string, args: unknown[]): Promise<IpcResult<unknown>> => {
-    const mine: Calls = ran.get(client) ?? { calls: new Map(), expiry: new Map() }
+    const mine: Calls = ran.get(client) ?? { calls: new Map(), expiry: new Map(), last: 0 }
     const had = mine.calls.get(id)
     if (had) return had
+    const read = freshReads.has(channel)
+    if (!read && id <= mine.last) return Promise.resolve({
+      ok: false, error: { tag: 'UnknownOutcome', message: 'The original result expired. Check the refreshed conversation before sending again.' }
+    })
+    mine.last = Math.max(mine.last, id)
     ran.set(client, mine)
     const result: Promise<IpcResult<unknown>> = (async (): Promise<IpcResult<unknown>> => {
       const no = refusal(channel) ?? (COMMAND_CHANNELS.has(channel) ? await commandRefusal(channel, args, () => mcpServers(client)) : undefined)
       return no ? { ok: false, error: { tag: 'Remote', message: no } } : deps.invoke(channel, args, client)
     })().catch((e: unknown) => ({ ok: false, error: { tag: 'Defect', message: String(e instanceof Error ? e.message : e) } }))
+    if (read) return result
     mine.calls.set(id, result)
     // Only evict completed answers. Dropping an in-flight call could run it twice on reconnect.
     void result.then(() => {
@@ -328,6 +348,8 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       clearInterval(beat)
       unlisten?.()
       if (pages.delete(conn)) changed()
+      const mine = client && ran.get(client)
+      if (client && mine) retire(client, mine)
     })
     conn.onMessage((text) => {
       heard = Date.now()
@@ -343,15 +365,27 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
       if (m.t === 'hello') {
         if (client !== undefined || typeof m.client !== 'string' || !/^[\w-]{8,64}$/.test(m.client)) return conn.close(1008, 'bad hello')
         client = m.client
-        forget(client, m.done)
+        const saved = ran.get(client)
+        if (saved) {
+          clearTimeout(saved.idle)
+          saved.idle = undefined
+        }
         const device = deviceName(String(req.headers['user-agent'] ?? ''))
-        // All in this one turn: what it missed, then where the log is, then live entries; nothing published in between.
+        // Register and replay in one turn. New pages can flush their outbox before the
+        // backlog downloads. Only advance the cursor past events actually delivered.
         let missed = deps.log.since(typeof m.epoch === 'string' ? m.epoch : null, Number(m.seq) || 0, client)
-        // More than the connection may hold: it reloads instead of being cut off halfway through.
-        if (Array.isArray(missed) && missed.reduce((n, e) => n + e.bytes + 10, conn.buffered()) > MAX_BUFFERED) missed = 'behind'
-        if (Array.isArray(missed)) for (const e of missed) send(e.line)
+        // Bound replay separately from live traffic. A huge single event cannot make
+        // incremental progress on a slow link. Restore from a snapshot in that case.
+        const replayLimit = m.earlyWelcome ? 256 * 1024 : 32 * 1024
+        if (Array.isArray(missed) && (missed.some(e => e.bytes > 64 * 1024) ||
+          missed.reduce((n, e) => n + e.bytes + 10, conn.buffered()) > replayLimit)) missed = 'behind'
         const reset = missed === 'restarted' || missed === 'behind' ? missed : null
-        send({ t: 'welcome', epoch: deps.log.epoch, seq: deps.log.seq(), reset, device })
+        const seq = deps.log.seq()
+        const replaying = m.earlyWelcome && Array.isArray(missed) && missed.length > 0
+        if (replaying) send({ t: 'welcome', epoch: deps.log.epoch, seq: m.seq, reset, device, replaying: true })
+        if (Array.isArray(missed)) for (const e of missed) send(e.line)
+        if (replaying) send({ t: 'caughtUp', seq })
+        else send({ t: 'welcome', epoch: deps.log.epoch, seq, reset, device })
         // Cut off while catching up: it's gone, and isn't listed or told anything more.
         if (closed) return
         const mine = client
@@ -359,12 +393,13 @@ export const makeRemote = (deps: RemoteDeps): RemoteAccess => {
           if (e.origin !== mine) send(e.line)
         })
         pages.set(conn, { client, device, since: new Date().toISOString(), via: viaOf(req) })
+        forget(client, m.done)
         changed()
         return
       }
       if (m.t === 'call') {
         if (client === undefined) return conn.close(1008, 'hello first')
-        if (!Number.isSafeInteger(m.id) || typeof m.channel !== 'string' || !Array.isArray(m.args)) return conn.close(1008, 'bad call')
+        if (!Number.isSafeInteger(m.id) || m.id < 1 || typeof m.channel !== 'string' || !Array.isArray(m.args)) return conn.close(1008, 'bad call')
         const id = m.id
         void run(client, id, m.channel, m.args).then((result: IpcResult<unknown>) => send({ t: 'ret', id, result }))
       }
