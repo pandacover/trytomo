@@ -58,4 +58,8 @@
   .piece {
     display: block;
   }
+  :global(:root[data-touch]) .prose-chat :global(.code-head),
+  :global(:root[data-touch]) .prose-chat :global(.copy-code) {
+    min-height: 40px;
+  }
 </style>

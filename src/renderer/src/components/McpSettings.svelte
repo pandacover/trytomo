@@ -233,7 +233,7 @@
           aria-label="{noun} name"
           placeholder={kind === 'env' ? 'NAME' : 'Header'}
           spellcheck="false"
-          class="{field} w-[38%] font-mono !text-caption"
+          class="{field} w-[38%] font-mono text-caption"
         />
         <label class="{field} flex flex-1 items-center gap-2 focus-within:shadow-[inset_0_0_0_1px_var(--line-2)]">
           <input
@@ -316,7 +316,7 @@
       <input id="mcp-note" bind:value={draft.note} maxlength="400" placeholder="Optional: “Our team's issue tracker”, told to the bots" class="{field} w-full" />
     </div>
     <p class="mt-4 text-caption text-fg-4">Values are encrypted with your system's keychain and stay on this device.</p>
-    <div class="mt-4 flex items-center gap-2">
+    <div class="mt-4 flex flex-wrap items-center justify-end gap-2">
       {#if triedSave && problem}<span class="mr-auto text-danger" in:fade={{ duration: 120 }}>{problem}</span>{:else}<span class="mr-auto"></span>{/if}
       {#if isNew}
         <button class="btn quiet" onclick={() => show(null)}>Cancel</button>
@@ -451,11 +451,11 @@
                     {@const on = usedBy(s, b.id)}
                     <button
                       aria-pressed={on}
-                      class="flex h-8 items-center gap-2 rounded-full pr-4 pl-1 font-medium transition-[background-color,box-shadow,color] {on ? 'glass text-fg' : 'text-fg-3 shadow-[inset_0_0_0_1px_var(--line)] hover:text-fg-2'}"
+                      class="flex h-8 max-w-full items-center gap-2 rounded-full pr-4 pl-1 font-medium transition-[background-color,box-shadow,color] {on ? 'glass text-fg' : 'text-fg-3 shadow-[inset_0_0_0_1px_var(--line)] hover:text-fg-2'}"
                       data-mcp-bot={b.name}
                       onclick={() => toggleBot(s, b.id)}
                     >
-                      <span class:opacity-45={!on}><BotAvatar bot={b} size={24} /></span>{b.name}{#if on}<Icon name="check" size={16} class="text-fg-3" />{/if}
+                      <span class:opacity-45={!on}><BotAvatar bot={b} size={24} /></span><span class="truncate">{b.name}</span>{#if on}<Icon name="check" size={16} class="text-fg-3" />{/if}
                     </button>
                   {/each}
                 </div>
@@ -590,7 +590,11 @@
     }
   }
   /* Stacked on a phone: a label sits close over its field, and the next pair starts clear of it. */
-  @media (max-width: 640px) {
+  @container (max-width: 480px) {
+    .mcp-form {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 4px;
+    }
     .mcp-form > :is(label, span):not(:first-child) {
       padding-top: 12px;
     }

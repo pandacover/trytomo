@@ -5,7 +5,7 @@
   import Icon from './Icon.svelte'
   import BotAvatar from './BotAvatar.svelte'
 
-  let { group }: { group: GroupInfo } = $props()
+  let { group, overlay }: { group: GroupInfo; overlay: boolean } = $props()
   const run = $derived(group.run)
   const source = $derived(run?.sourceId ? app.find(run.sourceId) : undefined)
   const wait = $derived(app.computerWait?.sessionId === app.view?.session.id ? app.computerWait : null)
@@ -16,7 +16,7 @@
     return path.slice(Math.max(index + 1, path.length - 48)).map((n) => n.message).filter((m) => m.role === 'assistant')
   })
   const review = () => {
-    if (app.narrow) app.togglePanel()
+    if (overlay) app.togglePanel()
     const el = document.querySelector<HTMLElement>('[data-computer-wait]')
     el?.scrollIntoView({ block: 'center' })
     el?.focus({ preventScroll: true })

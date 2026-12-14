@@ -13,7 +13,7 @@
   import StepList from './StepList.svelte'
   import type { PathNode } from '@shared/types'
   import BotAvatar from './BotAvatar.svelte'
-  import { collapse, fade, fly } from '@/lib/motion'
+  import { collapse, fade } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import AttachmentChip from './AttachmentChip.svelte'
   import BranchSwitcher from './BranchSwitcher.svelte'
@@ -234,7 +234,7 @@
     {#if queued}{@render queuedNote('mt-2 pl-2')}{/if}
   </div>
 {:else if message.role === 'user'}
-  <div class="msg user group flex flex-col items-end gap-2 {far ? 'far' : ''}" in:fly={{ y: 8, duration: fresh ? 240 : 0 }}>
+  <div class="msg user group flex flex-col items-end gap-2 {far ? 'far' : ''}">
     {#if message.attachments.length > 0}
       <div class="flex flex-wrap justify-end gap-2">
         {#each editing ? message.attachments.filter((a) => keptAttachments.includes(a.id)) : message.attachments as a (a.id)}
@@ -246,7 +246,7 @@
       </div>
     {/if}
 
-    <div class="flex w-full flex-row-reverse items-start gap-2">
+    <div class="user-row flex w-full flex-row-reverse items-start gap-2">
     {#if message.content || editing}
       <!-- The same box switches between text and textarea, so editing does not move anything. -->
       <div
@@ -274,7 +274,7 @@
             onblur={(e) => {
               // Leaving an untouched edit just closes it; a changed draft stays open.
               const next = e.relatedTarget as HTMLElement | null
-              if (!unchanged() || next?.closest('[data-edit-actions]')) return
+              if (!unchanged() || next?.closest('[data-edit-actions]') || next?.closest('.msg') === e.currentTarget.closest('.msg')) return
               editing = false
             }}
           ></textarea>
@@ -301,7 +301,7 @@
       <div class="flex items-center gap-2" data-edit-actions in:fade={{ duration: 120 }}>
         <span class="mr-2 text-caption text-fg-3">Sends as a new branch</span>
         <button class="btn sm" onclick={() => (editing = false)}>Cancel</button>
-        <button class="btn solid sm" disabled={busy} onclick={submitEdit}>Send</button>
+        <button class="btn solid sm" disabled={busy || (!draft.trim() && !keptAttachments.length)} onclick={submitEdit}>Send</button>
       </div>
     {/if}
   </div>
@@ -461,3 +461,23 @@
     {/if}
   </div>
 {/if}
+
+<style>
+  :global(:root[data-touch]) [data-edit-actions] button {
+    min-height: 40px;
+  }
+  :global(:root[data-touch]) .user-row textarea {
+    max-height: max(44px, calc(var(--vvh, 100dvh) - var(--bar-h) - 84px));
+  }
+  /* Keep long messages readable even when the branch switcher and both actions are present. */
+  @media (max-width: 640px) and (pointer: coarse) {
+    .user-row {
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+    }
+    [data-user-actions] {
+      height: 40px;
+    }
+  }
+</style>

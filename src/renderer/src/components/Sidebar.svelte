@@ -94,7 +94,8 @@
     role="separator"
     aria-orientation="vertical"
     aria-label="Resize sidebar"
-    class="absolute right-0 bottom-0 z-10 w-2 cursor-col-resize max-sm:hidden"
+    class="absolute right-0 bottom-0 z-10 w-2 touch-none cursor-col-resize"
+    hidden={app.narrow}
     style="top: var(--card-top)"
     use:tip={'Drag to resize · double-click to reset'}
     onpointerdown={startResize}
@@ -108,7 +109,7 @@
       <kbd class="studio-kbd">{shortcut('K')}</kbd>
     </button>
     <div class="-mx-1 mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-1 py-1" data-roster>
-      <div class="flex h-8 shrink-0 items-center gap-1 px-2">
+      <div class="group-tools flex min-h-8 shrink-0 flex-wrap items-center gap-1 px-2">
         <span class="t-label mr-auto">Groups</span>
         {#if archived.length}
           <button class="btn quiet sm" aria-expanded={showArchived} data-group-archived onclick={() => (showArchived = !showArchived)}>
@@ -121,7 +122,7 @@
       </div>
       {#if showArchived}
         {#each archived as session (session.id)}
-          <div class="flex h-8 items-center gap-2 px-2 text-fg-3">
+          <div class="flex min-h-8 shrink-0 items-center gap-2 px-2 text-fg-3">
             <span class="flex-1 truncate">{session.title}</span>
             <button class="btn sm" data-group-restore={session.title} onclick={() => app.archiveGroup(session.id, false)}>Restore</button>
           </div>
@@ -191,6 +192,21 @@
       box-shadow: var(--shadow);
     }
   }
+  :global([data-touch]) .side-inner {
+    padding-left: calc(8px + var(--safe-l));
+  }
+  :global([data-touch]) .group-tools {
+    padding-inline: 4px;
+    gap: 0;
+  }
+  :global([data-touch]) .group-tools [data-group-archived] {
+    padding-inline: 4px;
+    gap: 2px;
+  }
+  :global([data-touch]) [data-roster] .btn {
+    min-height: 40px;
+    padding-inline: 8px;
+  }
   :global([data-remote][data-touch]) .nav-item {
     height: 44px;
   }
@@ -218,8 +234,10 @@
   .nav-item.on {
     color: var(--fg);
   }
-  [data-roster-group]:hover,
-  [data-roster-bot]:hover {
-    transform: translateX(2px);
+  @media (hover: hover) {
+    [data-roster-group]:hover,
+    [data-roster-bot]:hover {
+      transform: translateX(2px);
+    }
   }
 </style>

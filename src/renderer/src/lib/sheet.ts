@@ -9,7 +9,7 @@
 // `.sheet` places it. A tap on the scrim lands on nothing: the menu's own click-away closes it, and
 // the scrim outlives it long enough that what lies under isn't pressed by the same tap. A menu that asks whether a tap fell inside
 // its control (`root.contains(target)`) asks `within(root, target)` instead, which counts its sheet.
-const narrow = matchMedia('(max-width: 640px)')
+const narrow = matchMedia('(max-width: 640px), (pointer: coarse) and (max-height: 500px)')
 
 /** Where each sheet came from: its control's box, which `within` counts it part of. */
 const homes = new WeakMap<Element, Element>()

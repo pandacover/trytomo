@@ -3,7 +3,7 @@
 // screen and be usable by a finger:
 // - nothing wider than the screen unless it scrolls inside its own box;
 // - every control in an open menu, sheet or dialog can be scrolled to and is what a tap there hits;
-// - one tap opens a job (no hover-reveal in the stylesheets that would make an iPhone want two);
+// - one tap opens a bot (no hover-reveal in the stylesheets that would make an iPhone want two);
 // - menus open as sheets on a phone, and a tap on the scrim closes them without pressing what's under;
 // - a long press shows a control's tooltip without pressing it;
 // - Safari's missing APIs (requestIdleCallback) don't break the page.
@@ -19,6 +19,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { smoke } from '../smoke-kit.mjs'
+import { checkMobileGroups } from './mobile-groups.mjs'
 
 const port = 18000 + Math.floor(Math.random() * 1000)
 const kit = smoke({
@@ -158,6 +159,40 @@ const longPress = async (page, selector, ms = 800) => {
   return shown
 }
 
+// Headless Chromium has touch input but no OS keyboard. Exercise the same visual viewport
+// events as a keyboard sliding up and panning the page, without changing the layout viewport.
+const aboveKeyboard = (page, selectors) =>
+  page.evaluate(async (selectors) => {
+    const vv = visualViewport
+    const frame = () => new Promise(requestAnimationFrame)
+    const active = document.activeElement
+    const low = innerHeight < 500 ? 180 : 360
+    try {
+      for (const progress of [0.5, 1, 0.75, 1]) {
+        const gap = Math.round((innerHeight - low) * progress)
+        const top = Math.round(gap / 4)
+        const height = innerHeight - gap
+        Object.defineProperties(vv, { height: { configurable: true, value: height }, offsetTop: { configurable: true, value: top } })
+        vv.dispatchEvent(new Event('resize'))
+        await frame()
+        await frame()
+        if (document.activeElement !== active) return false
+        for (const selector of selectors) {
+          const el = document.querySelector(selector)
+          const r = el.getBoundingClientRect()
+          if (r.top < top || r.bottom > top + height + 1 || !el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) return false
+        }
+      }
+      return true
+    } finally {
+      delete vv.height
+      delete vv.offsetTop
+      vv.dispatchEvent(new Event('resize'))
+      await frame()
+      await frame()
+    }
+  }, selectors)
+
 try {
   const win = await app.firstWindow()
   await win.waitForSelector('textarea', { timeout: 20_000 })
@@ -176,6 +211,7 @@ try {
     // Safari has no requestIdleCallback: the first phone runs without it in Chromium too.
     if (w === 390 && !webkit) await ctx.addInitScript(() => delete window.requestIdleCallback)
     const page = await ctx.newPage()
+    page.setDefaultTimeout(5000)
     const errors = []
     page.on('pageerror', (e) => errors.push(String(e)))
     await page.goto(`${base}/pair?code=${code}`)
@@ -204,7 +240,7 @@ try {
     const sheetCloses = async (what, selector) => {
       if (!phone) return page.keyboard.press('Escape')
       if (!ok((await page.locator(`${selector}[data-sheet]`).count()) === 1, `${w}px ${what} opens as a sheet`)) return page.keyboard.press('Escape')
-      const view = page.locator('[data-chat-title]').first()
+      const view = page.locator('[data-roster-bot][aria-current="page"]').first()
       const title = await view.textContent().catch(() => null)
       const side = await page.locator('aside.side[inert]').count()
       // Right over the sidebar's button: a tap that went through would open the sidebar.
@@ -227,68 +263,22 @@ try {
 
     await step('home', async () => {})
     await step('sidebar', openSidebar)
-    await step('job', async () => {
-      await page.locator('aside.side').getByText('Plan the Lisbon trip', { exact: false }).first().waitFor()
-      // One tap: on an iPhone, a row that revealed its ⋯ on hover took two.
-      await page.locator('aside.side').getByText('Plan the Lisbon trip', { exact: false }).first().tap()
-      await page.getByText('Booking link').waitFor({ timeout: 5000 })
-      if (phone) ok((await page.locator('aside.side[inert]').count()) === 1, `${w}px opening a job closes the sidebar`)
+    await step('direct-chat', async () => {
+      await page.tap('[data-roster-bot="Scout"]')
+      await page.getByText('Booking link', { exact: false }).first().waitFor({ timeout: 5000 })
+      if (phone) ok((await page.locator('aside.side[inert]').count()) === 1, `${w}px opening a bot closes the sidebar`)
     })
-    await step('job-scrolled', () => page.evaluate(() => document.querySelector('.thread')?.scrollBy(0, 4000)))
-    await step('job-menu', () => page.tap('[data-job-menu-trigger]'))
-    await sheetCloses('the job menu', '[data-job-menu]')
-    await step('job-details', () => page.tap('[data-jobcard-toggle]'))
-    if (!phone) {
-      await page.tap('[data-jobcard-toggle]')
-      await sleep(300)
-    }
-    if (phone || w === 768) {
-      await step('instructions', async () => {
-        if (!(await page.locator('[data-jobcard]').count())) await page.tap('[data-jobcard-toggle]')
-        await page.locator('[data-jobcard]').getByText('Instructions').first().tap()
-        await page.tap('[data-job-instructions-edit]')
-        await page.locator('[data-instructions-dialog]').waitFor()
-      })
-      await page.keyboard.press('Escape')
-      await sleep(300)
-      if (await page.locator('[data-jobcard]').count()) await page.tap('[data-jobcard-toggle]')
-    }
+    await step('chat-scrolled', () => page.evaluate(() => document.querySelector('.thread')?.scrollBy(0, 4000)))
     await step('panel', () => page.tap('[data-panel-toggle]'))
     await page.tap('[data-panel-toggle]').catch(() => {})
     await sleep(400)
-    await step('composer-add', () => page.tap('[data-add-menu] button[aria-label="Add"]'))
-    await sheetCloses('the add menu', '[data-add-list]')
-    await step('model-picker', () => page.tap('[data-model-picker] button'))
-    await sheetCloses('the model list', '[role=listbox]')
-    await step('effort-picker', () => page.tap('[data-effort-picker] button'))
-    await sheetCloses('the reasoning effort list', '[role=listbox]')
-    await step('tools', () => page.tap('button[data-tools]'))
-    await sheetCloses('the tools menu', '[data-tools-menu]')
+    await step('composer-add', () => page.tap('[data-add-menu] > button'))
+    await sheetCloses('the add and tools menu', '[role=dialog][aria-label="Add and tools"]')
+    await step('model-picker', () => page.tap('[data-model-picker] > button'))
+    await sheetCloses('the model and reasoning menu', '[role=dialog][aria-label="Model and reasoning"]')
     if (phone && !webkit) {
-      ok(await longPress(page, '[data-jobcard-toggle]'), `${w}px a long press shows a control's tooltip`)
-      ok((await page.locator('[data-jobcard]').count()) === 0, `${w}px and doesn't press it`)
-    }
-    if (phone && !webkit) {
-      // A row that isn't open shows no ⋯ on a phone: a long press opens its menu instead, and doesn't open the job.
-      await openSidebar()
-      const title = await page.locator('[data-chat-title]').first().textContent().catch(() => null)
-      if (!(await page.locator('aside.side').getByText('Invoice script').count())) await page.tap('[data-row="section:pinned"]')
-      await page.locator('aside.side').getByText('Invoice script').first().waitFor({ timeout: 5000 })
-      await longPress(page, 'aside.side >> text=Invoice script')
-      ok((await page.locator('[data-job-menu][data-sheet]').count()) === 1, `${w}px a long press on a job's row opens its menu`)
-      ok((await page.locator('[data-job-menu-title]').textContent().catch(() => '')).includes('Invoice script'), `${w}px for that job`)
-      ok((await page.locator('[data-chat-title]').first().textContent().catch(() => null)) === title, `${w}px and doesn't open the job`)
-      await shot('row-longpress')
-      // Over Search: a tap on the scrim that went through would open it, and close the sidebar.
-      const search = await page.locator('aside.side').getByRole('button', { name: 'Search' }).boundingBox()
-      await page.touchscreen.tap(search.x + 40, search.y + search.height / 2)
-      await page.locator('.sheet-scrim').waitFor({ state: 'detached' }).catch(() => {})
-      await sleep(300)
-      ok(!(await page.locator('aside.side[inert]').count()) && !(await page.locator('[role=dialog][aria-modal=true]').count()), `${w}px closing the row's menu presses nothing under it (the sidebar stays open, Search stays shut)`)
-      await page.keyboard.press('Escape')
-      if (!(await page.locator('aside.side[inert]').count())) await page.tap('[data-sidebar-toggle]')
-      await page.locator('aside.side[inert]').waitFor({ timeout: 3000 }).catch(() => ok(false, `${w}px the sidebar closes`))
-
+      ok(await longPress(page, '[data-panel-toggle]'), `${w}px a long press shows a control's tooltip`)
+      ok((await page.locator('[data-panel-toggle][aria-pressed=false]').count()) === 1, `${w}px and doesn't press it`)
       // Pinch-zoomed in, the app keeps its size (the visible part shrinks, the page doesn't).
       const cdp = await page.context().newCDPSession(page)
       const before = await page.evaluate(() => document.getElementById('app').getBoundingClientRect().height)
@@ -315,8 +305,30 @@ try {
       await sleep(300)
       const fit = await page.locator('textarea[aria-label="Edit message"]').evaluate((el) => el.clientHeight >= el.scrollHeight - 1 && el.value.length > 0)
       ok(fit, `${w}px editing a long message shows all of it`)
+      if (!webkit && (phone || h < 500)) {
+        ok(await aboveKeyboard(page, ['textarea[aria-label="Edit message"]', '[data-edit-actions] button:last-child']), `${w}px keyboard keeps the editor and Send reachable`)
+      }
     })
     await page.getByRole('button', { name: 'Cancel', exact: true }).tap().catch(() => {})
+    if (!webkit && (w === 390 || w === 844)) {
+      await step('draft-attachments', async () => {
+        await page.tap('[data-add-menu] > button')
+        const chooser = page.waitForEvent('filechooser')
+        await page.tap('[data-add="attach"]')
+        await (await chooser).setFiles(Array.from({ length: 5 }, (_, i) => ({
+          name: `itinerary for the Lisbon trip ${i}.txt`, mimeType: 'text/plain', buffer: Buffer.from('Lisbon')
+        })))
+        const remove = page.locator('.composer button[aria-label^="Remove itinerary"]')
+        await remove.nth(4).waitFor()
+        const field = page.locator('.composer textarea')
+        await field.tap()
+        await field.fill('A line of notes\n'.repeat(12))
+        ok(await aboveKeyboard(page, ['.composer textarea', '.composer .toolbar > button:last-child', '.composer button[aria-label^="Remove itinerary"]']), `${w}px attachments and a long draft stay above the keyboard`)
+        await field.fill('')
+        for (let i = 0; i < 5; i++) await remove.first().tap()
+        ok((await remove.count()) === 0, `${w}px all attachments can be removed by touch`)
+      })
+    }
     if (w === 390 || w === 844) {
       await step('ask', () => send('pick a layout', 'Which layout'))
       await step('ask-picked', async () => {
@@ -335,7 +347,7 @@ try {
     await step('find', async () => {
       await openSidebar()
       await page.getByRole('button', { name: 'Search' }).tap()
-      await page.keyboard.type('Lisbon')
+      await page.keyboard.type('Scout')
     })
     await page.keyboard.press('Escape')
     await sleep(300)
@@ -351,36 +363,59 @@ try {
       )
       ok(extra === 0, `${w}px Settings shows the phone's Close and Back only on a phone (${extra} shown beside its list)`)
     }
-    const sections = phone || w === 768 ? await page.locator('nav[aria-label="Settings sections"] button').allTextContents().catch(() => []) : []
+    const section = async (name) => {
+      const nav = page.locator('nav[aria-label="Settings sections"]')
+      if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
+      await nav.getByRole('button', { name, exact: true }).tap()
+    }
+    const sections = await page.locator('nav[aria-label="Settings sections"] .settings-link').allTextContents()
     for (const s of sections.map((t) => t.trim()).filter(Boolean)) {
-      await step(`settings-${s.toLowerCase().replace(/\W+/g, '-')}`, async () => {
-        const nav = page.locator('nav[aria-label="Settings sections"]')
-        if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
-        await nav.getByRole('button', { name: s, exact: true }).tap()
-      })
+      await step(`settings-${s.toLowerCase().replace(/\W+/g, '-')}`, () => section(s))
     }
     if (phone) {
+      await step('settings-memory-confirm', async () => {
+        await section('Memory')
+        const fact = page.getByLabel('Add a fact', { exact: true })
+        await fact.tap()
+        await fact.fill(`My travel notes are at https://example.com/${'destinations/'.repeat(5)}${w}`)
+        await page.locator('#settings-memory').getByRole('button', { name: 'Add', exact: true }).tap()
+        const record = page.locator('#settings-memory .fact.group').first()
+        await record.getByRole('button', { name: 'Forget this for good' }).tap()
+        await record.getByRole('button', { name: 'Delete', exact: true }).waitFor()
+      })
       await step('settings-connections-add', async () => {
-        const nav = page.locator('nav[aria-label="Settings sections"]')
-        if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
-        await nav.getByRole('button', { name: 'Connections', exact: true }).tap()
+        await section('Connections')
+        ok(await page.locator('[data-settings-scroller]').evaluate((el) => el.scrollTop === 0), `${w}px a section opens at its own top`)
         await page.getByRole('button', { name: 'Add a server' }).tap()
         await page.locator('#mcp-name').waitFor()
       })
       await step('settings-model-picker', async () => {
-        const nav = page.locator('nav[aria-label="Settings sections"]')
-        if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
-        await nav.getByRole('button', { name: 'Model', exact: true }).tap()
+        await section('Model')
         await page.locator('#settings-model [data-model-picker] button').first().tap()
       })
       ok((await page.locator('[role=listbox][data-sheet]').count()) === 1, `${w}px a model list inside Settings opens as a sheet`)
       await page.touchscreen.tap(20, 120)
       await sleep(700)
       ok((await page.locator('[role=dialog][aria-label=Settings]').count()) === 1, `${w}px and its scrim closes only the list`)
+      await step('skill-template', async () => {
+        await section('Skills')
+        await page.locator('[data-skill-template]').first().tap()
+        await page.locator('[data-skill-review]').waitFor()
+        ok(!(await page.locator('[data-skill-name]:focus').count()), `${w}px reviewing a skill keeps the keyboard closed`)
+      })
+      await step('skill-editor-short', async () => {
+        await page.tap('[data-skill-steps]')
+        await page.setViewportSize({ width: w, height: 300 })
+        await page.tap('[data-skill-steps]')
+        const fits = await page.locator('[data-skill-steps]').evaluate((field) =>
+          document.activeElement === field && parseFloat(getComputedStyle(field).fontSize) >= 16 &&
+          field.getBoundingClientRect().bottom <= document.querySelector('[data-skill-bot]').getBoundingClientRect().top)
+        ok(fits, `${w}px the editor accepts a tap without overlapping the bot picker above a keyboard`)
+      })
+      await page.setViewportSize({ width: w, height: h })
       await step('skill-review', async () => {
-        const nav = page.locator('nav[aria-label="Settings sections"]')
-        if (!(await nav.isVisible())) await page.tap('[data-settings-back]')
-        await nav.getByRole('button', { name: 'Skills', exact: true }).tap()
+        await page.locator('[data-skill-review]').getByRole('button', { name: 'Discard' }).tap()
+        await page.locator('[data-skill-review]').waitFor({ state: 'detached' })
         await page.getByRole('button', { name: 'New skill' }).tap()
         await page.locator('[data-skill-review]').waitFor()
       })
@@ -395,6 +430,7 @@ try {
     ok(errors.length === 0, `${w}px no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`)
     await ctx.close()
   }
+  if (!webkit) await checkMobileGroups({ browser, base, code, ok })
 } finally {
   await browser.close().catch(() => {})
   await app.close().catch(() => {})

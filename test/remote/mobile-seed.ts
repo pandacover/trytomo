@@ -5,7 +5,7 @@
 import { makeDb } from '../../src/main/services/Db'
 
 const db = makeDb(process.argv[2]!)
-db.createBot({ name: 'Scout', instructions: 'Finds things out.' })
+const scout = db.createBot({ name: 'Scout', instructions: 'Finds things out.' })
 const primary = db.primaryBot()
 
 const said = (sessionId: string, rootId: string, lines: Array<[string, string]>) => {
@@ -34,6 +34,9 @@ const wide = [
   '1. Option **B** is the cheapest, but cabin bags only.',
   '2. Option **A** is direct and leaves early.'
 ].join('\n')
+
+const direct = db.botChat(scout.id)!
+said(direct.id, direct.rootId, [['Check this itinerary.', wide]])
 
 const trip = db.createJob({ title: 'Plan the Lisbon trip in March with the family', botId: primary.id })
 said(trip.thread.id, trip.thread.rootId, [['Find flights to Lisbon for 12–16 March, two adults.', wide]])

@@ -38,22 +38,40 @@ export const isTouch = () => touch.matches
 const vv = window.visualViewport
 if (vv) {
   let frame = 0
+  let previousHeight = 0
+  let previousTop = -1
   const follow = () => {
     frame = 0
     // Pinch-zoomed in, the visible part is smaller too, but the page mustn't shrink to it: only
     // what the keyboard takes counts.
     if (Math.abs(vv.scale - 1) > 0.01) return
     const h = Math.round(vv.height)
-    root.style.setProperty('--vvh', `${h}px`)
-    root.style.setProperty('--vv-top', `${Math.max(0, Math.round(vv.offsetTop))}px`)
-    // A keyboard takes far more than a toolbar sliding away does.
-    if (window.innerHeight - h > 120 && touch.matches) root.dataset.keyboard = ''
-    else delete root.dataset.keyboard
+    // A backgrounded page can briefly report no area. During dismissal Safari can return
+    // the old pan with the new height for one frame, pushing the whole app below the bar.
+    if (h <= 0) return
+    const gap = Math.max(0, window.innerHeight - h)
+    const top = Math.min(gap, Math.max(0, Math.round(vv.offsetTop)))
+    if (h !== previousHeight) root.style.setProperty('--vvh', `${h}px`)
+    if (top !== previousTop) root.style.setProperty('--vv-top', `${top}px`)
+    // A shrinking dialog may switch to a single scroller. Keep the edited field in view
+    // without moving the chat or fighting the user's own scroll gestures.
+    const field = document.activeElement
+    if (touch.matches && h < previousHeight && (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement) &&
+        field.closest('.modal, .settings-card, [data-group-details]')) {
+      field.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    previousHeight = h
+    previousTop = top
+    // Hysteresis keeps the safe-area padding steady around the keyboard threshold.
+    root.toggleAttribute('data-keyboard', touch.matches && gap > (root.hasAttribute('data-keyboard') ? 90 : 120))
   }
   const later = () => (frame ||= requestAnimationFrame(follow))
   follow()
   vv.addEventListener('resize', later)
   vv.addEventListener('scroll', later)
+  window.addEventListener('resize', later)
+  window.addEventListener('pageshow', later)
+  touch.addEventListener('change', later)
 }
 
 /**

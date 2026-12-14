@@ -125,7 +125,7 @@
 />
 
 {#if current}
-  <section class="flex h-full min-w-0 flex-col" aria-label="Artifact">
+  <section class="@container flex h-full min-w-0 flex-col" aria-label="Artifact">
     <!-- Its tab's close button closes it (Esc does too); the app bar's panel toggle hides the panel. -->
     <header class="flex h-12 shrink-0 items-center gap-2 px-2">
       {@render tabs()}
@@ -192,3 +192,15 @@
     </div>
   </section>
 {/if}
+
+<style>
+  /* A version switcher and the view controls can otherwise squeeze every tab out of reach. */
+  @container (width < 480px) {
+    header { height: auto; flex-wrap: wrap; row-gap: 4px; padding-block: 4px; }
+    header :global([data-panel-tabs]) { flex-basis: 100%; }
+    .seg { margin-left: auto; }
+    .seg button { padding-inline: 8px; }
+  }
+  :global([data-touch]) .seg button { min-height: 36px; }
+  :global([data-touch]) .icon-btn.xs { min-width: 36px; min-height: 40px; }
+</style>

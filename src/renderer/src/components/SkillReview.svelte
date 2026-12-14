@@ -3,6 +3,7 @@
   import { untrack } from 'svelte'
   import { existingTemplate, skillStepsLimit, SKILL_NAME_CHARS, SKILL_WHEN_CHARS, type SkillDraft } from '@shared/skills'
   import { RESOLVE_GUIDE_ID, joinResolveGuide, resolvePages, splitResolveGuide } from '@shared/resolveGuide'
+  import { isTouch } from '@/lib/device'
   import { app } from '@/lib/store.svelte'
   import BotAvatar from './BotAvatar.svelte'
   import Modal from './Modal.svelte'
@@ -49,6 +50,8 @@
   }
 
   const focusFirst = (el: HTMLInputElement) => {
+    // A touch user may only want to review a template. Wait for a tap to open the keyboard.
+    if (isTouch()) return
     el.focus()
     if (!draft.id && el.value) el.select()
   }
@@ -83,7 +86,7 @@
         Bots follow these steps when a task like this comes up.
       {/if}
     </p>
-    <div class="mt-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-1">
+    <div class="skill-fields mt-6 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-1 pb-1">
       <label class="block">
         <span class="mono-label mb-2 block">Name</span>
         <input use:focusFirst bind:value={name} maxlength={SKILL_NAME_CHARS} placeholder="Book a meeting room" class="{field} h-10" data-skill-name />
@@ -99,7 +102,7 @@
           {/each}
         </div>
       {/if}
-      <label class="flex min-h-0 flex-1 flex-col">
+      <label class="flex flex-1 flex-col">
         <span class="mono-label mb-2 block">{parts ? resolvePages[page] : 'Steps'}</span>
         {#key page}
           <textarea
@@ -110,7 +113,7 @@
             }}
             maxlength={parts ? undefined : maxSteps}
             rows="12"
-            class="{field} min-h-48 flex-1 resize-y font-mono !text-caption/5"
+            class="{field} min-h-48 flex-1 resize-y font-mono text-caption/5"
             data-skill-steps
           ></textarea>
         {/key}
@@ -153,3 +156,18 @@
       <button class="btn solid" disabled={!canSave} onclick={save} data-skill-save>{saving ? 'Saving…' : 'Save skill'}</button>
     </div>
 </Modal>
+
+<style>
+  :global([data-touch]) .btn {
+    min-height: 40px;
+  }
+  /* A keyboard can leave less room than the intro and actions alone. Scroll the whole card. */
+  :global([data-touch]) .skill-fields {
+    flex: none;
+    overflow: visible;
+  }
+  :global([data-touch]) .skill-fields textarea {
+    flex: none;
+    height: clamp(12rem, 32svh, 20rem);
+  }
+</style>

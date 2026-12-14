@@ -34,7 +34,7 @@
     aria-describedby={req.body ? 'confirm-body' : undefined}
     data-confirm
   >
-      <div class="flex flex-col gap-1">
+      <div class="flex flex-col gap-1 wrap-anywhere">
         <h2 id="confirm-title" class="t-title">{req.title}</h2>
         {#if req.body}<p id="confirm-body" class="text-body whitespace-pre-line text-fg-3">{req.body}</p>{/if}
       </div>
@@ -50,3 +50,9 @@
       </div>
   </Modal>
 {/if}
+
+<style>
+  :global([data-touch]) .btn {
+    min-height: 40px;
+  }
+</style>

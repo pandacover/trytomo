@@ -74,7 +74,8 @@
     tab = id
     search = ''
     listing = false
-    scroller?.scrollTo({ top: 0 })
+    // While the list is showing the pane is display:none, and cannot be scrolled.
+    void tick().then(() => scroller?.scrollTo({ top: 0 }))
   }
   const searchKey = async (e: KeyboardEvent) => {
     if (e.isComposing) return
@@ -357,7 +358,7 @@
 
 {#snippet recordActions(r: MemoryRecord, editable: boolean)}
   {#if confirmPurge === r.id}
-    <span class="flex shrink-0 items-center gap-2" in:fade={{ duration: 120 }}>
+    <span class="flex max-w-full flex-wrap items-center justify-end gap-2" in:fade={{ duration: 120 }}>
       <span class="text-fg-2">Delete it and its history for good?</span>
       <button class="btn quiet sm" onclick={() => (confirmPurge = null)}>Keep</button>
       <button class="btn danger sm" onclick={() => purge(r.id)}>Delete</button>
@@ -379,7 +380,7 @@
 
 {#snippet playbookRow(r: MemoryRecord)}
   <li class="fact group !block">
-    <div class="flex min-h-8 items-center gap-2 pl-8">
+    <div class="fact-row flex min-h-8 items-center gap-2 pl-8">
       <span class="min-w-0 flex-1">
         <span class="text-fg">{#if r.title}<span class="text-fg-3">{r.title}:</span>{' '}{/if}{plain(r.body)}</span>
       </span>
@@ -390,7 +391,7 @@
 {/snippet}
 
 {#snippet fontPicker(options: FontOption[], value: string, set: (id: string) => void, sample: string)}
-  <div class="mt-4 grid grid-cols-3 gap-2" role="radiogroup">
+  <div class="font-options mt-4 grid grid-cols-3 gap-2" role="radiogroup">
     {#each options as f (f.id)}
       <button
         role="radio"
@@ -615,9 +616,9 @@
             {#if app.memory?.lastRun}
               {@const r = app.memory.lastRun}
               <div class="srow !block" aria-live="polite">
-                <div class="flex items-baseline gap-2">
+                <div class="flex flex-wrap items-baseline gap-2">
                   <span class="font-medium text-fg">Last message</span>
-                  <span class="min-w-0 flex-1 truncate text-fg-3">“{r.message}”</span>
+                  <span class="min-w-24 flex-1 truncate text-fg-3">“{r.message}”</span>
                   <span class="shrink-0 font-label text-caption text-fg-4">{when(r.at)}</span>
                 </div>
                 <div class={r.outcome === 'error' || r.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}>{OUTCOMES[r.outcome](r)}</div>
@@ -649,9 +650,9 @@
             </div>
             {#if lastReview}
               <div class="srow !block" aria-live="polite">
-                <div class="flex items-baseline gap-2">
+                <div class="flex flex-wrap items-baseline gap-2">
                   <span class="font-medium text-fg">Last review</span>
-                  <span class="min-w-0 flex-1 truncate text-fg-3">{lastReview.trigger === 'manual' ? 'Run from here' : 'Daily, while idle'}{#if lastReview.rev !== null}{' '}· Rev {lastReview.rev}{/if}</span>
+                  <span class="min-w-24 flex-1 truncate text-fg-3">{lastReview.trigger === 'manual' ? 'Run from here' : 'Daily, while idle'}{#if lastReview.rev !== null}{' '}· Rev {lastReview.rev}{/if}</span>
                   <span class="shrink-0 font-label text-caption text-fg-4">{when(lastReview.finishedAt ?? lastReview.startedAt)}</span>
                 </div>
                 <div class={lastReview.outcome === 'error' || lastReview.outcome === 'unreadable' ? 'text-danger' : 'text-fg-2'}>{REVIEW[lastReview.outcome](lastReview)}</div>
@@ -685,7 +686,7 @@
           <ul class="group-card">
             {#each app.memory?.records ?? [] as r (r.id)}
               <li class="fact group !block">
-                <div class="flex min-h-8 items-center gap-2">
+                <div class="fact-row flex min-h-8 items-center gap-2">
                   {#if editing === r.id}
                     <input
                       use:focusSelect
@@ -767,9 +768,9 @@
               <ol class="group-card" transition:fade={{ duration: 120 }}>
                 {#each app.memory.revisions as r, i (r.rev)}
                   <li class="fact !block">
-                    <div class="flex items-center gap-2">
+                    <div class="flex flex-wrap items-center gap-2">
                       <span class="mono-label w-14 shrink-0 tabular-nums">Rev {r.rev}</span>
-                      <span class="min-w-0 flex-1 text-fg-2">{r.note ?? KINDS[r.kind]}</span>
+                      <span class="min-w-28 flex-1 text-fg-2">{r.note ?? KINDS[r.kind]}</span>
                       <span class="shrink-0 font-label text-caption text-fg-4">{when(r.createdAt)}</span>
                       {#if i > 0}
                         <button class="btn sm" use:tip={'Bring back the facts as they were after this change'} onclick={() => restore(r.rev)}>Restore</button>
@@ -777,7 +778,7 @@
                         <span class="mono-label shrink-0 pr-2">Current</span>
                       {/if}
                     </div>
-                    {@render changes(r.added, r.removed, 'pl-16 ')}
+                    {@render changes(r.added, r.removed, 'pl-16 max-sm:pl-0 ')}
                   </li>
                 {/each}
               </ol>
@@ -991,6 +992,9 @@
     --glass-edge: rgb(240 238 255 / .12);
     --glass-ring: rgb(200 200 255 / .08);
   }
+  .settings-wrap {
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  }
   .settings-nav {
     position: relative;
     isolation: isolate;
@@ -1027,6 +1031,8 @@
   .settings-pane {
     container-type: inline-size;
     overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+    scroll-padding-top: 60px;
   }
   .settings-pane :global(.group-card) {
     border-radius: 16px;
@@ -1061,6 +1067,33 @@
   .settings-pane :global(.switch[aria-checked='true']::after) {
     background: white;
   }
+  :global([data-touch]) .settings-card :global(:is(.btn, .icon-btn, .picker, .seg button, [data-bot-pick], [data-mcp-bot], .settings-link, .settings-search, .fact input)) {
+    min-height: 40px;
+  }
+  :global([data-touch]) .settings-card :global(.icon-btn) {
+    min-width: 40px;
+  }
+  /* Keep the switch compact while making the entire strip around the thumb tappable. */
+  :global([data-touch]) .settings-card :global(.switch::before) {
+    content: '';
+    position: absolute;
+    inset: -10px -2px;
+  }
+  @container (max-width: 520px) {
+    .fact-row {
+      flex-wrap: wrap;
+      justify-content: space-between;
+      padding-inline-start: 0;
+    }
+    .fact-row > span:first-child {
+      flex-basis: 100%;
+    }
+  }
+  @container (max-width: 390px) {
+    .font-options {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
   @container (min-width: 510px) {
     .scene-picker {
       grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1075,8 +1108,14 @@
       gap: 8px;
     }
   }
-  /* On a short screen (a phone on its side), Settings fills it, beside its list of sections. */
-  @media (max-height: 520px) and (min-width: 640px) {
+  /* Allow room for a 16px search field, including the native clear button. */
+  @media (pointer: coarse) and (min-width: 640px) {
+    .settings-nav {
+      min-width: 220px;
+    }
+  }
+  /* Keep the two-pane layout steady as a tablet keyboard changes the available height. */
+  @media (max-height: 520px) and (min-width: 640px), (pointer: coarse) and (min-width: 640px) and (max-width: 960px) {
     .settings-wrap {
       padding: 0;
     }
@@ -1084,12 +1123,16 @@
       width: 100%;
       height: 100%;
       border-radius: 0;
+      padding-top: var(--safe-t);
       padding-left: var(--safe-l);
       padding-right: var(--safe-r);
     }
   }
   /* On a phone, Settings fills the screen and shows either its list of sections or one section. */
   @media (max-width: 639.98px) {
+    .settings-card {
+      padding-inline: var(--safe-l) var(--safe-r);
+    }
     .settings-nav {
       width: 100%;
       padding-inline: 8px;

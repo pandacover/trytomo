@@ -64,9 +64,12 @@
     // On a touch screen the phone's own menu (Copy, Look Up) sits above a selection: Reply goes under it.
     const above = !isTouch() && first.top - GAP - h >= view.top
     const anchor = above ? first : last
+    // The remote app root follows Safari's visual viewport. Fixed children are positioned
+    // relative to that transformed root, while range coordinates include its pan.
+    const offset = window.api.remote.here ? document.getElementById('app')?.getBoundingClientRect().top ?? 0 : 0
     pos = {
       left: Math.min(Math.max(anchor.left + anchor.width / 2 - w / 2, view.left + GAP), view.right - w - GAP),
-      top: Math.min(Math.max(above ? first.top - GAP - h : last.bottom + GAP, view.top + GAP), view.bottom - h - GAP)
+      top: Math.min(Math.max(above ? first.top - GAP - h : last.bottom + GAP, view.top + GAP), view.bottom - h - GAP) - offset
     }
   }
 
@@ -94,9 +97,14 @@
 
   $effect(() => {
     const el = scroller
-    if (!el) return
+    if (!el || !picked) return
+    const resize = new ResizeObserver(place)
+    resize.observe(el)
     el.addEventListener('scroll', schedule, { passive: true })
-    return () => el.removeEventListener('scroll', schedule)
+    return () => {
+      resize.disconnect()
+      el.removeEventListener('scroll', schedule)
+    }
   })
 
   // Re-measure once the button or the input is on screen.

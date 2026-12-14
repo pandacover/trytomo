@@ -2,6 +2,7 @@
   import { tick, type Snippet } from 'svelte'
   import { sheet, within } from '@/lib/sheet'
   import { tip } from '@/lib/tooltip'
+  import { isTouch } from '@/lib/device'
 
   let { label, trigger, children, right = false, active = false, onopen }: {
     label: string
@@ -29,9 +30,11 @@
     onopen?.()
     await tick()
     const first = panel?.querySelector<HTMLElement>('input, button:not(:disabled)')
-    if (first instanceof HTMLInputElement && panel?.classList.contains('sheet')) panel.focus({ preventScroll: true })
+    if (isTouch() && panel) panel.focus({ preventScroll: true })
     else first?.focus({ preventScroll: true })
-    panel?.querySelector('[data-model-list] [aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' })
+    const selected = panel?.querySelector<HTMLElement>('[data-model-list] [aria-pressed="true"]')
+    const list = selected?.parentElement
+    if (selected && list) list.scrollTop += Math.max(0, selected.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom)
   }
 
   const onkeydown = (e: KeyboardEvent) => {
@@ -119,6 +122,12 @@
     background: var(--blue-wash);
     color: var(--blue-fg);
   }
+  :global(:root[data-touch]) .trigger {
+    min-height: 40px;
+  }
+  :global(:root[data-touch]) .trigger:not(.right) {
+    min-width: 40px;
+  }
   .popover {
     position: absolute;
     bottom: 100%;
@@ -139,6 +148,7 @@
     right: clamp(8px, calc(100cqw - 532px), 96px);
     width: min(540px, 100cqw);
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   .popover :global([data-column]) {
     min-width: 0;

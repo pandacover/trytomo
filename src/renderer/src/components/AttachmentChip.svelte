@@ -60,7 +60,21 @@
     <button
       class="absolute -top-2 -right-2 grid size-6 place-items-center rounded-full bg-solid text-on-solid opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
       use:tip={`Remove ${attachment.name}`}
+      onmousedown={(e) => e.preventDefault()}
       onclick={onremove}><Icon name="x" size={16} stroke={2} /></button
     >
   {/if}
 </div>
+
+<style>
+  :global(:root[data-touch]) .group:has(button) {
+    padding-right: 4px;
+  }
+  :global(:root[data-touch]) button {
+    position: static;
+    width: 40px;
+    height: 40px;
+    background: var(--wash);
+    color: var(--fg);
+  }
+</style>

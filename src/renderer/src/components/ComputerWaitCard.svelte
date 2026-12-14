@@ -155,6 +155,17 @@
 </div>
 
 <style>
+  :global([data-touch]) .btn {
+    min-height: 40px;
+  }
+  :global([data-touch] [data-approval-elsewhere]) .tcard {
+    max-height: max(96px, calc(var(--vvh, 100dvh) - var(--bar-h) - 180px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  #wait-title {
+    overflow-wrap: anywhere;
+  }
   /* Approve's arming: the track is the solid colour at low strength, so the label stays readable,
      and a fill sweeps it from the left over the beat. Its background eases only into hover: when
      arming ends the track turns solid in the same frame the fill goes. */

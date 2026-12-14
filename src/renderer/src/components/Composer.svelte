@@ -106,7 +106,7 @@
   const hasText = $derived(/\S/.test(text))
   // Messages sent during a reply queue until it ends.
   const sendsWhileBusy = $derived(!group && !!app.view && (hasText || app.draftAttachments.length > 0))
-  const canSend = $derived(!blocked && !partialMention && (hasText || app.draftAttachments.length > 0) && uploading === 0 && app.analyzing.size === 0 && (!busy || sendsWhileBusy))
+  const canSend = $derived(!listening && !blocked && !partialMention && (hasText || app.draftAttachments.length > 0) && uploading === 0 && app.analyzing.size === 0 && (!busy || sendsWhileBusy))
   // undefined follows the current step until drafting starts. null means a separate message.
   let target = $state<LessonTarget | null | undefined>(undefined)
   let requestedMode = $state<ComputerMode>()
@@ -191,7 +191,8 @@
         // Undefined: it failed (and said why); null: it isn't on disk, so it is read here like any file.
         const onDisk = isVideo(file) ? await app.attempt(() => window.api.attachments.addVideoFile(file)) : null
         if (onDisk === undefined) continue
-        const data = onDisk ? null : await file.arrayBuffer()
+        const data = onDisk ? null : await app.attempt(() => file.arrayBuffer())
+        if (data === undefined) continue
         const added =
           onDisk ??
           (await app.attempt(() => window.api.attachments.add({ name: file.name || 'pasted-image.png', mime: file.type, data: data! })))
@@ -203,7 +204,7 @@
         uploads = uploads.filter((u) => u.key !== key)
       }
     }
-    textarea?.focus()
+    if (!isTouch() && key === chat) textarea?.focus()
   }
 
   const removeAttachment = (a: Attachment) => {
@@ -236,6 +237,7 @@
   }
 
   const submit = async () => {
+    if (listening) return
     if (answering) return answer()
     if (!canSend) return
     const chat = key
@@ -281,9 +283,16 @@
     }
   }
 
+  let speechChat = ''
   voice.onTranscript = (transcript) => {
+    // Transcription may finish after switching chats. Keep it in the draft it came from.
+    if (speechChat !== key) {
+      const draft = app.drafts.get(speechChat)
+      app.setDraft(speechChat, [draft?.text.trimEnd(), transcript].filter(Boolean).join(' '), draft?.lesson, draft?.requestedMode, draft?.replyTo)
+      return
+    }
     text = hasText ? `${text.trimEnd()} ${transcript}` : transcript
-    queueMicrotask(() => textarea?.focus())
+    if (!isTouch()) queueMicrotask(() => textarea?.focus())
   }
   voice.onClear = () => {
     text = ''
@@ -291,21 +300,27 @@
   voice.hasText = () => hasText
 
   const micDown = async (e: PointerEvent) => {
-    if (e.button !== 0) return
+    if (e.button !== 0 || !e.isPrimary) return
     if (voice.recording) {
       void voice.finish()
       pressedAt = 0
       return
     }
+    if (voice.busy) return
+    speechChat = key
     pressedAt = Date.now()
     await voice.start()
     // Still pressed once the mic opened: this is push-to-talk.
     if (pressedAt && voice.recording) voice.held = true
   }
 
-  const micUp = () => {
-    if (pressedAt && voice.recording && Date.now() - pressedAt > 400) void voice.finish()
-    else voice.held = false
+  const micUp = (e: PointerEvent) => {
+    if (!e.isPrimary) return
+    if (pressedAt && e.type === 'pointercancel') voice.cancel()
+    else if (pressedAt && Date.now() - pressedAt > 400) {
+      if (voice.phase === 'starting') voice.cancel()
+      else void voice.finish()
+    } else voice.held = false
     pressedAt = 0
   }
 
@@ -315,6 +330,7 @@
       e.preventDefault()
       // Holding the keys down must not flip the mic on and off.
       if (e.repeat) return
+      if (!voice.busy) speechChat = key
       voice.toggle()
     }
     if (e.key === 'Escape' && !e.defaultPrevented) {
@@ -374,6 +390,7 @@
   {#if addressed && partialMention && dismissed !== text && focused}
     <GroupMentions bind:this={menu} choices={addressed.choices} pick={chooseMember} />
   {/if}
+  <div class="extras">
   {#if group && (app.groupComputer || app.groupSkillId)}
     <div class="mx-3 mt-3 flex flex-wrap items-center gap-2 text-caption">
       {#if app.groupComputer}
@@ -406,7 +423,7 @@
     <div transition:slide={{ duration: 200 }}><RecordingStrip /></div>
   {/if}
   {#if app.draftAttachments.length > 0 || uploading > 0}
-    <div class="flex flex-wrap items-center gap-2 px-2 pt-2">
+    <div class="attachments flex flex-wrap items-center gap-2 px-2 pt-2" data-hscroll>
       {#each app.draftAttachments as a (a.id)}<AttachmentChip attachment={a} onremove={() => removeAttachment(a)} />{/each}
       {#each uploadsHere as u (u.key)}
         <div class="flex h-12 items-center gap-2 rounded-lg bg-card pr-4 pl-2 shadow-[0_0_0_1px_var(--ring)]" data-uploading in:pop>
@@ -448,6 +465,7 @@
       {/if}
     </div>
   {/if}
+  </div>
   <div class="relative">
     {#if !nativeDraftHighlights && marks.length && !listening}
       <!-- Older remote browsers can paint just the backgrounds behind the native input. -->
@@ -476,13 +494,16 @@
         {#if voice.phase !== 'transcribing'}
           <span class="font-label text-caption font-medium text-fg-3 tabular-nums">{clock(voice.elapsed)}</span>
           <kbd class="studio-kbd ml-auto">{voice.held ? 'Release to transcribe' : 'Esc to cancel'}</kbd>
+          {#if isTouch()}
+            <button class="btn quiet ml-auto" aria-label="Cancel voice input" onclick={() => voice.cancel()}>Cancel</button>
+          {/if}
         {/if}
       </div>
     {/if}
   </div>
 
   <!-- A container, so the row can drop labels when the composer itself is narrow. -->
-  <div class="@container relative flex items-center gap-1 p-2">
+  <div class="toolbar @container relative flex items-center gap-1 p-2">
     <input
       bind:this={fileInput}
       type="file"
@@ -516,6 +537,7 @@
       bind:this={micButton}
       class="relative grid size-10 shrink-0 place-items-center rounded-full text-fg-2 transition-colors select-none hover:bg-wash"
       aria-label={voice.recording ? 'Finish talking' : 'Talk'}
+      data-longpress
       data-tip-no-label
       use:tip={{ text: 'Voice: hold to talk, or click to start and stop', kbd: shortcut('M') }}
       disabled={voice.phase === 'transcribing'}
@@ -545,7 +567,8 @@
           ? { text: window.api.remote.here ? 'Stop. Shortcut works on the host computer' : 'Stop. Works from any app too', kbd: app.stopShortcut }
           : 'Stop generating'
         : { text: answering ? 'Answer the step' : 'Send', kbd: 'Enter' }}
-      disabled={stopping ? app.stoppingHere : outdated || (!canSend && !answering)}
+      disabled={stopping ? app.stoppingHere : listening || outdated || (!canSend && !answering)}
+      onmousedown={(e) => { if (isTouch() && document.activeElement === textarea) e.preventDefault() }}
       onclick={() => (stopping ? app.stop() : submit())}
     >
       {#key stopping}
@@ -576,6 +599,36 @@
   /* CSS sizing avoids a forced layout on every keystroke. */
   .fit {
     field-sizing: content;
+  }
+  .extras {
+    display: contents;
+  }
+  :global(:root[data-touch]) .extras {
+    display: block;
+    max-height: clamp(48px, calc(var(--vvh, 100dvh) * .24), 200px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  :global(:root[data-touch]) .attachments {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-block: 4px;
+    scrollbar-width: none;
+  }
+  :global(:root[data-touch]) .attachments > :global(*) {
+    flex-shrink: 0;
+  }
+  :global(:root[data-touch]) .fit {
+    max-height: clamp(48px, calc(var(--vvh, 100dvh) * .33 - 20px), 224px);
+    overscroll-behavior: contain;
+  }
+  @container mobile-viewport (height < 260px) {
+    .fit { min-height: 44px; padding-top: 8px; }
+    .toolbar { padding-block: 4px; }
+    :global(:root[data-touch]) .attachments { padding-block: 0; }
+    :global(:root[data-touch]) .extras {
+      max-height: clamp(32px, calc(var(--vvh, 100dvh) - var(--bar-h) - 100px), 48px);
+    }
   }
   .mention-backdrop {
     scrollbar-color: transparent transparent;
