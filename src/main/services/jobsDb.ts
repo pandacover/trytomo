@@ -574,7 +574,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       const row = one<{ bot_id: string | null }>('select bot_id from sessions where id = ?', sessionId)
       return (row?.bot_id ? getBot(row.bot_id) : undefined) ?? primaryBot()
     },
-    // A direct conversation has a bot but no job. Reopening it never picks up delegated work.
+    // A direct conversation has a bot but no job. Its history stays independent of delegated work.
     botChat: (botId: string) => transaction(() => {
       const bot = getBot(botId)
       if (!bot || bot.isPrimary) return undefined

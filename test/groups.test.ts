@@ -248,6 +248,16 @@ describe('group routing and context', () => {
 })
 
 describe('discussion rounds', () => {
+  test('bot activity shows its group question and answer once, leaving other answers in the group', async () => {
+    const t = await setup(normal, { mode: 'roundtable' })
+    await t.send('Compare them')
+    await t.finished()
+    const rows = await t.db((d) => d.botActivity(d.botChat(t.ids[1]!)!))
+    expect(rows.map((n) => n.message.authorBotId)).toEqual([null, t.ids[1]!])
+    expect(rows[0]?.message.content).toBe('Compare them')
+    expect(rows[1]?.source).toEqual({ kind: 'group', title: t.group.title })
+  })
+
   test('roundtable bounds parallelism, answers once each and shares a single input snapshot', async () => {
     let active = 0
     let peak = 0

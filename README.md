@@ -7,7 +7,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 ## What it does
 
 - Lists chat models from your ChatGPT plan or OpenAI API key. Choose the model and reasoning effort beside the message box.
-- Keeps a conversation and draft for each bot in SQLite. Press `Ctrl+K` to find a bot and `Ctrl+N` to start a new topic with the current bot.
+- Keeps a conversation and draft for each bot in SQLite. Each bot’s chat also shows its incoming tasks, scheduled messages, group contributions and live replies. Open a job or group from its label to follow up there. Typing in the bot’s chat sends a private message. Press `Ctrl+K` to find a bot and `Ctrl+N` to start a new topic with the current bot.
 - Brings 2–12 bots into a [group chat](docs/group-chat.md). Address one bot, compare independent answers or let members discuss a question. Click the group name to manage roles, memory, skills and activity. Choose a computer operator for a single request from **+**.
 - Lets you choose a doodle or upload a picture in **Settings → Bots**. Pick a landscape in **Settings → Appearance**. Each has a day and night version.
 - Branches a chat when you edit a message or regenerate a reply.
@@ -93,6 +93,8 @@ Scan a ready way's **QR code** with the phone: Tomo opens there, paired. Without
 A browser that isn't paired only gets the pairing page, and wrong codes are limited to ten a minute. Calls over HTTP need a header other sites' pages can't send, and the WebSocket only opens from Tomo's own address. The built-in browser and Point stay on the computer. So do things that open a dialog or a file there, like Export log. Saving an image from a device downloads it instead. On a phone-sized screen the sidebar opens over the chat.
 
 ## Where your data lives
+
+To start fresh, open **Settings → Account → Delete all data** on the desktop. Confirming stops work and restarts Tomo with a clean local profile, including a new default bot. This removes chats, groups, memories, instructions, skills, schedules, attachments, sign-ins, saved credentials, pairings, settings and built-in browser data. Files saved outside Tomo, external accounts and environment variables stay unchanged.
 
 Tomo keeps its files in `%APPDATA%\chat-v2` on Windows, `~/Library/Application Support/chat-v2` on macOS, and `~/.config/chat-v2` on Linux. The folder keeps the app's old name, chat-v2, so data from before the rename stays where it was. Browser recordings go to `Videos/Tomo`.
 

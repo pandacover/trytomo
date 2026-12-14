@@ -40,6 +40,8 @@ interface Store {
   jobs: Job[]
   bots: Bot[]
   view: SessionView | null
+  timeline: PathNode[]
+  emptyChat: boolean
   outbox: unknown[]
   pending: { text: string }[]
   opening: string | null
@@ -353,6 +355,31 @@ describe('deleting', () => {
 })
 
 describe('sending', () => {
+  test('a new worker thread streams into an open bot chat without changing its composer target', async () => {
+    const direct = viewOf('direct', [])
+    direct.session.jobId = null
+    direct.session.botId = 'scout'
+    app.setView(direct)
+    expect(app.emptyChat).toBe(true)
+    const task = message('task', 'user', { authorBotId: 'tomo', sessionId: 'worker' })
+    const reply = message('work', 'assistant', { authorBotId: 'scout', sessionId: 'worker', status: 'streaming', lineCount: 0, content: '' })
+    const activity = [task, reply].map((m) => ({ ...node(m), source: { title: 'Research', kind: 'job' as const } }))
+    handlers.set('sessions.get', async () => ({ ...direct, activity }))
+    handlers.set('chat.linesSince', async () => ({ lines: [], status: 'streaming' }))
+    app.onEvent({ type: 'thread', sessionId: 'worker' })
+    await tick()
+    expect(app.emptyChat).toBe(false)
+    expect(app.streaming).toBe(false)
+    app.onEvent({ type: 'line', messageId: 'work', index: 0, text: 'Found it' })
+    app.onEvent({ type: 'done', messageId: 'work', lines: 1, status: 'complete', error: null })
+    expect(app.timeline.map((n) => n.message.content)).toEqual(['user task', 'Found it'])
+    expect(app.timeline[1]?.message.status).toBe('complete')
+    let sent
+    handlers.set('chat.send', async (input) => { sent = input; return direct })
+    await app.send('Private follow-up', [])
+    expect(sent).toMatchObject({ sessionId: 'direct', parentId: 'direct-root' })
+  })
+
   test('an incoming prompt and its first streamed line appear without a snapshot round trip', () => {
     const view = viewOf('a', [...app.view!.path.map(n => n.message),
       message('u2', 'user', { parentId: 'r1', activeChildId: 'r2' }),

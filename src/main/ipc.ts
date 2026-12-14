@@ -12,6 +12,7 @@ import { cleanAvatar } from '@shared/bots'
 import { FileError, RemoteError, errorMessage } from './errors'
 import type { RemoteAccess } from './remote'
 import { remoteKey } from '@shared/devices'
+import { requestReset } from './reset'
 import { collectLog, exportLog, logFileName } from './logExport'
 import { checkForUpdates, downloadUpdate, installUpdate, updateState } from './updater'
 import { publishArtifact } from './protocols'
@@ -427,6 +428,21 @@ const handlers: Record<string, Handler> = {
       yield* Effect.promise(() => shell.openPath(store.file))
     }),
 
+  'settings:deleteAllData': () => Effect.promise(async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    if (!win) return
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'warning',
+      message: 'Delete all Tomo data on this computer?',
+      detail: 'This permanently deletes chats, groups, bots, instructions, memories, attachments, skills, schedules, connections, saved keys, sign-ins, browser data and settings. Paired devices will lose access. Files you saved outside Tomo will stay.\n\nTomo will stop all work and restart. This cannot be undone.',
+      buttons: ['Cancel', 'Delete all data and restart'],
+      defaultId: 0, cancelId: 0, noLink: true
+    })
+    if (response !== 1) return
+    requestReset(app.getPath('userData'))
+    app.relaunch()
+    app.quit()
+  }),
   'settings:models': () =>
     Effect.gen(function* () {
       const store = yield* SettingsStore

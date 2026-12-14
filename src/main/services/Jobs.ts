@@ -50,7 +50,7 @@ export class Jobs extends Context.Service<
 
       const primary = db.use((d): SessionView => {
         const session = d.primarySession()
-        return { session, path: d.primaryPath(session.id) }
+        return { session, path: d.primaryPath(session.id), activity: d.botActivity(session) }
       })
 
       const send = Effect.fn('Jobs.send')(function* (input: { text: string; attachmentIds: string[]; requestedMode?: Message['requestedMode'] }) {

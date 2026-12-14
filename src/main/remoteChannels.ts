@@ -119,6 +119,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'mcp:setBot': settings,
   'mcp:openFile': atComputer('That file opens on the computer.'),
 
+  'settings:deleteAllData': atComputer('Only the desktop app can reset Tomo.'),
   'settings:models': ok,
   'settings:get': ok,
   'settings:update': settings,

@@ -2,6 +2,8 @@
 
 Choose **+** beside **Groups** in the sidebar. Name the group, select 2–12 saved bots, give members optional roles and choose a lead. Tomo is optional. The lead answers by default and can wrap up a discussion.
 
+You can also ask a bot in a direct chat or job to create a group. Name the members and optionally specify the lead, mode, roles or limits. Review the approval card before creating it. The group appears in the sidebar with an empty conversation.
+
 For a design review, try a group with a designer, a copy editor and a developer. Attach a screen mockup, ask everyone where a first-time user might get stuck, then ask the designer to revise it using the most useful feedback.
 
 ## Choose who answers

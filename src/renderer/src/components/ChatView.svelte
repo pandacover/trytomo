@@ -22,7 +22,7 @@
   let composer: ReturnType<typeof Composer> | undefined = $state()
   let pinned = $state(true)
 
-  const view = $derived(app.view)
+  const view = $derived(app.view && { session: app.view.session, path: app.timeline })
   const empty = $derived(app.emptyChat)
   const pendingNodes = $derived.by<PathNode[]>(() => {
     const out = app.pending
@@ -36,7 +36,7 @@
   })
   // Match the runtime's thread → bot → app fallback, including chats with legacy ids.
   const model = $derived([app.chat.model, app.currentBot?.model].find(isOpenAIModel) ?? app.settings?.settings.defaultModel ?? '')
-  /** Group by thread because the primary view combines several. Bot posts do not answer queued messages. */
+  /** Group by thread because a bot chat combines several. Bot posts do not answer queued messages. */
   const queued = $derived.by(() => {
     const out = new Set<string>()
     const answered = new Set<string>()
@@ -44,7 +44,7 @@
     for (let i = path.length - 1; i >= 0; i--) {
       const m = path[i]!.message
       if (m.role === 'assistant' && !m.post) answered.add(m.sessionId)
-      else if (m.role === 'user' && !answered.has(m.sessionId)) out.add(m.id)
+      else if (m.role === 'user' && m.post?.state !== 'steered' && !answered.has(m.sessionId)) out.add(m.id)
     }
     return out
   })
@@ -256,6 +256,14 @@
 
   {#if view && app.group}
     <GroupHeader session={view.session} group={app.group} />
+  {:else if view?.session.jobId && app.currentBot}
+    {@const bot = app.currentBot}
+    <header class="mt-[var(--bar-h)] flex h-12 shrink-0 items-center gap-3 px-5 max-sm:px-3">
+      <button class="btn quiet sm shrink-0" onclick={() => app.openBot(bot)}>
+        <Icon name="chevronLeft" size={16} />{bot.name} chat
+      </button>
+      <span class="truncate text-body font-medium" data-chat-title>{view.session.title}</span>
+    </header>
   {/if}
   {#if empty}
     <div class="min-h-0 flex-1"></div>
@@ -264,8 +272,21 @@
       <div bind:this={scroller} {onscroll} onfocusin={followFocus} class="thread h-full overflow-y-auto thread-fade" class:group-thread={!!app.group}>
         <div bind:this={thread} class="chat-column flex flex-col gap-8 px-4 {app.group ? 'pt-6' : 'pt-16'}" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
           {#each shown as node, i (node.message.id)}
+            {#if node.source && (i === 0 || shown[i - 1]?.message.sessionId !== node.message.sessionId)}
+              <button class="flex min-w-0 items-center gap-2 self-start text-caption text-fg-3 hover:text-fg -mb-5 max-w-full"
+                data-activity-source={node.source.kind} onclick={() => app.open(node.message.sessionId)}>
+                <Icon name={node.source.kind === 'group' ? 'members' : 'jobCard'} size={16} />
+                <span class="truncate">{node.source.kind === 'group' ? 'Group' : 'Job'} · {node.source.title}</span>
+                <Icon name="chevronRight" size={14} />
+              </button>
+            {:else if !node.source && shown[i - 1]?.source && node.message.post?.kind !== 'topic'}
+              <div class="-mb-5 flex items-center gap-2 text-caption text-fg-3">
+                <Icon name="chat" size={16} />Direct chat
+              </div>
+            {/if}
             <MessageItem
               {node}
+              previous={shown[i - 1]}
               last={from + i === view.path.length - 1 && pendingNodes.length === 0}
               far={from + i < view.path.length - 4}
               primary={app.isPrimary}
@@ -317,7 +338,7 @@
     <Composer
       bind:this={composer}
       tall={empty}
-      placeholder={secretHere ? 'Type the secret in the private card above, not here' : empty ? 'Ask anything' : 'Reply'}
+      placeholder={secretHere ? 'Type the secret in the private card above, not here' : empty ? 'Ask anything' : view?.path.at(-1)?.source ? `Message ${app.currentBot?.name} directly` : 'Reply'}
       {model}
       onmodel={(id) => app.updateSession({ model: id })}
     />

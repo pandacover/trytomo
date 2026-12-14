@@ -37,7 +37,7 @@
   // One tab at a time, picked from the list on the left. Missing the API key it needs, the account comes first.
   type Tab = 'bots' | 'skills' | 'scheduled' | 'connections' | 'secrets' | 'model' | 'memory' | 'voice' | 'account' | 'usage' | 'appearance' | 'devices' | 'about'
   const tabs: Array<{ id: Tab; label: string; icon: IconName; keywords: string }> = [
-    { id: 'account', label: 'Account', icon: 'key', keywords: 'sign in login chatgpt api key openai elevenlabs' },
+    { id: 'account', label: 'Account', icon: 'key', keywords: 'sign in login chatgpt api key openai elevenlabs delete all data reset factory erase' },
     { id: 'usage', label: 'Usage', icon: 'gauge', keywords: 'limits plan cost tokens' },
     { id: 'bots', label: 'Bots', icon: 'members', keywords: 'name avatar doodle primary model effort instructions tools rules permissions' },
     { id: 'skills', label: 'Skills', icon: 'record', keywords: 'templates record steps' },
@@ -155,6 +155,13 @@
     app.settings = view
     keys[id] = ''
     app.toast(`${id === 'openaiKey' ? 'OpenAI' : 'ElevenLabs'} key saved`, 'info')
+  }
+
+  let resetting = $state(false)
+  const reset = async () => {
+    resetting = true
+    await app.attempt(() => window.api.settings.deleteAllData())
+    resetting = false
   }
 
   // Sign in with ChatGPT: the browser opens OpenAI's page; the call ends once the user is back.
@@ -550,6 +557,18 @@
               </div>
             {/each}
           </div>
+          {#if !window.api.remote.here}
+            <div class="sec-head"><h4 class="t-heading">Reset Tomo</h4></div>
+            <div class="group-card">
+              <div class="srow">
+                <div class="l">
+                  <b>Start fresh</b>
+                  <span>Erase all local data, including chats, memories, bots, instructions and saved keys. Tomo will restart.</span>
+                </div>
+                <button class="btn danger shrink-0" disabled={resetting} onclick={reset}>Delete all data</button>
+              </div>
+            </div>
+          {/if}
         </section>
       {/if}
 
