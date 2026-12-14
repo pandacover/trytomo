@@ -49,6 +49,8 @@ export interface AgentDeps {
 
 export interface SessionPlan {
   id: string
+  /** A group turn has its own bounded transcript in SQLite and needs no second copy on disk. */
+  persist?: false
   /** Continues `session` from its entry `at`, on a copy (`fork`) when other turns came after it. */
   resume: { session: string; at: string; fork: boolean } | null
   /** The resumed session's running cost, which a resumed reply's total starts from. */
@@ -473,6 +475,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         mcpServers: Object.fromEntries(modules.map((m) => [m.name, m.server])),
         canUseTool: permit(modules),
         includePartialMessages: true,
+        ...(req.session.persist === false ? { persistSession: false } : {}),
         // No cap on model calls: the watch pauses a reply that is stuck instead.
         ...(watch || steer ? { hooks: replyHooks(watch, steer) } : {}),
         ...(steer ? { beforeDesktopAction: steer } : {}),

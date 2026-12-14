@@ -8,6 +8,7 @@
   import ConfirmDialog from './components/ConfirmDialog.svelte'
   import SkillReview from './components/SkillReview.svelte'
   import FindModal from './components/FindModal.svelte'
+  import GroupEditor from './components/GroupEditor.svelte'
   import Icon from './components/Icon.svelte'
   import PanelHome from './components/PanelHome.svelte'
   import PanelTabs from './components/PanelTabs.svelte'
@@ -123,7 +124,7 @@
   })
 
   const onkeydown = (e: KeyboardEvent) => {
-    if (!modKey(e)) return
+    if (!modKey(e) || app.groupEditor || app.skillDraft) return
     const key = e.key.toLowerCase()
     // Settings and search sit over the chat as modals; shortcuts would act unseen behind them.
     if (key === 'k' && !app.settingsOpen) {
@@ -172,7 +173,7 @@
 <div class="app-drag fixed inset-x-0 top-0 h-[var(--bar-h)]" aria-hidden="true"></div>
 
 {#if ready}
-  <div class:reading={!app.emptyChat} class="workspace relative flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen} in:fade={{ duration: 200 }}>
+  <div class:reading={!app.emptyChat || (!!app.group && app.panelOpen)} class="workspace relative flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen || !!app.groupEditor || !!app.skillDraft} in:fade={{ duration: 200 }}>
     <Sidebar />
     {#if app.narrow && app.sidebarOpen}
       <button class="fixed inset-0 z-30 bg-scrim" aria-label="Close the sidebar" transition:fade={{ duration: 200 }} onclick={() => (app.sidebarOpen = false)}></button>
@@ -202,7 +203,7 @@
                 <span class="absolute inset-y-0 left-0 w-px transition-colors group-hover:bg-line-2 {resizing ? '!bg-line-2' : ''}"></span>
               </div>
               <section
-                class="relative flex min-w-0 flex-1 flex-col overflow-hidden frosted-pane pt-[var(--bar-h)] {resizing ? 'pointer-events-none' : ''}"
+                class="right-pane relative flex min-w-0 flex-1 flex-col overflow-hidden pt-[var(--bar-h)] {resizing ? 'pointer-events-none' : ''}"
               >
                 <!-- Keep tabs mounted so switching preserves page and artifact state. -->
                 {#each app.shownTabs as t (tabKey(t))}
@@ -211,6 +212,22 @@
                     <div class="absolute inset-x-0 top-[var(--bar-h)] bottom-0 {on ? '' : 'invisible'}" inert={!on}><ArtifactPanel tabs={panelTabs} open={t} active={on} /></div>
                   {/if}
                 {/each}
+                {#if (app.panelOpen || leaving) && app.view && app.group && app.activeTab?.kind === 'group'}
+                  {@const session = app.view.session}
+                  {@const group = app.group}
+                  {#key session.id}
+                    {#await import('./components/GroupPanel.svelte')}
+                      <p class="p-5 text-body text-fg-3" role="status">Opening group details…</p>
+                    {:then panel}
+                      <panel.default tabs={panelTabs} {session} {group} />
+                    {:catch}
+                      <div class="space-y-3 p-5">
+                        <p role="alert">Couldn’t load group details. Reopen the panel to try again.</p>
+                        <button class="btn" onclick={() => app.togglePanel()}>Close panel</button>
+                      </div>
+                    {/await}
+                  {/key}
+                {/if}
                 <!-- The browser can belong to another chat. -->
                 {#if app.browserAlive}
                   {@const on = app.browserOpen && app.activeTab?.kind === 'browser'}
@@ -234,6 +251,9 @@
   {/if}
   {#if app.findOpen}
     <FindModal />
+  {/if}
+  {#if app.groupEditor}
+    <GroupEditor session={app.groupEditor === 'new' ? null : app.groupEditor} />
   {/if}
   {#if app.skillDraft}
     {#key app.skillDraft}<SkillReview draft={app.skillDraft} />{/key}

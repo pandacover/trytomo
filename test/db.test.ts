@@ -174,28 +174,28 @@ describe('unread threads', () => {
   test('the migration adds read and activity times, with every thread there already read', () => {
     const dir = tempDir()
     const file = join(dir, 'chat.db')
-    const before = makeDb(file)
-    const { thread } = before.createJob({ title: 'Old job', botId: 'tomo' })
-    const r = turn(before, thread.id)
-    before.setStatus(r.id, 'complete')
-    before.close()
-    // Back to how the app left it before this migration: its columns (and those of the ones after it) gone, the version down to it.
+    // Create the actual old schema so adding a migration never requires undoing it here.
     const at = MIGRATIONS.findIndex((m) => m.includes('add column read_at'))
+    expect(at).toBeGreaterThan(0)
     const raw = new DatabaseSync(file)
-    raw.exec(
-      `alter table sessions drop column read_at; alter table sessions drop column activity_at; alter table sessions drop column effort;
-       alter table attachments drop column video; alter table attachments drop column transcript; alter table jobs drop column approves_for_user; alter table bots drop column approves_for_user;
-       drop table schedule_runs; drop table schedules; drop table skills; alter table messages drop column about_job_id; alter table messages drop column requested_mode;
-       pragma user_version = ${at}`
-    )
+    for (const migration of MIGRATIONS.slice(0, at)) raw.exec(migration)
+    raw.exec(`pragma user_version = ${at};
+      insert into jobs (id, title, owner_bot_id, created_at, updated_at) values ('old', 'Old job', 'tomo', 1, 1);
+      insert into sessions (id, title, root_id, job_id, bot_id, created_at, updated_at)
+        values ('old-thread', 'Old job', 'root', 'old', 'tomo', 1, 1);
+      insert into messages (id, session_id, parent_id, active_child_id, role, content, status, created_at) values
+        ('root', 'old-thread', null, 'user', 'root', '', 'complete', 1),
+        ('user', 'old-thread', 'root', 'reply', 'user', 'Hi', 'complete', 2),
+        ('reply', 'old-thread', 'user', null, 'assistant', 'Hello', 'complete', 3)`)
     raw.close()
     const t0 = Date.now() - 1000
     const db = makeDb(file)
-    const state = stateOf(db, thread.id)
-    expect(db.getSession(thread.id)?.effort).toBeNull()
+    const state = stateOf(db, 'old-thread')
+    expect(db.activePath(db.getSession('old-thread')!).map((n) => n.message.content)).toEqual(['Hi', 'Hello'])
+    expect(db.getSession('old-thread')?.effort).toBeNull()
     expect(state.readAt).toBeGreaterThan(t0)
     expect(state.activityAt).toBeNull()
-    expect(unread(db.listSessions().find((s) => s.id === thread.id)!)).toBe(false)
+    expect(unread(db.listSessions().find((s) => s.id === 'old-thread')!)).toBe(false)
     expect((new DatabaseSync(file).prepare('pragma user_version').get() as { user_version: number }).user_version).toBe(MIGRATIONS.length)
     db.close()
   })

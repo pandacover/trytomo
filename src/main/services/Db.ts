@@ -6,6 +6,8 @@ import type {
   AttachmentKind,
   Message,
   MessageStatus,
+  GroupInfo,
+  GroupRun,
   PathNode,
   Post,
   Role,
@@ -24,8 +26,10 @@ import { MEMORY_RECORDS_MIGRATION, makeMemoryStore } from './memoryStore'
 import { usageRows } from '../usage/rows'
 import { RECONCILER_MIGRATION, makeReconcilerDb } from './reconcilerDb'
 import { SCHEDULES_MIGRATION, WATCHES_MIGRATION, makeSchedulesDb } from './schedulesDb'
-import { SKILLS_MIGRATION, makeSkillsDb } from './skillsDb'
+import { GROUP_MEMORY_MIGRATION, makeGroupMemoryDb } from './groupMemoryDb'
+import { GROUP_SKILLS_MIGRATION, SKILLS_MIGRATION, makeSkillsDb } from './skillsDb'
 import { groupBy, parseJson } from './sql'
+import { GROUPS_MIGRATION, makeGroupsDb } from './groupsDb'
 
 export { MEMORY_LIMIT, type MemoryChange } from './memoryStore'
 
@@ -201,7 +205,10 @@ export const MIGRATIONS: string[] = [
   alter table messages add column about_job_id text;`,
   `alter table messages add column requested_mode text;`,
   `alter table skills add column template_id text;`,
-  `alter table sessions add column effort text;`
+  `alter table sessions add column effort text;`,
+  GROUPS_MIGRATION,
+  GROUP_SKILLS_MIGRATION,
+  GROUP_MEMORY_MIGRATION
 ]
 
 interface SessionRow {
@@ -221,6 +228,8 @@ interface SessionRow {
   kind: string
   read_at: number | null
   activity_at: number | null
+  group_settings: string | null
+  group_run: string | null
 }
 
 interface ListedRow extends SessionRow {
@@ -243,6 +252,7 @@ interface MessageRow {
   usage: string | null
   created_at: number
   author_bot_id: string | null
+  former_author: string | null
   post_kind: string | null
   post_to: string | null
   post_state: string | null
@@ -289,7 +299,13 @@ const toSession = (r: SessionRow): Session => ({
   updatedAt: r.updated_at,
   botId: r.bot_id,
   jobId: r.job_id,
-  kind: r.kind === 'primary' || r.kind === 'worker' ? r.kind : 'shared'
+  kind: r.kind === 'primary' || r.kind === 'worker' || r.kind === 'group' ? r.kind : 'shared',
+  ...(r.kind === 'group' ? {
+    group: {
+      ...JSON.parse(r.group_settings!) as Omit<GroupInfo, 'run'>,
+      run: parseJson<GroupRun | null>(r.group_run, null)
+    }
+  } : {})
 })
 
 const toListed = (r: ListedRow): ListedSession => ({
@@ -451,6 +467,7 @@ export const makeDb = (file: string) => {
       attachments: (atts.get(r.id) ?? []).map(publicAttachment),
       usage: parseJson<Usage | null>(r.usage, null),
       authorBotId: r.author_bot_id,
+      ...(r.former_author ? { formerAuthor: r.former_author } : {}),
       ...(r.requested_mode ? { requestedMode: r.requested_mode } : {}),
       post: postOf(r)
     }))
@@ -664,7 +681,9 @@ export const makeDb = (file: string) => {
   const forkSession = (sessionId: string, messageId: string): Session =>
     transaction(() => {
       const source = getSession(sessionId)!
+      if (source.kind === 'group') throw new Error('Group discussions cannot be forked into jobs.')
       const path = lineage(messageId)
+      if (path.length && path.at(-1)!.sessionId !== sessionId) throw new Error('Message belongs to another session')
       const fork = createSession({
         title: `${source.title} (fork)`,
         model: source.model,
@@ -706,6 +725,7 @@ export const makeDb = (file: string) => {
   /** Deletes a session; returns the attachment files and agent sessions nothing else refers to. */
   const deleteSession = (id: string): { files: string[]; agentSessions: string[] } =>
     transaction(() => {
+      if (getSession(id)?.group?.run?.status === 'running') throw new Error('Stop the discussion before removing this group.')
       const paths = all<{ path: string }>(
         `select distinct a.path from attachments a join messages m on m.id = a.message_id where m.session_id = ?`,
         id
@@ -719,9 +739,16 @@ export const makeDb = (file: string) => {
     })
 
   const jobs = makeJobsDb({ all, one, run, transaction, getSession, createSession, forkSession, deleteSession, activeLeaf, activeIds, pathNodes, insertMessage, getMessage, unmatchedTurns })
+  const { removeMember, ...groups } = makeGroupsDb({ all, one, run, transaction, getSession, createSession, newTopic: jobs.newTopic })
 
   return {
     ...jobs,
+    ...groups,
+    deleteBot: (id: string) => transaction(() => {
+      const removed = jobs.deleteBot(id)
+      if (removed) removeMember(id)
+      return removed
+    }),
     transaction,
     /** Threads, each with where it stands; the primary's conversation is primarySession(). */
     listSessions: (): ListedSession[] =>
@@ -742,7 +769,7 @@ export const makeDb = (file: string) => {
       transaction(() => {
         const gone = Number(
           run(
-            `delete from sessions where kind != 'primary' and (job_id is not null or bot_id is null) and not exists (
+            `delete from sessions where kind not in ('primary', 'group') and (job_id is not null or bot_id is null) and not exists (
                select 1 from messages m where m.session_id = sessions.id and m.role != 'root')`
           ).changes
         )
@@ -762,6 +789,7 @@ export const makeDb = (file: string) => {
         pinned?: boolean
       }
     ) => transaction(() => {
+      if (getSession(id)?.kind === 'group') throw new Error('Use group settings to change this discussion.')
       // Neither pinning nor unpinning touches updated_at, so the chat keeps its date group.
       if (patch.pinned === true) run('update sessions set pinned_at = coalesce(pinned_at, ?) where id = ?', Date.now(), id)
       if (patch.pinned === false) run('update sessions set pinned_at = null where id = ?', id)
@@ -900,6 +928,9 @@ export const makeDb = (file: string) => {
       }),
     markInterrupted: (): number =>
       transaction(() => {
+        // A discussion may also be between speakers. Never resume paid work on startup.
+        run(`update sessions set group_run = json_set(group_run, '$.status', 'interrupted', '$.reason', 'Discussion interrupted')
+             where kind = 'group' and json_extract(group_run, '$.status') = 'running'`)
         for (const { message_id } of all<{ message_id: string }>('select distinct message_id from message_lines')) foldLines(message_id)
         return Number(run(`update messages set status = 'interrupted' where status = 'streaming'`).changes)
       }),
@@ -976,6 +1007,7 @@ export const makeDb = (file: string) => {
     ...makeReconcilerDb({ all, one, run, transaction, getSession, activePath }),
     ...makeSchedulesDb({ all, one, run, transaction }),
     ...makeSkillsDb({ all, one, run }),
+    ...makeGroupMemoryDb({ all, one, run, transaction }),
     close: () => db.close()
   }
 }

@@ -212,6 +212,26 @@ describe('export log', () => {
     expect(collectLog(s.db, 'nope')).toBeUndefined()
   })
 
+  test('a group log keeps former authors and excludes unrelated bots and jobs', async () => {
+    const { db, dir, agent } = setup()
+    const lead = db.createBot({ name: 'Editor' })
+    const member = db.createBot({ name: 'Designer' })
+    const group = db.createGroup({
+      title: 'Review', memberIds: [lead.id, member.id], leadId: lead.id,
+      mode: 'direct', maxReplies: 6, timeoutSeconds: 180, maxCost: null
+    })
+    db.insertMessage({ sessionId: group.id, parentId: group.rootId, role: 'assistant', authorBotId: member.id, content: 'New draft', status: 'complete' })
+    db.deleteBot(member.id)
+    const log = collectLog(db, group.id)!
+    expect(log.bots.map((b) => b.id)).toEqual([lead.id])
+    expect(log.primary).toEqual([])
+    const file = join(dir, 'group.zip')
+    await exportLog(log, file, { transcripts: agent.transcripts, about, settings: null })
+    const md = unzip(file).get('log.md')!.toString()
+    expect(md).toContain('group chat with Editor')
+    expect(md).toContain('Designer · reply')
+  })
+
   test('writes a zip with the readable log, the data, the transcripts and the files', async () => {
     const s = setup()
     const file = join(s.dir, 'out.zip')

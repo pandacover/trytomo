@@ -16,7 +16,7 @@
         <div class="t-title">Nothing open</div>
         <p class="mt-1 text-body text-fg-3">{window.api.remote.here ? 'Open an artifact from this chat.' : 'Open the browser, or an artifact from this chat.'}</p>
       </div>
-      <div class="glass rounded-lg p-2">
+      <div class="p-2">
         <PanelChoices role={undefined} />
       </div>
     </div>

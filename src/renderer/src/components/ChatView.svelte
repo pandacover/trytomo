@@ -5,6 +5,8 @@
   import { app, standIn } from '@/lib/store.svelte'
   import { voice } from '@/lib/voice.svelte'
   import type { PathNode } from '@shared/types'
+  import GroupHeader from './GroupHeader.svelte'
+  import GroupProgress from './GroupProgress.svelte'
   import Composer from './Composer.svelte'
   import AskCard from './AskCard.svelte'
   import ComputerWaitCard from './ComputerWaitCard.svelte'
@@ -13,6 +15,7 @@
   import SelectionReply from './SelectionReply.svelte'
 
   let scroller: HTMLDivElement | undefined = $state()
+  let threadWidth = $state(0)
   let dock: HTMLDivElement | undefined = $state()
   let dockH = $state(0)
   let composer: ReturnType<typeof Composer> | undefined = $state()
@@ -27,7 +30,7 @@
     return [
       ...out.map((p) => node(standIn({ id: `pending-user-${p.id}`, role: 'user', content: p.text, attachments: p.attachments }))),
       // A reply already running answers these next; until then one starts under them.
-      ...(app.streaming ? [] : [node(standIn({ id: 'pending-reply', role: 'assistant', status: 'streaming', authorBotId: app.currentBot?.id ?? null }))])
+      ...(app.streaming || app.group ? [] : [node(standIn({ id: 'pending-reply', role: 'assistant', status: 'streaming', authorBotId: app.currentBot?.id ?? null }))])
     ]
   })
   // Match the runtime's thread → bot → app fallback, including chats with legacy ids.
@@ -43,6 +46,20 @@
       else if (m.role === 'user' && !answered.has(m.sessionId)) out.add(m.id)
     }
     return out
+  })
+  // Only the most recent attempt per member on the latest question can be retried.
+  const groupRetries = $derived.by(() => {
+    const failed = new Set<string>()
+    if (!app.group?.run || !view || app.streaming || app.groupReadOnly) return failed
+    const seen = new Set<string>()
+    for (let i = view.path.length - 1; i > app.groupTopic; i--) {
+      const m = view.path[i]!.message
+      if (m.role === 'user') break
+      if (!m.authorBotId || seen.has(m.authorBotId)) continue
+      seen.add(m.authorBotId)
+      if (app.group.memberIds.includes(m.authorBotId) && ['error', 'interrupted', 'stopped'].includes(m.status)) failed.add(m.id)
+    }
+    return failed
   })
   /** Show approvals across chats. The primary can also answer Show-me steps in other threads. */
   const elsewhere = $derived.by(() => {
@@ -138,7 +155,9 @@
   $effect(() => {
     const el = scroller
     if (!el) return
-    const observer = new ResizeObserver(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      // The content box excludes the scrollbar, including when it appears mid-chat.
+      threadWidth = entry!.contentRect.width
       if (pinned) toBottom()
     })
     observer.observe(el)
@@ -210,9 +229,6 @@
     })
     return () => motion.cancel()
   })
-
-  const gutter = $derived(app.narrow ? 12 : 32)
-
 </script>
 
 <section
@@ -221,22 +237,30 @@
   data-chat
 >
 
+  {#if view && app.group}
+    <GroupHeader session={view.session} group={app.group} />
+  {/if}
   {#if empty}
     <div class="min-h-0 flex-1"></div>
   {:else if view}
     <div class="relative min-h-0 flex-1 transition-opacity duration-150 {app.opening !== null && app.opening !== view.session.id ? 'opacity-50' : ''}" data-opening={app.opening !== null && app.opening !== view.session.id ? '' : undefined}>
-      <div bind:this={scroller} {onscroll} class="thread h-full overflow-y-auto thread-fade">
-        <div bind:this={thread} class="mx-auto flex max-w-[720px] flex-col gap-8 px-8 pt-16 max-sm:px-4" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
+      <div bind:this={scroller} {onscroll} class="thread h-full overflow-y-auto thread-fade" class:group-thread={!!app.group}>
+        <div bind:this={thread} class="chat-column flex flex-col gap-8 px-4 {app.group ? 'pt-6' : 'pt-16'}" style="padding-bottom: {Math.ceil((dockH + 32) / 8) * 8}px">
           {#each shown as node, i (node.message.id)}
             <MessageItem
               {node}
               last={from + i === view.path.length - 1 && pendingNodes.length === 0}
               far={from + i < view.path.length - 4}
               primary={app.isPrimary}
+              onGroupReply={app.group && !app.groupReadOnly && from + i > app.groupTopic ? (id) => composer?.replyToGroup(id) : undefined}
+              groupRetry={groupRetries.has(node.message.id)}
               showAuthor
               queued={queued.has(node.message.id)}
             />
           {/each}
+          {#if app.group?.run && !app.pending.length}
+            <GroupProgress run={app.group.run} />
+          {/if}
           {#each pendingNodes as node (node.message.id)}
             <MessageItem {node} primary />
           {/each}
@@ -258,10 +282,11 @@
   <div
     bind:this={dock}
     bind:clientHeight={dockH}
-    class="dock z-[3] w-full shrink-0 {empty ? 'relative' : 'absolute inset-x-0 bottom-0'}"
-    style="padding-left: {gutter}px; padding-right: {gutter}px; padding-bottom: {empty ? '0px' : `calc(${app.narrow ? 12 : 24}px + var(--safe-b))`}"
+    class="dock z-[3] w-full shrink-0 {empty ? 'relative px-8 max-sm:px-3' : 'absolute bottom-0 left-0'}"
+    style:width={!empty && threadWidth ? `${threadWidth}px` : undefined}
+    style:padding-bottom={empty ? '0px' : `calc(${app.narrow ? 12 : 24}px + var(--safe-b))`}
   >
-   <div class="mx-auto w-full {empty ? 'max-w-[720px]' : 'max-w-[656px]'}">
+   <div class={empty ? 'mx-auto max-w-[720px]' : 'chat-column'}>
     {#if askElsewhere && !elsewhere}
       <div class="mb-2" data-ask-elsewhere>
         {#key askElsewhere.id}<AskCard ask={askElsewhere} focus={askElsewhere.kind === 'secret'} />{/key}
@@ -288,7 +313,18 @@
 <SelectionReply {scroller} onreply={(block) => composer?.append(block)} />
 
 <style>
+  /* Reports and the composer frame the 656px reading column with 16px on each side. */
+  .chat-column {
+    width: min(688px, 100% - 32px);
+    margin-inline: auto;
+  }
+  @media (max-width: 640px) {
+    .chat-column {
+      width: calc(100% - 24px);
+    }
+  }
+  .group-thread { --fade-start: 0px; }
   .thread-fade {
-    mask-image: linear-gradient(to bottom, transparent var(--bar-h), #000 calc(var(--bar-h) + 22px), #000 calc(100% - 46px), transparent calc(100% - 16px));
+    mask-image: linear-gradient(to bottom, transparent var(--fade-start, var(--bar-h)), #000 calc(var(--fade-start, var(--bar-h)) + 22px), #000 calc(100% - 46px), transparent calc(100% - 16px));
   }
 </style>

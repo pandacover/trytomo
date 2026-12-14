@@ -499,7 +499,8 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     heldThreads: (): string[] =>
       all<{ id: string }>(
         `select distinct m.session_id as id from messages m left join messages c on c.id = m.active_child_id
-          where m.role = 'user' and (c.id is null or c.role = 'user' or c.post_kind is not null)`
+          where m.role = 'user' and (c.id is null or c.role = 'user' or c.post_kind is not null)
+            and m.session_id not in (select id from sessions where kind = 'group')`
       ).map((r) => r.id),
     /** Posts are delivered in order. The latest bot turn is the recovery cursor. */
     lastBotTurnSeq: (sessionId: string): number =>

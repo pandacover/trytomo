@@ -6,6 +6,7 @@ import type { UsageEvent, UsageView } from './usage'
 import type { ModuleId, Rules } from './rules'
 import type { McpCheck, McpImportResult, McpServerInput, McpServerView } from './mcp'
 import type { Schedule } from './schedules'
+import type { GroupMemory, GroupMemoryChange } from './groupMemory'
 import type { Skill, SkillDraft } from './skills'
 import type { Ask, AskAnswer, SecretInfo } from './asks'
 
@@ -92,6 +93,8 @@ export interface Message {
   usage: Usage | null
   /** For user turns, null means the user wrote it. Bots can also send turns to workers. */
   authorBotId: string | null
+  /** Keep a group's history legible after a member is deleted from Settings. */
+  formerAuthor?: string
   /** An explicit choice on this request, preserved for retries and delegation. */
   requestedMode?: ComputerMode
   /** Bot posts and topic boundaries share the same storage. */
@@ -137,11 +140,56 @@ export interface Session {
   botId: string | null
   /** The job a thread belongs to; null for a bot's own conversation. */
   jobId: string | null
-  /** Primary aggregates turns across jobs. Shared contains job posts. Worker holds one bot’s agent session. */
+  /** Group transcripts have multiple authors and no single bot owns their execution. */
   kind: SessionKind
+  group?: GroupInfo
 }
 
-export type SessionKind = 'primary' | 'shared' | 'worker'
+export type SessionKind = 'primary' | 'shared' | 'worker' | 'group'
+
+export type GroupMode = 'direct' | 'roundtable' | 'collaborate'
+
+export interface GroupSettings {
+  roles?: Record<string, string>
+  title: string
+  memberIds: string[]
+  leadId: string
+  mode: GroupMode
+  maxReplies: number
+  timeoutSeconds: number
+  /** Soft spending limit in USD when the provider reports a cost. */
+  maxCost: number | null
+}
+
+export interface GroupRun {
+  skillId?: string
+  operatorId?: string
+  status: 'running' | 'complete' | 'stopped' | 'interrupted' | 'error'
+  reason: string
+  mode: GroupMode
+  replies: number
+  cost: number | null
+  sourceId?: string
+  nextId?: string
+  replyTo?: string
+  recipientIds?: string[]
+}
+
+export interface GroupInfo extends Omit<GroupSettings, 'title'> {
+  archived: boolean
+  run: GroupRun | null
+}
+
+export interface GroupSend {
+  skillId?: string
+  computer?: { operatorId: string; mode?: ComputerMode }
+  sessionId: string
+  text: string
+  attachmentIds: string[]
+  mode?: GroupMode
+  recipientIds?: string[]
+  replyTo?: string
+}
 
 export interface ThreadState {
   /** When the user last opened it; null for one never opened. */
@@ -399,6 +447,7 @@ export type StreamEvent =
   | {
       type: 'done'
       messageId: string
+      groupRun?: GroupRun
       status: MessageStatus
       error: string | null
       usage: Usage | null
@@ -421,13 +470,14 @@ export type StreamEvent =
   | { type: 'bots' }
   | { type: 'schedules' }
   | { type: 'skills' }
+  | { type: 'group-memory'; sessionId: string }
   /** What bots ask the user and wait on (choice and secret cards) changed: the whole list. */
   | { type: 'asks'; asks: Ask[] }
   | { type: 'secrets' }
   | { type: 'appearance'; theme?: 'system' | 'light' | 'dark'; textSize?: 'compact' | 'default' | 'large' }
   | { type: 'settings' }
   /** A thread changed outside a reply the window started: a bot posted, or a bot's reply began. */
-  | { type: 'thread'; sessionId: string }
+  | { type: 'thread'; sessionId: string; groupReply?: Message; groupRun?: GroupRun; groupTailId?: string }
   | { type: 'presence'; presence: Record<string, Presence> }
   /** Point: the user is marking part of the screen (active), or finished; a finished mark brings its image and note for the next message. */
   | { type: 'point'; active: boolean; attachments: Attachment[]; error?: string }
@@ -538,6 +588,18 @@ export interface Api {
     /** Exports all job threads, related primary turns, transcripts and attachments. Null on cancellation. */
     exportLog(id: string): Promise<LogExport | null>
   }
+  groups: {
+    memory(id: string): Promise<GroupMemory>
+    changeMemory(id: string, change: GroupMemoryChange): Promise<GroupMemory>
+    create(settings: GroupSettings): Promise<SessionView>
+    update(id: string, settings: GroupSettings): Promise<SessionView>
+    archive(id: string, archived: boolean): Promise<SessionView>
+    newTopic(id: string): Promise<SessionView>
+    send(input: GroupSend): Promise<SessionView>
+    continue(id: string): Promise<SessionView>
+    retry(id: string, messageId: string): Promise<SessionView>
+    stop(id: string): Promise<void>
+  }
   bots: {
     list(): Promise<Bot[]>
     chat(id: string, newTopic?: boolean): Promise<SessionView>
@@ -576,7 +638,7 @@ export interface Api {
   skills: {
     list(): Promise<Skill[]>
     /** A draft from what came after `fromMessageId` in the chat (null: all of it); nothing is saved. */
-    draft(input: { sessionId: string; fromMessageId: string | null; note?: string | null }): Promise<SkillDraft>
+    draft(input: { sessionId: string; fromMessageId: string | null; note?: string | null; latestRun?: boolean; updateId?: string }): Promise<SkillDraft>
     save(draft: SkillDraft): Promise<Skill>
     remove(id: string): Promise<void>
   }

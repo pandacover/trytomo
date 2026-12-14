@@ -12,6 +12,7 @@ const sessionArg: Echo = (args) => thread(str((args[0] as { sessionId?: unknown 
 const idArg: Echo = (args) => thread(str(args[0]))
 /** A call that answers with a thread's view: the thread it made or showed. */
 const viewed: Echo = (_args, value) => thread(str((value as { session?: { id?: unknown } } | null)?.session?.id))
+const groupChanged: Allowed = { echo: (args, value) => [...viewed(args, value), { type: 'sessions' }] }
 
 const ok: Allowed = {}
 const sessions: Allowed = { echo: () => [{ type: 'sessions' }] }
@@ -31,6 +32,18 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'sessions:remove': { echo: (a) => [...idArg(a, null), { type: 'jobs' }] },
   'sessions:exportLog': atComputer('Export the log on the computer: it saves a file there.'),
   'sessions:fork': { echo: (a, v) => [...viewed(a, v), { type: 'jobs' }] },
+
+  'groups:memory': ok,
+  'groups:changeMemory': { echo: ([id]) => typeof id === 'string' ? [{ type: 'group-memory', sessionId: id }] : [] },
+  'groups:create': groupChanged,
+  'groups:update': groupChanged,
+  'groups:archive': groupChanged,
+  'groups:newTopic': groupChanged,
+  // Groups broadcasts both the start and end of each run, including progress between speakers.
+  'groups:send': ok,
+  'groups:continue': ok,
+  'groups:retry': ok,
+  'groups:stop': ok,
 
   'bots:list': ok,
   'bots:reportArtifacts': ok,

@@ -381,6 +381,12 @@ describe.skipIf(!live)('linux platform on a live display', () => {
   test('drag and scroll run', async () => {
     const plat = p()
     await plat.drag(100, 100, 200, 150)
+    // Openbox can briefly keep the pointer grabbed after xdotool exits,
+    // especially while processing the preceding Unicode keymap changes.
+    await waitFor(async () => {
+      const { x, y } = await plat.cursor()
+      return x === 200 && y === 150
+    }, 1000)
     expect(await plat.cursor()).toEqual({ x: 200, y: 150 })
     await plat.scroll(150, 150, 3, 0)
     await plat.scroll(150, 150, -2, 1)

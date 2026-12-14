@@ -2,6 +2,7 @@ import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { parseContentCached, type ArtifactBlock } from '@shared/artifacts'
 import { parseStep } from '@shared/steps'
 import { Latest, Optimist } from './optimistic'
+import { mentionPattern } from './mentions'
 import { stopShortcutLabel, type ComputerDoing, type ComputerMode, type ComputerWait, type LessonAnswer, type LessonTarget } from '@shared/computer'
 import { MODELS, type ChatModel } from '@shared/models'
 import type { UpdateState } from '@shared/types'
@@ -17,6 +18,10 @@ import type {
   BotPatch,
   BrowserEvent,
   BrowserOwner,
+  GroupMode,
+  GroupSend,
+  GroupSettings,
+  Session,
   Job,
   JobDetail,
   JobStatus,
@@ -47,8 +52,9 @@ export interface OpenArtifact {
   messageId: string
 }
 
-export type PanelTab = { kind: 'browser' } | ({ kind: 'artifact' } & OpenArtifact)
-export const tabKey = (t: PanelTab) => (t.kind === 'browser' ? 'browser' : `artifact:${t.identifier}`)
+export type GroupSection = 'members' | 'memory' | 'skills' | 'activity'
+export type PanelTab = { kind: 'group' } | { kind: 'browser' } | ({ kind: 'artifact' } & OpenArtifact)
+export const tabKey = (t: PanelTab) => (t.kind === 'artifact' ? `artifact:${t.identifier}` : t.kind)
 
 export interface PanelState {
   tabs: PanelTab[]
@@ -65,6 +71,7 @@ export interface ChatArtifact {
 
 /** Unsent composer text, keyed by chat id ('' is the new chat). `at` orders drafts in the sidebar. */
 export interface Draft {
+  replyTo?: string
   lesson?: LessonTarget
   requestedMode?: ComputerMode
   text: string
@@ -138,7 +145,22 @@ class AppState {
   bots = $state<Bot[]>([])
   jobs = $state<Job[]>([])
   primaryBot = $derived(this.bots.find((b) => b.isPrimary) ?? null)
-  currentBot = $derived((this.view?.session.botId ? this.bots.find((b) => b.id === this.view!.session.botId) : undefined) ?? this.primaryBot)
+  groups = $derived(this.sessions.filter((s) => s.kind === 'group' && s.group))
+  group = $derived(this.view?.session.group)
+  groupTopic = $derived(this.group && this.view ? this.view.path.findLastIndex((n) => n.message.post?.kind === 'topic') : -1)
+  groupMembers = $derived.by(() => {
+    if (!this.group) return []
+    const botById = new Map(this.bots.map((bot) => [bot.id, bot]))
+    return this.group.memberIds.flatMap((id) => botById.get(id) ?? [])
+  })
+  groupMentionPattern = $derived(mentionPattern(this.groupMembers))
+  groupReadOnly = $derived(!!this.group && (this.group.archived || this.groupMembers.length < 2))
+  groupEditor = $state<Session | 'new' | null>(null)
+  private groupModes = new SvelteMap<string, GroupMode>()
+  groupMode = $derived(this.groupModes.get(this.view?.session.id ?? '') ?? this.group?.mode ?? 'direct')
+  groupBusy = new SvelteSet<string>()
+  groupMemoryChanged = $state(0)
+  currentBot = $derived(this.group ? null : (this.view?.session.botId ? this.bots.find((b) => b.id === this.view!.session.botId) : undefined) ?? this.primaryBot)
   primaryId = $state<string | null>(null)
   private activity = $state<Record<string, Presence>>({})
   // Questions arrive independently of computer approvals and running replies.
@@ -156,6 +178,10 @@ class AppState {
   /** Every active schedule (bots' own future work), soonest first. */
   schedules = $state<Schedule[]>([])
   skills = $state<Skill[]>([])
+  groupSkillId = $state<string>()
+  groupSkills = $derived(this.group ? this.skills.filter((s) => !s.botId && (!s.groupId || s.groupId === this.view?.session.id)) : [])
+  groupSkill = $derived(this.groupSkillId ? this.groupSkills.find((s) => s.id === this.groupSkillId) : undefined)
+
   /** Cards bots wait on: a pick between options, or a secret (shared/asks.ts). Oldest first. */
   asks = $state<Ask[]>([])
   /** The secrets typed into those cards, by name (never values): Settings › Secrets. */
@@ -181,7 +207,7 @@ class AppState {
   opening = $state<string | null>(null)
   private openingBot = $state<string | null>(null)
   selectedBotId = $derived(this.openingBot ?? this.currentBot?.id)
-  changingBot = $derived(this.openingBot !== null && this.openingBot !== this.currentBot?.id)
+  changingBot = $derived(this.opening !== null ? this.opening !== this.view?.session.id : this.openingBot !== null && this.openingBot !== this.currentBot?.id)
   shownId = $derived(this.opening ?? this.view?.session.id ?? '')
   showingPrimary = $derived(this.opening !== null ? this.opening === this.primaryId : this.view?.session.kind === 'primary')
   /** Replies the user stopped, until they end: Stop shows that it was pressed. */
@@ -280,6 +306,14 @@ class AppState {
   cursor = $state({ x: 0, y: 0, visible: false, clicks: 0 })
 
   computerSupported = $state(false)
+  // Deliberately transient. Never restore a grant when reopening a draft, retrying, or continuing.
+  groupComputer = $state<GroupSend['computer']>()
+  clearGroupTools() {
+    this.groupComputer = undefined
+    this.groupSkillId = undefined
+  }
+  groupOperators = $derived(this.computerSupported ? this.groupMembers.filter((bot) => bot.modules.includes('computer')) : [])
+  groupOperator = $derived(this.groupOperators.find((bot) => bot.id === this.groupComputer?.operatorId))
   computerWait = $state<ComputerWait>(null)
   /** The computer tool each running reply is using now, by message id (live only; never saved). */
   computerDoing = new SvelteMap<string, ComputerDoing>()
@@ -361,7 +395,7 @@ class AppState {
 
   // Derived rather than getters: these are read all over the layout, and a getter would
   // re-scan (and for artifacts, re-parse) the whole conversation on every streamed line.
-  streaming = $derived(this.view?.path.some((n) => n.message.status === 'streaming') ?? false)
+  streaming = $derived(this.group?.run?.status === 'running' || !!this.view?.path.some((n) => n.message.status === 'streaming'))
 
   private lastArtifacts: ChatArtifact[] = []
   private reports = new SvelteMap<string, ArtifactBlock[]>()
@@ -410,7 +444,18 @@ class AppState {
   })
 
   /** The panel's tabs that have something to show: an artifact not on this branch any more waits. */
-  shownTabs = $derived(this.panelTabs.filter((t) => t.kind === 'browser' || this.versionsOf(t.identifier).length > 0))
+  shownTabs = $derived.by(() => {
+    const tabs = this.panelTabs.filter((t) => t.kind !== 'artifact' || this.versionsOf(t.identifier).length > 0)
+    if (this.group) tabs.unshift({ kind: 'group' })
+    return tabs
+  })
+  groupSection = $state<GroupSection>('members')
+  showGroupPanel(section: GroupSection = 'members') {
+    if (!this.group) return
+    this.groupSection = section
+    this.panelActive = 'group'
+    this.panelShown = true
+  }
   activeTab = $derived<PanelTab | null>(this.shownTabs.find((t) => tabKey(t) === this.panelActive) ?? this.shownTabs[0] ?? null)
   browserOpen = $derived(this.panelTabs.some((t) => t.kind === 'browser'))
   panelOpen = $derived(this.panelShown)
@@ -456,6 +501,8 @@ class AppState {
 
   private switchPanel(from: string, to: string) {
     if (from === to) return
+    this.clearGroupTools()
+    this.groupSection = 'members'
     this.panels.set(from, { tabs: this.panelTabs, active: this.panelActive, shown: this.panelShown })
     const next = this.panels.get(to)
     this.panels.delete(to)
@@ -493,7 +540,7 @@ class AppState {
     const at = shown.indexOf(key)
     this.panelTabs = this.panelTabs.filter((t) => tabKey(t) !== key)
     if (this.panelActive === key || this.panelActive === null) this.panelActive = shown[at + 1] ?? shown[at - 1] ?? null
-    if (this.panelTabs.length === 0) this.panelShown = false
+    if (!this.group && this.panelTabs.length === 0) this.panelShown = false
     if (key === 'browser' && this.browserSession === (this.view?.session.id ?? '')) this.browserSession = null
   }
 
@@ -547,9 +594,9 @@ class AppState {
     return open ? this.draftAttachments.length > 0 : (this.parked.get(key)?.length ?? 0) > 0
   }
 
-  setDraft(key: string, text: string, lesson?: LessonTarget, requestedMode?: ComputerMode) {
+  setDraft(key: string, text: string, lesson?: LessonTarget, requestedMode?: ComputerMode, replyTo?: string) {
     const prev = this.drafts.get(key)
-    const sameTarget = prev?.lesson?.id === lesson?.id && prev?.requestedMode === requestedMode
+    const sameTarget = prev?.replyTo === replyTo && prev?.lesson?.id === lesson?.id && prev?.requestedMode === requestedMode
     if (prev?.text === text && sameTarget) return
     if (!/\S/.test(text)) {
       if (!prev) return
@@ -559,7 +606,7 @@ class AppState {
       prev.text = text
       prev.at = Date.now()
     } else {
-      this.drafts.set(key, { text, at: Date.now(), lesson, requestedMode })
+      this.drafts.set(key, { text, at: Date.now(), lesson, requestedMode, replyTo })
     }
     clearTimeout(this.draftsTimer)
     this.draftsTimer = setTimeout(() => this.saveDrafts(), 300)
@@ -740,6 +787,16 @@ class AppState {
     const r = this.recording
     const path = this.view?.path
     if (!r || !path || !this.recordingHere) return 0
+    if (this.group) {
+      // Like the skill draft, count completed contributions in this topic, including plain text.
+      const start = Math.max(this.groupTopic, r.fromMessageId ? (this.sent.get(r.fromMessageId)?.index ?? -1) : -1)
+      let replies = 0
+      for (let i = start + 1; i < path.length; i++) {
+        const m = path[i]!.message
+        if (m.role === 'assistant' && m.status === 'complete' && /\S/.test(m.content)) replies++
+      }
+      return replies
+    }
     const at = r.fromMessageId ? path.findIndex((n) => n.message.id === r.fromMessageId) : -1
     let n = 0
     for (const node of path.slice(at + 1)) if (node.message.role === 'assistant') n += node.message.content.match(/^::step /gm)?.length ?? 0
@@ -776,12 +833,26 @@ class AppState {
     }
   }
 
+  canLearnGroup = $derived(this.group?.run?.status === 'complete' && !this.draftingSkill && !this.groupReadOnly && !this.streaming)
+
+  async learnGroup(updateId?: string) {
+    const sessionId = this.view?.session.id
+    if (!sessionId || !this.canLearnGroup) return
+    this.draftingSkill = true
+    try {
+      const draft = await this.attempt(() => api.skills.draft({ sessionId, fromMessageId: null, latestRun: true, updateId }))
+      if (draft) this.skillDraft = draft
+    } finally {
+      this.draftingSkill = false
+    }
+  }
+
   newSkill(template?: SkillDraft) {
     this.skillDraft = template ? { ...template } : { name: '', when: '', steps: '', botId: null, sourceSessionId: null }
   }
 
   editSkill(s: Skill) {
-    this.skillDraft = { id: s.id, templateId: s.templateId, name: s.name, when: s.when, steps: s.steps, botId: s.botId, sourceSessionId: s.sourceSessionId }
+    this.skillDraft = { id: s.id, templateId: s.templateId, name: s.name, when: s.when, steps: s.steps, botId: s.botId, groupId: s.groupId, sourceSessionId: s.sourceSessionId }
   }
 
   async saveSkill(draft: SkillDraft) {
@@ -826,17 +897,23 @@ class AppState {
     if (this.jobDetail) await this.loadJobDetail(this.jobDetail.job.id)
   }
 
-  async loadBots() {
-    const bots = await this.attempt(() => api.bots.list())
-    if (!bots) return
+  private async syncBots(bots: Bot[]) {
+    // A deleted bot may still have messages in an open group it left earlier.
+    const ids = this.group && new Set(bots.map((bot) => bot.id))
+    const deleted = ids && this.bots.some((old) => !ids.has(old.id))
     this.bots = bots
     // A second window can promote or remove the bot whose conversation is open here.
     const session = this.view?.session
     if (session && !session.jobId && session.kind === 'shared' && !bots.some((b) => b.id === session.botId && !b.isPrimary)) {
       await this.openPrimary()
-    } else if (session?.kind === 'primary' && session.botId !== this.primaryBot?.id) {
+    } else if (deleted || (session?.kind === 'primary' && session.botId !== this.primaryBot?.id)) {
       await this.reloadView()
     }
+  }
+
+  async loadBots() {
+    const bots = await this.attempt(() => api.bots.list())
+    if (bots) await this.syncBots(bots)
   }
 
   async updateBot(id: string, patch: BotPatch) {
@@ -869,7 +946,7 @@ class AppState {
 
   async removeBot(id: string) {
     const bots = await this.attempt(() => api.bots.remove(id))
-    if (bots) this.bots = bots
+    if (bots) await this.syncBots(bots)
     if (bots && this.view?.session.botId === id) await this.openPrimary()
     await this.refreshSessions()
   }
@@ -908,6 +985,49 @@ class AppState {
     clearTimeout(this.jobsTimer)
     const jobs = await this.attempt(() => api.jobs.list())
     if (jobs && load.current()) this.jobs = keepRows(this.jobs, jobs)
+  }
+
+  async openGroup(id: string) {
+    if (this.narrow) this.sidebarOpen = false
+    await this.open(id)
+  }
+
+  async saveGroup(settings: GroupSettings, id?: string) {
+    const view = await this.attempt(() => id ? api.groups.update(id, settings) : api.groups.create(settings))
+    if (!view) return
+    this.groupEditor = null
+    if (this.narrow) this.sidebarOpen = false
+    this.clearGroupTools()
+    this.groupModes.delete(view.session.id)
+    this.setView(view)
+    void this.refreshSessions()
+  }
+
+  async archiveGroup(id: string, archived: boolean) {
+    const view = await this.attempt(() => api.groups.archive(id, archived))
+    if (!view) return
+    this.groupEditor = null
+    if (!archived) {
+      if (this.narrow) this.sidebarOpen = false
+      this.setView(view)
+    } else if (this.view?.session.id === id) await this.openPrimary()
+    void this.refreshSessions()
+  }
+
+  chooseGroupMode(mode: GroupMode) {
+    if (this.view && this.group) this.groupModes.set(this.view.session.id, mode)
+  }
+
+  async resumeGroup(messageId?: string) {
+    const id = this.view?.session.id
+    if (!id || !this.group || this.streaming || this.groupBusy.has(id)) return
+    this.groupBusy.add(id)
+    try {
+      const view = await this.attempt(() => messageId ? api.groups.retry(id, messageId) : api.groups.continue(id))
+      if (view) await this.afterTurn(view, id)
+    } finally {
+      this.groupBusy.delete(id)
+    }
   }
 
   async openPrimary() {
@@ -1157,6 +1277,11 @@ class AppState {
     if (view.session.kind === 'primary') this.primaryId = view.session.id
     if (this.recording?.sessionId === null && this.view === null) this.recording.sessionId = view.session.id
     this.switchPanel(this.view?.session.id ?? '', view.session.id)
+    // Another device can also start a topic, archive this group or change its membership.
+    const group = view.session.group
+    if (group && (this.groupComputer || this.groupSkillId) && (group.archived ||
+      !same(this.group?.memberIds, group.memberIds) ||
+      this.groupTopic !== view.path.findLastIndex((n) => n.message.post?.kind === 'topic'))) this.clearGroupTools()
     // Reuse unchanged messages, including lines already received since the last snapshot.
     const previous = this.view?.session.id === view.session.id ? this.view.path : undefined
     const sent = new Map<string, SentNode>()
@@ -1197,6 +1322,12 @@ class AppState {
   async newSession() {
     if (this.changingBot) return
     if (this.narrow) this.sidebarOpen = false
+    if (this.view && this.group) {
+      if (this.streaming || this.group.archived) return
+      const id = this.view.session.id
+      this.clearGroupTools()
+      return this.navigate(id, () => api.groups.newTopic(id))
+    }
     const bot = this.currentBot
     if (bot && !bot.isPrimary) return this.navigate(this.view?.session.id ?? null, () => api.bots.chat(bot.id, true))
     await this.navigate(this.primaryId, () => api.jobs.newTopic())
@@ -1317,12 +1448,17 @@ class AppState {
     return () => (this.outbox = this.outbox.filter((o) => o.id !== out.id))
   }
 
-  async send(text: string, attachments: Attachment[], requestedMode?: ComputerMode) {
+  async send(text: string, attachments: Attachment[], requestedMode?: ComputerMode, route?: Omit<GroupSend, 'sessionId' | 'text' | 'attachmentIds'>) {
     let view = this.view
     const from = view?.session.id ?? ''
     const done = this.enqueue(from, text, attachments)
     try {
       const attachmentIds = attachments.map((a) => a.id)
+      if (this.group) {
+        const result = await this.attempt(() => api.groups.send({ sessionId: from, text, attachmentIds, ...route }))
+        if (result) await this.afterTurn(result, from)
+        return !!result
+      }
       if (this.isPrimary) {
         const result = await this.attempt(() => api.jobs.send({ text, attachmentIds, requestedMode }))
         if (!result) return false
@@ -1441,12 +1577,24 @@ class AppState {
   }
 
   async stop() {
+    if (this.group && this.view) {
+      const id = this.view.session.id
+      if (this.stopping.has(id)) return
+      this.stopping.add(id)
+      try {
+        await this.attempt(() => api.groups.stop(id))
+      } finally {
+        this.stopping.delete(id)
+      }
+      return
+    }
     const id = this.view?.path.findLast((n) => n.message.status === 'streaming')?.message.id
     if (id) await this.stopReply(id)
   }
 
   // A getter: a derived over the set can go stale when read outside a component.
   get stoppingHere() {
+    if (this.group && this.view) return this.stopping.has(this.view.session.id)
     for (const id of this.stopping) if (this.find(id)?.status === 'streaming') return true
     return false
   }
@@ -1526,6 +1674,11 @@ class AppState {
     const row = this.sent.get(messageId)
     const message = row && path?.[row.index]?.message
     return message?.id === messageId ? message : undefined
+  }
+
+  /** A draft can survive starting a fresh topic. Its reply target cannot. */
+  groupQuote(messageId: string) {
+    return (this.sent.get(messageId)?.index ?? -1) > this.groupTopic ? this.find(messageId) : undefined
   }
 
   /** Fetch missing persisted lines after a reload or a gap in live events. */
@@ -1619,6 +1772,41 @@ class AppState {
       return
     }
     if (e.type === 'thread') {
+      if (e.groupRun && e.groupTailId) {
+        this.refreshSessionsSoon()
+        const view = this.view
+        if (view?.session.id !== e.sessionId) return
+        if (e.groupRun.status === 'running') {
+          // Our send, retry or continue already returns the starting snapshot.
+          if (this.pending.length || this.groupBusy.has(e.sessionId) || this.find(e.groupTailId)) return
+        } else if (view.session.group && view.path.at(-1)?.message.id === e.groupTailId &&
+          !view.path.some((n) => n.message.status === 'streaming')) {
+          // We received all replies and their final events. Only the summary changed.
+          this.reloads.take()
+          view.session.group.run = e.groupRun
+          return
+        }
+      }
+      // A new speaker appends to the same discussion. Stream into that row immediately
+      // instead of downloading the whole transcript after every handoff.
+      if (e.groupReply && e.groupRun) {
+        const view = this.view
+        if (view?.session.id !== e.sessionId) return
+        const message = e.groupReply
+        if (this.find(message.id)) return
+        const last = view.path.at(-1)?.message
+        if (view.session.group && last && last.id === message.parentId) {
+          this.reloads.take() // A snapshot requested before this handoff may lack the new row.
+          last.activeChildId = message.id
+          const node = { message, siblingIds: [message.id], siblingIndex: 0 }
+          this.sent.set(message.id, { node, index: view.path.length })
+          this.liveIds.add(message.id)
+          view.path.push(node)
+          view.session.group.run = e.groupRun
+          return
+        }
+        // A gap, or a device that missed the start of the round, needs a snapshot.
+      }
       this.threadChanged(e.sessionId)
       return
     }
@@ -1644,6 +1832,10 @@ class AppState {
         void this.loadSchedules()
         if (this.jobDetail) void this.loadJobDetail(this.jobDetail.job.id)
       }, 120)
+      return
+    }
+    if (e.type === 'group-memory') {
+      if (this.view?.session.id === e.sessionId) this.groupMemoryChanged++
       return
     }
     if (e.type === 'skills') {
@@ -1713,6 +1905,10 @@ class AppState {
     if (!message && e.type === 'line' && this.computerOwners.has(e.messageId) && parseStep(e.text)?.tool === 'computer_takeover')
       this.toast('You have control. Send a new message to continue.', 'info')
     if (e.type === 'done') {
+      // Independent speakers can still be working or waiting for approval.
+      const group = this.view?.session.group
+      if (message && e.groupRun && group?.run?.status === 'running' && group.run.sourceId === e.groupRun.sourceId &&
+        group.run.replies < e.groupRun.replies) group.run = e.groupRun
       // A reply ending in the open primary view also marks its underlying thread read.
       if (message) this.markRead(message.sessionId)
       this.stopping.delete(e.messageId)

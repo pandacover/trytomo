@@ -27,6 +27,8 @@
   --blue: #2b7fff;
   --blue-fg: #1f5fd1;
   --blue-wash: rgb(43 127 255 / 0.1);
+  --mention-bg: rgb(43 127 255 / 0.17);
+  --mention-fg: #103e9e;
   --danger: #b22e20;
   --danger-wash: #fef3f2;
   --ok: #006c2f;
@@ -71,6 +73,8 @@
   --blue: #5b9bff;
   --blue-fg: #a8c0e6;
   --blue-wash: rgb(91 155 255 / 0.12);
+  --mention-bg: rgb(91 155 255 / 0.3);
+  --mention-fg: #e2efff;
   --danger: #ff9a90;
   --danger-wash: rgb(250 103 91 / 0.1);
   --ok: #41c64e;
@@ -243,12 +247,12 @@ body {
     color 200ms var(--ease-out);
 }
 
-/* One landscape behind the whole window, with a softer treatment while reading. */
+/* Fade the landscape into the light or dark workspace base while reading. */
 .workspace {
   --landscape: var(--landscape-light);
   --corner-haze: rgb(249 247 255 / .75);
   --scene-opacity: .84;
-  --reading-opacity: .26;
+  --reading-opacity: .17;
   --pane-tint: rgb(255 255 255 / .32);
   --composer-tint: rgb(255 255 255 / .43);
   --pane-edge: rgb(255 255 255 / .52);
@@ -263,7 +267,7 @@ body {
   --landscape: var(--landscape-dark);
   --corner-haze: rgb(10 12 30 / .66);
   --scene-opacity: 1;
-  --reading-opacity: .48;
+  --reading-opacity: .13;
   --pane-tint: rgb(13 16 35 / .26);
   --composer-tint: rgb(45 49 82 / .4);
   --pane-edge: rgb(255 255 255 / .19);
@@ -289,6 +293,14 @@ body {
 .workspace.reading::before {
   opacity: var(--reading-opacity);
 }
+.right-pane {
+  isolation: isolate;
+}
+.right-pane .glass,
+.right-pane .seg button[aria-selected='true'] {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 /* Keep viewport-positioned controls outside the filter's containing block. */
 .frosted-pane {
   isolation: isolate;
@@ -302,12 +314,13 @@ body {
   background: var(--pane-tint);
   -webkit-backdrop-filter: blur(18px) saturate(125%);
   backdrop-filter: blur(18px) saturate(125%);
-  box-shadow: inset 1px 0 var(--pane-edge);
-}
-aside.frosted-pane::before {
   box-shadow: inset -1px 0 var(--pane-edge);
 }
 @media (max-width: 640px) {
+  /* Keep the chat mounted behind the full-width panel without showing it through the panel. */
+  [data-chat]:has(+ [data-panel='open']) {
+    visibility: hidden;
+  }
   .frosted-pane::before {
     background: color-mix(in srgb, var(--canvas) 52%, var(--pane-tint));
   }
@@ -505,6 +518,11 @@ aside.frosted-pane::before {
   background: rgb(91 155 255 / 0.3);
 }
 
+::highlight(group-mention) {
+  background-color: var(--mention-bg);
+  color: var(--mention-fg);
+}
+
 /* Text being quoted in a reply stays marked while the reply is typed (SelectionReply). */
 ::highlight(reply-quote) {
   background-color: var(--accent-wash);
@@ -571,6 +589,11 @@ button:disabled {
   color: var(--fg-2);
   overflow-wrap: anywhere;
   font-optical-sizing: auto;
+}
+/* Give replies and reports the primary text colour, including quotes and table headings. */
+[data-theme='dark'] [data-reply-scope] .prose-chat {
+  --fg-2: var(--fg);
+  font-weight: 450;
 }
 .prose-chat > :first-child {
   margin-top: 0;

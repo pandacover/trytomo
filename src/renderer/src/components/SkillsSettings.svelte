@@ -46,7 +46,7 @@
             {#if bot}<span class="shrink-0"><BotAvatar {bot} size={24} /></span>{/if}
             <div class="l min-w-0">
               <b>{s.name}</b>
-              <span>{bot ? bot.name : 'Every bot'}{s.uses ? ` · loaded ${s.uses}×` : ' · not loaded yet'}</span>
+              <span>{s.groupId ? 'Group · ' + (app.groups.find((g) => g.id === s.groupId)?.title ?? 'Group only') : bot ? bot.name : 'Every bot'}{s.uses ? ` · loaded ${s.uses}×` : ' · not loaded yet'}</span>
               {#if s.when}<span class="!mt-2 line-clamp-2 !text-fg-2">{s.when}</span>{/if}
             </div>
           </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ComputerMode } from '@shared/computer'
   import ComposerMenu from './ComposerMenu.svelte'
+  import GroupTools from './GroupTools.svelte'
   import ToolOptions from './ToolOptions.svelte'
   import { modKey, shortcut } from '@/lib/keys'
   import { app } from '@/lib/store.svelte'
@@ -22,7 +23,7 @@
 
   const togglePoint = () => void app.attempt(() => window.api.computer.point())
 
-  type Item = { id: string; icon: IconName; title: string; note: string; kbd?: string; checked?: boolean; run: () => void }
+  type Item = { id: string; icon: IconName; title: string; note: string; kbd?: string; checked?: boolean; disabled?: boolean; run: () => void }
   const items = $derived<Item[]>([
     { id: 'attach', icon: 'paperclip', title: 'Attach files', note: 'Images, PDFs, text, code or video', run: onattach },
     ...(point
@@ -41,10 +42,17 @@
     {
       id: 'record',
       icon: 'record',
-      title: 'Record a skill',
-      note: app.recording && !app.recordingHere ? 'Stops the recording in the other chat' : "Save a task's steps for bots to reuse",
+      title: app.group ? 'Record a task' : 'Record a skill',
+      disabled: !!app.group && (!!app.recording || app.draftingSkill),
+      note: app.group && app.recording ? 'A recording is already in progress' : app.recording && !app.recordingHere ? 'Stops the recording in the other chat' : "Save a task's steps for bots to reuse",
       run: () => app.startRecording()
-    }
+    },
+    ...(app.group ? [
+      { id: 'learn', icon: 'sparkle' as const, title: 'Learn a skill', note: 'From the last completed discussion',
+        disabled: !app.canLearnGroup, run: () => void app.learnGroup() },
+      { id: 'skills', icon: 'note' as const, title: 'Group skills', note: 'Choose or edit saved steps', run: () => app.showGroupPanel('skills') },
+      { id: 'memory', icon: 'brain' as const, title: 'Group memory', note: 'Notes and shared facts', run: () => app.showGroupPanel('memory') }
+    ] : [])
   ])
 
   // Once a mark is in the draft, the composer takes focus for the message about it.
@@ -56,11 +64,11 @@
   })
 
   const onWindowKey = (e: KeyboardEvent) => {
-    if (!point || !modKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'p' || app.settingsOpen) return
+    if (!point || !modKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'p' || app.settingsOpen || app.groupEditor || app.skillDraft || app.findOpen) return
     e.preventDefault()
     if (!e.repeat) togglePoint()
   }
-  const approving = $derived(!!app.primaryBot?.approvesForUser)
+  const approving = $derived(!app.group && !!app.primaryBot?.approvesForUser)
 </script>
 
 <svelte:window onkeydown={onWindowKey} />
@@ -78,7 +86,7 @@
     <div data-column>
       <div class="column-title">Add</div>
       {#each items as item (item.id)}
-        <button class="menu-item tall" data-add={item.id} aria-pressed={item.checked} onclick={() => { close(); item.run() }}>
+        <button class="menu-item tall" data-add={item.id} disabled={item.disabled} aria-pressed={item.checked} onclick={() => { close(); item.run() }}>
           <Icon name={item.icon} size={16} />
           <span class="min-w-0 flex-1">
             <span class="block truncate text-body text-fg">{item.title}</span>
@@ -88,7 +96,11 @@
         </button>
       {/each}
     </div>
-    <ToolOptions bind:requestedMode {close} />
+    {#if app.group}
+      <GroupTools {close} />
+    {:else}
+      <ToolOptions bind:requestedMode {close} />
+    {/if}
   {/snippet}
 </ComposerMenu>
 

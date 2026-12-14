@@ -15,7 +15,7 @@
 
   const activeKey = $derived(app.activeTab ? tabKey(app.activeTab) : null)
   const label = (t: PanelTab) =>
-    t.kind === 'browser' ? app.browser.title || 'Browser' : (app.chatArtifacts.find((a) => a.identifier === t.identifier)?.title ?? 'Artifact')
+    t.kind === 'group' ? 'Group' : t.kind === 'browser' ? app.browser.title || 'Browser' : (app.chatArtifacts.find((a) => a.identifier === t.identifier)?.title ?? 'Artifact')
 
   const toggle = async () => {
     open = !open
@@ -55,19 +55,22 @@
           data-panel-tab={key}
         >
           <button role="tab" aria-selected={on} class="inline-flex h-full min-w-0 flex-1 items-center gap-2 pl-2 text-body font-medium" onclick={() => app.selectTab(key)}>
-            <Icon name={t.kind === 'browser' ? 'globe' : 'window'} size={16} class="shrink-0" />
+            <Icon name={t.kind === 'group' ? 'members' : t.kind === 'browser' ? 'globe' : 'window'} size={16} class="shrink-0" />
             <span class="truncate">{label(t)}</span>
             {#if t.kind === 'browser' && app.control.active}<span class="size-2 shrink-0 rounded-full bg-blue"></span>{/if}
           </button>
-          <!-- Always there, shown on the open tab and on hover, so a tab never changes width. -->
-          <button
-            class="icon-btn xs mr-1 ml-1 !rounded-full transition-opacity focus-visible:opacity-100 {on ? '' : 'opacity-0 group-hover/tab:opacity-100'}"
-            use:tip={'Close tab'}
-            data-panel-close={key}
-            onclick={() => app.closeTab(key)}
-          >
-            <Icon name="x" size={16} />
-          </button>
+          {#if t.kind === 'group'}
+            <span class="w-3"></span>
+          {:else}
+            <button
+              class="icon-btn xs mr-1 ml-1 !rounded-full transition-opacity focus-visible:opacity-100 {on ? '' : 'opacity-0 group-hover/tab:opacity-100'}"
+              use:tip={'Close tab'}
+              data-panel-close={key}
+              onclick={() => app.closeTab(key)}
+            >
+              <Icon name="x" size={16} />
+            </button>
+          {/if}
         </div>
       {/each}
     </div>

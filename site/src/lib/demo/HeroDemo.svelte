@@ -3,7 +3,7 @@
 	import { fly, slide } from 'svelte/transition';
 	import { cubicOut } from 'svelte/easing';
 	import Paperclip from '@lucide/svelte/icons/paperclip';
-	import SlidersVertical from '@lucide/svelte/icons/sliders-vertical';
+	import Settings from '@lucide/svelte/icons/settings';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Mic from '@lucide/svelte/icons/mic';
@@ -121,7 +121,7 @@
 		></textarea>
 		<div class="flex items-center gap-1 px-3 pb-3">
 			<span class="grid size-8 place-items-center text-fg-3" aria-hidden="true"><Paperclip class="size-[17px]" /></span>
-			<span class="grid size-8 place-items-center text-fg-3" aria-hidden="true"><SlidersVertical class="size-[17px]" /></span>
+			<span class="grid size-8 place-items-center text-fg-3" aria-hidden="true"><Settings class="size-[17px]" /></span>
 			<span class="ml-auto inline-flex items-center gap-1 pr-2 text-[13.5px] font-medium text-fg-2" aria-hidden="true"
 				>Sonnet 5.5 <ChevronDown class="size-3.5 text-fg-3" /></span
 			>

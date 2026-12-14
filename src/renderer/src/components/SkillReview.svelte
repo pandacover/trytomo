@@ -20,16 +20,21 @@
   let page = $state(0)
   let plainSteps = $state(start.steps)
   const steps = $derived(parts ? joinResolveGuide(parts) : plainSteps)
-  let botId = $state<string>(start.botId ?? '')
+  const group = $derived(start.groupId ? app.groups.find((g) => g.id === start.groupId) : undefined)
+  let target = $state(start.groupId ? `group:${start.groupId}` : start.botId ?? '')
+  const scope = $derived(target.startsWith('group:')
+    ? { groupId: target.slice(6), botId: null }
+    : { groupId: undefined, botId: target || null })
   let botPickerOpen = $state(false)
   let saving = $state(false)
   const choices = $derived([
+    ...(group ? [{ id: `group:${group.id}`, name: group.title, note: 'Only in this group', bot: null }] : []),
     { id: '', name: 'Every bot', bot: null },
-    ...app.bots.map((bot) => ({ id: bot.id, name: bot.name, note: bot.isPrimary ? 'Primary' : '', bot }))
+    ...app.bots.filter((bot) => !start.groupId || group?.group?.memberIds.includes(bot.id)).map((bot) => ({ id: bot.id, name: bot.name, note: bot.isPrimary ? 'Primary' : '', bot }))
   ])
-  const selected = $derived(choices.find((choice) => choice.id === botId))
+  const selected = $derived(choices.find((choice) => choice.id === target))
 
-  const conflict = $derived(existingTemplate(app.skills, { ...draft, botId: botId || null }))
+  const conflict = $derived(existingTemplate(app.skills, { ...draft, ...scope }))
   const canSave = $derived(!!selected && !conflict && !!name.trim() && !!steps.trim() && steps.length <= maxSteps && !saving)
   const close = () => (app.skillDraft = null)
 
@@ -37,7 +42,7 @@
     if (!canSave) return
     saving = true
     try {
-      await app.saveSkill({ ...draft, name, when, steps, botId: botId || null })
+      await app.saveSkill({ ...draft, name, when, steps, ...scope })
     } finally {
       saving = false
     }
@@ -73,7 +78,7 @@
       {:else if draft.templateId}
         For local review exports in DaVinci Resolve. Customize your copy and choose who can use it. Try it on a test project first.
       {:else if draft.sourceSessionId && !draft.id}
-        Drafted from what you recorded. Check the steps before saving.
+        {start.groupId ? 'Drafted from group activity.' : 'Drafted from what you recorded.'} Check the steps before saving.
       {:else}
         Bots follow these steps when a task like this comes up.
       {/if}
@@ -119,9 +124,9 @@
           data-skill-bot
           title="For"
           {choices}
-          label={selected?.name ?? 'Choose a bot'}
-          value={botId}
-          onchange={(id) => (botId = id)}
+          label={selected ? (scope.groupId ? `Group · ${selected.name}` : selected.name) : 'Choose who can use this skill'}
+          value={target}
+          onchange={(id) => (target = id)}
           bind:open={botPickerOpen}
           field="{field} h-10"
           placement="up"
@@ -130,6 +135,9 @@
             {#if choice.bot}<span class="flex shrink-0" aria-hidden="true"><BotAvatar bot={choice.bot} size={20} /></span>{/if}
           {/snippet}
         </Picker>
+        {#if start.groupId && !scope.groupId}
+          <p class="mt-2 text-caption text-fg-2">Saving here lets {scope.botId ? selected?.name : 'every bot'} use these steps outside the group. Remove any private details first.</p>
+        {/if}
       </div>
     </div>
     {#if conflict}

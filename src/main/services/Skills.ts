@@ -7,6 +7,8 @@ import type { PathNode } from '@shared/types'
 import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError } from '../errors'
 import { Agent } from '../agent/driver'
 import { judgeModel } from '../agent/judge'
+import { isTopicStart } from '../agent/history'
+import { isSensitive } from '../memory'
 import { DRAFT_INSTRUCTIONS, draftPrompt, parseDraft, recordingTranscript, skillsModule, type SkillsAccess } from '../agent/skills'
 import { Broadcaster, Chat, askWith } from './Chat'
 import { Db } from './Db'
@@ -16,6 +18,8 @@ type SkillsError = DbError | NotFound | InvalidInput | ProviderError | MissingAp
 
 export interface DraftInput {
   sessionId: string
+  latestRun?: boolean
+  updateId?: string
   /** The last message shown when recording started: the recording is what came after it. Null: the whole chat. */
   fromMessageId: string | null
   /** What the user said the skill is for, if anything. */
@@ -60,12 +64,30 @@ export class Skills extends Context.Service<
         const found = yield* db.require('Chat', (d) => {
           const session = d.getSession(input.sessionId)
           if (!session) return undefined
-          const path: PathNode[] = session.kind === 'primary' ? d.primaryPath(session.id) : d.activePath(session)
+          const group = session.group
+          if (input.latestRun && group?.run?.status !== 'complete') throw new Error('Choose a completed group discussion.')
+          if (group?.run?.status === 'running') throw new Error('Wait for the discussion to finish before drafting a skill.')
+          const update = input.updateId ? d.getSkill(input.updateId) : undefined
+          if (input.updateId && (!group || !input.latestRun || update?.groupId !== session.id || update.templateId))
+            throw new Error('Choose a workflow saved for this group.')
+          // Group topics are linear. Only the recent end of a recording can fit into
+          // the drafting prompt, so avoid materializing the full history and files.
+          const path: PathNode[] = group ? d.activeTail(session, 96) : session.kind === 'primary' ? d.primaryPath(session.id) : d.activePath(session)
           const at = input.fromMessageId ? path.findIndex((n) => n.message.id === input.fromMessageId) : -1
-          const recorded = path.slice(at + 1)
+          if (group && input.fromMessageId && at < 0 && d.getMessage(input.fromMessageId)?.sessionId !== session.id)
+            throw new Error('The recording belongs to another chat.')
+          const boundary = group ? path.findLastIndex((n) => isTopicStart(n.message)) : -1
+          const start = input.latestRun ? path.findLastIndex((n) => n.message.id === group?.run?.sourceId) : Math.max(at, boundary) + 1
+          if (input.latestRun && (start <= boundary || path[start]?.message.role !== 'user'))
+            throw new Error('The latest discussion is no longer available.')
+          const recorded = path.slice(start).filter((n) => !group || (!n.message.post && n.message.status === 'complete'))
           const since = at >= 0 ? path[at]!.message.createdAt : 0
           const names = new Map(d.listBots().map((b) => [b.id, b.name]))
-          const line = (m: PathNode['message']) => ({ role: m.role, content: m.content, author: m.authorBotId ? (names.get(m.authorBotId) ?? null) : null })
+          const line = (m: PathNode['message']) => ({
+            role: m.role,
+            content: group ? m.content.split('\n').filter((s) => !isSensitive(s)).join('\n') : m.content,
+            author: m.authorBotId ? (names.get(m.authorBotId) ?? null) : m.formerAuthor ?? null
+          })
           const messages = recorded.map((n) => line(n.message))
           // Tomo's chat hands work off (start_job): the steps were taken in the jobs' threads, so
           // what those threads did while recording is read too, each under its job's name.
@@ -84,22 +106,32 @@ export class Skills extends Context.Service<
             }
           }
           // Recorded with Tomo, the work was its bots': the skill is for every bot unless the user narrows it.
-          return { messages, botId: session.kind === 'primary' ? null : d.botOf(session.id).id, primaryModel: d.primaryBot().model }
+          return {
+            messages, update, groupId: group ? session.id : undefined,
+            botId: group || session.kind === 'primary' ? null : d.botOf(session.id).id, primaryModel: d.primaryBot().model
+          }
         })
         const done = found.messages.filter((m) => /\S/.test(m.content))
-        if (done.length === 0) return yield* new InvalidInput({ message: 'Nothing was recorded yet: ask for the task, let it run, then save.' })
+        if (done.length === 0 || (found.groupId && !done.some((m) => m.role === 'assistant')))
+          return yield* new InvalidInput({ message: 'Wait for a reply to finish before saving the recording.' })
         const settings = yield* settingsStore.get
         const model = judgeModel(found.primaryModel ?? settings.defaultModel) ?? settings.defaultModel
-        const reply = yield* ask(model, DRAFT_INSTRUCTIONS, draftPrompt(recordingTranscript(done), input.note ?? null), '120 seconds').pipe(
+        const instructions = found.groupId ? DRAFT_INSTRUCTIONS +
+          '\nThis is a group workflow. Name the responsible member for each step, what to pass on, and when to ask the user or stop. Keep user corrections. Never infer permission to operate the computer. When revising an existing skill, preserve unaffected steps and apply the corrections from this discussion.' : DRAFT_INSTRUCTIONS
+        const prior = found.update ? JSON.stringify({ name: found.update.name, when: found.update.when, steps: found.update.steps }) : ''
+        const prompt = draftPrompt(recordingTranscript(done), input.note ?? null)
+        const reply = yield* ask(model, instructions, prior ? `Existing skill to revise:\n${prior}\n\n${prompt}` : prompt, '120 seconds').pipe(
           Effect.catchTag('TimeoutError', () => Effect.fail(new ProviderError({ provider: 'OpenAI', message: 'Drafting the skill took too long. Try again.' })))
         )
         const parsed = parseDraft(reply, { botId: found.botId, sourceSessionId: input.sessionId })
         const clean = parsed && cleanDraft(parsed)
         if (!clean) return yield* new ProviderError({ provider: 'OpenAI', message: "Couldn't draft a skill from this recording. Try again, or write it in Settings › Skills." })
-        return clean
+        return { ...clean, ...(found.groupId ? { groupId: found.groupId } : {}), ...(found.update ? { id: found.update.id } : {}) }
       })
 
       const save = Effect.fn('Skills.save')(function* (input: SkillDraft) {
+        if (input.groupId !== undefined && (!input.groupId || input.botId !== null))
+          return yield* new InvalidInput({ message: 'Choose a group or a bot for this skill.' })
         // An older client can omit the template ID on edits. Keep the stored identity
         // and apply its size limit before cleaning so an app guide cannot be truncated.
         const id = input.id

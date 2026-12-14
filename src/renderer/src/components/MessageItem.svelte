@@ -23,6 +23,7 @@
   import PostCard from './PostCard.svelte'
   import { formatCost, usageDetail } from '@/lib/usage'
   import { listEditing } from '@/lib/textarea'
+  import { highlightMessage } from '@/lib/mentionHighlights'
   import { isTouch } from '@/lib/device'
 
   let {
@@ -30,6 +31,8 @@
     last = false,
     far = false,
     primary = false,
+    onGroupReply,
+    groupRetry = false,
     showAuthor = false,
     queued = false
   }: {
@@ -39,12 +42,24 @@
     far?: boolean
     /** The primary view combines jobs and disables branch edits. */
     primary?: boolean
+    onGroupReply?: (id: string) => void
+    groupRetry?: boolean
     showAuthor?: boolean
     queued?: boolean
   } = $props()
-  const author = $derived(primary || showAuthor ? (app.bots.find((b) => b.id === node.message.authorBotId) ?? (primary ? app.primaryBot : null)) : null)
-
   const message = $derived(node.message)
+  let userText = $state<HTMLDivElement>()
+  $effect(() => {
+    if (userText && app.groupMentionPattern && message.content.includes('@'))
+      return highlightMessage(userText, app.groupMentionPattern)
+  })
+  const author = $derived.by(() => {
+    if (!primary && !showAuthor) return null
+    const bot = app.bots.find((b) => b.id === message.authorBotId)
+    if (bot) return bot
+    if (app.group) return { name: message.formerAuthor ?? 'Former member', avatar: null }
+    return primary ? app.primaryBot : null
+  })
   const streaming = $derived(message.status === 'streaming')
   /** Paused at a usage limit: stopped, and goes on by itself once it resets (lib/meter.svelte.ts). A stuck pause is status 'paused'. */
   const limitPause = $derived(message.status === 'stopped' ? meter.pauseFor(message.id) : null)
@@ -63,7 +78,8 @@
   const asked = $derived(app.askIn(message.id))
   // The Stop shortcut works while another app covers the chat; say so while a computer reply runs.
   // Tomo's own conversation never uses the computer: that work runs in a job's thread.
-  const computerRun = $derived(streaming && !primary && app.chat.computerEnabled && app.computerSupported)
+  const computerRun = $derived(streaming && !primary && app.computerSupported &&
+    (app.group ? app.computerOwners.has(message.id) : app.chat.computerEnabled))
   const doing = $derived(streaming && !wait ? (app.computerDoing.get(message.id) ?? null) : null)
   /** Keep the finished Show-me card inert briefly so consecutive steps reuse it without flickering. */
   const WAIT_HOLD = 200
@@ -209,11 +225,11 @@
 {:else if message.post?.kind === 'topic'}
   <div class="msg flex items-center gap-4 {far ? 'far' : ''}" role="separator" aria-label="New topic" data-topic in:fade={{ duration: fresh ? 200 : 0 }}>
     <span class="flex-1 border-t border-line"></span>
-    <span class="mono-label shrink-0" use:tip={`${app.currentBot?.name ?? 'Tomo'} starts afresh from here`}>New topic</span>
+    <span class="mono-label shrink-0" use:tip={`${app.group ? 'The group' : app.currentBot?.name ?? 'Tomo'} starts afresh from here`}>New topic</span>
     <span class="flex-1 border-t border-line"></span>
   </div>
 {:else if message.post || (message.role === 'user' && message.authorBotId)}
-  <div class="msg {far ? 'far' : ''}">
+  <div class="msg {message.post?.kind === 'report' ? '-mx-4' : ''} {far ? 'far' : ''}">
     <PostCard {message} {fresh} />
     {#if queued}{@render queuedNote('mt-2 pl-2')}{/if}
   </div>
@@ -263,14 +279,14 @@
             }}
           ></textarea>
         {:else}
-          <div class="px-4 py-2 text-reading break-words whitespace-pre-wrap text-fg" data-user-text>{message.content}</div>
+          <div bind:this={userText} class="px-4 py-2 text-reading break-words whitespace-pre-wrap text-fg" data-user-text>{message.content}</div>
         {/if}
       </div>
     {/if}
 
     {#if !editing}
       <div class="flex h-8 shrink-0 items-center opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100" data-user-actions>
-        {#if !primary}
+        {#if !primary && !app.group}
           <BranchSwitcher {node} disabled={busy} />
           <button class="icon-btn" use:tip={'Edit · makes a branch'} disabled={busy} onclick={startEdit}><Icon name="edit" size={16} /></button>
         {/if}
@@ -289,18 +305,22 @@
       </div>
     {/if}
   </div>
-{:else if message.role === 'assistant'}
+{:else if message.role === 'assistant' && !(app.group && message.status === 'complete' && !/\S/.test(message.content) && !message.attachments.length)}
   <!-- data-reply-scope: text selected in here can be quoted in a reply (SelectionReply). -->
   <div class="msg group flex flex-col gap-4 {far ? 'far' : ''}" data-reply-scope in:fade={{ duration: fresh ? 200 : 0 }}>
     {#if author}
       <div class="flex h-6 min-w-0 items-center gap-2 text-body" data-reply-author>
-        <BotAvatar bot={author} size={24} state={streaming ? 'thinking' : ''} presence={showAuthor && streaming ? (app.presence[author.id] ?? null) : null} />
-        <span class="shrink-0 font-medium text-fg">{author.name}</span>
+        <BotAvatar bot={author} size={24} state={streaming ? 'thinking' : ''} presence={showAuthor && streaming && 'id' in author ? (app.presence[author.id] ?? null) : null} />
+        <span class="max-w-[65%] shrink-0 truncate font-medium text-fg">{author.name}</span>
+        {#if app.group?.roles && message.authorBotId && app.group.roles[message.authorBotId]}
+          <span class="truncate text-caption text-fg-3">{app.group.roles[message.authorBotId]}</span>
+        {/if}
+        {#if app.group && computerRun}<Icon name="monitor" size={16} />{/if}
       </div>
     {/if}
     {#each blocks as block, i (i)}
       {#if block.type === 'text'}
-        <Markdown source={block.content} streaming={streaming && i === blocks.length - 1} live={live && i === blocks.length - 1} />
+        <Markdown source={block.content} mentions={app.groupMentionPattern} streaming={streaming && i === blocks.length - 1} live={live && i === blocks.length - 1} />
       {:else if block.type === 'steps'}
         <StepList steps={block.steps} {live} running={streaming && i === blocks.length - 1} done={!streaming} doing={i === blocks.length - 1 ? doing : null} {browsing} />
       {:else}
@@ -400,11 +420,15 @@
           <span class="min-w-0">{notice[message.status]}{#if message.error}{' '}<span class="text-fg-2">{message.error}</span>{/if}</span>
         </span>
         <span class="flex items-center gap-2">
-          <button class="btn sm" disabled={busy} onclick={() => app.regenerate(message.id)}>Retry</button>
-          {#if message.status !== 'error' || message.content}
-            <button class="btn solid sm" disabled={busy} data-resume={message.status === 'interrupted' || undefined} onclick={() => app.continueReply(message.id)}
-              >{message.status === 'interrupted' ? 'Resume' : 'Continue'}</button
-            >
+          {#if groupRetry}
+            <button class="btn sm" data-group-retry disabled={busy || app.groupBusy.has(app.shownId)} onclick={() => app.resumeGroup(message.id)}>Retry</button>
+          {:else if !app.group}
+            <button class="btn sm" disabled={busy} onclick={() => app.regenerate(message.id)}>Retry</button>
+            {#if message.status !== 'error' || message.content}
+              <button class="btn solid sm" disabled={busy} data-resume={message.status === 'interrupted' || undefined} onclick={() => app.continueReply(message.id)}
+                >{message.status === 'interrupted' ? 'Resume' : 'Continue'}</button
+              >
+            {/if}
           {/if}
         </span>
       </div>
@@ -416,11 +440,16 @@
           ? 'opacity-100'
           : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'}"
       >
-        {#if !primary}<BranchSwitcher {node} disabled={busy} />{/if}
+        {#if !primary && !app.group}<BranchSwitcher {node} disabled={busy} />{/if}
         <button class="icon-btn" use:tip={copied ? 'Copied' : 'Copy'} onclick={copy}><Icon name={copied ? 'check' : 'copy'} size={16} /></button>
-        {#if !primary}
+        {#if !primary && !app.group}
           <button class="icon-btn" use:tip={'Regenerate · makes a branch'} disabled={busy} onclick={() => app.regenerate(message.id)}>
             <Icon name="refresh" size={16} />
+          </button>
+        {/if}
+        {#if onGroupReply && message.content}
+          <button class="icon-btn" data-group-handoff use:tip={'Reply or ask another bot'} aria-label="Reply or ask another bot" onclick={() => onGroupReply?.(message.id)}>
+            <Icon name="reply" size={16} />
           </button>
         {/if}
         {#if stat || message.usage}
