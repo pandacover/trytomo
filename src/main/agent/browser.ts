@@ -2,13 +2,13 @@ import { createSdkMcpServer, tool } from './runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
 import type { Step } from '@shared/steps'
-import type { BrowserApi, PageSnapshot, Reading, SearchResult } from '../services/Browser'
+import type { BrowserApi, BrowserGuards, PageSnapshot, Reading, SearchResult } from '../services/Browser'
 import type { ToolModuleFactory } from './module'
 import { scrubSecrets, shownText, withSecrets } from './secrets'
 
 export const BROWSER_INSTRUCTIONS = `You can operate a real web browser that the user watches in a side panel. Its tools (mcp__browser__*) are deferred: load the ones you need with ToolSearch first, for example "select:mcp__browser__search,mcp__browser__read".
 - To find something out, use search, then read the best two or three results. Search snippets are not answers: never act on or explain something you only saw in a snippet. Prefer official manuals, wikis and recent guides, check which version or date a page is about (apps and games change their menus), and when sources disagree say so.
-- To operate a page (forms, buttons, sign-ins), start with navigate or snapshot. A snapshot lists interactive elements as [ref] role "name"; act on them by ref. Refs change after the page changes, so use the refs from the most recent result.
+- To operate a page (forms, buttons, sign-ins), start with navigate or snapshot. A snapshot lists interactive elements as [ref] role "name"; act on them by ref. Only the latest observation is current. Pass its observation ID for keys or screenshot coordinates. If the page changed, reassess the new observation before acting.
 - Every action returns a fresh snapshot. Take a screenshot only when you need to see layout, images or visual state.
 - When a screenshot is wanted, by the user or in the task you were given, take one with save set: it is attached to your reply, and your report carries it to whoever asked, so don't describe the file or paste it. When a screen recording or video is wanted, record with start, do what should be seen, then record with stop before your reply ends, and give the path of the saved video in your reply.
 - Work in small steps and check the result of each one. If something fails twice, try a different approach or explain what is blocking you.
@@ -48,6 +48,7 @@ const describe = (snap: PageSnapshot, textBudget: number) =>
   [
     `URL: ${snap.url}`,
     `Title: ${snap.title}`,
+    `Observation: ${snap.observation ?? '(unavailable)'}`,
     `Scroll: ${snap.scroll.y} of ${Math.max(0, snap.scroll.height - snap.scroll.viewport)}px`,
     'Interactive elements:',
     clipElements(snap.elements) || '(none)',
@@ -89,7 +90,7 @@ interface Outcome {
 const say = (text: string, step: Omit<Step, 'tool'>): Outcome => ({ content: [{ type: 'text', text }], step })
 
 export const browserModule =
-  (browser: BrowserApi): ToolModuleFactory =>
+  (browser: BrowserApi, guards: BrowserGuards = {}): ToolModuleFactory =>
   (ctx) => {
     /** Element names from the latest snapshot, by ref, for readable step labels. */
     const refs = new Map<string, string>()
@@ -100,7 +101,7 @@ export const browserModule =
     const remember = (snap: PageSnapshot) => {
       refs.clear()
       for (const line of snap.elements.split('\n')) {
-        const m = /^\[(e\d+)\] (\S+) "([^"]*)"/.exec(line)
+        const m = /^\[(e[a-z0-9]+(?:-\d+)?)\] (\S+) "([^"]*)"/.exec(line)
         if (m) refs.set(m[1]!, m[3] ? `“${clip(m[3], 40)}”` : m[2]!)
       }
     }
@@ -109,10 +110,20 @@ export const browserModule =
       used = true
       const outcome = await Effect.runPromise(
         work.pipe(
-          Effect.catch((e: { message: string }) =>
-            Effect.succeed<Outcome & { error?: true }>({
-              ...say(`Error: ${e.message}`, { label: `${name} failed`, ok: false, detail: clip(e.message, 160) }),
-              error: true
+          Effect.catch((e: { message: string; stale?: boolean; refresh?: boolean }) =>
+            Effect.gen(function* () {
+              let evidence = ''
+              if (e.stale && e.refresh !== false && guards.canObserve?.() !== false && !guards.beforeInput?.()) {
+                const snap = yield* browser.snapshot.pipe(Effect.catch(() => Effect.succeed(null)))
+                if (snap) {
+                  remember(snap)
+                  evidence = '\n' + describe(snap, 2500)
+                }
+              }
+              return {
+                ...say(`Error: ${e.message}${evidence}`, { label: `${name} failed`, ok: false, detail: clip(e.message, 160) }),
+                error: true as const
+              }
             })
           )
         ),
@@ -176,10 +187,10 @@ export const browserModule =
       ),
       tool(
         'click',
-        'Click an element by ref, or a point: x and y in the pixels of the latest screenshot.',
-        { ref: z.string().optional().describe('Element ref from the latest snapshot, such as e12'), x: z.number().optional(), y: z.number().optional() },
+        'Click by ref, or supply x and y in screenshot pixels and the matching observation ID.',
+        { ref: z.string().optional().describe('Element ref from the latest snapshot, such as e9b7g-12'), x: z.number().optional(), y: z.number().optional(), observation: z.string().optional() },
         (a) =>
-          run('click', withSnap(a.ref ? `Clicked ${nameOf(a.ref)}` : `Clicked at ${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`, browser.click(a)))(),
+          run('click', withSnap(a.ref ? `Clicked ${nameOf(a.ref)}` : `Clicked at ${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`, browser.click(a, guards)))(),
         { searchHint: 'click a button or link on the web page, press, select, tap' }
       ),
       tool(
@@ -190,15 +201,15 @@ export const browserModule =
           // {{secret:name}} becomes the saved value only here, after the step line is made from the placeholder.
           const typed = withSecrets(a.text)
           if ('error' in typed) return Promise.resolve({ content: [{ type: 'text' as const, text: `Error: ${typed.error}` }], isError: true })
-          return run('type', withSnap(`Typed “${clip(shownText(a.text), 40)}” into ${nameOf(a.ref)}${a.submit ? ' and submitted' : ''}`, browser.type(a.ref, typed.text, a.submit === true)))()
+          return run('type', withSnap(`Typed “${clip(shownText(a.text), 40)}” into ${nameOf(a.ref)}${a.submit ? ' and submitted' : ''}`, browser.type(a.ref, typed.text, a.submit === true, guards)))()
         },
         { searchHint: 'type text into a form field or search box on a web page, fill in a form' }
       ),
       tool(
         'press',
         'Press a key or chord in the page, e.g. Enter, Escape, Tab, ArrowDown, F5, Control+A, Shift+Tab. A key is one character or a key name; modifiers are Control, Shift, Alt and Meta.',
-        { keys: z.string() },
-        (a) => run('press', withSnap(`Pressed ${a.keys}`, browser.press(a.keys)))(),
+        { keys: z.string(), observation: z.string().describe('Observation ID with the intended focus') },
+        (a) => run('press', withSnap(`Pressed ${a.keys}`, browser.press(a.keys, a.observation, guards)))(),
         { searchHint: 'press a keyboard key or shortcut in the web page' }
       ),
       tool(
@@ -207,7 +218,7 @@ export const browserModule =
         { direction: z.enum(['up', 'down']), amount: z.number().optional().describe('Pixels, default 600') },
         (a) => {
           const amount = Math.abs(a.amount || 600)
-          return run('scroll', withSnap(`Scrolled ${a.direction}`, browser.scroll(a.direction === 'up' ? -amount : amount)))()
+          return run('scroll', withSnap(`Scrolled ${a.direction}`, browser.scroll(a.direction === 'up' ? -amount : amount, guards)))()
         },
         { searchHint: 'scroll the web page down or up to see more' }
       ),
@@ -227,7 +238,8 @@ export const browserModule =
             yield* status(a.save ? 'Taking a screenshot' : 'Looking at the page')
             const shot = yield* browser.screenshot()
             const image = { type: 'image' as const, data: shot.dataUrl.replace(/^data:[^,]*,/, ''), mimeType: 'image/jpeg' }
-            if (!a.save) return { content: [image], step: { label: 'Looked at the page', ok: true } }
+            const token = { type: 'text' as const, text: `Observation: ${shot.observation} (required for clicks by x and y)` }
+            if (!a.save) return { content: [token, image], step: { label: 'Looked at the page', ok: true } }
             const file = `screenshot-${stamp()}.png`
             const attached = yield* Effect.tryPromise({
               try: () => ctx.attach({ name: file, mime: 'image/png', data: shot.png.buffer }),
@@ -237,9 +249,9 @@ export const browserModule =
               Effect.catch((e) => Effect.succeed(e.message))
             )
             if (attached !== null)
-              return { content: [{ type: 'text' as const, text: `The screenshot could not be attached to your reply: ${attached}` }, image], step: { label: 'Took a screenshot', ok: false, detail: `Could not attach it: ${attached}` } }
+              return { content: [{ type: 'text' as const, text: `The screenshot could not be attached to your reply: ${attached}` }, token, image], step: { label: 'Took a screenshot', ok: false, detail: `Could not attach it: ${attached}` } }
             const carried = ctx.jobId ? ' Your report carries it to whoever asked.' : ''
-            return { content: [{ type: 'text' as const, text: `Saved as ${file} and attached to your reply.${carried}` }, image], step: { label: 'Took a screenshot', ok: true, detail: file } }
+            return { content: [{ type: 'text' as const, text: `Saved as ${file} and attached to your reply.${carried}` }, token, image], step: { label: 'Took a screenshot', ok: true, detail: file } }
           }))(),
         { searchHint: 'screenshot of the web page: see layout, images, how it looks; capture an image for the user', annotations: { readOnlyHint: true } }
       ),

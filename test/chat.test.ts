@@ -43,7 +43,7 @@ const fakeBrowser = (log: string[]) =>
       type: (ref, text) => Effect.sync(() => (log.push(`type ${ref} ${text}`), page())),
       press: (k) => Effect.sync(() => (log.push(`press ${k}`), page())),
       scroll: (dy) => Effect.sync(() => (log.push(`scroll ${dy}`), page())),
-      screenshot: () => Effect.succeed({ dataUrl: 'data:image/jpeg;base64,AAAA', png: new Uint8Array(4) }),
+      screenshot: () => Effect.succeed({ observation: 'shot123', dataUrl: 'data:image/jpeg;base64,AAAA', png: new Uint8Array(4) }),
       evaluate: () => Effect.succeed('42'),
       elementAt: () => Effect.succeed(null),
       screencast: () => Effect.void,
@@ -842,7 +842,11 @@ describe('browser', () => {
     const s = await browserChat(t)
     await t.run(sendTo(s, s.rootId, 'Screenshot and record it'))
     await t.waitForDone(1)
-    expect(contents[0]).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/jpeg' } as never])
+    expect(contents[0]).toEqual([
+      { type: 'text', text: expect.stringContaining('Observation: shot123') },
+      { type: 'image', data: 'AAAA', mimeType: 'image/jpeg' }
+    ])
+    expect(contents[1]![1]!.text).toContain('Observation: shot123')
     expect(contents[1]![0]!.text).toMatch(/^Saved as screenshot-\d{6}\.png and attached to your reply\.$/)
     expect(contents[3]![0]!.text).toBe('Recording stopped after 7s and saved to C:\\Videos\\Tomo\\recording-1.webm')
     const message = (await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message

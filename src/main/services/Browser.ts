@@ -6,10 +6,30 @@ import { normalizeUrl } from '@shared/url'
 import { errorMessage } from '../errors'
 import { sleep, within } from '../bounded'
 import { comboParts } from '../computer/platform/types'
+import { BEGIN_OBSERVATION_JS, INTERACTIVE, OBSERVE_SHOT_JS, TARGET_WORLD, targetJs, type BrowserPoint, type BrowserTarget, type Check } from './browserTargets'
 
-export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String }) {}
+export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String, stale: Schema.optional(Schema.Boolean), refresh: Schema.optional(Schema.Boolean) }) {}
+
+export interface BrowserProposal {
+  action: 'click' | 'type' | 'press'
+  url: string
+  label: string
+  role: string
+  context: string
+  text?: string
+  submit?: boolean
+  submits?: boolean
+  keys?: string
+}
+
+export interface BrowserGuards {
+  beforeInput?: () => string | null
+  canObserve?: () => boolean
+  authorize?: (proposal: BrowserProposal, signal: AbortSignal) => Promise<boolean>
+}
 
 export interface PageSnapshot {
+  observation?: string
   url: string
   title: string
   elements: string
@@ -31,6 +51,7 @@ export interface SearchResult {
 }
 
 export interface Shot {
+  observation?: string
   /** JPEG data URL, downscaled for sending to a model. */
   dataUrl: string
   png: Uint8Array<ArrayBuffer>
@@ -54,6 +75,7 @@ export const CURSOR_GLIDE_MS = 360
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
 export const SNAPSHOT_JS = `(() => {
+  ${BEGIN_OBSERVATION_JS}
   const MAX = 300
   const visible = (el) => {
     const r = el.getBoundingClientRect()
@@ -61,22 +83,22 @@ export const SNAPSHOT_JS = `(() => {
     const s = getComputedStyle(el)
     return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05
   }
-  const sel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick]'
-  document.querySelectorAll('[data-agent-ref]').forEach((e) => e.removeAttribute('data-agent-ref'))
+  const sel = ${JSON.stringify(INTERACTIVE)}
   const clip = (s, n) => String(s || '').trim().replace(/\\s+/g, ' ').slice(0, n)
   let n = 0
   const lines = []
   for (const el of document.querySelectorAll(sel)) {
     if (n >= MAX) break
     if (!visible(el)) continue
-    const ref = 'e' + ++n
-    el.setAttribute('data-agent-ref', ref)
+    const ref = 'e' + observation + '-' + ++n
+    refs.set(ref, remember(el))
     const tag = el.tagName.toLowerCase()
     const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : tag)
     const name = clip(el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.alt || el.name, 80)
     const extra = []
     if ((tag === 'input' || tag === 'textarea') && el.value) extra.push('value="' + clip(el.value, 40) + '"')
     if (el.placeholder) extra.push('placeholder="' + clip(el.placeholder, 40) + '"')
+    if (el === document.activeElement) extra.push('focused')
     if (el.disabled) extra.push('disabled')
     if (el.checked) extra.push('checked')
     if (tag === 'a') extra.push('href="' + clip(el.getAttribute('href'), 80) + '"')
@@ -85,6 +107,7 @@ export const SNAPSHOT_JS = `(() => {
     lines.push('[' + ref + '] ' + role + ' "' + name + '"' + (extra.length ? ' ' + extra.join(' ') : ''))
   }
   return {
+    observation,
     url: location.href,
     title: document.title,
     elements: lines.join('\\n'),
@@ -161,24 +184,6 @@ export const RESULTS_JS = `(() => {
     if (out.length >= 8) break
   }
   return out
-})()`
-
-/** Scrolls a ref'd element into view and returns its centre in viewport CSS pixels. */
-const centerJs = (ref: string) => `(() => {
-  const el = document.querySelector('[data-agent-ref="${ref.replace(/[^\w-]/g, '')}"]')
-  if (!el) return null
-  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-  const r = el.getBoundingClientRect()
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2, editable: el.matches('input,textarea,[contenteditable],[contenteditable=true]') }
-})()`
-
-const selectAllJs = (ref: string) => `(() => {
-  const el = document.querySelector('[data-agent-ref="${ref.replace(/[^\w-]/g, '')}"]')
-  if (!el) return false
-  el.focus()
-  if (typeof el.select === 'function') el.select()
-  else document.execCommand('selectAll')
-  return true
 })()`
 
 const elementAtJs = (x: number, y: number) => `(() => {
@@ -287,10 +292,10 @@ export interface BrowserApi {
   readonly snapshot: Effect.Effect<PageSnapshot, BrowserError>
   readonly search: (query: string) => Effect.Effect<SearchResult[], BrowserError>
   readonly read: (url: string | null) => Effect.Effect<Reading, BrowserError>
-  readonly click: (target: { ref?: string; x?: number; y?: number }) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly type: (ref: string, text: string, submit: boolean) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly press: (keys: string) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly scroll: (dy: number) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly click: (target: BrowserTarget, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly type: (ref: string, text: string, submit: boolean, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly press: (keys: string, observation?: string, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly scroll: (dy: number, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
   readonly screenshot: (rect?: { x: number; y: number; width: number; height: number }) => Effect.Effect<Shot, BrowserError>
   readonly evaluate: (code: string) => Effect.Effect<string, BrowserError>
   readonly elementAt: (x: number, y: number) => Effect.Effect<ElementInfo | null, BrowserError>
@@ -322,8 +327,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       let guest: WebContents | null = null
       let waiting: Array<() => void> = []
       let casting = false
-      /** CSS pixels per pixel of the last full screenshot, used to map clicks. */
-      let shotScale = 1
+      // The token is random and lives only as long as the page and its owner.
+      let current: { observation: string; scale?: number } | null = null
       // Coalesce frames but always send the latest.
       let frameAt = 0
       let heldFrame: string | null = null
@@ -376,8 +381,11 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         )
       })
 
-      const cdp = (wc: WebContents, method: string, params: object = {}) =>
+      const cdp = (wc: WebContents, method: string, params: object = {}, guards?: BrowserGuards, observation?: string) =>
         attempt(method, async () => {
+          const blocked = guards?.beforeInput?.()
+          if (blocked) throw new Error(blocked)
+          if (live() !== wc || (observation && current?.observation !== observation)) throw new Error('Browser tab changed.')
           if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
           return (await within(wc.debugger.sendCommand(method, params), commandMs, 'The page')) as unknown
         })
@@ -434,7 +442,40 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           await textSettled(wc)
         })
 
-      const snapshotOf = (wc: WebContents) => exec<PageSnapshot>(wc, SNAPSHOT_JS)
+      const isolated = <A>(wc: WebContents, code: string) =>
+        within(wc.executeJavaScriptInIsolatedWorld(TARGET_WORLD, [{ code }]) as Promise<A>, scriptMs, 'The page')
+      const snapshotOf = (wc: WebContents) =>
+        attempt('Observing page', async () => {
+          const by = owner
+          const snap = await isolated<PageSnapshot>(wc, SNAPSHOT_JS)
+          if (live() !== wc || owner !== by || !snap.observation) throw new Error('Browser tab changed.')
+          current = { observation: snap.observation }
+          return snap
+        })
+
+      const stale = (refresh = false) => new BrowserError({ refresh, message: 'The observed browser target changed or is unavailable. Check the current state before continuing.', stale: true })
+      type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits'> & { protected?: boolean }
+      const resolve = (wc: WebContents, target: BrowserTarget, check: Check, point?: BrowserPoint, expectedText?: string) =>
+        Effect.gen(function* () {
+          if (!current || live() !== wc || target.observation !== current.observation) return yield* Effect.fail(stale())
+          const found = yield* attempt('Checking target', () => isolated<Point | null>(wc, targetJs(target, check, point && { x: point.x, y: point.y }, expectedText)))
+          if (current?.observation !== target.observation || live() !== wc) return yield* Effect.fail(stale())
+          if (!found) return yield* Effect.fail(stale(true))
+          return found
+        })
+
+      const authorize = (guards: BrowserGuards | undefined, point: Point, action: Pick<BrowserProposal, 'action' | 'text' | 'keys' | 'submit'>) =>
+        Effect.gen(function* () {
+          const blocked = guards?.beforeInput?.()
+          if (blocked) return yield* Effect.fail(fail(blocked))
+          if (!guards?.authorize) return
+          const { url, label, role, context, submits } = point
+          const allowed = yield* Effect.tryPromise({
+            try: (signal) => guards.authorize!({ ...action, text: point.protected ? undefined : action.text, url, label, role, context, submits }, signal),
+            catch: () => fail('Could not verify browser authorization.')
+          })
+          if (!allowed) return yield* Effect.fail(fail('The browser action was not authorized.'))
+        })
 
       // Skip cursor animation delays when nobody can see or record the panel.
       const moveCursor = (x: number, y: number) =>
@@ -443,42 +484,58 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           if (onShow || casting || agentRecording) await sleep(CURSOR_GLIDE_MS)
         })
 
-      const mouseClick = (wc: WebContents, x: number, y: number) =>
+      const mouseClick = (wc: WebContents, target: BrowserTarget, point: Point, check: 'click' | 'type', guards?: BrowserGuards) =>
         Effect.gen(function* () {
+          const { x, y } = point
           yield* moveCursor(x, y)
-          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
-          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+          yield* resolve(wc, target, check, point)
+          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, guards, target.observation)
+          // Hover handlers can open menus, move the target or replace the field.
+          yield* resolve(wc, target, check, point)
+          // Once the button is down, Stop must not strand it there.
+          yield* Effect.uninterruptible(Effect.gen(function* () {
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, guards, target.observation)
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+          }))
           emit({ type: 'cursor', x, y, click: true })
-          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
         })
 
-      const center = (wc: WebContents, ref: string) =>
-        exec<{ x: number; y: number; editable: boolean } | null>(wc, centerJs(ref)).pipe(
-          Effect.flatMap((c) => (c ? Effect.succeed(c) : Effect.fail(fail(`No element ${ref}. Take a new snapshot.`))))
-        )
-
-      const pressKeys = (wc: WebContents, combo: string) =>
+      const pressKeys = (wc: WebContents, combo: string, target: BrowserTarget, guards?: BrowserGuards, point?: BrowserPoint, expectedText?: string) =>
         Effect.gen(function* () {
           const { key, code, vk, modifiers, text } = yield* Effect.try({ try: () => parseKeys(combo), catch: (e) => fail(errorMessage(e)) })
           const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers }
-          yield* cdp(wc, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) })
-          yield* cdp(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+          const check = key === 'Enter' ? 'enter' : 'press'
+          if (!point) {
+            const focus = yield* resolve(wc, target, check)
+            yield* authorize(guards, focus, { action: 'press', keys: combo })
+            yield* resolve(wc, target, check, focus)
+          } else yield* resolve(wc, target, 'submit', point, expectedText)
+          yield* Effect.uninterruptible(Effect.gen(function* () {
+            yield* cdp(wc, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) }, guards, target.observation)
+            yield* cdp(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+          }))
         })
 
       const shoot = (wc: WebContents, rect?: { x: number; y: number; width: number; height: number }) =>
         attempt('Screenshot', async () => {
           const r = rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) } : undefined
           // Map the viewport to CSS pixels for clicks. Region captures and PNGs keep device resolution.
-          const cssWidth = r ? null : await run<number>(wc, 'innerWidth').catch(() => null)
+          const by = owner
+          const shot = r ? null : await isolated<{ observation: string; width: number }>(wc, OBSERVE_SHOT_JS)
+          const cssWidth = shot?.width
           const image = await within(wc.capturePage(r), commandMs, 'The page')
           const full = image.getSize().width
           const width = Math.max(1, Math.min(Math.round(cssWidth || full), full, SHOT_MAX_WIDTH))
           // Encode only the requested format. Both encoders block the main process.
           let dataUrl: string | undefined
           let png: Uint8Array<ArrayBuffer> | undefined
+          if (shot) {
+            if (live() !== wc || by !== owner) throw new Error('Browser tab changed.')
+            current = { observation: shot.observation, scale: shot.width / width }
+          }
           return {
+            observation: shot?.observation,
             get dataUrl() {
-              if (cssWidth) shotScale = cssWidth / width
               return (dataUrl ??= `data:image/jpeg;base64,${(width < full ? image.resize({ width }) : image).toJPEG(72).toString('base64')}`)
             },
             get png() {
@@ -528,7 +585,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             if (!wc || wc.getType() !== 'webview') return Effect.fail(fail('Not a browser view'))
             guest = wc
             casting = false
-            shotScale = 1
+            current = null
+            wc.on('did-start-navigation', (event) => {
+              if (guest === wc && event.isMainFrame) current = null
+            })
             agentRecording = false
             wc.debugger.on('message', (_e, method, params) => {
               if (method !== 'Page.screencastFrame') return
@@ -583,45 +643,51 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             return yield* exec<Reading>(wc, READ_JS)
           }),
 
-        click: (target) =>
+        click: (input, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            const point = target.ref
-              ? yield* center(wc, target.ref)
-              : target.x !== undefined && target.y !== undefined
-                ? { x: target.x * shotScale, y: target.y * shotScale }
-                : yield* Effect.fail(fail('click needs a ref or x and y'))
-            yield* mouseClick(wc, point.x, point.y)
+            const scale = current?.scale
+            const target = input.ref
+              ? { ref: input.ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(input.ref)?.[1] }
+              : input.x !== undefined && input.y !== undefined && scale
+                ? { observation: input.observation, x: input.x * scale, y: input.y * scale }
+                : yield* Effect.fail(stale())
+            const point = yield* resolve(wc, target, 'click')
+            yield* authorize(guards, point, { action: 'click' })
+            yield* mouseClick(wc, target, point, 'click', guards)
             yield* settle(wc)
             return yield* snapshotOf(wc)
           }),
 
-        type: (ref, text, submit) =>
+        type: (ref, text, submit, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            const point = yield* center(wc, ref)
-            yield* mouseClick(wc, point.x, point.y)
-            yield* exec(wc, selectAllJs(ref))
-            yield* cdp(wc, 'Input.insertText', { text })
-            if (submit) yield* pressKeys(wc, 'Enter')
+            const target = { ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(ref)?.[1] }
+            const point = yield* resolve(wc, target, 'type')
+            yield* authorize(guards, point, { action: 'type', text, submit })
+            yield* mouseClick(wc, target, point, 'type', guards)
+            yield* resolve(wc, target, 'select', point)
+            yield* resolve(wc, target, 'insert', point)
+            yield* cdp(wc, 'Input.insertText', { text }, guards, target.observation)
+            if (submit) yield* pressKeys(wc, 'Enter', target, guards, point, text)
             yield* settle(wc, submit ? 700 : 150)
             return yield* snapshotOf(wc)
           }),
 
-        press: (keys) =>
+        press: (keys, observation, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            yield* pressKeys(wc, keys)
+            yield* pressKeys(wc, keys, { observation }, guards)
             yield* settle(wc, 300)
             return yield* snapshotOf(wc)
           }),
 
-        scroll: (dy) =>
+        scroll: (dy, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
             const [w, h] = (yield* exec<[number, number]>(wc, '[innerWidth, innerHeight]'))
             yield* moveCursor(w / 2, h / 2)
-            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy })
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards)
             yield* settle(wc, 350)
             return yield* snapshotOf(wc)
           }),
@@ -670,6 +736,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
         status: (label, by) =>
           Effect.sync(() => {
+            if (by && (by.messageId !== owner?.messageId || by.sessionId !== owner.sessionId)) current = null
             owner = by ?? owner
             emit({ type: 'control', active: true, label, by: owner })
           }),
@@ -681,6 +748,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             emit({ type: 'record', on: false })
           }
           emit({ type: 'control', active: false, label: '', by: owner })
+          current = null
           owner = null
         })
       }
