@@ -1,27 +1,22 @@
 // X11 only. XWayland cannot see or drive the other apps. Screenshots include Tomo, so
 // restore the previous app before capture. Coordinates are X screen pixels.
-// Debian/Ubuntu packages: xdotool x11-utils wmctrl imagemagick xdg-utils
+// Debian/Ubuntu packages: xdotool x11-utils wmctrl imagemagick xdg-utils python3-gi gir1.2-atspi-2.0 at-spi2-core
 import { type ChildProcess, spawn } from 'node:child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { readFile, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node:path'
 import { runProcess } from './proc'
+import { makeLinuxAccess } from './linuxAccess'
 import { withStroke } from './stroke'
 import { X11_PATH } from './x11Path'
-import { type FileHit, type Modifier, type Platform, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
+import { DesktopInputError, type FileHit, type Modifier, type Platform, type ScreenRect, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
 
 export const linuxSupported = (env: NodeJS.ProcessEnv = process.env) => {
   if (!env['DISPLAY']) return false
   const session = env['XDG_SESSION_TYPE']
   if (session === 'wayland') return false
   return !(env['WAYLAND_DISPLAY'] && session !== 'x11')
-}
-
-const NO_CONTROLS =
-  "Reading controls isn't available on Linux yet. Use look_at_screen and click by pixel coordinates instead."
-const noControls = async (): Promise<never> => {
-  throw new Error(NO_CONTROLS)
 }
 
 /** Characters per xdotool call when typing: cancel() takes effect between chunks. */
@@ -568,6 +563,16 @@ export const makeLinuxPlatform = (opts: {
     return geometry ? { ...window, bounds: geometry.bounds } : window
   }
 
+  // Only geometry goes to the teaching overlay, never field values or hit IDs.
+  const rect = ({ x, y, width, height }: ScreenRect) => ({ x, y, width, height })
+  const access = makeLinuxAccess(opts.ownerPid, async () => {
+    const w = await active()
+    if (!w?.pid || own(w) || !w.app || w.hidden) throw new DesktopInputError('target_changed')
+    const window = await framed(await info(w))
+    if (!window.bounds) throw new DesktopInputError('target_changed')
+    return { window, pid: w.pid }
+  }, run)
+
   let path: AbortController | undefined
   const pointerPath: NonNullable<Platform['pointerPath']> = async (points, window, signal) => {
     if (!window.id || !window.bounds || path) throw new Error('No available window for this path')
@@ -656,7 +661,7 @@ export const makeLinuxPlatform = (opts: {
 
   return {
     name: 'linux',
-    controls: false,
+    controls: true,
     remember: async () => {
       const w = await active()
       if (w && !own(w)) remembered = w
@@ -664,8 +669,8 @@ export const makeLinuxPlatform = (opts: {
       return w && !own(w) ? info(w) : info(remembered)
     },
     restoreFocus: async () => framed(await info(await bringBack())),
-    foreground: target,
-    actualForeground: async () => info(await active()),
+    foreground: async () => framed(await target()),
+    actualForeground: async () => framed(await info(await active())),
     windows: async () => {
       const ws = (await appWindows()).slice(0, 40)
       return Promise.all(ws.map(async (w) => ({ ...(await info(w)), ...(w.hidden ? { minimized: true } : {}) })))
@@ -705,7 +710,9 @@ export const makeLinuxPlatform = (opts: {
     },
     cursor: async () => parseMouse(await run('xdotool', ['getmouselocation', '--shell'])),
     move: async (x, y) => void (await act(moveTo(x, y))),
-    click: async (x, y, button, count, modifiers = []) => {
+    click: async (x, y, button, count, modifiers = [], hitId, form, evidence) => {
+      if (hitId || form || evidence) return access.click(x, y, button, count, modifiers, hitId, form, evidence)
+      // Low-level X11 primitive. The shared click dispatcher requires a native hit.
       const args = clickArgs(x, y, button, count, modifiers)
       try {
         await act([...moveTo(x, y), ...args])
@@ -748,12 +755,25 @@ export const makeLinuxPlatform = (opts: {
         else await act(['type', '--clearmodifiers', '--delay', '12', '--', seg.text])
       }
     },
-    keys: async (combo) => void (await act(['key', '--clearmodifiers', ...toXdotoolKeys(combo)], { failOnStderr: /No such key name/i })),
-    uiTree: noControls,
-    invoke: noControls,
-    setValue: noControls,
-    elementRect: noControls,
-    elementAt: async () => null,
+    keys: async (combo, check) => {
+      const chords = toXdotoolKeys(combo)
+      if (check) {
+        if (chords.length !== 1) throw new DesktopInputError('ambiguous')
+        return access.keys(chords[0]!, check)
+      }
+      await act(['key', '--clearmodifiers', ...chords], { failOnStderr: /No such key name/i })
+    },
+    uiTree: access.uiTree,
+    focused: access.focused,
+    pointAt: access.pointAt,
+    invoke: access.invoke,
+    setValue: access.setValue,
+    elementState: access.elementState,
+    elementRect: async id => rect(await access.elementState(id)),
+    elementAt: async (x, y) => {
+      const hit = await access.pointAt(x, y, 500, 'click')
+      return hit?.control ? rect(hit.control) : null
+    },
     search: async (q) => {
       const limit = Math.min(Math.max(q.limit ?? 25, 1), 100)
       const issues = new Set<string>()
@@ -800,6 +820,7 @@ export const makeLinuxPlatform = (opts: {
     },
     cancel: async () => {
       cancelGen++
+      access.cancel()
       path?.abort()
       for (const p of killable) p.kill('SIGTERM')
       // An interrupted drag must not leave the button held down. (Leave it alone otherwise: the
@@ -807,6 +828,8 @@ export const makeLinuxPlatform = (opts: {
       if (dragging) await run('xdotool', ['mouseup', '1']).catch(() => undefined)
     },
     dispose: () => {
+      cancelGen++
+      access.cancel()
       path?.abort()
       // Key presses in flight finish on their own (each is a short chunk), so no key is left held.
       for (const p of killable) p.kill('SIGTERM')

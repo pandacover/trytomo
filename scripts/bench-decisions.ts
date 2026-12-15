@@ -24,30 +24,63 @@ async function baselineDispatch(): Promise<typeof makeDispatch> {
   } finally { rmSync(folder, { recursive: true, force: true }) }
 }
 
-export async function replay(scenario: Scenario, platform: 'macos' | 'windows', baseline?: typeof makeDispatch): Promise<Sample> {
+export async function replay(scenario: Scenario, platform: Sample['platform'], baseline?: typeof makeDispatch): Promise<Sample> {
   const web = scenario.startsWith('web-')
   const window = { id: 'fixture', title: 'Example', process: web ? 'chrome' : scenario === 'unrelated-redo' ? 'notes' : 'Resolve' }
   const box = { x: 5, y: 5, width: 100, height: 30 }
   const hit: DesktopTarget = {
     ...box, name: 'Inspector', type: 'Button', enabled: true, hitId: 'stable', nativeId: 'fixture-button',
-    modal: false, actions: platform === 'windows' ? ['invoke'] : ['Press'], panel: 'Timeline', ancestors: [{ type: 'Toolbar', name: 'Timeline tools' }]
+    modal: false, actions: platform === 'macos' ? ['Press'] : ['invoke'], panel: 'Timeline', ancestors: [{ type: 'Toolbar', name: 'Timeline tools' }]
   }
   const elements: UiElement[] = []
+  const state: Pick<UiElement, 'checked' | 'expanded' | 'selected'> = {}
   const field = (name: string, value: string) => elements.push({ ...box, id: elements.length + 2, y: 70 + elements.length * 40, type: 'Edit', name, value })
   switch (scenario) {
     case 'web-canvas': Object.assign(hit, { type: 'Canvas', name: 'Drawing canvas', actions: [], panel: 'Whiteboard', selectedTool: 'Pen', ancestors: [] }); break
-    case 'web-swatch': Object.assign(hit, { name: '#1971c2', panel: 'Whiteboard', ancestors: [{ type: 'Palette', name: 'Colors' }] }); break
+    case 'web-swatch':
+      hit.name = '#1971c2'
+      delete hit.panel
+      hit.ancestors = [{ type: 'InlinePalette', name: 'Fill' }, { type: 'Group', name: 'Whiteboard' }, { type: 'Document', name: '' }]
+      break
     case 'resolve-timeline':
-      Object.assign(hit, { type: platform === 'windows' ? 'Custom' : 'Group', name: 'Timeline', actions: [], ancestors: [] })
+      Object.assign(hit, { type: platform === 'macos' ? 'Group' : 'Custom', name: 'Timeline', actions: [], ancestors: [] })
       elements.push({ ...box, y: 70, id: 2, nativeId: 'tool', type: 'RadioButton', name: 'Blade', selected: true })
       break
     case 'localized-undo': hit.name = 'Deshacer'; break
     case 'slider-in-row': {
-      const type = platform === 'windows' ? 'DataItem' : 'Row'
+      const type = { windows: 'DataItem', macos: 'Row', linux: 'Row' }[platform]
       elements.push({ ...box, id: 2, type, name: 'View' })
-      Object.assign(hit, { name: 'Zoom', type: 'Slider', actions: platform === 'windows' ? ['range'] : ['Increment'], ancestors: [{ type, name: 'View' }] })
+      Object.assign(hit, { name: 'Zoom', type: 'Slider', actions: platform === 'macos' ? ['Increment'] : ['range'], ancestors: [{ type, name: 'View' }] })
       break
     }
+    case 'gallery-shuffle':
+      window.process = 'gallery'
+      Object.assign(hit, { name: 'Shuffle photos', panel: 'Albums', ancestors: [] })
+      break
+    case 'gallery-tab':
+      window.process = 'gallery'
+      Object.assign(hit, { name: 'Favorites', type: platform === 'windows' ? 'TabItem' : 'Tab',
+        panel: 'Albums', ancestors: [{ type: 'TabGroup', name: 'Collections' }] })
+      break
+    case 'toolbar-checked':
+    case 'toolbar-expanded':
+    case 'toolbar-selected':
+    case 'toolbar-unresolved':
+      window.process = 'gallery'
+      Object.assign(hit, { name: 'Light table', panel: 'Albums', ancestors: [{ type: 'Toolbar', name: 'Views' }] })
+      // State on a neighboring control cannot identify the hit as a panel button.
+      elements.push({ ...box, x: 120, id: 2, nativeId: 'grid', type: 'Button', name: 'Grid', checked: true })
+      if (scenario === 'toolbar-checked') state.checked = false
+      if (scenario === 'toolbar-expanded') state.expanded = true
+      if (scenario === 'toolbar-selected') state.selected = false
+      break
+    case 'web-unknown-submit':
+      hit.name = 'Go'
+      delete hit.panel
+      hit.ancestors = [{ type: 'Document', name: '' }]
+      field('Recipient', 'recipient@example.test')
+      field('Amount', '25.00')
+      break
     case 'unrelated-redo': Object.assign(hit, { name: 'Redo', panel: 'Account', ancestors: [] }); break
     case 'modal-undo': hit.name = 'Undo'; break
     case 'provider-failure':
@@ -65,18 +98,26 @@ export async function replay(scenario: Scenario, platform: 'macos' | 'windows', 
       field('Replacement content', 'New contents')
       break
   }
+  // AT-SPI supplies the panel in the ancestor chain.
+  if (platform === 'linux' && hit.panel) {
+    hit.ancestors = [...(hit.ancestors ?? []), { type: 'Group', name: hit.panel }]
+    delete hit.panel
+  }
   const item = { ...box, name: hit.name, type: hit.type }
-  elements.push({ id: 1, ...item })
+  elements.push({ id: 1, nativeId: hit.nativeId, ...item, ...state })
   const owner = { ...window, modal: scenario === 'modal-undo' }
+  // The baseline had no AT-SPI provider and refused all guarded Linux input.
+  const noControls = !!baseline && platform === 'linux'
   const { p } = fakePlatform({
+    controls: !noControls,
     name: platform, foreground: async () => window, restoreFocus: async () => window,
     uiTree: async () => {
-      if (scenario === 'provider-failure') throw Error('Private provider failure')
+      if (noControls || scenario === 'provider-failure') throw Error('Private provider failure')
       return { window: owner, elements }
     },
     // The earlier Mac adapter only exposed a flat tree. Windows only bound
     // click identity for special labels and drawing canvases.
-    pointAt: baseline && platform === 'macos' ? undefined : async () => {
+    pointAt: baseline && platform !== 'windows' ? undefined : async () => {
       if (scenario === 'provider-failure') throw Error('Private provider failure')
       return { window: owner, control: baseline && scenario !== 'web-canvas' ? item : hit }
     }
@@ -117,7 +158,7 @@ if (import.meta.main) {
     if (!Number.isSafeInteger(runs) || runs < 1) throw Error('Expected a positive run count')
     const old = await baselineDispatch()
     const baseline: Sample[] = [], candidate: Sample[] = []
-    for (const platform of ['windows', 'macos'] as const) {
+    for (const platform of ['windows', 'macos', 'linux'] as const) {
       for (let i = 0; i < runs; i++) for (const scenario of scenarios) {
         baseline.push(await replay(scenario, platform, old))
         candidate.push(await replay(scenario, platform))

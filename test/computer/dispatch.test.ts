@@ -1,10 +1,23 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
+import { makeControl } from '../../src/main/computer/control'
 import { makeDispatch } from '../../src/main/computer/dispatch'
 import type { DesktopTarget, UiElement } from '../../src/main/computer/platform/types'
 import { disposeAll, fakePlatform, fakeShot, harness, textOf, until } from './fakes'
 
 afterEach(disposeAll)
+
+test('key sequences cannot hide an activation inside ordinary navigation chords', async () => {
+  const sent: string[] = []
+  const { p } = fakePlatform({ name: 'linux', focused: async () => null, keys: async combo => { sent.push(combo) } })
+  const control = makeControl(p)
+  for (const combo of ['ctrl+z ctrl+k', 'ctrl+k ctrl+y', 'tab Ctrl + Shift + Z tab', 'opt+s', 'tab option+s',
+    'Shift+D tab', 'tab alt+s tab', 'ctrl+k enter', 'space tab', 'ctrl+k del']) {
+    expect((await Effect.runPromise(Effect.result(control.keys(combo))))._tag).toBe('Failure')
+  }
+  for (const combo of ['ctrl+k ctrl+s', 'shift+tab tab', 'page down']) await Effect.runPromise(control.keys(combo))
+  expect(sent).toEqual(['ctrl+k ctrl+s', 'shift+tab tab', 'page down'])
+})
 
 const compose = (payment = false) => {
   const window = { process: 'example', title: 'Compose', id: 'window-1' }
@@ -267,7 +280,7 @@ test('unknown and localized buttons cannot activate via id, key or pixels', asyn
 describe('desktop drawing clicks', () => {
   const window = { process: 'chrome', title: 'Whiteboard', id: 'editor' }
   const rectangle = { type: 'RadioButton', name: 'Rectangle — R or 2', x: 729, y: 95, width: 36, height: 36, hitId: 'label' }
-  const canvas = { type: 'Canvas', name: 'Drawing canvas', x: 208, y: 75, width: 1318, height: 732, hitId: 'surface' }
+  const canvas = { type: 'Canvas', name: 'Drawing canvas', x: 208, y: 75, width: 1318, height: 732, hitId: 'surface', nativeId: 'canvas', enabled: true, actions: [], modal: false }
   const swatch = {
     type: 'Button', name: '#1971c2', x: 314, y: 188, width: 22, height: 22, hitId: 'blue',
     enabled: true, actions: ['invoke'], panel: 'Whiteboard', ancestors: [{ type: 'ToolBar', name: 'Stroke' }]
@@ -305,10 +318,21 @@ describe('desktop drawing clicks', () => {
     expect(h.cu.waiting()).toBeNull()
   })
 
+  test('a passive native surface need not have a particular role or label', async () => {
+    const { state, sent, click } = await setup()
+    for (const hit of [{ ...canvas, type: 'Image' }, { ...canvas, name: 'Screenshot' }, { ...canvas, type: 'Custom', name: '' }]) {
+      state.hit = hit
+      expect(await click(400, 200)).not.toHaveProperty('isError')
+    }
+    expect(sent).toEqual(Array(3).fill([800, 400, 'surface']))
+  })
+
   test('rejects ambiguous surfaces, changed focus, dangerous labels and compound clicks', async () => {
     const { state, sent, click } = await setup()
     for (const hit of [
-      { ...canvas, hitId: undefined }, { ...canvas, type: 'Image' }, { ...canvas, name: 'Send' },
+      { ...canvas, hitId: undefined }, { ...canvas, type: 'Image', actions: ['open'] }, { ...canvas, name: 'Send' },
+      { ...canvas, actions: ['invoke'] }, { ...canvas, enabled: false }, { ...canvas, nativeId: undefined },
+      { ...canvas, modal: true }, { ...canvas, name: 'Screenshot', actions: ['invoke'] },
       { ...rectangle, name: 'Delete' }, { ...rectangle, type: 'Button' }, { ...rectangle, x: 751 },
       { ...swatch, x: 740, y: 100, name: '#1971c2 Enviar' }
     ]) {

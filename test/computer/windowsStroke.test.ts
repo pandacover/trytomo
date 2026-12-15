@@ -30,6 +30,13 @@ public static class StrokeTest {
     static int moves, releases, failures;
     static void CheckTarget(bool pointer) {}
     static void CheckPathSurface(int s, int t, int x, int y) {}
+    static Dictionary<string,object> ExpectedBrush(Dictionary<string,object> canvas) { return canvas; }
+    static string Str(Dictionary<string,object> p, string key) { return "canvas"; }
+    static object[] verified;
+    static string VerifyCanvasStroke(int s, Dictionary<string,object> brush, int x, int y, object[] points) {
+        verified = points;
+        return "changed";
+    }
     static int Int(Dictionary<string,object> p, string key) { return 0; }
     static IntPtr WindowFromPoint(POINT pt) { return inputWindow; }
     static IntPtr GetAncestor(IntPtr h, int n) { return h; }
@@ -51,7 +58,11 @@ ${methods}
         var points = new object[] {new Dictionary<string,object>(), new Dictionary<string,object>()};
         try { PointerPath(points, 0, 0, marker); } catch (Exception) {}
         if (moves != 0 || releases != 0 || !held) throw new Exception("moved a user drag");
-        held = false; refusePress = true;
+        held = false;
+        try { PointerPath(points, 1, 0, marker, new Dictionary<string,object>()); } catch (Exception) {}
+        if (verified != points) throw new Exception("lost path during canvas verification");
+        if (releases != 0 || held || File.Exists(marker)) throw new Exception("pressed a changed canvas");
+        refusePress = true;
         try { PointerPath(points, 0, 0, marker); } catch (Exception) {}
         if (releases != 0 || File.Exists(marker)) throw new Exception("released without ownership");
         refusePress = false; failures = 3;

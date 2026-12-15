@@ -145,7 +145,6 @@ const movedRect = (a: ScreenRect, b: ScreenRect) =>
   Math.abs(a.x - b.x) > FOLLOW_PX || Math.abs(a.y - b.y) > FOLLOW_PX || Math.abs(a.width - b.width) > FOLLOW_PX || Math.abs(a.height - b.height) > FOLLOW_PX
 
 export const toolDefs = (d: ToolDeps) =>
-  // Where controls can't be read (Linux), ui_elements would only ever fail: don't offer it.
   allToolDefs(d).filter((t) => d.control.controls || t.name !== 'ui_elements')
 
 const allToolDefs = (d: ToolDeps) => {
@@ -468,6 +467,7 @@ const allToolDefs = (d: ToolDeps) => {
   const mod = d.control.platform === 'macos' ? 'cmd' : 'ctrl'
   const look = z.boolean().optional().describe('Omit for automatic feedback. True requests a full screenshot, false skips the image unless a check fails. Only a verified expect permits queued input.')
   const pointerDrawn = d.control.platform !== 'linux'
+  const targetDescription = (d.control.controls ? 'an element id from ui_elements or ' : '') + 'x/y pixels in the latest full screenshot'
   const zoomArea = z
     .object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() })
     .describe('Zoom: a region of the latest full screenshot, in its pixels')
@@ -614,7 +614,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'click',
-      `Click in the active app on the user's computer. Give an element id from ui_elements, x/y pixels in the latest full screenshot, or a named target with expect.target for a control that will appear or change state. double / triple click (triple selects a line or paragraph); modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}). Answers with a screenshot taken just after.`,
+      `Click in the active app on the user's computer. Give ${targetDescription}.${d.control.controls ? ' A named target with expect.target can wait for a control to appear or change state.' : ' A verified control is required. Ask the user to click when unavailable.'} Double or triple click to select text. Modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}). Answers with a screenshot taken just after.`,
       {
         element: z.number().int().optional(),
         x: z.number().optional(),
@@ -677,7 +677,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'move_mouse',
-      'Move the mouse pointer without clicking, to hover: show a tooltip, open a hover menu, reveal controls that appear on hover. Give an element id from ui_elements, or x/y pixels in the latest full screenshot.',
+      `Move the mouse pointer without clicking to show a tooltip or reveal controls on hover. Give ${targetDescription}.`,
       { element: z.number().int().optional(), x: z.number().optional(), y: z.number().optional(), ...feedback },
       (a) =>
         run(
@@ -790,7 +790,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'pointer_path',
-      'Draw a continuous left-button path in the latest full screenshot. Give 2–64 points per stroke and 80–2000 ms. Use one stroke unless Windows ui_elements identifies the drawing surface and selected toolbar tool. Maximum 4 strokes, 128 points and 4000 ms total. Ends the batch. Inspect the result before continuing.',
+      'Draw a continuous left-button path in the latest full screenshot. Give 2–64 points per stroke and 80–2000 ms. Group strokes only if the platform can verify the drawing surface and selected drawing tool. Maximum 4 strokes, 128 points and 4000 ms total. Ends the batch. Inspect the result before continuing.',
       pathInput,
       async (a) => {
         const progress = { attempted: 0, completed: 0 }
@@ -873,7 +873,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'teach_step',
-      'Show-me mode: give one instruction and wait for the user to click the target, press Done, “Can’t find it” or “Do it for me”, or reply. For keyboard shortcuts omit the target entirely. For a highlight use an element id from ui_elements or the CENTER point (x, y) in the latest screenshot. The highlight snaps to the control found there.',
+      `Show-me mode: give one instruction and wait for the user to click the target, press Done, “Can’t find it” or “Do it for me”, or reply. For keyboard shortcuts omit the target entirely. For a highlight use ${targetDescription}. Aim at the center of the control.`,
       {
         instruction: z.string().trim().min(1).describe('One short action, e.g. "Click Display" or "Press Alt+Tab to switch windows"'),
         step: z.number().int().min(1),

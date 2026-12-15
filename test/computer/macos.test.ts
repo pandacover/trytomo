@@ -25,16 +25,22 @@ const jpeg = (width: number, height: number) => {
   return b
 }
 
+type AXNode = Record<string, unknown>
+const attributes = (values: AXNode) => ({ byName: (key: string) => ({ value: () => values[key] ?? null }) })
+const children = (...nodes: AXNode[]) => ({count: nodes.length, objectAtIndex: (i: number) => nodes[i]})
+
 // Execute the real JXA against a small System Events and Core Graphics model.
 // The second monitor is one screen left and one screen above the primary.
-const mac = (front: { name: string; pid: number; title: string }) => {
+const mac = (front: { name: string; pid: number; title: string }, scene?: (owner: AXNode) => AXNode) => {
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = {
     hitRole: 'AXSlider', hitName: 'Zoom', hitId: 'zoom-control', hitCost: 0, hitError: 0,
-    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, selectedTool: true, swapped: false, afterHover: () => {},
+    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, toolRole: 'AXRadioButton', selectedTool: true, swapped: false, afterHover: () => {},
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
-    held: false, failRelease: false, events: [] as number[], offset: 0, cursorX: 10,
-    covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0
+    windowDocument: '', duplicateTitle: false, numbered: false, focusParent: (win: AXNode): AXNode | null => win,
+    valueReads: 0, expanded: undefined as boolean | undefined,
+    held: false, modifierFlags: 0, failRelease: false, events: [] as number[], offset: 0, cursorX: 10,
+    covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0, focusIdentifier: '', enabled: true
   }
 
   const run: MacTool = async (cmd, args, input) => {
@@ -52,26 +58,30 @@ const mac = (front: { name: string; pid: number; title: string }) => {
     }
     if (cmd !== 'osascript') throw new Error(`unexpected tool ${cmd}`)
     let clock = Date.now()
-    const button = (i: number) => ({
+    const button = (i: number, owner: AXNode) => ({
       role: () => { clock += state.ui.costMs; return state.role },
+      attributes: attributes({ AXSelected: state.selectedTool, AXExpanded: state.expanded, AXIdentifier: state.focusIdentifier,
+        get AXParent() { return state.focusParent(owner) }, AXSubrole: state.secure ? 'AXSecureTextField' : '' }),
       name: () => state.changed ? 'different' : `Button ${i}`,
       position: () => [state.x, 30 * i],
       size: () => [80, 24],
       subrole: () => state.secure ? 'AXSecureTextField' : '',
-      get value() { return () => state.fieldValue },
+      get value() { return () => { state.valueReads++; return state.fieldValue } },
       set value(next: string | (() => string)) { state.fieldValue = String(next) },
       actions: { byName: (name: string) => ({ perform: () => { state.strokes.push(name) } }) },
-      enabled: () => true
+      enabled: () => state.enabled
     })
-    const win = (title: string) => ({
+    const win = (title: string, index: number) => ({
+      role: () => 'AXWindow',
       name: () => title,
+      attributes: attributes({ AXDocument: state.windowDocument, AXWindowNumber: state.numbered ? 13 + index : null }),
       position: () => (state.secondary ? [-1400, -800] : [state.offset, 0]),
       size: () => [1200, 700],
       sheets: () => state.sheet ? [{}] : [],
-      entireContents: () => {
+      entireContents() {
         state.enumerated++
         clock += state.enumerationMs
-        return Array.from({ length: state.ui.count }, (_, i) => button(i))
+        return Array.from({ length: state.ui.count }, (_, i) => button(i, this))
       },
       actions: { byName: () => ({ perform: () => {
         if (state.refuse) return
@@ -84,10 +94,10 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       return {
         name: () => name, unixId: () => pid,
         windows: Object.assign(() => windows, windows),
-        attributes: { byName: (key: string) => ({ value: () => key === 'AXFocusedUIElement' ? button(state.focused) : null }) }
+        attributes: { byName: (key: string) => ({ value: () => key === 'AXFocusedUIElement' ? button(state.focused, windows[0]!) : null }) }
       }
     }
-    const open = state.closed ? [] : ['Shopping', 'Travel']
+    const open = state.closed ? [] : ['Shopping', state.duplicateTitle ? 'Shopping' : 'Travel']
     const ext = app(77, 'Notes', state.front.title === 'Travel' ? open.reverse() : open)
     const own = app(OWN_PID, 'Tomo', ['Tomo'])
     const Application = () => ({
@@ -109,14 +119,15 @@ const mac = (front: { name: string; pid: number; title: string }) => {
     const row = state.hitRole === 'AXButton'
       ? {AXRole: 'AXToolbar', AXTitle: 'Timeline tools', AXParent: panel}
       : {AXRole: 'AXRow', AXTitle: 'Transform', AXParent: panel}
-    const hit = {
+    const hit = scene?.(axWindow) ?? {
       AXRole: state.hitRole, AXTitle: state.hitName, AXEnabled: true, AXWindow: axWindow, AXIdentifier: state.hitId,
       AXPosition: {x: 0, y: 0}, AXSize: {width: 100, height: 20}, AXParent: row
     }
     const tool = {
-      AXRole: 'AXRadioButton', AXTitle: 'Selection', AXEnabled: true, AXWindow: axWindow, AXIdentifier: 'tool',
+      AXRole: state.toolRole, AXTitle: 'Selection', AXEnabled: true, AXWindow: axWindow, AXIdentifier: 'tool',
       AXPosition: {x: 120, y: 0}, AXSize: {width: 20, height: 20}, AXParent: row,
-      get AXValue() { return state.selectedTool ? 1 : 0 }
+      get AXValue() { return state.toolRole === 'AXButton' || state.selectedTool ? 1 : 0 },
+      get AXSelected() { return state.selectedTool }
     }
     type Out = {0?: unknown}
     const $ = {
@@ -133,8 +144,17 @@ const mac = (front: { name: string; pid: number; title: string }) => {
         out[0] = el[key]
         return 0
       },
-      AXUIElementCopyActionNames: (_: unknown, out: Out) => { out[0] = state.hitRole === 'AXButton' ? ['AXPress'] : ['AXIncrement','AXDecrement']; return 0 },
-      AXUIElementGetPid: (_: unknown, out: Out) => { out[0] = 77; return 0 },
+      AXUIElementIsAttributeSettable: (el: AXNode, key: string, out: Out) => {
+        if (key !== 'AXFocused' || !('focusable' in el)) return -25205
+        out[0] = el.focusable
+        return 0
+      },
+      AXUIElementCopyActionNames: (el: AXNode, out: Out) => {
+        if (typeof el.actionError === 'number') return el.actionError
+        out[0] = el.actions ?? (el.AXRole === 'AXButton' ? ['AXPress'] : el.AXRole === 'AXSlider' ? ['AXIncrement','AXDecrement'] : [])
+        return 0
+      },
+      AXUIElementGetPid: (el: AXNode, out: Out) => { out[0] = el.pid ?? 77; return 0 },
       NSMutableData: { dataWithLength: (length: number) => ({mutableBytes: new Uint8Array(length)}) },
       AXValueGetValue: (value: Record<string, number>, _type: number, out: Uint8Array) => {
         out.set(new Uint8Array(new Float64Array(Object.values(value)).buffer))
@@ -148,6 +168,7 @@ const mac = (front: { name: string; pid: number; title: string }) => {
         removeItemAtPathError: (path: string) => { rmSync(path); return true }
       } },
       CGEventSourceButtonState: () => state.held,
+      CGEventSourceFlagsState: (source: number) => source === 0 ? state.modifierFlags : NaN,
       CGEventGetLocation: () => ({ x: state.cursorX, y: 10 }),
       CGEventCreate: () => ({}),
       CGPointMake: (x: number, y: number) => ({ x, y }),
@@ -178,6 +199,301 @@ const mac = (front: { name: string; pid: number; title: string }) => {
 const notes = { name: 'Notes', pid: 77, title: 'Shopping' }
 const ownApp = { name: 'Tomo', pid: OWN_PID, title: 'Tomo' }
 
+// The simulated AX provider can mutate a supporting node on hover while
+// returning the very same topmost element and window.
+type Mount = { doc: AXNode; wrapper: AXNode; editor: AXNode; panel: AXNode }
+const drawing = (kind: 'palette' | 'canvas' | 'radio' | 'checkbox' | 'timeline' | 'undo', change = '',
+  mount?: (root: Mount) => void) => {
+  let mutate = (_: string) => {}
+  const fixture = mac(notes, owner => {
+    const node = (parent: AXNode, role: string, name: string, id: string, x = 0, width = 180): AXNode => ({
+      AXParent: parent, AXWindow: owner, AXRole: role, AXTitle: name, AXIdentifier: id, AXEnabled: true,
+      AXPosition: {x, y: 0}, AXSize: {width, height: 24}
+    })
+    const doc = node(owner, 'AXWebArea', '', 'doc')
+    const panel = node(doc, 'AXGroup', 'Object properties', 'panel')
+    if (kind === 'undo') {
+      panel.AXRole = 'AXToolbar'
+      panel.AXTitle = 'Drawing tools'
+    }
+    if (mount) {
+      const wrapper = node(doc, 'AXGroup', '', 'wrapper')
+      const editor = node(wrapper, 'AXGroup', 'Workspace', 'editor')
+      for (const item of [doc,wrapper,editor]) item.AXSize = {width:900,height:600}
+      wrapper.actions = ['AXPress']
+      wrapper.AXFocused = false
+      wrapper.focusable = false
+      editor.focusable = true
+      panel.AXParent = editor
+      mount({doc,wrapper,editor,panel})
+    }
+    if (kind === 'undo') return node(panel, 'AXButton', 'Undo', 'undo', 0, 24)
+    if (kind === 'timeline') {
+      panel.AXRole = 'AXToolbar'
+      panel.AXTitle = 'Timeline tools'
+      panel.AXSelectedChildren = children({ AXRole: 'AXRadioButton', AXTitle: 'Selection' })
+      const surface = node(panel, 'AXGroup', 'Timeline', 'timeline')
+      if (change === 'leaf' || change === 'focusable-leaf') {
+        surface.focusable = change === 'focusable-leaf'
+        return surface
+      }
+      const clip = node(surface, 'AXImage', 'Clip', 'clip', 50, 40)
+      surface.AXChildren = children(clip)
+      if (change === 'action') clip.actions = ['AXPress']
+      if (change === 'overlap') clip.AXPosition = {x: 0, y: 0}
+      if (change === 'nested') clip.AXChildren = children(node(clip, 'AXButton', 'Send', 'send'))
+      return surface
+    }
+    if (kind === 'palette') {
+      const row = node(panel, 'AXGroup', '', 'row')
+      row.AXModal = true
+      const item = node(row, 'AXButton', '#a5d8ff', 'blue', 0, 24)
+      const picker = node(row, 'AXButton', 'Fill color', 'fill', 90, 24)
+      picker.AXExpanded = false
+      row.AXChildren = children(picker, item)
+      if (change.startsWith('grouped')) {
+        const strip = node(row, 'AXGroup', '', 'strip', 0, 80)
+        item.AXParent = strip
+        strip.AXChildren = children(item, node(strip, 'AXButton', '#ffffff', 'white', 32, 24))
+        row.AXChildren = children(strip, picker)
+        if (change === 'grouped-action') strip.actions = ['AXPress']
+        if (change === 'grouped-expanded') picker.AXExpanded = true
+        if (change === 'grouped-modal') strip.AXModal = true
+        if (change === 'grouped-missing') row.AXChildren = children(picker)
+      }
+      mutate = mode => {
+        if (mode === 'sheet') row.AXRole = 'AXSheet'
+        if (mode === 'dialog') row.AXSubrole = 'AXDialog'
+        if (mode === 'changed-modal') row.AXModal = false
+        if (mode === 'action') panel.actions = ['AXPress']
+        if (mode === 'expanded') picker.AXExpanded = true
+        if (mode === 'unknown') delete picker.AXExpanded
+        if (mode === 'hidden') picker.AXHidden = true
+        if (mode === 'foreign') picker.pid = 78
+        if (mode === 'replaced') row.AXChildren = children({...picker},item)
+        if (mode === 'overlap') picker.AXPosition = item.AXPosition
+        if (mode === 'wrong-panel') panel.AXTitle = 'Account'
+        if (mode === 'unrelated') picker.AXTitle = 'Pay'
+        if (mode === 'other-row') picker.AXTitle = 'Stroke'
+        if (mode === 'extra') row.AXChildren = children(item, picker, node(row,'AXButton','Send','send',60,24))
+        if (mode === 'missing') row.AXChildren = children(picker)
+        if (mode === 'no-picker' || mode === 'strip') {
+          row.AXChildren = children(item)
+          row.AXModal = mode !== 'strip'
+          panel.AXRole = 'AXToolbar'
+        }
+      }
+      mutate(change)
+      return item
+    }
+    const surface = node(panel, kind === 'canvas' ? 'AXImage' : 'AXGroup', kind === 'canvas' ? '' : 'Rectangle — R', 'outer')
+    const child = kind === 'canvas'
+      ? node(surface, 'AXStaticText', 'Drawing canvas', 'fallback')
+      : node(surface, kind === 'radio' ? 'AXRadioButton' : 'AXCheckBox', 'Rectangle', 'inner', 24, 12)
+    if (kind !== 'canvas') child.actions = ['AXPress']
+    surface.AXChildren = children(child)
+    mutate = mode => {
+      if (mode === 'action') {
+        if (kind === 'canvas') child.actions = ['AXPress']
+        else surface.actions = ['AXPress']
+      }
+      if (mode === 'pressable' || mode === 'no-document') surface.actions = ['AXPress']
+      if (mode === 'no-document') panel.AXParent = owner
+      if (mode === 'extra') surface.AXChildren = children(child, {...child, AXIdentifier:'other'})
+      if (mode === 'changed') child.AXIdentifier = 'changed'
+      if (mode === 'replaced') surface.AXChildren = children({...child})
+      if (mode === 'wrong') child.AXTitle = 'Other'
+      if (mode === 'hidden') child.AXHidden = true
+      if (mode === 'disabled') child.AXEnabled = false
+      if (mode === 'foreign') child.pid = 78
+      if (mode === 'outside') child.AXPosition = {x: 190, y: 0}
+      if (mode === 'modal') child.AXModal = true
+      if (mode === 'nested') child.AXChildren = children(node(child, 'AXLink', 'Send', 'send'))
+      if (mode === 'unsupported') child.actionError = -25206
+      if (mode === 'fault') child.actionError = -25204
+    }
+    mutate(change)
+    return surface
+  })
+  return {...fixture, hover: (mode: string) => { fixture.state.afterHover = () => mutate(mode) }}
+}
+
+describe('macOS editor structures', () => {
+  for (const [kind,change,id] of [
+    ['palette','grouped','blue'], ['canvas','pressable','outer'], ['radio','','inner'], ['undo','','undo']
+  ] as const) {
+    test(kind + ' accepts one nonfocusable document wrapper and retains its AX reference', async () => {
+      let root: Mount
+      const {p,state} = drawing(kind,change,nodes => { root = nodes })
+      await Effect.runPromise(makeControl(p).click(10,10,'left',1))
+      expect(state.events).toEqual([5,1,2])
+      expect(state.enumerated).toBe(0)
+      state.events.length = 0
+      const hit = await p.pointAt!(10,10,500,'click')
+      expect(hit?.control?.nativeId).toBe(id)
+      state.afterHover = () => { root.editor.AXParent = {...root.wrapper} }
+      await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow('target_changed')
+      expect(state.events).toEqual([5])
+    })
+  }
+  const unsafe: Record<string, (root: Mount) => void> = {
+    named: ({wrapper}) => { wrapper.AXTitle = 'Apply' },
+    focused: ({wrapper}) => { wrapper.AXFocused = true },
+    focusable: ({wrapper}) => { wrapper.focusable = true },
+    unknown: ({wrapper}) => { delete wrapper.focusable },
+    modal: ({wrapper}) => { wrapper.AXModal = true },
+    expandable: ({wrapper}) => { wrapper.AXExpanded = false },
+    actions: ({wrapper}) => { wrapper.actions = ['AXPress','AXShowMenu'] },
+    button: ({editor}) => { editor.AXRole = 'AXButton' },
+    link: ({wrapper}) => { wrapper.AXRole = 'AXLink' },
+    toolbar: ({panel}) => { panel.actions = ['AXPress'] },
+    inner: ({editor}) => { editor.actions = ['AXPress'] },
+    nested: ({wrapper,doc}) => { wrapper.AXParent = {...doc,AXRole:'AXGroup',AXParent:doc} },
+    missing: ({wrapper,doc}) => { wrapper.AXParent = doc.AXParent },
+    identity: ({doc}) => { delete doc.AXIdentifier },
+    small: ({wrapper,editor}) => { wrapper.AXSize = editor.AXSize = {width:200,height:100} },
+    offset: ({editor}) => { editor.AXPosition = {x:1,y:0} },
+    foreign: ({wrapper}) => { wrapper.pid = 78 },
+    process: ({doc}) => { doc.pid = 78 },
+    window: ({editor}) => { editor.AXWindow = {} }
+  }
+  for (const [change,mutate] of Object.entries(unsafe)) {
+    test('Undo rejects an unsafe document wrapper before input, ' + change, async () => {
+      const {p,state} = drawing('undo','',mutate)
+      const hit = await p.pointAt!(10,10,500,'click')
+      expect(hit?.control).toBeNull()
+      expect(hit?.reason).toBeTruthy()
+      expect(state.events).toEqual([])
+    })
+  }
+  test('hover changes to document evidence stop the click even if the target is unchanged', async () => {
+    for (const mode of ['action','document','bounds','focusable']) {
+      let root: Mount
+      const {p,state} = drawing('canvas','pressable',nodes => { root = nodes })
+      state.afterHover = () => {
+        if (mode === 'action') root.wrapper.actions = []
+        if (mode === 'document') root.doc.AXIdentifier = 'other'
+        if (mode === 'bounds') root.doc.AXSize = root.wrapper.AXSize = root.editor.AXSize = {width:901,height:600}
+        if (mode === 'focusable') root.wrapper.focusable = true
+      }
+      const hit = await p.pointAt!(10,10,500,'click')
+      await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow()
+      expect(state.events).toEqual([5])
+    }
+  })
+  test('a verified wrapper admits an inert leaf only when it cannot focus', async () => {
+    const {p,state} = drawing('timeline','leaf',() => {})
+    await Effect.runPromise(makeControl(p).click(10,10,'left',1))
+    expect(state.events).toEqual([5,1,2])
+    const unsafe = drawing('timeline','focusable-leaf',() => {})
+    expect(await unsafe.p.pointAt!(10,10,500,'click')).toMatchObject({control:null,reason:'unsafe_ancestor'})
+  })
+  test('a passive group cannot borrow the document wrapper press', async () => {
+    const {p,state} = drawing('timeline','',() => {})
+    expect(await p.pointAt!(10,10,500,'click')).toMatchObject({control:null,reason:'unsafe_ancestor'})
+    expect(state.events).toEqual([])
+  })
+  test('a pressable canvas needs inert fallback text and a document', async () => {
+    const {p, state} = drawing('canvas', 'pressable')
+    const hit = await p.pointAt!(10,10,500,'click')
+    expect(hit?.control).toMatchObject({type:'Canvas',name:'Drawing canvas',actions:['Press']})
+    await p.click(10,10,'left',1,[],hit!.control!.hitId)
+    expect(state.events).toEqual([5,1,2])
+    const missing = drawing('canvas','no-document')
+    expect(await missing.p.pointAt!(10,10,500,'click')).toMatchObject({reason:'unsafe_ancestor'})
+    expect(missing.state.events).toEqual([])
+  })
+  test('ordinary buttons and unnamed passive leaves need no editor or toolbar role', async () => {
+    for (const role of ['AXButton','AXGroup','AXImage','AXCustom']) {
+      const {p,state} = mac(notes, owner => ({
+        AXRole:role, AXTitle: role === 'AXButton' ? 'Rectangle' : '', AXIdentifier:'leaf',
+        AXEnabled:true, AXPosition:{x:0,y:0}, AXSize:{width:180,height:24},
+        AXWindow:owner, AXParent:{AXParent:owner,AXRole:'AXGroup'},
+        actionError: role === 'AXButton' ? undefined : -25206
+      }))
+      const hit = await p.pointAt!(10,10,500,'click')
+      expect(hit?.control).toMatchObject({type:role.slice(2),actions:role === 'AXButton' ? ['Press'] : []})
+      await p.click(10,10,'left',1,[],hit!.control!.hitId)
+      expect(state.events).toEqual([5,1,2])
+    }
+  })
+  test('a passive leaf cannot activate an enclosing group on hover', async () => {
+    let group: AXNode
+    const {p,state} = mac(notes, owner => {
+      group = {AXParent:owner, AXRole:'AXGroup'}
+      return {AXRole:'AXImage', AXIdentifier:'leaf', AXEnabled:true, AXWindow:owner, AXParent:group,
+        AXPosition:{x:0,y:0}, AXSize:{width:180,height:24}}
+    })
+    const hit = await p.pointAt!(10,10,500,'click')
+    state.afterHover = () => { group.actions = ['AXPress'] }
+    await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow('unsafe_ancestor')
+    expect(state.events).toEqual([5])
+  })
+  test('a passive swatch group beside a collapsed picker resolves as one inline palette', async () => {
+    for (const change of ['grouped','grouped-action','grouped-expanded','grouped-modal','grouped-missing']) {
+      const {p, state} = drawing('palette', change)
+      const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
+      expect(result._tag).toBe(change === 'grouped' ? 'Success' : 'Failure')
+      expect(state.events).toEqual(change === 'grouped' ? [5,1,2] : [])
+    }
+  })
+  test('a nonmodal swatch strip can use a verified toolbar without a picker', async () => {
+    const {p, state} = drawing('palette','strip')
+    await Effect.runPromise(makeControl(p).click(10,10,'left',1))
+    expect(state.events).toEqual([5,1,2])
+  })
+  test('a named timeline can contain inert thumbnails outside the verified hit', async () => {
+    for (const change of ['', 'action', 'overlap', 'nested']) {
+      const {p, state} = drawing('timeline', change)
+      const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
+      expect(result._tag).toBe(change ? 'Failure' : 'Success')
+      expect(state.events).toEqual(change ? [] : [5,1,2])
+    }
+  })
+  test('unsupported actions on passive fallback text do not hide the canvas', async () => {
+    const {p, state} = drawing('canvas', 'unsupported')
+    await Effect.runPromise(makeControl(p).click(10,10,'left',1))
+    expect(state.events).toEqual([5,1,2])
+  })
+  for (const kind of ['palette','canvas','radio','checkbox'] as const) {
+    test(kind + ' binds the supporting controls and delivers one verified press', async () => {
+      const {p, state} = drawing(kind)
+      const hit = await p.pointAt!(10,10,500,'click')
+      const expected = {
+        palette: {type:'Button', name:'#a5d8ff', nativeId:'blue', ancestors:[
+          {type:'InlinePalette',name:'Fill color'}, {type:'Group',name:'Object properties'}, {type:'Document',name:''}
+        ]},
+        canvas: {type:'Canvas', name:'Drawing canvas', nativeId:'outer'},
+        radio: {type:'RadioButton', name:'Rectangle — R', nativeId:'inner', width:180},
+        checkbox: {type:'CheckBox', name:'Rectangle — R', nativeId:'inner', width:180}
+      }
+      expect(hit?.control).toMatchObject(expected[kind])
+      await Effect.runPromise(makeControl(p).click(10,10,'left',1))
+      expect(state.events).toEqual([5,1,2])
+      expect(state.enumerated).toBe(0)
+    })
+    test(kind + ' rejects ambiguous structure before input', async () => {
+      const cases = kind === 'palette' ? ['expanded','unknown','unrelated','dialog','sheet','wrong-panel','overlap','missing','no-picker']
+        : ['wrong','outside','disabled','modal','fault', kind === 'canvas' ? 'nested' : 'unsupported']
+      for (const change of [...cases,'extra','hidden','foreign','action']) {
+        const {p, state} = drawing(kind,change)
+        const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
+        expect(result._tag).toBe('Failure')
+        expect(state.events).toEqual([])
+      }
+    })
+    test(kind + ' blocks a change to a supporting control during hover', async () => {
+      for (const mode of kind === 'palette' ? ['expanded','other-row','replaced','changed-modal'] : ['changed','replaced']) {
+        const {p, state, hover} = drawing(kind)
+        hover(mode)
+        const hit = await p.pointAt!(10,10,500,'click')
+        await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow()
+        expect(state.events).toEqual([5])
+      }
+    })
+  }
+})
+
 describe('macOS native point lookup', () => {
   test('a slider inside a row among 650 controls is selected by AX without a tree walk', async () => {
     const {p, state} = mac(notes)
@@ -196,6 +512,39 @@ describe('macOS native point lookup', () => {
     expect(state.events).toEqual([5,1,2])
     expect(state.enumerated).toBe(0)
     await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow('stale_hit')
+  })
+  test('a slider row must stay passive through hover and before the press', async () => {
+    let pressable = false
+    const {p, state} = mac(notes, owner => ({
+      AXRole:'AXSlider', AXTitle:'Zoom', AXIdentifier:'zoom-control', AXEnabled:true, AXWindow:owner,
+      AXPosition:{x:0,y:0}, AXSize:{width:100,height:20},
+      AXParent:{
+        AXRole:'AXRow', AXTitle:'Transform', AXParent:owner,
+        get actionError() { return pressable ? undefined : -25206 },
+        get actions() { return pressable ? ['AXPress'] : [] }
+      }
+    }))
+    const hit = await p.pointAt!(10,10,500,'click')
+    expect(hit?.control?.type).toBe('Slider')
+    state.afterHover = () => { pressable = true }
+    await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow('unsafe_ancestor')
+    expect(state.events).toEqual([5])
+    expect(await p.pointAt!(10,10,500,'click')).toMatchObject({control:null, reason:'unsafe_ancestor'})
+  })
+  test('button tools preserve explicit AX selection and expansion in the tree and on recheck', async () => {
+    const {p, state} = mac(notes)
+    for (const role of ['AXButton', 'AXToggleButton']) {
+      state.role = role
+      state.selectedTool = true
+      state.expanded = false
+      const tool = (await p.uiTree(1)).elements[0]!
+      expect(tool).toMatchObject({ selected: true, expanded: false })
+      state.selectedTool = false
+      state.expanded = true
+      expect(await p.elementState!(tool.id)).toMatchObject({ selected: false, expanded: true })
+      state.expanded = undefined
+      expect((await p.elementState!(tool.id))?.expanded).toBeUndefined()
+    }
   })
   test('custom surfaces and groups retain their AX roles in point and tree results', async () => {
     const {p, state} = mac(notes)
@@ -226,13 +575,14 @@ describe('macOS native point lookup', () => {
     })
   }
   test('hover rechecks the selected tool by AX identity without scanning the window', async () => {
-    for (const selected of [true, false]) {
+    for (const role of ['AXRadioButton', 'AXButton']) for (const selected of [true, false]) {
       const {p, state} = mac(notes)
+      state.toolRole = role
       state.hitRole = 'AXGroup'
       state.hitName = 'Timeline'
       const hit = await p.pointAt!(10,10,500,'click')
       state.afterHover = () => { state.selectedTool = selected }
-      const evidence = [{id: 7, type: 'RadioButton', name: 'Selection', nativeId: 'tool',
+      const evidence = [{id: 7, type: role.slice(2), name: 'Selection', nativeId: 'tool',
         selected: true, x: 120, y: 0, width: 20, height: 20}]
       const send = p.click(10,10,'left',1,[],hit!.control!.hitId,undefined,evidence)
       if (selected) await send
@@ -256,6 +606,176 @@ describe('macOS native point lookup', () => {
       expect(state.events).toEqual([5])
     })
   }
+  test('history requires a native ID, a matching scope and an enabled, nonmodal focus', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.role = 'AXTextField'
+    const fallback = await p.focused!()
+    expect(fallback?.value).toBe('draft')
+    expect(await p.focused!('history')).toBeNull()
+    await expect(p.keys('cmd+z', { focusId: fallback!.id! })).rejects.toThrow('target_changed')
+    state.focusIdentifier = 'field-1'
+    const focus = await p.focused!('history')
+    const check = { focusId: focus!.id!, scopeId: focus!.scopeId }
+    await expect(p.keys('cmd+z', { focusId: check.focusId })).rejects.toThrow('target_changed')
+    await p.keys('cmd+z', check)
+    state.enabled = false
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+    state.enabled = true
+    state.sheet = true
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('unsafe_ancestor')
+    state.sheet = false
+    state.focusIdentifier = 'field-2'
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+    expect(state.strokes).toHaveLength(1)
+  })
+
+  test('history rechecks the document and role even with a reused focus ID, without reading field values', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.role = 'AXTextArea'
+    state.focusIdentifier = 'editor'
+    state.windowDocument = 'file:///first'
+    const doc = { AXIdentifier: 'tab-one', AXModal: false }
+    state.focusParent = win => ({ role: () => 'AXWebArea', attributes: attributes({ ...doc, AXParent: win }) })
+    const focus = await p.focused!('history')
+    expect(focus).toEqual({ id: 'editor', type: 'TextArea', name: '', scopeId: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    const check = { focusId: focus!.id!, scopeId: focus!.scopeId }
+    state.fieldValue = 'edited'
+    await p.keys('cmd+shift+z', check)
+    state.windowDocument = 'file:///second'
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+    state.windowDocument = 'file:///first'
+    doc.AXIdentifier = 'tab-two'
+    await expect(p.keys('cmd+shift+z', check)).rejects.toThrow('target_changed')
+    doc.AXIdentifier = 'tab-one'
+    doc.AXModal = true
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+    doc.AXModal = false
+    state.role = 'AXGroup'
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+    expect(state.strokes).toHaveLength(1)
+    expect(state.valueReads).toBe(0)
+    expect(state.enumerated).toBe(0)
+  })
+
+  test('history refuses held shortcut modifiers immediately before delivery', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.role = 'AXTextArea'
+    state.focusIdentifier = 'editor'
+    const focus = await p.focused!('history')
+    const check = { focusId: focus!.id!, scopeId: focus!.scopeId }
+    for (const flags of [0x20000, 0x40000, 0x80000, 0x100000, 0x800000]) {
+      state.modifierFlags = flags
+      await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+      await expect(p.keys('cmd+shift+z', check)).rejects.toThrow('target_changed')
+    }
+    state.modifierFlags = NaN
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('provider_failed')
+    expect(state.strokes).toEqual([])
+    state.modifierFlags = 0x10000 // Caps Lock alone is not a held shortcut modifier.
+    await p.keys('cmd+z', check)
+    expect(state.strokes).toHaveLength(1)
+  })
+
+  test('held Shift also blocks Undo with point verification on a focused button', async () => {
+    const { p, state } = drawing('undo')
+    await p.restoreFocus()
+    state.focusIdentifier = 'undo'
+    const focus = await p.focused!('history')
+    const hit = await p.pointAt!(10, 10, 500, 'click')
+    const check = { focusId: focus!.id!, point: { x: 10, y: 10 }, hitId: hit!.control!.hitId }
+    state.modifierFlags = 0x20000
+    await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+    expect(state.strokes).toEqual([])
+  })
+
+  test('history requires a complete, identifiable path to the foreground window before and at delivery', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.role = 'AXTextArea'
+    state.focusIdentifier = 'editor'
+    const focus = await p.focused!('history')
+    const check = { focusId: focus!.id!, scopeId: focus!.scopeId }
+    const invalid: Array<typeof state.focusParent> = [
+      () => null,
+      () => { throw new Error('AXParent lookup failed') },
+      () => ({ role: () => 'AXGroup', attributes: attributes({ AXIdentifier: 'tab' }) }),
+      win => ({ ...win, name: () => 'Travel' }),
+      win => ({ role: () => 'AXWebArea', attributes: attributes({ AXParent: win }) }),
+      win => ({ role: () => 'AXGroup', attributes: attributes({ AXParent: win, AXIdentifier: ' ', AXDocument: '' }) })
+    ]
+    for (const parent of invalid) {
+      state.focusParent = parent
+      expect(await p.focused!('history')).toBeNull()
+      await expect(p.keys('cmd+z', check)).rejects.toThrow('target_changed')
+    }
+    expect(state.strokes).toEqual([])
+    expect(state.valueReads).toBe(0)
+    expect(state.enumerated).toBe(0)
+  })
+
+  test('history needs a window number to distinguish windows with identical titles', async () => {
+    const { p, state } = mac(notes)
+    state.role = 'AXTextArea'
+    state.focusIdentifier = 'editor'
+    state.duplicateTitle = true
+    expect(await p.focused!('history')).toBeNull()
+    state.numbered = true
+    await p.restoreFocus()
+    const focus = await p.focused!('history')
+    const check = { focusId: focus!.id!, scopeId: focus!.scopeId }
+    await p.keys('cmd+z', check)
+    state.focusParent = win => ({ ...win, attributes: attributes({ AXDocument: '', AXWindowNumber: 14 }) })
+    expect(await p.focused!('history')).toBeNull()
+    await expect(p.keys('cmd+shift+z', check)).rejects.toThrow('target_changed')
+    expect(state.strokes).toHaveLength(1)
+  })
+
+  test('history can bind a document-bearing container without an AXIdentifier', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.role = 'AXTextArea'
+    state.focusIdentifier = 'editor'
+    let document = 'file:///one'
+    state.focusParent = win => ({ role: () => 'AXWebArea', attributes: attributes({ AXParent: win, AXDocument: document }) })
+    const focus = await p.focused!('history')
+    const check = { focusId: focus!.id!, scopeId: focus!.scopeId }
+    await p.keys('cmd+z', check)
+    document = 'file:///two'
+    await expect(p.keys('cmd+shift+z', check)).rejects.toThrow('target_changed')
+    expect(state.strokes).toHaveLength(1)
+  })
+
+  test('history preserves button geometry for point verification and bounds the focus walk', async () => {
+    const { p, state } = mac(notes)
+    state.focusIdentifier = 'undo'
+    expect(await p.focused!('history')).toEqual(await p.focused!())
+    const cyclic: AXNode = { role: () => 'AXGroup' }
+    cyclic.attributes = attributes({ AXIdentifier: 'cycle', AXParent: cyclic })
+    state.focusParent = () => cyclic
+    state.role = 'AXGroup'
+    expect(await p.focused!('history')).toBeNull()
+  })
+
+  test('history dispatch binds a passive workspace and blocks a tab switch just before delivery', async () => {
+    const { p, state } = mac(notes)
+    state.role = 'AXGroup'
+    state.focusIdentifier = 'workspace'
+    state.windowDocument = 'file:///first'
+    const control = makeControl(p)
+    await Effect.runPromise(control.keys('cmd+z'))
+    const keys = p.keys
+    p.keys = (combo, check) => {
+      state.windowDocument = 'file:///second'
+      return keys(combo, check)
+    }
+    await expect(Effect.runPromise(control.keys('cmd+shift+z'))).rejects.toThrow()
+    expect(state.strokes).toHaveLength(1)
+    expect(state.enumerated).toBe(0)
+  })
+
   test('a guarded shortcut checks live focus, the hit and the approved form before pressing', async () => {
     const { p, state } = mac(notes)
     await p.restoreFocus()
@@ -267,7 +787,7 @@ describe('macOS native point lookup', () => {
     await p.keys('cmd+z', check)
     expect(state.strokes).toHaveLength(1)
     state.fieldValue = 'changed'
-    await expect(p.keys('cmd+z', { focusId: check.focusId, expectedForm: form.elements })).rejects.toThrow('target_changed')
+    await expect(p.keys('cmd+a', { focusId: check.focusId, expectedForm: form.elements })).rejects.toThrow('target_changed')
     state.focused = 1
     await expect(p.keys('cmd+z', { focusId: check.focusId })).rejects.toThrow('target_changed')
     expect(state.strokes).toHaveLength(1)
@@ -498,6 +1018,7 @@ describe('macOS live state and targeting', () => {
     state.fieldValue = 'a'.repeat(100)
     expect(await p.elementState!(id)).toMatchObject({ value: 'a'.repeat(80), valueTruncated: true })
     state.secure = true
+    expect((await p.uiTree(10)).elements[0]?.sensitive).toBeTrue()
     expect((await p.focused!())?.value).toBeUndefined()
     expect((await p.elementState!(id))?.value).toBeUndefined()
   })

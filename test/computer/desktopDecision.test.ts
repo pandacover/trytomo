@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Effect } from 'effect'
+import { editorEvidence, editorTarget } from '../../src/main/computer/decision'
 import { makeControl } from '../../src/main/computer/control'
 import { DesktopInputError, lookupReasons, type DesktopTarget, type UiElement } from '../../src/main/computer/platform/types'
 import { ComputerTrace, desktopDecision } from '../../src/main/computer/trace'
@@ -73,12 +74,26 @@ const button: DesktopTarget = {
   hitId: 'private-hit', enabled: true, ancestors: [{type: 'ToolBar', name: 'Tools'}], actions: ['invoke']
 }
 const pen: UiElement = { id: 1, nativeId: 'brush', type: 'RadioButton', name: 'Brush', selected: true, x: 65, y: 15, width: 20, height: 20 }
-for (const name of ['windows', 'macos'] as const) {
+const timeline: UiElement = { ...pen, id: 2, nativeId: 'panel', type: 'Group', name: 'Timeline', selected: false }
+
+test('a process name cannot substitute for either the active tool or the editor workspace', () => {
+  for (const process of ['Resolve', 'mspaint.exe', 'Krita', 'chrome', 'unfamiliar-editor']) {
+    const owner = { ...window, process }
+    for (const tree of [[pen], [timeline], [pen, { ...timeline, nativeId: undefined }], [pen, timeline, { ...timeline, id: 3 }]]) {
+      expect(editorTarget(owner, button, editorEvidence(owner, button, tree))).toBe(false)
+    }
+    const context = editorEvidence(owner, button, [pen, timeline])
+    expect(context).toEqual([pen, timeline])
+    expect(editorTarget(owner, button, context)).toBe(true)
+  }
+})
+
+for (const name of ['windows', 'macos', 'linux'] as const) {
   test(name + ' direct Inspector checks ignore unrelated status text without scanning 650 controls', async () => {
     for (const sheet of [false, true]) {
       const trace = new ComputerTrace()
       trace.model()
-      const control = { ...button, panel: 'Timeline tools', modal: false }
+      const control = { ...button, actions: [name === 'macos' ? 'Press' : 'invoke'], panel: 'Timeline tools', modal: false }
       const status = { ...pen, type: 'StaticText', name: 'Rendering 10%' }
       let scans = 0, presses = 0
       const {p} = fakePlatform({
@@ -123,17 +138,18 @@ for (const mode of ['recover', 'ambiguous', 'replaced', 'timeout', 'stopped', 'd
         hits++
         return { window, control: mode === 'replaced' && hits > 1 ? { ...button, hitId:'changed' } : button }
       },
-      uiTree: async () => {
+      uiTree: async (_, options) => {
+        expect(options?.editorContext).toBe(true)
         scans++
         if (mode === 'timeout') await new Promise(() => {})
         if (mode === 'stopped') c.cancel()
         if (mode === 'user') cursor += 100
-        return { window: {...window, modal: mode === 'modal'}, elements: mode === 'ambiguous' ? [] : [pen, { ...pen, id: 2, nativeId: 'panel', type: 'Group', name: 'Timeline' }] }
+        return { window: {...window, modal: mode === 'modal'}, elements: mode === 'ambiguous' ? [] : [pen, timeline] }
       },
       click: async (_,__,___,____,_____,id,form,evidence) => {
         expect(id).toBe(button.hitId)
         expect(form).toBeUndefined()
-        expect(evidence).toEqual([pen])
+        expect(evidence).toEqual([pen, timeline])
         presses++
       }
     })

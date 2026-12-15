@@ -20,12 +20,16 @@ Neither system has a confirmed failure location. A matching synthetic failure ca
 
 ## Synthetic regression cases
 
-Run `bun test test/computer/resolveReplay.test.ts`. The test feeds both platform conventions through the shared dispatcher. A fake adapter checks the hover identity before counting a press. No native app, pointer or files are used.
+Run `bun test test/computer/resolveReplay.test.ts`. The test feeds synthetic Windows, macOS and Linux controls through the shared dispatcher. A fake adapter checks the target identity and any required control state after hover before counting a press. The replay never launches Resolve, moves the pointer or overwrites a file. The examples model possible accessibility data. They cannot establish which roles or states a particular Resolve build exposes.
 
-| Synthetic case | Windows and macOS decision | Simulated presses |
+| Synthetic case | Expected decision | Simulated presses |
 | --- | --- | --- |
-| Inspector, Inspecteur, Timeline with Selection, Zoom in a row | `routine` | 1 each |
-| Timeline without selected-tool evidence | `ambiguous` | 0 |
+| Inspector, Inspecteur, Timeline, Zoom in a row | `routine` | 1 each |
+| Inactive Media Pool button with its own state | `routine` | 1 |
+| Only a neighboring button reports state | `ambiguous` | 0 |
+| Media Pool state changes on hover | `target_changed` | 0 |
+| Identified passive surface without a panel name or selected tool | `routine` | 1 |
+| Same unnamed surface with unknown actions | `ambiguous` | 0 |
 | Unidentified overlay | `ambiguous` | 0 |
 | Modal over the same point | `unsafe_ancestor` | 0 |
 | Replacement after hover | `target_changed` | 0 |
@@ -34,6 +38,18 @@ Run `bun test test/computer/resolveReplay.test.ts`. The test feeds both platform
 | Fresh approval for the exact destination and content | `approval_required` with approved outcome | 1 |
 | Repeated request for the same overwrite | `repeat_blocked` | 0 |
 
-On Windows, also run `bun test test/computer/windowsClick.test.ts`. The [Windows fixture](windows-click-test.md) passes the production resolver’s hits and simulated tree to the dispatcher. A slider needs range support and explicit evidence that its DataItem or ListItem wrapper is passive. Selectable, invokable and unknown rows stop before input. A custom Timeline requires separate evidence of a selected tool.
+## Toolbar verification
+
+Run `bun test test/computer/panelControls.test.ts test/computer/routine.test.ts`. A verified tab or toggle button with compatible actions needs no tree scan. The same applies to an unfamiliar button that exposes only select, toggle or expand actions.
+
+An unfamiliar toolbar button with a generic press or invoke action needs one inspection. The dispatcher must find exactly one enabled control with the same native ID, role, name and bounds. That control must report `checked`, `selected` or `expanded`. A value of `false` identifies an inactive control. A missing value supplies no evidence. The Media Pool replay uses `checked` on Windows, `selected` on macOS and `expanded` on Linux.
+
+The tests cover clicks, invocation by retained element ID and Space on a focused button. They check that the dispatcher passes the inspected controls to the adapter for verification before input. A stale or duplicate match, an unknown action or a sensitive form prevents routine activation.
+
+## Platform fixtures
+
+On Windows, also run `bun test test/computer/windowsClick.test.ts`. The [Windows fixture](windows-click-test.md) passes the production resolver’s hits and simulated tree to the dispatcher. A slider needs range support and explicit evidence that its DataItem or ListItem wrapper is passive. Selectable, invokable and unknown rows stop before input. An empty action list can establish that a surface is passive. A missing list leaves its actions unknown.
 
 Run `bun test test/computer/macos.test.ts test/computer/desktopDecision.test.ts` to check direct Inspector hits in a simulated window with 650 controls. Changing status text leaves the target valid. A sibling sheet appearing during hover prevents the press. Both cases avoid a window-wide scan.
+
+Run `bun test test/computer/linuxAccess.test.ts test/computer/atspi.test.ts` for the simulated Linux bridge and accessibility tree. These tests check retained control IDs and block history shortcuts when the document changes under the same focused control. The AT-SPI tree test needs Python 3 and runs without a display.

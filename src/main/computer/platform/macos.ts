@@ -1,3 +1,4 @@
+import { makeElementIds } from './elementIds'
 // Experimental macOS adapter. Coordinates are points. Tomo needs Accessibility and Screen Recording permissions.
 import { createHash } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
@@ -7,7 +8,7 @@ import { join } from 'node:path'
 import { jpegSize } from './linux'
 import { runProcess } from './proc'
 import { withStroke } from './stroke'
-import { MAC_WINDOWS, MAC_CONTROLS, MAC_RESOLVE, MAC_TREE } from './macScripts'
+import { MAC_WINDOWS, MAC_CONTROLS, MAC_HISTORY, MAC_RESOLVE, MAC_TREE } from './macScripts'
 import { MAC_HIT, MAC_HIT_CLICK } from './macHit'
 import { DesktopInputError, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
@@ -37,32 +38,6 @@ export type MacTool = typeof runMacTool
 /** ui_elements stops looking after this long and says the list is cut short, as on Windows. */
 const UI_TREE_BUDGET_MS = 2500
 const HIT_BUDGET_MS = 1500
-
-/** How many ui_elements entries are kept, so ids from the last few lists still resolve. */
-const MAX_KEPT = 2000
-
-/**
- * The ui_elements id registry: ids are never reused, so an id from an older list still means the
- * same control or is reported stale. Keeps the most recent MAX_KEPT.
- */
-export const makeElementIds = <E extends { id: number }>(max = MAX_KEPT) => {
-  const kept = new Map<number, E>()
-  let next = 1
-  return {
-    add: (els: ReadonlyArray<Omit<E, 'id'>>): E[] =>
-      els.map((e) => {
-        const el = { ...e, id: next++ } as E
-        kept.set(el.id, el)
-        if (kept.size > max) kept.delete(kept.keys().next().value!)
-        return el
-      }),
-    get: (id: number): E => {
-      const el = kept.get(id)
-      if (!el) throw new Error(`Element ${id} is stale or unknown (not in a recent control list); call ui_elements again`)
-      return el
-    }
-  }
-}
 
 const KEY_CODES: Record<string, number> = {
   enter: 36, return: 36, tab: 48, space: 49, backspace: 51, delete: 117, del: 117, esc: 53, escape: 53,
@@ -100,6 +75,7 @@ export const macCombo = (combo: string): { mods: string[] } & ({ code: number } 
 /** CGEventFlags for click modifiers: cmd is Command (as in key combos). */
 const MOUSE_FLAGS: Record<Modifier, number> = { shift: 0x20000, ctrl: 0x40000, alt: 0x80000, cmd: 0x100000 }
 export const mouseFlags = (mods: ReadonlyArray<Modifier> = []) => mods.reduce((f, m) => f | (MOUSE_FLAGS[m] ?? 0), 0)
+const HISTORY_MODIFIERS = mouseFlags(['shift', 'ctrl', 'alt', 'cmd']) | 0x800000 // Also Fn (kCGEventFlagMaskSecondaryFn).
 
 export const pngSize = (head: Buffer): { width: number; height: number } => {
   if (head.length < 24 || head.readUInt32BE(0) !== 0x89504e47) throw new Error('Screenshot is not a PNG')
@@ -159,6 +135,8 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
 
   const signatures = new Map<string, string>()
+  // Keep document paths local. Only an opaque digest goes to dispatch.
+  let historyScope: { id: string; signature: string } | undefined
   let stopPath: (() => void) | undefined
   let generation = 0
   const checkpoint = (gen: number) => {
@@ -167,6 +145,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   const cancel = () => {
     generation++
     signatures.clear()
+    historyScope = undefined
     stopPath?.()
     for (const p of typing) p.kill('SIGKILL')
   }
@@ -558,14 +537,18 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         const signature = check.hitId && signatures.get(check.hitId)
         if (check.hitId) signatures.delete(check.hitId)
         if (check.point && !signature) throw new DesktopInputError('stale_hit')
+        const history = 'char' in k && k.char === 'z' && k.mods.includes('command down')
+        const scoped = !!check.scopeId || (history && !check.point)
+        if (scoped && (!check.scopeId || check.scopeId !== historyScope?.id)) throw new DesktopInputError('target_changed')
+        const scope = scoped ? historyScope?.signature : undefined
         const form = check.expectedForm?.map(({id, ...item}) => item)
         const timeout = HIT_BUDGET_MS + (form ? UI_TREE_BUDGET_MS : 0)
         const reason = await jxa<LookupReason | null>(`/* named action */
           ${targetCheck(true)}
-          ${MAC_CONTROLS} ${MAC_TREE}
+          ${MAC_CONTROLS} ${MAC_TREE} ${MAC_HISTORY}
           const ownerPid = ${opts.ownerPid}, deadline = ${Date.now() + timeout}, cancelled = null;
           ${MAC_HIT}
-          const proof = ${JSON.stringify({ signature, form, editorEvidence: check.editorEvidence, point: check.point, focus: check.focusId })};
+          const proof = ${JSON.stringify({ signature, form, editorEvidence: check.editorEvidence, point: check.point, focus: check.focusId, scope })};
           try {
             checkTarget();
             const front = frontProcess(), win = front.windows[0];
@@ -579,10 +562,16 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
             }
             checkEditor(proof.editorEvidence);
             if (proof.point && resolve(proof.point.x,proof.point.y).signature !== proof.signature) return 'target_changed';
-            const focus = readFocus(front, false);
-            if (!focus || focus.id !== proof.focus || win.sheets().length) return 'target_changed';
+            const focus = proof.scope ? historyFocus(front) : readFocus(front, false, !proof.point && !proof.form);
+            if (!focus || focus.id !== proof.focus || focus.scope !== proof.scope || win.sheets().length) return 'target_changed';
             checkTarget();
             checkBudget();
+            // A held Shift can turn Undo into Redo, including on a focused button.
+            if (${history}) {
+              const flags = $.CGEventSourceFlagsState(0);
+              if (!Number.isSafeInteger(flags)) return 'provider_failed';
+              if (flags & ${HISTORY_MODIFIERS}) return 'target_changed';
+            }
           } catch (e) { return reasonOf(e); }
           Application('System Events').${press}; return null;`, timeout + 250)
         if (reason) throw new DesktopInputError(reason)
@@ -611,9 +600,19 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       const elements = ids.add(result.elements).map(({ ref, ...el }) => el)
       return { window: result.modal ? { ...target, modal: true } : target, elements, ...(result.truncated ? { truncated: true } : {}) }
     },
-    focused: () => jxa<FocusedControl | null>(`${MAC_WINDOWS} ${MAC_CONTROLS}
-      const p = frontProcess();
-      return p.unixId() === ${opts.ownerPid} ? null : readFocus(p);`, 5000),
+    focused: async purpose => {
+      const gen = generation
+      const focus = await jxa<(FocusedControl & { scope?: string }) | null>(`/* read AX */
+        ${MAC_WINDOWS} ${MAC_CONTROLS} ${MAC_HISTORY}
+        const p = frontProcess();
+        return p.unixId() === ${opts.ownerPid} ? null : ${purpose === 'history' ? 'historyFocus' : 'readFocus'}(p);`, 5000)
+      checkpoint(gen)
+      if (!focus?.scope) return focus
+      const { scope, ...field } = focus
+      const scopeId = createHash('sha256').update(scope).digest('hex')
+      historyScope = { id: scopeId, signature: scope }
+      return { ...field, scopeId }
+    },
     elementState: (id) => live(id, true),
     invoke: async (id, expected) => {
       if (expected) {

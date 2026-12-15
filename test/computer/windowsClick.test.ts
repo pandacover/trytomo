@@ -46,30 +46,39 @@ ${fixture}
 
     // Pass the actual C# hit (including ancestry and action patterns) and
     // corresponding simulated tree into the same dispatcher as the app.
-    const rows: {scenario: string; hit: PointHit; elements: UiElement[]}[] =
+    const rows: {scenario: string; hit: PointHit; elements: UiElement[]; point?: {x: number; y: number}}[] =
       r.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
-    expect(rows.map(r => r.scenario)).toEqual(['data', 'list', 'actionable', 'selectable', 'unknown', 'selected', 'missing', 'blade', 'cold', 'stroke'])
-    for (const { scenario, hit, elements } of rows) {
-      const palette = scenario === 'cold' || scenario === 'stroke'
-      const window = { ...hit.window, process: palette ? 'chrome' : 'Resolve', title: 'Synthetic' }
+    const palettes = ['cold', 'stroke', 'fill', 'plain', 'strip']
+    const passive = ['Document', 'Pane', 'Text']
+    const web = ['shared-swatch', 'shared-canvas', 'shared-radio', 'shared-undo', 'grouped-undo',
+      'draw', 'rectangle', 'group', 'image', 'custom', 'canvas', 'picker', 'grouped-picker',
+      'cold-draw', 'cold-rectangle', 'cold-canvas']
+    expect(rows.map(r => r.scenario)).toEqual(['data', 'list', 'actionable', 'selectable', 'unknown', 'selected', 'missing', 'blade', ...palettes, 'account', ...passive, ...web])
+    for (const { scenario, hit, elements, point = {x: 102, y: 102} } of rows) {
+      const palette = palettes.includes(scenario) || scenario.endsWith('picker') || scenario === 'shared-swatch'
+      if (scenario === 'shared-swatch') expect(hit.control?.ancestors?.[0]?.type).toBe('InlinePalette')
+      if (scenario === 'grouped-undo') expect(hit.control).toMatchObject({ documentMount: true, type: 'Button', name: 'Undo' })
+      if (scenario === 'shared-undo') expect(hit.control?.ancestors?.[0]?.type).toBe('ToolBar')
+      const window = { ...hit.window, process: 'unfamiliar-editor', title: 'Synthetic' }
       let presses = 0, scans = 0
       const {p} = fakePlatform({
         foreground: async () => window,
+        elementState: async id => ({ ...hit.control!, id }),
         pointAt: async () => ({ ...hit, window }),
-        uiTree: async () => { scans++; return { window, elements } }
+        uiTree: async () => { scans++; return { window: palette ? {...window, modal: true} : window, elements } }
       })
       const dispatch = makeDispatch(p, () => Effect.die('Unexpected approval'))
-      const result = await Effect.runPromise(Effect.result(dispatch(window, {
-        kind: 'click', button: 'left', count: 1, x: 102, y: 102, modifiers: []
+      const result = await Effect.runPromise(Effect.result(dispatch(window, scenario === 'strip' ? {kind: 'invoke', id: 1} : {
+        kind: 'click', button: 'left', count: 1, ...point, modifiers: []
       }, () => true, async delivery => {
         if (!delivery.hitId || delivery.hitId !== hit.control?.hitId) throw Error('Missing hit')
-        if (scenario === 'selected' && !delivery.editorEvidence?.[0]?.selected) throw Error('Missing tool')
+        if (scenario === 'strip') expect(delivery.point).toEqual({x:111,y:111})
         presses++
       })))
-      const allowed = palette || ['data', 'list', 'selected', 'blade'].includes(scenario)
-      expect(result._tag).toBe(allowed ? 'Success' : 'Failure')
+      const allowed = palette || passive.includes(scenario) || web.includes(scenario) || ['data', 'list', 'selected', 'missing', 'blade'].includes(scenario)
+      expect(result._tag, scenario).toBe(allowed ? 'Success' : 'Failure')
       expect(presses).toBe(allowed ? 1 : 0)
-      expect(scans).toBe(['selected', 'missing'].includes(scenario) ? 1 : 0)
+      if (!['draw', 'rectangle', 'cold-draw', 'cold-rectangle'].includes(scenario)) expect(scans, scenario).toBe(0)
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })

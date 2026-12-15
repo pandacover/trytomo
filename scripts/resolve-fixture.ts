@@ -11,10 +11,12 @@ type Observation = {
 }
 
 const labels = new Set(['Inspector', 'Inspecteur', 'Blade', 'Trim', 'Selection', 'Zoom', 'Timeline', 'Edit page',
+  'Media Pool', 'Mixer', 'Effects', 'Play/Pause', 'Médiathèque', 'Mezclador', 'メディアプール', 'エフェクト',
   'Timeline tools', 'Overwrite', 'Target file', 'New content', 'Chronologie', 'Outils'])
 const roles = new Set(['Button', 'SplitButton', 'MenuItem', 'RadioButton', 'ToggleButton', 'CheckBox', 'ToolBar', 'Toolbar',
-  'Group', 'Custom', 'Image', 'Pane', 'Slider', 'Row', 'Dialog', 'Sheet', 'Window', 'Link', 'Hyperlink', 'TextField', 'Edit'])
-const actions = new Set(['invoke', 'select', 'range', 'toggle', 'expand', 'value', 'Press', 'Increment', 'Decrement'])
+  'Tab', 'TabItem', 'TabGroup',
+  'Group', 'Custom', 'Image', 'Pane', 'Slider', 'Row', 'DataItem', 'ListItem', 'Dialog', 'Sheet', 'Window', 'Link', 'Hyperlink', 'TextField', 'Edit'])
+const actions = new Set(['invoke', 'select', 'range', 'toggle', 'expand', 'value', 'Press', 'Increment', 'Decrement', 'open', 'other'])
 const label = (raw?: string) => raw && labels.has(raw) ? raw : ''
 const role = (item: { type: string; name: string }) => ({
   type: roles.has(item.type) ? item.type : 'Unknown', name: label(item.name)
@@ -50,11 +52,14 @@ export function sanitizeResolve({ hit, point, tree, reason }: Observation) {
     panel: label(control.panel), selectedTool: label(control.selectedTool),
     ancestors: control.ancestors?.slice(0, 32).map(role), actions: control.actions?.filter(a => actions.has(a))
   }
-  const relevant = tree.elements.filter(e => label(e.name) || e.selected === true || e.checked === true ||
+  const relevant = tree.elements.filter(e => label(e.name) || e.selected === true || e.checked === true || e.expanded === true ||
     (point.x >= e.x && point.x < e.x + e.width && point.y >= e.y && point.y < e.y + e.height))
   const elements: UiElement[] = relevant.slice(0, 40).map((e, i) => ({
     ...role(e), ...bounds(e), id: i + 1, nativeId: alias(e.nativeId), disabled: e.disabled === true,
-    selected: e.selected === true, checked: e.checked === true
+    // An explicit false identifies an inactive control. Absence supplies no evidence.
+    ...(typeof e.selected === 'boolean' && { selected: e.selected }),
+    ...(typeof e.checked === 'boolean' && { checked: e.checked }),
+    ...(typeof e.expanded === 'boolean' && { expanded: e.expanded })
   }))
   return {
     reason, point: xy(point), modal: w.modal === true || tree.window.modal === true,

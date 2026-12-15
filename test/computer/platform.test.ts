@@ -2,7 +2,8 @@ import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildMdfindQuery, macCombo, makeElementIds, mouseFlags } from '../../src/main/computer/platform/macos'
+import { makeElementIds } from '../../src/main/computer/platform/elementIds'
+import { buildMdfindQuery, macCombo, mouseFlags } from '../../src/main/computer/platform/macos'
 import { HOST_CS, HOST_PS1 } from '../../src/main/computer/platform/hostSource'
 import type { ScreenRect, UiElement } from '../../src/main/computer/platform/types'
 import { HostTimeout, buildSearchSql, hostTimeout, installHost, makeHostChannel, makeWindowsPlatform, startHost } from '../../src/main/computer/platform/windows'
@@ -143,7 +144,7 @@ describe('host channel', () => {
   })
 })
 
-describe('element ids (macOS registry)', () => {
+describe('retained element ids', () => {
   test('ids continue across lists; old ones stay valid until dropped, then read as stale', () => {
     const ids = makeElementIds<UiElement>(3)
     const el = (name: string) => ({ type: 'Button', name, x: 0, y: 0, width: 10, height: 10 })

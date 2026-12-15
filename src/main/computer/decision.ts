@@ -1,3 +1,4 @@
+import { canvasPattern, pickerPattern, swatchPattern } from './platform/editorPatterns'
 import { lookupReasons, type DesktopTarget, type UiElement, type WindowInfo } from './platform/types'
 
 export const decisionReasons = [...lookupReasons, 'routine', 'approval_required', 'access_denied',
@@ -11,13 +12,51 @@ export type Decision = {
   elapsedMs: number
 }
 
-export const editorCommand = /^(undo|redo|stroke|background|transparent|#[\da-f]{6}|more tools|inspector|blade|trim|deshacer|rehacer|annuler|rétablir|inspecteur|recortar|cuchilla|rückgängig|wiederholen|元に戻す|やり直す)$/i
-export const historyShortcut = /^(?:ctrl|control|cmd|command|meta)\+(?:shift\+)?[zy]$/i
+const historyButton = /^(undo|redo|deshacer|rehacer|annuler|rétablir|rückgängig|wiederholen|元に戻す|やり直す)$/i
+export const editorCommand = new RegExp(historyButton.source + '|^(stroke|background|transparent|#[0-9a-f]{6}|more tools|inspector|blade|trim|inspecteur|recortar|cuchilla)$', 'i')
+export const historyShortcut = /^(?:ctrl|control|cmd|command|meta)\+(?:(?:shift\+)?z|y)$/i
+
+// Detect every candidate above so unsupported chords still go through dispatch.
+// Windows maps cmd to Ctrl and meta to Win. Linux maps both to Super.
+export function isHistoryShortcut(platform: Decision['platform'], chord: string): boolean {
+  if (!historyShortcut.test(chord)) return false
+  if (platform === 'macos') return /^(cmd|command|meta)\+(shift\+)?z$/i.test(chord)
+  return /^(ctrl|control)\+/i.test(chord) || (platform === 'windows' && /^(cmd|command)\+/i.test(chord))
+}
+
 const panel = /^(?:drawing canvas|drawing tools|whiteboard|editor|timeline|edit page|timeline tools|video editor|linea de tiempo|línea de tiempo|chronologie|zeichenfläche|タイムライン)$/i
+const stylePanel = /^(?:selected )?(?:shape|object|drawing|text|layer) (?:actions|properties|styles?|tools)$/i
 const tool = /^(?:pen|pencil|brush|marker|rectangle|ellipse|line|arrow|blade|trim|selection|select|lasso)(?:\s+—.*)?$/i
 
 const toolbar = (type: string, name: string) => /^(?:toolbar|palette|colorwell)$/i.test(type) ||
   (/^(?:group|pane|menu)$/i.test(type) && /^(?:edit|editing tools|drawing tools|stroke|palette|colors?|timeline tools|barra de herramientas|outils)$/i.test(name))
+
+export const tabRole = /^(tab|tabitem)$/i
+
+// Selection is a property of a native role or action. A generic press
+// on a toolbar button needs a corroborating control state from the tree.
+export function selectionHit(t: DesktopTarget) {
+  const actions = t.actions
+  if (!actions?.length || !/^(button|togglebutton|splitbutton|menuitem|tab|tabitem)$/i.test(t.type)) return false
+  if (tabRole.test(t.type) || /^togglebutton$/i.test(t.type))
+    return actions.every(a => /^(select|toggle|press|invoke)$/i.test(a))
+  return actions.every(a => /^(select|toggle|expand)$/i.test(a))
+}
+
+export function inspectedButton(t: DesktopTarget, tree: readonly UiElement[]) {
+  if (!t.nativeId || !/^(button|togglebutton|splitbutton|menuitem|tab|tabitem)$/i.test(t.type)) return false
+  const matches = tree.filter(e => e.nativeId === t.nativeId)
+  const item = matches[0]
+  if (!item || matches.length !== 1 || item.disabled || item.name !== t.name || item.type !== t.type ||
+      item.x !== t.x || item.y !== t.y || item.width !== t.width || item.height !== t.height) return false
+  if (!t.actions?.length || !t.actions.every(a => /^(invoke|press|toggle|select|expand)$/i.test(a))) return false
+  // An invoke-only toolbar button could be a submit action. A toggle,
+  // selection or expanded state on that same object distinguishes a panel
+  // control from a generic command. False means available but inactive.
+  if (item.checked != null || item.selected != null || item.expanded != null) return true
+  return /^button$/i.test(t.type) && !t.documentMount && !panel.test(t.panel ?? '') &&
+    !t.ancestors?.some(a => toolbar(a.type, a.name) || panel.test(a.name))
+}
 
 // Only controls which contributed evidence are rechecked after hover. In
 // particular, changing status text elsewhere in the app cannot veto a click.
@@ -41,20 +80,44 @@ export function editorTarget(w: WindowInfo, t: DesktopTarget, inspected: readonl
   if (!w.id || w.modal || t.modal || !t.hitId || t.enabled !== true) return false
   const parents = t.ancestors ?? []
   if (parents.some(a => /^(?:link|hyperlink|button|splitbutton|menuitem|dialog|sheet)$/i.test(a.type))) return false
-  // The Windows provider verifies the inline palette, shape panel and editor
-  // together. A generic dialog or a color label alone cannot establish this.
-  const row = parents[0]
-  if (t.panel === 'Selected shape actions' && row?.type === 'Palette' && /^(Background|Stroke)$/.test(row.name))
-    return t.type === 'Button' && /^(#[\da-f]{6}|transparent)$/i.test(t.name) && t.actions?.includes('invoke') === true
-  const isPanel = panel.test(t.panel ?? '') || parents.some(a => panel.test(a.name))
+  // Only the native verifier can report an inline palette. A color row
+  // must also be inside an editing panel in the same document. Neither a
+  // matching window title nor a selected tool elsewhere establishes that.
+  if (parents[0]?.type === 'InlinePalette') {
+    const picker = parents[0].name
+    const doc = parents.findIndex(a => a.type === 'Document')
+    const swatch = swatchPattern.test(t.name) && t.actions?.length === 1 && /^(?:invoke|press)$/i.test(t.actions[0]!)
+    const trigger = t.name === picker && t.actions?.includes('expand') && t.actions.every(a => /^(invoke|expand)$/.test(a))
+    return t.modal === false && !!t.nativeId && t.type === 'Button' && !!(swatch || trigger) &&
+      pickerPattern.test(picker) && doc > 1 &&
+      parents.slice(1, doc).some(a => /^(?:group|pane|toolbar)$/i.test(a.type) && (panel.test(a.name) || stylePanel.test(a.name)))
+  }
+  // A native hit that already rules out overlays and activation does not
+  // need a second control to prove the user can select a point on it.
+  if (t.modal === false && t.nativeId) {
+    // Web editors can expose a group of commands without a native toolbar.
+    // Only rely on it inside the native resolver's verified document wrapper.
+    if (t.documentMount && t.type === 'Button' && historyButton.test(t.name) &&
+        parents[0]?.type === 'Group' && parents[0].name && parents.some(a => a.type === 'Document') &&
+        t.actions?.length === 1 && /^(invoke|press)$/i.test(t.actions[0]!)) return true
+    if (/^(custom|image|group|canvas|pane|text|statictext)$/i.test(t.type) && t.actions?.length === 0) return true
+    if (t.type === 'Canvas' && canvasPattern.test(t.name) && parents.some(a => a.type === 'Document') &&
+        t.actions?.length === 1 && /^(invoke|press)$/i.test(t.actions[0]!)) return true
+  }
+  const editingPanel = (name: string) => panel.test(name) || (swatchPattern.test(t.name) && stylePanel.test(name))
+  const isPanel = editingPanel(t.panel ?? '') || parents.some(a =>
+    /^(?:group|pane|toolbar|document|splitgroup|scrollarea|tabgroup)$/i.test(a.type) && editingPanel(a.name))
   const drawing = tool.test(t.selectedTool ?? '') || inspected.filter(selected).length === 1
   const surface = inspected.some(workspace)
-  const editor = isPanel || (drawing && surface) ||
-    (/^(?:resolve|davinci resolve|mspaint|paint|krita|inkscape)(?:\.exe)?$/i.test(w.process) && (drawing || surface))
+  const editor = isPanel || (drawing && surface)
+  // A canvas with verified fallback text has no separate tool to inspect.
+  if (t.type === 'Canvas' && canvasPattern.test(t.name))
+    return !!t.nativeId && t.actions?.length === 0
   if (/^(?:custom|group|image|canvas)$/i.test(t.type))
     return editor && drawing && panel.test(t.name) && !t.actions?.some(a => /press|invoke|open/i.test(a))
   if (!editor || !parents.some(a => toolbar(a.type, a.name))) return false
-  if (/^radiobutton$/i.test(t.type)) return !!t.actions?.some(a => /^(?:select|press)$/i.test(a))
-  if (/^checkbox$/i.test(t.type)) return !!t.actions?.some(a => /^(?:toggle|press)$/i.test(a))
-  return /^(?:button|splitbutton|menuitem)$/i.test(t.type) && !!t.actions?.some(a => /^(?:ax)?(?:press|invoke|toggle|select)$/i.test(a))
+  if (!t.actions?.length) return false
+  if (/^radiobutton$/i.test(t.type)) return t.actions.every(a => /^(?:select|press)$/i.test(a))
+  if (/^checkbox$/i.test(t.type)) return t.actions.every(a => /^(?:toggle|press)$/i.test(a))
+  return /^(?:button|splitbutton|menuitem)$/i.test(t.type) && t.actions.every(a => /^(?:ax)?(?:press|invoke|toggle|select)$/i.test(a))
 }

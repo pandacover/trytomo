@@ -60,6 +60,8 @@ export interface UiElement {
   width: number
   height: number
   disabled?: boolean
+  /** A protected field, even when its accessible label is empty. */
+  sensitive?: boolean
   /** The control's text or value (fields, combo boxes, sliders), cut short by the platform. Never for password fields. */
   value?: string
   valueTruncated?: boolean
@@ -73,6 +75,8 @@ export interface UiElement {
 
 export interface FocusedControl {
   id?: string
+  /** Native identity of the focused editing context, kept local to a history command. */
+  scopeId?: string
   type: string
   name: string
   value?: string
@@ -132,9 +136,12 @@ export interface DesktopTarget extends ScreenRect {
   nativeId?: string
   hitId?: string
   enabled?: boolean
+  /** InlinePalette denotes a native-verified row of swatches with a collapsed picker. */
   ancestors?: readonly { type: string; name: string }[]
   actions?: readonly string[]
   panel?: string
+  /** The native resolver verified a passive document-sized event wrapper. */
+  documentMount?: boolean
   selectedTool?: string
   /** Explicit false means the adapter checked sibling sheets as well as ancestors. */
   modal?: boolean
@@ -149,6 +156,8 @@ export interface PointHit {
 
 export interface KeyCheck {
   focusId: string
+  /** Recheck the same document or editing container even when the focused ID is reused. */
+  scopeId?: string
   expectedForm?: readonly UiElement[]
   editorEvidence?: readonly UiElement[]
   point?: { x: number; y: number }
@@ -162,9 +171,16 @@ export interface PathSample {
   ms: number
 }
 
+export interface PathGuard {
+  surface: number
+  tool: number
+  /** Bind a nested canvas and the selected tool to the native pre-press check. */
+  canvas?: { hitId: string; brush: UiElement }
+}
+
 export interface Platform {
   readonly name: 'windows' | 'macos' | 'linux'
-  /** False where controls can't be read (Linux): ui_elements isn't offered there. Absent means true. */
+  /** False where controls can't be read: ui_elements isn't offered there. Absent means true. */
   readonly controls?: boolean
   /** Remember the app the user was in before Tomo's window came to the front. */
   remember(): Promise<WindowInfo>
@@ -188,8 +204,10 @@ export interface Platform {
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>
   /** The native adapter checks the exact surface hit and selected toolbar item immediately before each grouped press. */
   readonly checksPathSurface?: boolean
+  /** Verify a drawing canvas inside a retained document without sending input. */
+  verifyCanvasStroke?(x: number, y: number, surface: number, brush: UiElement): Promise<string | null>
   /** One continuous press. Adapter checks the live window and cursor, releasing before settlement even on interruption. */
-  pointerPath?(points: readonly PathSample[], target: WindowInfo, signal: AbortSignal, guard?: { surface: number; tool: number }): Promise<void>
+  pointerPath?(points: readonly PathSample[], target: WindowInfo, signal: AbortSignal, guard?: PathGuard): Promise<void>
   scroll(x: number, y: number, dy: number, dx: number): Promise<void>
   readonly typeChunkSize?: number
   /** If true, the native helper checks this target inside every typing chunk. */
@@ -200,14 +218,14 @@ export interface Platform {
    * `truncated`: the time budget or `max` cut the search short. Element ids are never reused
    * while the app runs: an id from an older list is the same control, or it fails as stale.
    */
-  uiTree(max: number, opts?: { window?: string; name?: string }): Promise<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }>
+  uiTree(max: number, opts?: { window?: string; name?: string; editorContext?: boolean }): Promise<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }>
   /**
    * `uiTree`'s `window` (part of a window title, or an app name) picks a window other than the
    * active one. True where that works; absent means only the active window can be read.
    */
   readonly otherWindows?: boolean
   /** The control with keyboard focus in the target app, where it's cheap to read (absent: unknown). */
-  focused?(): Promise<FocusedControl | null>
+  focused?(purpose?: 'history'): Promise<FocusedControl | null>
   /** For a named action, recheck the resolved control in the native operation. */
   invoke(id: number, expected?: UiElement): Promise<string>
   /**
@@ -224,7 +242,7 @@ export interface Platform {
    * For the user's Point: the app window and control under a point (input space), looking past
    * Tomo's own windows, since the Point overlay covers the screen then. A fallback search
    * stops after about `budgetMs`. With purpose 'click', also check for a labelled
-   * target that needs a native recheck. Absent on Linux.
+   * target that needs a native recheck. An unsupported observation returns null.
    */
   pointAt?(x: number, y: number, budgetMs?: number, purpose?: 'click'): Promise<PointHit | null>
   search(q: SearchQuery): Promise<FileHits>

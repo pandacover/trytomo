@@ -567,14 +567,32 @@ describe('tools', () => {
     expect(textOf(await r2.tool('click', { x: 1, y: 1 }))).toContain('Call look_at_screen first')
   })
 
-  test("where controls can't be read, ui_elements isn't offered or named in the prompt", async () => {
-    const h = await harness({ name: 'linux', controls: false })
+  test('Linux adapters with controls can inspect the active window and use named steps', async () => {
+    const h = await harness({ name: 'linux', controls: true })
+    const r = await h.reply()
+    const { tools } = await r.client.listTools()
+    const read = tools.find(t => t.name === 'ui_elements')
+    expect(read).toBeDefined()
+    expect(read?.inputSchema.properties).not.toHaveProperty('window')
+    expect(r.mod.instructions).toContain('mcp__computer__ui_elements')
+    expect(r.mod.instructions).toContain('active window only')
+    expect(r.mod.instructions).toContain('named steps')
+    expect(r.mod.instructions).toContain('routine controls even in unfamiliar apps')
+    expect(r.mod.instructions).toContain('ctrl+z')
+    expect(r.mod.instructions).toContain('Never switch input methods to bypass a check')
+    expect(textOf(await r.tool('ui_elements'))).toContain('Search')
+  })
+
+  for (const name of ['linux', 'macos'] as const) test(name + ' without control support omits ui_elements', async () => {
+    const h = await harness({ name, controls: false })
     const r = await h.reply()
     const { tools } = await r.client.listTools()
     expect(tools.map((t) => t.name)).not.toContain('ui_elements')
     expect(tools.map((t) => t.name)).toContain('click')
-    expect(r.mod.instructions).not.toContain('mcp__computer__ui_elements')
-    expect(r.mod.instructions).not.toContain('call ui_elements')
+    expect(r.mod.instructions).not.toContain('ui_elements')
+    expect(r.mod.instructions).not.toContain('routine controls even in unfamiliar apps')
+    expect(r.mod.instructions).toContain('Clicks and submission keys require a verified control')
+    expect(tools.some(tool => tool.description?.includes('ui_elements'))).toBe(false)
   })
 
   test('a tool that throws reports an error instead of hanging', async () => {
@@ -1134,6 +1152,7 @@ describe('control state and other windows', () => {
     })
     const r = await h.reply()
     const { tools } = await r.client.listTools()
+    expect(r.mod.instructions).toContain('window option reads another open window')
     expect(Object.keys(tools.find((t) => t.name === 'ui_elements')?.inputSchema.properties ?? {})).toContain('window')
     expect(textOf(await r.tool('ui_elements', { window: 'calc' }))).toStartWith('Window "Calculator" (calc), which may not be in front: call focus_window before you click in it')
     expect(textOf(await r.tool('ui_elements', {}))).toStartWith('Window "Notepad" (notepad):')

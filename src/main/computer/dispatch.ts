@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { Effect } from 'effect'
 import { sameControl } from './paths'
+import { isConsequential, normalizeLabel as clean } from './actionRisk'
 import { scrubSecrets } from '../agent/secrets'
-import { editorCommand, editorEvidence, editorTarget, historyShortcut, type Decision, type DecisionReason } from './decision'
+import { editorCommand, editorEvidence, editorTarget, historyShortcut, inspectedButton, isHistoryShortcut, selectionHit, tabRole, type Decision, type DecisionReason } from './decision'
 import { DesktopInputError, lookupReasons, type DesktopTarget, type FocusedControl, type KeyCheck, type Platform, type ScreenRect, type UiElement, type WindowInfo } from './platform/types'
 
 export type Approval = (title: string, detail: string) => Effect.Effect<boolean>
@@ -26,29 +27,32 @@ const contains = (r: ScreenRect, x: number, y: number) => x >= r.x && y >= r.y &
 const field = (c: FocusedControl | UiElement) => /^(edit|textfield|textarea|combobox|document|textbox|searchfield)$/i.test(c.type)
 const localEntry = (c: FocusedControl | UiElement, w: WindowInfo) => field(c) &&
   (/^(search|find|filter)(\b|$)/i.test(c.name) || (/^(notepad(\.exe)?|textedit)$/i.test(w.process) && /^(document|textarea)$/i.test(c.type)))
-const action = /\b(send|submit|post|publish|share|pay|transfer|buy|purchase|checkout|place order|donate|subscribe|invite|schedule|upload|order|book|delete|remove|erase|empty|trash|overwrite|replace|install|uninstall|reset|grant|allow|confirm|approve|accept|apply|save changes|sign|authorize|proceed|continue|finish|complete|agree|log in|enable|disable|destroy|discard|unsubscribe|yes|ok)\b/i
-const button = (e: { type: string }) => /^(button|splitbutton|menuitem|link|hyperlink)$/i.test(e.type)
-// An unfamiliar label (including a localized submission verb) is not proof
-// of a harmless click. Recognize navigation and editing explicitly.
+const button = (e: { type: string }) => /^(button|togglebutton|splitbutton|menuitem|link|hyperlink)$/i.test(e.type)
+// Familiar navigation does not need an inspection of surrounding form fields.
 const navigation = /^(back|forward|home|refresh|reload|search|find|find next|find previous|filter|compose|new (draft|message|email|tab|window)|zoom (in|out)|show more|show less|expand|collapse|help|settings|preferences|menu|cancel)$/i
-const clean = (name: string) => name.normalize('NFKC').replace(/[&\u200b-\u200f]/g, '').trim()
 const complete = (s: string) => s.trim() && !/(?:…|\.\.\.)$/.test(s) && !/[\u202a-\u202e\u2066-\u2069]/.test(s) && scrubSecrets(s) === s
 
 // A key sequence must not prepare one target and then activate a different one.
 export const activationKey = (combo: string) => {
   const raw = combo.toLowerCase().trim().replace(/\s*\+\s*/g, '+')
   const compact = raw.replace(/\s/g, '')
+  // Raw X keysyms can encode a guarded chord under a second spelling.
+  const alias = /^(?:(?:control|super|meta|alt|shift)_[lr]|(?:0x|u)[0-9a-f]+|undo|redo)$/
+  if (compact.split('+').some(k => alias.test(k)) || raw.split(/[+\s]+/).some(k => alias.test(k))) return 'ambiguous'
   if (historyShortcut.test(raw)) return raw
-  // Native parsers discard whitespace and empty parts, and accept modifiers
-  // in any order. Only the canonical history chords above can be verified.
-  const parts = compact.split('+')
-  if (parts.some(k => /^(ctrl|control|cmd|command|meta|super|win|windows)$/.test(k)) &&
-      parts.some(k => k === 'z' || k === 'y')) return 'ambiguous'
-  if (!/(^|[+\s])(enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp)(?=$|[+\s])/.test(raw) &&
-      !/(^|\+)(enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp)(?=$|\+)/.test(compact) &&
-      !(parts.some(k => k === 'alt' || k === 'option') && parts.includes('s')) &&
-      !(parts.includes('shift') && parts.includes('d'))) return null
-  if (/\s/.test(raw) || !/^(?:(?:ctrl|control|cmd|command|meta|shift|alt|option|super|win)\+)*(?:enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp|s|d)$/.test(raw))
+  // Some native parsers treat spaces as chord boundaries, others discard
+  // them. Check both interpretations before allowing unguarded navigation.
+  const guarded = (chord: string) => {
+    const parts = chord.split('+')
+    return parts.some(k => /^(enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp)$/.test(k)) ||
+      (parts.some(k => /^(ctrl|control|cmd|command|meta|super|win|windows)$/.test(k)) &&
+        parts.some(k => k === 'z' || k === 'y')) ||
+      (parts.some(k => /^(alt|option|opt)$/.test(k)) && parts.includes('s')) ||
+      (parts.includes('shift') && parts.includes('d'))
+  }
+  if (raw !== compact && raw.split(/\s+/).some(guarded)) return 'ambiguous'
+  if (!guarded(compact)) return null
+  if (raw !== compact || !/^(?:(?:ctrl|control|cmd|command|meta|shift|alt|option|super|win)\+)*(?:enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp|s|d)$/.test(raw))
     return 'ambiguous'
   return compact
 }
@@ -62,6 +66,17 @@ const labels = {
   replacement: /^(new content|replacement content)$/i,
   extra: /^(subject|cc|bcc|attachments?|currency|fee|memo|note|reference|description|date|time|item|quantity)$/i
 }
+
+// An unfamiliar button in a message, payment or overwrite form might be
+// the submit control. Never infer approval from the absence of a known verb.
+const sensitiveForm = (elements: readonly UiElement[]) => elements.some(e => {
+  if (e.sensitive || e.type === 'Password') return true
+  if (!field(e) && !button(e) && !/^(text|statictext|popupbutton|spinner)$/i.test(e.type)) return false
+  const label = clean(e.name).split(':', 1)[0]!.replace(/(?:\s*\*|\s*\(required\))$/i, '').trim()
+  return [labels.destination, labels.file, labels.amount, labels.body, labels.replacement].some(re => re.test(label)) ||
+    /^(password|passcode|card number|security code|bank account|one.time code|verification code)$/i.test(label) ||
+    /^(recipient(?: e-?mail(?: address)?)?|ontvanger|destinataire|destinatario|empfänger|宛先|收件人|수신자|получатель|المستلم)$/iu.test(label)
+})
 
 // Accessibility ids are list-local. Only the retained target id is stable across
 // reads. Never put a control list, a grant or raw field values into a step.
@@ -131,10 +146,10 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
   active: () => boolean, inspect: () => void): Promise<Proposal> => {
   const guard = () => { if (!active()) reject('stopped') }
   let inspected: readonly UiElement[] | undefined
-  const controls = async () => {
+  const controls = async (editorContext = false) => {
     guard()
     if (inspected) return inspected
-    const tree = await p.uiTree(400)
+    const tree = await p.uiTree(400, editorContext ? { editorContext } : undefined)
     if (!sameWindow(w, tree.window)) reject('target_changed')
     if (tree.window.modal) reject('unsafe_ancestor')
     if (tree.truncated) reject('budget_exhausted')
@@ -156,7 +171,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     if (hit.reason) reject(lookupReasons.includes(hit.reason) ? hit.reason : 'provider_failed')
     if (!sameWindow(w, hit.window)) reject('target_changed')
     if (hit.window.modal || hit.control?.modal || hit.control?.ancestors?.some(a =>
-      /^(?:link|hyperlink|button|splitbutton|menuitem|sheet|dialog|systemdialog)$/i.test(a.type))) reject('unsafe_ancestor')
+      /^(?:link|hyperlink|button|togglebutton|splitbutton|menuitem|sheet|dialog|systemdialog)$/i.test(a.type))) reject('unsafe_ancestor')
     if (!hit.control || !contains(hit.control, x, y)) return reject('ambiguous')
     if (hit.control.enabled === false) reject('stale_hit')
     return hit.control
@@ -178,8 +193,16 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
   if (op.kind === 'keys') {
     chord = activationKey(op.combo)
     if (!chord || chord === 'ambiguous') return reject('ambiguous')
+    const history = historyShortcut.test(chord)
+    if (history && !isHistoryShortcut(p.name, chord)) return reject('ambiguous')
     guard()
-    target = await p.focused?.() ?? reject('ambiguous')
+    target = await p.focused?.(history ? 'history' : undefined) ?? reject('ambiguous')
+    if (history && (field(target) || /^(canvas|custom|image|group|pane|webarea|scrollarea)$/i.test(target.type))) {
+      // Bind the shortcut to the document as well as the focused object.
+      // A tab change can reuse a field ID in the same application window.
+      if (!w.id || !target.id || !target.scopeId) return reject('missing_identity')
+      return { keyCheck: { focusId: target.id, scopeId: target.scopeId } }
+    }
     if (field(target) && (/space|del|backspace|bksp/.test(chord) || (localEntry(target, w) && /^(enter|return)$/.test(chord)))) return {}
     if (/del|backspace|bksp/.test(chord)) reject('ambiguous')
     gesture = 'Press ' + chord
@@ -199,27 +222,32 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     gesture = 'Left click at screen point (' + op.x + ', ' + op.y + ')'
   }
   const name = clean(target.name)
+  const consequential = isConsequential(target.name)
   if ('disabled' in target && target.disabled) reject('stale_hit')
   const single = op.kind !== 'click' || (op.button === 'left' && op.count === 1 && !op.modifiers.length)
   const choice = /^(radiobutton|checkbox)$/i.test(target.type)
   const editing = choice ? /^(blade|trim|cuchilla|recortar)(?:\s+—.*)?$/i.test(name) : editorCommand.test(name)
   if (choice && !editing && editorCommand.test(name)) reject('ambiguous')
-  const custom = /^(canvas|custom|image|group)$/i.test(target.type)
+  const custom = /^(canvas|custom|image|group|pane|text|statictext)$/i.test(target.type)
   if (chord && historyShortcut.test(chord)) {
     const redo = chord.endsWith('+y') || chord.includes('shift+')
-    if (!(redo ? /^redo$/i : /^undo$/i).test(name)) reject('ambiguous')
+    if (!/^(button|splitbutton|menuitem)$/i.test(target.type) || !(redo ? /^redo$/i : /^undo$/i).test(name)) reject('ambiguous')
   }
-  if ((editing || custom) && !action.test(name)) {
+  const tab = tabRole.test(target.type)
+  const unfamiliar = tab || (button(target) && !navigation.test(name) && !editing)
+  if ((editing || custom || unfamiliar) && !consequential) {
     if (!single || !p.pointAt || (chord && !historyShortcut.test(chord) && !/^(enter|return|space)$/.test(chord))) return reject('ambiguous')
+    if (unfamiliar && (!complete(name) || target.name.length >= 120 || name.length >= 120)) return reject('ambiguous')
+    if (custom && op.kind !== 'click') return reject('ambiguous')
     let t: DesktopTarget
     let at: { x: number; y: number }
     if (op.kind === 'click') {
       at = { x: op.x, y: op.y }
       t = target as DesktopTarget
     } else {
-      // Resolve an editor control by its retained identity, never its label alone.
+      // Resolve the control by its retained identity, never its label alone.
       if (!('x' in target)) inspect()
-      const candidates = 'x' in target ? [target] : (await controls()).filter(e => e.nativeId && e.nativeId === target.id)
+      const candidates = 'x' in target ? [target] : (await controls(!unfamiliar)).filter(e => e.nativeId && e.nativeId === target.id)
       const el = candidates.length === 1 ? candidates[0] : null
       if (!el || !el.nativeId || el.name !== target.name || el.type !== target.type) return reject('missing_identity')
       at = { x: Math.round(el.x + el.width / 2), y: Math.round(el.y + el.height / 2) }
@@ -229,13 +257,34 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
       if (op.kind === 'invoke') delivery.point = at
     }
     if (!t.hitId || !w.id) return reject('missing_identity')
-    if (t.type === 'Canvas' && /^drawing canvas$/i.test(name)) return { ...delivery, hitId: t.hitId }
-    const needsEvidence = !editorTarget(w, t)
+    // Native identity binds the actual press. Toolbar and editor names
+    // are useful evidence, not a prerequisite for a routine interaction.
+    const inline = t.ancestors?.[0]?.type === 'InlinePalette'
+    const direct = !!t.nativeId && t.enabled === true && t.modal === false
+    const sensitivePanel = [t.panel, ...(t.ancestors ?? []).map(a => a.name)].some(s =>
+      s && /^(account|payment|checkout|security|permissions|purchase|billing)$/i.test(clean(s)))
+    if (sensitivePanel && !navigation.test(name)) reject('ambiguous')
+    const ordinary = !inline && direct && (button(t) || tab) && !!complete(name) && name.length < 120 &&
+      (!editing || selectionHit(t))
+    if (ordinary && unfamiliar && !selectionHit(t)) {
+      if (!inspected) inspect()
+      const context = await controls()
+      if (sensitiveForm(context)) reject('approval_required')
+      if (!inspectedButton(t, context)) reject('ambiguous')
+      // The same button can expose a new form on hover. Bind the native
+      // pre-press check to the context that justified this decision.
+      delivery.expectedForm = context
+    }
+    // An unverified button cannot become safe just because it happens
+    // to be near an editor. Inline palettes have a separate native proof.
+    if (unfamiliar && !ordinary && !inline) reject('ambiguous')
+    const needsEvidence = !ordinary && !editorTarget(w, t)
+    if (needsEvidence && inline) reject('unsafe_ancestor')
     // A native hit with a sibling-modal check is sufficient on its own.
     // An older provider may only report a sheet in the accessibility tree.
     if (needsEvidence || t.modal !== false) {
       if (!inspected) inspect()
-      const tree = await controls()
+      const tree = await controls(needsEvidence)
       const context = needsEvidence ? editorEvidence(w, t, tree) : []
       if (!editorTarget(w, t, context)) reject('ambiguous')
       if (context.length) delivery.editorEvidence = context
@@ -245,23 +294,23 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     if (op.kind === 'keys') {
       const focus = await p.focused?.()
       if (!focus?.id || focus.id !== t.nativeId || focus.type !== t.type || focus.name !== t.name) return reject('target_changed')
-      delivery.keyCheck = { focusId: focus.id, point: at, hitId: t.hitId, editorEvidence: delivery.editorEvidence }
+      delivery.keyCheck = { focusId: focus.id, point: at, hitId: t.hitId, editorEvidence: delivery.editorEvidence, expectedForm: delivery.expectedForm }
     }
     return { ...delivery, hitId: t.hitId }
   }
   if (field(target) && op.kind !== 'keys') return delivery
-  if (!field(target) && !action.test(name)) {
+  if (!field(target) && !consequential) {
     if (!name || (chord && !/^(enter|return|space)$/.test(chord))) reject('ambiguous')
     if (button(target)) {
       if (!navigation.test(name)) reject('ambiguous')
-    } else if (!/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|tabitem|tab|row|cell|popupbutton|menubutton)$/i.test(target.type)) reject('ambiguous')
+    } else if (!/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|row|cell|popupbutton|menubutton)$/i.test(target.type)) reject('ambiguous')
     if (delivery.hitId && choice && (!w.id || !complete(name) || !single)) reject('ambiguous')
     return delivery
   }
   if (!single || !complete(name) || name.length >= 120 || !w.id || !w.process || !w.title) return reject('approval_required')
 
   const elements = formBefore ?? await controls()
-  const candidates = elements.filter(e => button(e) && !e.disabled && action.test(clean(e.name)))
+  const candidates = elements.filter(e => button(e) && !e.disabled && isConsequential(e.name))
   const matches = candidates.filter(e => field(target) || (e.name === target.name && e.type === target.type &&
     (!('x' in target) || rect(e).every((v, i) => v === rect(target)[i]))))
   const submit = matches[0]
@@ -337,7 +386,7 @@ export const makeDispatch = (p: Platform, approve: Approval, now = Date.now, rec
             timeout.promise
           ])
           if (!allowed()) reject('stopped')
-          if (result.approval || result.hitId || ('expected' in op && op.expected)) {
+          if (result.approval || result.hitId || result.keyCheck || ('expected' in op && op.expected)) {
             const front = await Promise.race([p.actualForeground?.() ?? p.foreground(), timeout.promise])
             if (!sameWindow(w, front) || front.modal) reject('target_changed')
           }

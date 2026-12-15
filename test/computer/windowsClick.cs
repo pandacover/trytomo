@@ -20,6 +20,9 @@ public static class ClickFixture
     static int nextId, downs, ups, scans;
     static Action hover, afterPair;
     static Data selected;
+    static AutomationElement area, brush;
+    static AutomationElement Element(int id, bool acting) { return id == 1 ? area : brush; }
+    static IntPtr GetForegroundWindow() { return inputWindow; }
     static object ElementState(int id) { return selected; }
     static void FailAt(string stage)
     {
@@ -33,8 +36,8 @@ public static class ClickFixture
         public bool IsEnabled = true, IsOffscreen = false;
         public Rect BoundingRectangle;
         public ControlType ControlType;
-        public string Name, ClassName = "", AutomationId = "";
-        public bool IsKeyboardFocusable, invoke, modal, expanded;
+        public string Name, AutomationId = "";
+        public bool IsKeyboardFocusable, invoke, modal, picker, expanded, toggle;
         public AutomationElement parent;
         public List<AutomationElement> children = new List<AutomationElement>();
         public AutomationElement Current { get { FailAt("property"); return this; } }
@@ -73,8 +76,13 @@ public static class ClickFixture
             IsValuePatternAvailableProperty = new object();
         public object GetCurrentPropertyValue(object property, bool ignoreDefault = false)
         {
+            if (((this == hit && fault == "missing-action") || (ControlType == ControlType.Text && fault == "unsupported-text")) &&
+                property == IsValuePatternAvailableProperty)
+                return ignoreDefault ? null : (object)false;
             if (property == WindowPattern.IsModalProperty) return modal;
-            if (property == ExpandCollapsePattern.ExpandCollapseStateProperty)
+            if (property == IsExpandCollapsePatternAvailableProperty) return picker;
+            if (property == IsTogglePatternAvailableProperty) return toggle;
+            if (property == ExpandCollapsePattern.ExpandCollapseStateProperty && picker)
                 return expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed;
             if (property == IsRangeValuePatternAvailableProperty) return ControlType == ControlType.Slider;
             if (ControlType == ControlType.ListItem || ControlType == ControlType.DataItem)
@@ -83,7 +91,7 @@ public static class ClickFixture
                 if (property == IsSelectionItemPatternAvailableProperty && fault == "selectable") return true;
                 if (property == IsInvokePatternAvailableProperty && fault == "actionable") return true;
             }
-            if (property == IsInvokePatternAvailableProperty) return invoke || ControlType == ControlType.Button;
+            if (property == IsInvokePatternAvailableProperty) return invoke || (ControlType == ControlType.Button && !toggle && !picker);
             return property == IsSelectionItemPatternAvailableProperty && ControlType == ControlType.RadioButton;
         }
     }
@@ -91,6 +99,16 @@ public static class ClickFixture
     class TreeWalker
     {
         public static TreeWalker RawViewWalker = new TreeWalker(), ControlViewWalker = new TreeWalker();
+        public AutomationElement GetFirstChild(AutomationElement el)
+        {
+            return el.children.Count == 0 ? null : el.children[0];
+        }
+        public AutomationElement GetNextSibling(AutomationElement el)
+        {
+            var siblings = el.parent.children;
+            int i = siblings.IndexOf(el) + 1;
+            return i == siblings.Count ? null : siblings[i];
+        }
         public AutomationElement GetParent(AutomationElement el)
         {
             FailAt("parent");
@@ -164,12 +182,18 @@ public static class ClickFixture
         return true;
     }
 
-    static void Reset(bool canvas = false, int depth = 0, ControlType wrapper = null)
+    static AutomationElement ResetDocument()
     {
-        downs = ups = scans = 0; fault = null; hover = afterPair = null;
+        downs = ups = scans = 0; coldHit = null; fault = null; hover = afterPair = null;
         var bounds = new Rect(0, 0, 900, 600);
         root = new AutomationElement(ControlType.Window, "", bounds) { NativeWindowHandle = 1 };
-        var parent = new AutomationElement(ControlType.Document, "", bounds, root);
+        return new AutomationElement(ControlType.Document, "", bounds, root);
+    }
+
+    static void Reset(bool canvas = false, int depth = 0, ControlType wrapper = null)
+    {
+        var parent = ResetDocument();
+        var bounds = parent.BoundingRectangle;
         for (int i = 0; i < depth; ++i) parent = new AutomationElement(ControlType.Pane, "", bounds, parent);
         if (wrapper != null) parent = new AutomationElement(wrapper, "wrapper", bounds, parent);
         if (canvas)
@@ -291,6 +315,45 @@ public static class ClickFixture
         Console.WriteLine(NewJson().Serialize(new Data { {"scenario", scenario}, {"hit", lookup}, {"elements", tree} }));
     }
 
+    static void PassiveTarget(ControlType type, string change)
+    {
+        Reset();
+        var owner = new AutomationElement(ControlType.Pane, "Viewer", root.BoundingRectangle, root);
+        hit = new AutomationElement(type, type == ControlType.Text ? "Caption" : "", hit.BoundingRectangle, owner);
+        switch (change)
+        {
+            case "nested": new AutomationElement(ControlType.Button, "Send", hit.BoundingRectangle, hit); break;
+            case "disabled": hit.IsEnabled = false; break;
+            case "hidden": hit.IsOffscreen = true; break;
+            case "focusable": hit.IsKeyboardFocusable = true; break;
+            case "toggle": hit.toggle = true; break;
+            case "invoke": hit.invoke = true; break;
+            case "missing-action": fault = change; break;
+            case "foreign": owner.ProcessId++; break;
+            case "parent-action": owner.picker = true; break;
+            case "document-action": owner.ControlType = ControlType.Document; owner.invoke = true; break;
+            case "modal": owner.modal = true; break;
+            case "sheet": fault = change; break;
+        }
+        var lookup = (Data)PointAt(102, 102, 1500, true);
+        var control = lookup["control"] as Data;
+        var role = type.ProgrammaticName.Replace("ControlType.", "");
+        if (change != "")
+        {
+            Require(control == null, "unsafe " + role + " " + change);
+            return;
+        }
+        Require(control != null && Str(control, "type") == role && Str(control, "panel") == owner.Name &&
+            Str(control, "nativeId") == RuntimeIdentity(hit) && Str(control, "hitId").Length > 0 &&
+            ((List<string>)control["actions"]).Count == 0, "lost passive " + role);
+        Console.WriteLine(NewJson().Serialize(new Data { {"scenario", role}, {"hit", lookup}, {"elements", new object[0]} }));
+        Click(102, 102, "left", 1, "", Str(control, "hitId"));
+        Require(downs == 1 && ups == 1 && scans == 0, "missed " + role);
+        hover = () => new AutomationElement(ControlType.Button, "Send", hit.BoundingRectangle, hit);
+        Click(102, 102, "left", 1, "", Str(control, "hitId"));
+        Require(downs == 1 && ups == 1, "pressed newly nested control in " + role);
+    }
+
     static void RepeatClick(string change)
     {
         Reset();
@@ -314,61 +377,391 @@ public static class ClickFixture
         var bounds = root.BoundingRectangle;
         var document = new AutomationElement(ControlType.Document, "", bounds, root);
         var mount = new AutomationElement(ControlType.Group, "", bounds, document) { invoke = true, AutomationId = "root" };
-        var editor = new AutomationElement(ControlType.Group, "", bounds, mount) { ClassName = "excalidraw excalidraw-container" };
-        var panel = new AutomationElement(ControlType.Group, "Selected shape actions", bounds, editor) { ClassName = "selected-shape-actions zen-mode-transition" };
+        var editor = new AutomationElement(ControlType.Group, "", bounds, mount);
+        var panel = new AutomationElement(ControlType.Group, "Selected shape actions", bounds, editor);
         var island = new AutomationElement(ControlType.Group, "", bounds, panel);
-        var row = new AutomationElement(ControlType.Window, "", new Rect(80, 96, 176, 34), island) { ClassName = "color-picker-container", modal = true };
-        hit = new AutomationElement(ControlType.Button, "#a5d8ff", new Rect(100, 100, 22, 22), row) { ClassName = "color-picker__button" };
-        var picker = new AutomationElement(ControlType.Button, "Background", new Rect(230, 98, 26, 26), row) { ClassName = "color-picker__button active-color properties-trigger" };
+        var row = new AutomationElement(ControlType.Window, "", new Rect(80, 96, 176, 34), island) { modal = true };
+        hit = new AutomationElement(ControlType.Button, "#a5d8ff", new Rect(100, 100, 22, 22), row);
+        var other = new AutomationElement(ControlType.Button, "#ffffff", new Rect(130, 100, 22, 22), row);
+        var picker = new AutomationElement(ControlType.Button, "Background", new Rect(230, 98, 26, 26), row) { picker = true };
+        if (change.StartsWith("strip"))
+        {
+            editor.IsKeyboardFocusable = true;
+            var strip = new AutomationElement(ControlType.Group, "", new Rect(100, 100, 130, 22), row);
+            row.children.Remove(hit);
+            row.children.Remove(other);
+            strip.children.Add(hit);
+            strip.children.Add(other);
+            hit.parent = other.parent = strip;
+            if (change == "strip-action") strip.invoke = true;
+            if (change == "strip-focus") strip.IsKeyboardFocusable = true;
+            if (change == "strip-modal") strip.modal = true;
+            if (change == "strip-label") strip.Name = "Save";
+            if (change == "strip-foreign") strip.ProcessId++;
+            if (change == "strip-outside") strip.BoundingRectangle = hit.BoundingRectangle;
+            if (change == "strip-absent") row.children.Remove(strip);
+            if (change == "strip-extra") new AutomationElement(ControlType.Button, "Send", bounds, row);
+            if (change == "strip-expanded") picker.expanded = true;
+            if (change == "strip-other") other.Name = "Send";
+        }
         switch (change)
         {
             case "cold":
-                coldHit = new AutomationElement(ControlType.Image, "", bounds, editor) { ClassName = "excalidraw__canvas static" };
+                row.children.Remove(other); // Original one-swatch provider snapshot.
+                coldHit = new AutomationElement(ControlType.Image, "", bounds, editor);
                 break;
             case "stroke": picker.Name = "Stroke"; hit.Name = "#1971c2"; break;
+            case "fill":
+                panel.ControlType = ControlType.ToolBar;
+                panel.Name = "Object properties";
+                mount.AutomationId = "app-container";
+                picker.Name = "Fill color";
+                row.children.Reverse();
+                hit.Name = "transparent";
+                break;
+            case "plain":
+                mount.invoke = false;
+                mount.AutomationId = "";
+                panel.Name = "Drawing tools";
+                picker.Name = "Foreground";
+                break;
+            case "account": panel.Name = "Account"; root.Name = "Editor"; break;
+            case "missing-picker": row.children.Remove(picker); break;
+            case "oversize":
+                for (int i = 0; i < 14; i++)
+                    new AutomationElement(ControlType.Button, "#" + i.ToString("x6"), new Rect(156 + 5 * i, 100, 4, 4), row);
+                break;
             case "expanded": picker.expanded = true; break;
+            case "unsupported": picker.picker = false; break;
             case "unrelated": picker.Name = "Payment"; break;
+            case "extra": other.Name = "Submit"; break;
+            case "duplicate": other.Name = hit.Name; break;
+            case "overlap": other.BoundingRectangle = hit.BoundingRectangle; break;
+            case "disabled": other.IsEnabled = false; break;
+            case "foreign": picker.ProcessId++; break;
+            case "outside": picker.BoundingRectangle = bounds; break;
+            case "hidden": picker.IsOffscreen = true; break;
+            case "absent": row.children.Remove(hit); break;
+            case "second-picker": other.Name = "Stroke"; other.picker = true; break;
+            case "toggle": hit.toggle = true; break;
             case "native": row.NativeWindowHandle = 2; break;
-            case "dialog": row.ClassName = "dialog"; break;
+            case "dialog": row.Name = "Preferences"; break;
             case "modal": island.modal = true; break;
             case "wrapper": island.invoke = true; break;
+            case "toggle-wrapper": island.toggle = true; break;
             case "focusable": mount.IsKeyboardFocusable = true; break;
-            case "other-mount": mount.AutomationId = "action"; break;
+            case "named": mount.Name = "Apply"; break;
+            case "small": mount.BoundingRectangle = editor.BoundingRectangle = new Rect(80, 96, 200, 100); break;
+            case "nested": mount.parent = new AutomationElement(ControlType.Group, "", bounds, document); break;
             case "link": mount.ControlType = ControlType.Hyperlink; break;
             case "button": island.ControlType = ControlType.Button; break;
             case "action": hit.Name = "Submit"; break;
-            case "panel": panel.ClassName = ""; break;
-            case "editor": editor.ClassName = ""; break;
+            case "panel": panel.Name = ""; break;
+            case "editor": panel.parent = mount; break;
+            case "document": mount.parent = root; break;
             case "sheet": fault = "sheet"; break;
         }
         var lookup = (Data)PointAt(102, 102, 1500, true);
         var control = lookup["control"] as Data;
-        if (change != "cold" && change != "stroke")
+        if (change != "cold" && change != "stroke" && change != "fill" && change != "plain" && change != "strip" && change != "account")
         {
             Require(control == null && Str(lookup,"reason") == "unsafe_ancestor", "unsafe palette " + change);
             return;
         }
         Require(control != null && Str(control,"name") == hit.Name, "missed palette " + change + " " + Str(lookup,"reason"));
         Console.WriteLine(NewJson().Serialize(new Data { {"scenario", change}, {"hit", lookup}, {"elements", new object[0]} }));
+        if (change == "account") return; // Requires the shared policy to reject the panel.
         var id = Str(control, "hitId");
         Click(102, 102, "left", 1, "", id);
         Require(downs == 1 && ups == 1 && scans == 0, "missed swatch press");
+        hover = () => row.modal = false;
+        var changedRow = (Data)Click(102, 102, "left", 1, "", id);
+        Require(downs == 1 && Str(changedRow, "reason") == "target_changed", "pressed after modal state changed");
+        row.modal = true;
+        hover = null;
         Click(102, 102, "right", 1, "", id);
-        hover = () => { if (change == "cold") picker.Name = "Stroke"; else picker.id++; };
+        hover = () => {
+            if (change == "cold") picker.Name = "Stroke";
+            if (change == "stroke") picker.id++;
+            if (change == "fill") picker.expanded = true;
+            if (change == "plain") mount.invoke = true;
+            if (change == "strip") hit.parent.id++;
+        };
         var result = (Data)Click(102, 102, "left", 1, "", id);
-        Require(downs == 1 && Str(result,"reason") == "target_changed", "pressed after palette change");
+        Require(downs == 1 && Str(result,"reason") == (change == "fill" ? "unsafe_ancestor" : "target_changed"),
+            "pressed after palette change " + change);
+    }
+
+    static void CanvasStroke(string change)
+    {
+        Reset();
+        area = root.children[0];
+        var bounds = area.BoundingRectangle;
+        var mount = new AutomationElement(ControlType.Group, "", bounds, area) { invoke = true };
+        var editor = new AutomationElement(ControlType.Group, "Editor", bounds, mount) { IsKeyboardFocusable = true };
+        var tools = new AutomationElement(ControlType.Group, "Tools", bounds, editor);
+        brush = new AutomationElement(ControlType.Button, "Draw", new Rect(100, 10, 30, 30), tools) { toggle = true };
+        hit = new AutomationElement(ControlType.Image, "", new Rect(80, 80, 600, 400), editor) { invoke = true };
+        var label = new AutomationElement(ControlType.Text, "Drawing canvas", new Rect(80, 80, 600, 10), hit);
+        var expected = new Data { {"id", 2}, {"nativeId", RuntimeIdentity(brush)}, {"type", "Button"},
+            {"name", "Draw"}, {"checked", true}, {"disabled", false} };
+        selected = new Data(expected);
+        switch (change)
+        {
+            case "tool-reset": selected["checked"] = false; break;
+            case "tool-hidden": brush.IsOffscreen = true; break;
+            case "tool-sheet": tools.modal = true; break;
+            case "tool-replaced": selected["nativeId"] = "other"; break;
+            case "different-document": tools.parent = new AutomationElement(ControlType.Document, "", bounds, root); break;
+            case "covered": hit.ControlType = ControlType.Button; break;
+            case "dialog": editor.modal = true; break;
+            case "link": editor.ControlType = ControlType.Hyperlink; break;
+            case "sheet": fault = "sheet"; break;
+            case "focusable": hit.IsKeyboardFocusable = true; break;
+            case "action": hit.toggle = true; break;
+            case "label": label.Name = "Place order"; break;
+            case "nested": new AutomationElement(ControlType.Button, "Share", bounds, hit); break;
+        }
+        string proof = null;
+        try { proof = VerifyCanvasStroke(1, expected, 102, 102); }
+        catch (Exception err) { Require(err.Message.StartsWith("Could not confirm"), err.Message); }
+        Require(!string.IsNullOrEmpty(proof) == (change == ""), "canvas verification " + change);
+        if (proof != null)
+        {
+            var control = (Data)((Data)PointAt(102, 102, 1500, true))["control"];
+            Require(control != null && Str(control, "type") == "Canvas" &&
+                ((List<string>)control["actions"]).Contains("invoke"), "lost canvas action evidence");
+            var samples = new object[] { Pt(102, 102), Pt(679, 479), Pt(120, 102) };
+            Require(proof == VerifyCanvasStroke(1, expected, 102, 102, samples), "unstable canvas");
+            // The endpoints and document still fit when the middle sample leaves the canvas.
+            foreach (var outside in new[] { Pt(79, 100), Pt(100, 79), Pt(680, 100), Pt(100, 480) })
+            {
+                samples[1] = outside;
+                bool rejected = false;
+                try { VerifyCanvasStroke(1, expected, 102, 102, samples); }
+                catch (Exception err) { rejected = err.Message.StartsWith("Could not confirm"); }
+                Require(rejected, "stroke escaped its canvas");
+            }
+            hit.id++;
+            Require(proof != VerifyCanvasStroke(1, expected, 102, 102), "lost canvas identity");
+        }
+        Require(downs == 0 && ups == 0, "verification sent input");
+        selected = null;
+    }
+
+    // All points share the very same UIA document and event delegation group.
+    static void SharedEditor()
+    {
+        var document = ResetDocument();
+        var bounds = document.BoundingRectangle;
+        var mount = new AutomationElement(ControlType.Group, "", bounds, document) { invoke = true };
+        var editor = new AutomationElement(ControlType.Group, "", bounds, mount) { IsKeyboardFocusable = true };
+        var panel = new AutomationElement(ControlType.Group, "Shape properties", new Rect(0, 80, 180, 220), editor);
+        var row = new AutomationElement(ControlType.Window, "", new Rect(10, 90, 150, 46), panel) { modal = true };
+        var swatch = new AutomationElement(ControlType.Button, "#a5d8ff", new Rect(20, 100, 22, 22), row);
+        new AutomationElement(ControlType.Button, "Background", new Rect(110, 100, 26, 26), row) { picker = true };
+        var canvas = new AutomationElement(ControlType.Image, "", new Rect(200, 80, 600, 400), editor) { invoke = true };
+        new AutomationElement(ControlType.Text, "Drawing canvas", new Rect(200, 470, 600, 10), canvas);
+        var bar = new AutomationElement(ControlType.ToolBar, "Drawing tools", new Rect(0, 0, 400, 60), editor);
+        var label = new AutomationElement(ControlType.Group, "Rectangle", new Rect(20, 10, 36, 36), bar);
+        var tool = new AutomationElement(ControlType.RadioButton, label.Name, new Rect(32, 22, 13, 13), label);
+        var undo = new AutomationElement(ControlType.Button, "Undo", new Rect(100, 10, 36, 36), bar);
+
+        var commands = new AutomationElement(ControlType.Group, "Commands", new Rect(0, 500, 160, 60), editor);
+        var groupedUndo = new AutomationElement(ControlType.Button, "Undo", new Rect(10, 510, 36, 36), commands) { IsKeyboardFocusable = true };
+
+        int originalId = mount.id;
+        int commandsPid = commands.ProcessId;
+        var outerDocument = new AutomationElement(ControlType.Document, "", bounds);
+        foreach (var item in new[] {
+            new { scenario = "shared-swatch", leaf = swatch, target = swatch, type = "Button" },
+            new { scenario = "shared-canvas", leaf = canvas, target = canvas, type = "Canvas" },
+            new { scenario = "shared-radio", leaf = label, target = tool, type = "RadioButton" },
+            new { scenario = "shared-undo", leaf = undo, target = undo, type = "Button" },
+            new { scenario = "grouped-undo", leaf = groupedUndo, target = groupedUndo, type = "Button" }
+        })
+        {
+            hit = item.leaf;
+            int x = (int)hit.BoundingRectangle.X + 2, y = (int)hit.BoundingRectangle.Y + 2;
+            var lookup = (Data)PointAt(x, y, 1500, true);
+            var control = lookup["control"] as Data;
+            Require(control != null && Str(control, "nativeId") == RuntimeIdentity(item.target) &&
+                Str(control, "type") == item.type && Str(control, "hitId").Length > 0, "missed " + item.scenario);
+            Console.WriteLine(NewJson().Serialize(new Data { {"scenario", item.scenario}, {"hit", lookup},
+                {"point", Pt(x, y)}, {"elements", new object[0]} }));
+            var id = Str(control, "hitId");
+            coldHit = new AutomationElement(ControlType.Image, "", bounds, editor);
+            var cold = (Data)PointAt(x, y, 1500, true);
+            Require(cold["control"] != null && Str((Data)cold["control"], "hitId") == id, "cold " + item.scenario);
+            int presses = downs + 1;
+            Click(x, y, "left", 1, "", id);
+            Require(downs == presses && ups == presses && scans == 0, "missed press " + item.scenario);
+
+            // Each invalid path must fail both at lookup and when it appears after hover.
+            var hitBounds = hit.BoundingRectangle;
+            foreach (var change in new[] { "link", "button", "focusable", "inner-bounds", "document-bounds",
+                "invokable-document", "nested-document", "foreign-group", "target-bounds", "replacement" })
+            {
+                if (change == "foreign-group" && hit != groupedUndo) continue;
+                hover = () => {
+                    if (change == "link") mount.ControlType = ControlType.Hyperlink;
+                    if (change == "button") mount.ControlType = ControlType.Button;
+                    if (change == "focusable") mount.IsKeyboardFocusable = true;
+                    if (change == "inner-bounds") editor.BoundingRectangle = new Rect(0, 0, 899, 600);
+                    if (change == "document-bounds") document.BoundingRectangle = new Rect(0, 0, 899, 600);
+                    if (change == "invokable-document") document.invoke = true;
+                    if (change == "nested-document")
+                    {
+                        root.children[0] = outerDocument;
+                        outerDocument.parent = root;
+                        outerDocument.children.Add(document);
+                        document.parent = outerDocument;
+                    }
+                    if (change == "foreign-group") commands.ProcessId = commandsPid + 1;
+                    // Keep the original point inside the hit while crossing the document's left edge.
+                    if (change == "target-bounds")
+                        hit.BoundingRectangle = new Rect(-1, hitBounds.Y, hitBounds.Right + 1, hitBounds.Height);
+                    if (change == "replacement") mount.id = ++nextId;
+                };
+                var result = (Data)Click(x, y, "left", 1, "", id);
+                var reason = change == "replacement" ? "target_changed" : "unsafe_ancestor";
+                Require(Str(result, "reason") == reason && downs == presses && ups == presses, item.scenario + " hover " + change);
+                if (change != "replacement")
+                {
+                    var invalid = (Data)PointAt(x, y, 1500, true);
+                    Require(invalid["control"] == null && Str(invalid, "reason") == reason, item.scenario + " lookup " + change);
+                }
+                hover = null;
+                mount.ControlType = ControlType.Group;
+                mount.IsKeyboardFocusable = false;
+                editor.BoundingRectangle = document.BoundingRectangle = bounds;
+                document.invoke = false;
+                document.parent = root;
+                root.children[0] = document;
+                outerDocument.parent = null;
+                outerDocument.children.Clear();
+                commands.ProcessId = commandsPid;
+                hit.BoundingRectangle = hitBounds;
+                mount.id = originalId;
+            }
+        }
+    }
+
+    static void WebControl(string scenario)
+    {
+        Reset();
+        bool cold = scenario.StartsWith("cold-");
+        var change = cold ? scenario.Substring(5) : scenario;
+        var document = root.children[0];
+        var bounds = document.BoundingRectangle;
+        var mount = new AutomationElement(ControlType.Group, "", bounds, document) { invoke = true };
+        var editor = new AutomationElement(ControlType.Group, "Workspace", bounds, mount) { IsKeyboardFocusable = true };
+        var group = new AutomationElement(ControlType.Group, "Drawing tools", new Rect(80, 80, 200, 60), editor);
+        hit = new AutomationElement(ControlType.Button, "Draw", hit.BoundingRectangle, group) { toggle = true };
+        switch (change)
+        {
+            case "rectangle": hit.Name = "Rectangle"; break;
+            case "group": hit.ControlType = ControlType.Group; break;
+            case "image": hit.ControlType = ControlType.Image; break;
+            case "custom": hit.ControlType = ControlType.Custom; break;
+            case "canvas":
+                hit = new AutomationElement(ControlType.Image, "", bounds, editor) { invoke = true };
+                new AutomationElement(ControlType.Text, "Drawing canvas", new Rect(0, 0, 900, 10), hit);
+                break;
+            case "picker":
+            case "grouped-picker":
+            case "open-picker":
+            case "lone-picker":
+                var panel = new AutomationElement(ControlType.Group, "Shape properties", bounds, editor);
+                var row = new AutomationElement(ControlType.Window, "", new Rect(80, 80, 200, 60), panel) { modal = true };
+                hit = new AutomationElement(ControlType.Button, "Background", hit.BoundingRectangle, row) { picker = true, expanded = change == "open-picker" };
+                var box = new Rect(160, 100, 20, 20);
+                var strip = change == "grouped-picker" ? new AutomationElement(ControlType.Group, "", box, row) : row;
+                if (change != "lone-picker") new AutomationElement(ControlType.Button, "#123456", box, strip);
+                break;
+            case "focusable-mount": mount.IsKeyboardFocusable = true; break;
+            case "named-mount": mount.Name = "Continue"; break;
+            case "small-mount": mount.BoundingRectangle = editor.BoundingRectangle = group.BoundingRectangle; break;
+            case "parent-action": group.invoke = true; break;
+            case "parent-toggle": group.toggle = true; break;
+            case "wrong-document": mount.parent = root; break;
+            case "link": editor.ControlType = ControlType.Hyperlink; break;
+        }
+        bool passive = change == "group" || change == "image" || change == "custom";
+        if (passive) { hit.Name = ""; hit.toggle = false; }
+        if (cold)
+        {
+            var owner = editor;
+            if (change == "other-group")
+                owner = new AutomationElement(ControlType.Group, editor.Name, bounds, mount) { IsKeyboardFocusable = true };
+            if (change == "other-document")
+            {
+                var otherDocument = new AutomationElement(ControlType.Document, "", bounds, root);
+                var otherMount = new AutomationElement(ControlType.Group, "", bounds, otherDocument) { invoke = true };
+                owner = new AutomationElement(ControlType.Group, editor.Name, bounds, otherMount) { IsKeyboardFocusable = true };
+            }
+            coldHit = new AutomationElement(ControlType.Image, "", bounds, owner);
+            if (change == "foreign") coldHit.ProcessId++;
+            if (change == "small-image") coldHit.BoundingRectangle = hit.BoundingRectangle;
+            if (change == "button") { hit.toggle = false; hit.invoke = true; }
+            if (change == "draw")
+            {
+                coldHit.invoke = true;
+                new AutomationElement(ControlType.Text, "Drawing canvas", new Rect(0, 0, 900, 10), coldHit);
+            }
+        }
+        var lookup = (Data)PointAt(102, 102, 1500, true);
+        var control = lookup["control"] as Data;
+        bool picker = change == "picker" || change == "grouped-picker";
+        if (!passive && !picker && change != "draw" && change != "rectangle" && change != "canvas")
+        {
+            Require(control == null && downs == 0 && ups == 0, "unsafe web control " + scenario);
+            return;
+        }
+        Require(control != null && Str(control, "nativeId") == RuntimeIdentity(hit) && Str(control, "hitId").Length > 0,
+            "missed web control " + scenario + " " + Str(lookup, "reason"));
+        if (passive) Require(Str(control, "name") == "" && ((List<string>)control["actions"]).Count == 0, "invented surface label");
+        Console.WriteLine(NewJson().Serialize(new Data { {"scenario", scenario}, {"hit", lookup}, {"elements", new object[0]} }));
+        Click(102, 102, "left", 1, "", Str(control, "hitId"));
+        Require(downs == 1 && ups == 1, "no web click " + scenario);
+        hover = () => { if (picker) hit.expanded = true; else mount.id++; };
+        Click(102, 102, "left", 1, "", Str(control, "hitId"));
+        Require(downs == 1 && ups == 1, "stale web click " + scenario);
     }
 
     public static void Test()
     {
+        foreach (var change in new[] { "", "tool-reset", "tool-hidden", "tool-sheet", "tool-replaced",
+            "different-document", "covered", "dialog", "link", "sheet", "focusable", "action", "label", "nested" })
+            CanvasStroke(change);
         Reset();
         var highlight = (Data)PointAt(102, 102, 200, false);
         Require(Str((Data)highlight["control"], "name") == "behind" && scans == 1, "Point lost the broader search");
         Reset(); Exercise("outer label over smaller button", true);
         Reset(); fault = "slow"; Exercise("slow unrelated branch", true);
         Reset(true); Exercise("drawing canvas", true);
+        Reset(true); hit.children[0].Name = "Whiteboard"; Exercise("other canvas", true);
+        Reset(true); fault = "unsupported-text"; Exercise("inert text with unsupported pattern", true);
+        Reset(true); hit.children[0].invoke = true; Exercise("actionable fallback text", false);
+        Reset(true); hit.children[0].IsKeyboardFocusable = true; Exercise("focusable fallback text", false);
+        Reset(true); hit.children[0].IsOffscreen = true; Exercise("hidden fallback text", false);
+        Reset(true); hit.children[0].ProcessId++; Exercise("foreign fallback text", false);
+        Reset(true); new AutomationElement(ControlType.Button, "Send", hit.BoundingRectangle, hit.children[0]);
+        Exercise("nested fallback control", false);
+        Reset(true); Exercise("fallback became a control", false, () => hit.children[0].toggle = true);
+        Reset(); coldHit = new AutomationElement(ControlType.Image, "", root.BoundingRectangle, root);
+        Exercise("image replaced by another control", false, null, "target_changed");
+        Reset(); coldHit = new AutomationElement(ControlType.Image, "", root.BoundingRectangle, root) { ProcessId = 99 };
+        Exercise("foreign initial image", false, null, "target_changed");
         Reset(false, 32); Exercise("deep label", true);
         Reset(false, 80); Exercise("incomplete ancestry", false, null, "budget_exhausted");
+        // Label, 61 panes, document and window fill the 64-node walk exactly.
+        Reset(false, 61);
+        Exercise("ancestry overflow during hover", false, () => {
+            hit.parent.children.Remove(hit);
+            hit.parent = new AutomationElement(ControlType.Pane, "", root.BoundingRectangle, hit.parent);
+            hit.parent.children.Add(hit);
+        }, "budget_exhausted");
         Reset(true, 0, ControlType.Hyperlink); Exercise("canvas in link", false, null, "unsafe_ancestor");
         Reset(true, 0, ControlType.Button); Exercise("canvas in button", false, null, "unsafe_ancestor");
         Reset(); new AutomationElement(ControlType.RadioButton, "other", radio.BoundingRectangle, hit);
@@ -417,12 +810,26 @@ public static class ClickFixture
         Replay("selected");
         Replay("missing");
         Replay("blade");
-        foreach (var change in new[] { "cold", "stroke", "expanded", "unrelated", "native", "dialog",
-            "modal", "wrapper", "focusable", "other-mount", "link", "button", "action", "panel", "editor", "sheet" })
+        foreach (var change in new[] { "cold", "stroke", "fill", "plain", "strip", "account", "missing-picker", "oversize", "expanded", "unsupported", "unrelated",
+            "strip-action", "strip-focus", "strip-modal", "strip-label", "strip-foreign", "strip-outside", "strip-absent",
+            "strip-extra", "strip-expanded", "strip-other",
+            "extra", "duplicate", "overlap", "disabled", "foreign", "outside", "hidden", "absent", "second-picker",
+            "toggle", "native", "dialog", "modal", "wrapper", "toggle-wrapper", "focusable", "named", "small",
+            "nested", "link", "button", "action", "panel", "editor", "document", "sheet" })
             Palette(change);
         EditorTarget(ControlType.Button);
         EditorTarget(ControlType.Button, true);
         EditorTarget(ControlType.Custom);
+        foreach (var type in new[] { ControlType.Document, ControlType.Pane, ControlType.Text })
+            foreach (var change in new[] { "", "nested", "disabled", "hidden", "focusable", "toggle", "invoke",
+                "missing-action", "foreign", "parent-action", "document-action", "modal", "sheet" })
+                PassiveTarget(type, change);
+        SharedEditor();
+        foreach (var change in new[] { "draw", "rectangle", "group", "image", "custom", "canvas", "picker",
+            "grouped-picker", "open-picker", "lone-picker", "focusable-mount", "named-mount", "small-mount",
+            "parent-action", "parent-toggle", "wrong-document", "link",
+            "cold-draw", "cold-rectangle", "cold-canvas", "cold-other-group", "cold-foreign", "cold-other-document", "cold-button", "cold-small-image" })
+            WebControl(change);
         Reset(); fault = "cancel";
         try { PointAt(102, 102, 1500, true); throw new Exception("cancellation suppressed"); }
         catch (OperationCanceledException) {}

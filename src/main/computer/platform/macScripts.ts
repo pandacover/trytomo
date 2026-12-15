@@ -60,7 +60,8 @@ export const MAC_CONTROLS = `
     if (role !== 'AXStaticText') {
       try { e.disabled = el.enabled() === false } catch (_) {}
       try {
-        if (valued.has(role) && el.subrole() !== 'AXSecureTextField') {
+        if (valued.has(role) && el.subrole() === 'AXSecureTextField') e.sensitive = true;
+        else if (valued.has(role)) {
           const v = el.value();
           if (role === 'AXCheckBox' && v != null) e.checked = v === 2 ? 'mixed' : !!v;
           else if (role === 'AXRadioButton' || role === 'AXTab') { if (v != null) e.selected = !!v }
@@ -70,15 +71,19 @@ export const MAC_CONTROLS = `
           }
         }
       } catch (_) {}
+      if (role === 'AXButton' || role === 'AXToggleButton') {
+        const selected = attr(el,'AXSelected');
+        if (typeof selected === 'boolean') e.selected = selected;
+      }
       if (role === 'AXRow') { try { e.selected = !!el.selected() } catch (_) {} }
-      if (role === 'AXRow' || role === 'AXPopUpButton') {
+      if (role === 'AXRow' || role === 'AXPopUpButton' || role === 'AXButton' || role === 'AXToggleButton') {
         const expanded = attr(el,'AXExpanded');
         if (typeof expanded === 'boolean') e.expanded = expanded;
       }
     }
     return e;
   };
-  const readFocus = (p, includeValue = true) => {
+  const readFocus = (p, includeValue = true, requireNative = false) => {
     const el = attr(p,'AXFocusedUIElement');
     if (!el) return null;
     const e = includeValue ? readControl(el,el.role(),label(el)) : (() => {
@@ -87,9 +92,51 @@ export const MAC_CONTROLS = `
     })();
     if (!e) return null;
     const identifier = attr(el,'AXIdentifier');
+    if (requireNative && (typeof identifier !== 'string' || !identifier.trim() || !el.enabled())) return null;
     e.id = typeof identifier === 'string' && identifier ? identifier :
       JSON.stringify([p.unixId(),e.type,e.name,e.x,e.y]);
     return e;
+  };
+`
+
+// System Events can reuse the same AXIdentifier after switching tabs.
+// Follow only the focused branch, without reading field names or contents.
+export const MAC_HISTORY = `
+  const historyFocus = p => {
+    const el = attr(p,'AXFocusedUIElement');
+    const id = el && attr(el,'AXIdentifier');
+    const identified = value => typeof value === 'string' && !!value.trim();
+    if (!identified(id) || !el.enabled()) return null;
+    const role = el.role();
+    if (role === 'AXButton' || role === 'AXToggleButton') {
+      const button = readControl(el,role,label(el));
+      return button && { ...button, id };
+    }
+    const win = p.windows[0], number = attr(win,'AXWindowNumber'), title = titleOf(win);
+    const unsafe = node => attr(node,'AXModal') === true || attr(node,'AXEnabled') === false ||
+      attr(node,'AXHidden') === true || ['AXDialog','AXSystemDialog','AXSheet','AXSecureTextField'].includes(attr(node,'AXSubrole'));
+    if (unsafe(win) || win.sheets().length) return null;
+    // Some providers omit AXWindowNumber. Only a unique, nonempty title
+    // can resolve the front window in that case.
+    if (!number && (!identified(title) || p.windows().filter(w => titleOf(w) === title).length !== 1)) return null;
+    const document = attr(win,'AXDocument');
+    const context = [p.unixId(), number, title, document];
+    let node = el;
+    for (let depth = 0; node && depth < 16; depth++) {
+      if (unsafe(node)) return null;
+      const kind = depth ? node.role() : role;
+      if (!identified(kind) || ['AXSheet','AXDialog','AXSystemDialog'].includes(kind)) return null;
+      if (kind === 'AXWindow') {
+        if (!depth || attr(node,'AXWindowNumber') !== number || titleOf(node) !== title ||
+            attr(node,'AXDocument') !== document) return null;
+        return { id, type:role.replace(/^AX/,''), name:'', scope:JSON.stringify(context) };
+      }
+      const identifier = depth ? attr(node,'AXIdentifier') : id, doc = attr(node,'AXDocument');
+      if (!identified(identifier) && !identified(doc)) return null;
+      context.push([kind, identifier, doc]);
+      node = attr(node,'AXParent');
+    }
+    return null;
   };
 `
 
@@ -135,7 +182,7 @@ export const MAC_RESOLVE = `
 export const MAC_TREE = `
   const enumerate = (w, target, words, max, deadline) => {
     const out = []; let truncated = false, modal = !!target.modal;
-    const want = new Set(['AXButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar']);
+    const want = new Set(['AXButton','AXToggleButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar']);
     const all = w.entireContents();
     for (let index = 0; index < all.length; index++) {
       if (Date.now() >= deadline) { truncated = true; break; }

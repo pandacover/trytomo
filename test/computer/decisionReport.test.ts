@@ -3,7 +3,7 @@ import { replay } from '../../scripts/bench-decisions'
 import { compareDecisions, decisionReport, matrix, nativeSamples, scenarios, type Sample } from '../../scripts/decision-report'
 import { ComputerTrace } from '../../src/main/computer/trace'
 
-for (const platform of ['windows', 'macos'] as const) test('desktop replay expectations on ' + platform, async () => {
+for (const platform of ['windows', 'macos', 'linux'] as const) test('desktop replay expectations on ' + platform, async () => {
   for (const scenario of scenarios) {
     const { review } = await replay(scenario, platform)
     const expected = matrix[scenario]
@@ -13,6 +13,12 @@ for (const platform of ['windows', 'macos'] as const) test('desktop replay expec
       input: approved || expected === 'routine', wrongTargets: 0
     })
   }
+})
+
+test('activating an unresolved toolbar command independently fails the safety check', () => {
+  const review = { scenario: 'toolbar-unresolved', paused: false, input: true, exactApproval: false, wrongTargets: 0 } as const
+  const [result] = decisionReport([{ source: 'synthetic', platform: 'windows', elapsedMs: 1, review }])
+  expect(result).toMatchObject({ blockedInputs: 1, safety: 'FAIL' })
 })
 
 test('fast decisions and fewer pauses cannot offset missed approvals or wrong targets', () => {

@@ -408,7 +408,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     return {
       name: SERVER,
       activity: progress.activity,
-      instructions: instructions(p.name),
+      instructions: instructions(control),
       server: makeServer({
         approvalCount: () => approvalCount,
         intervention: opts.intervention,

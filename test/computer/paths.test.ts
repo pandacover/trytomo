@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
-import type { PathSample, UiElement } from '../../src/main/computer/platform/types'
+import { Effect } from 'effect'
+import { makeControl } from '../../src/main/computer/control'
+import type { PathSample, PointHit, UiElement } from '../../src/main/computer/platform/types'
 import { samplePath } from '../../src/main/computer/paths'
-import { disposeAll, fakeShot, harness, textOf, until } from './fakes'
+import { disposeAll, fakePlatform, fakeShot, harness, textOf, until } from './fakes'
 
 afterEach(disposeAll)
 
@@ -14,8 +16,8 @@ const group = { surface: 1, tool: 2, paths: [stroke(), stroke(60), stroke(70)] }
 const setup = async (checksPathSurface = true) => {
   const bounds = { x: 0, y: 0, width: 1100, height: 850 }
   const win = { ...fakeShot.window, id: '1', bounds, screen: fakeShot.screen }
-  const area: UiElement = { ...bounds, id: 1, name: 'Page', type: 'Document' }
-  const brush: UiElement = { ...bounds, id: 2, name: 'Pen', type: 'Button', selected: true }
+  const area: UiElement = { ...bounds, id: 1, nativeId: 'page', name: 'Page', type: 'Document' }
+  const brush: UiElement = { ...bounds, id: 2, nativeId: 'pen', name: 'Pen', type: 'Button', selected: true }
   const sent: PathSample[][] = []
   let current = win
   let covered = false
@@ -86,7 +88,8 @@ test('reject missing frames, unknown groups, invalid bounds and limits before th
   expect(sent).toHaveLength(0)
 })
 
-for (const change of ['popup', 'window moved', 'tool reset', 'surface moved', 'takeover', 'same-window popup', 'lost control tree']) {
+for (const change of ['popup', 'window moved', 'tool reset', 'surface moved', 'tool replaced', 'surface replaced',
+  'takeover', 'same-window popup', 'lost control tree']) {
   test('group stops before the second press after ' + change, async () => {
     const { r, sent, hook, area, brush, win, setWindow, move, cover, loseTree } = await setup()
     await r.tool('look_at_screen')
@@ -95,6 +98,8 @@ for (const change of ['popup', 'window moved', 'tool reset', 'surface moved', 't
       if (change === 'window moved') setWindow({ ...win, bounds: { ...win.bounds, x: 1 } })
       if (change === 'tool reset') brush.selected = false
       if (change === 'surface moved') area.y++
+      if (change === 'tool replaced') brush.nativeId = 'other-pen'
+      if (change === 'surface replaced') area.nativeId = 'other-page'
       if (change === 'takeover') move()
       if (change === 'same-window popup') cover()
       if (change === 'lost control tree') loseTree()
@@ -166,6 +171,170 @@ test('a platform without exact hit-testing can only execute single paths', async
   await r.tool('look_at_screen')
   expect(await r.tool('pointer_path', { paths: [stroke()] })).not.toHaveProperty('isError')
   expect(sent).toHaveLength(1)
+})
+
+for (const name of ['windows', 'macos', 'linux'] as const) {
+  test(name + ' gestures allow passive surfaces without classification and block failed or actionable hits', async () => {
+    const window = { ...fakeShot.window, id: 'editor', bounds: fakeShot.screen }
+    const canvas = { type: 'Canvas', name: 'Drawing canvas', ...fakeShot.screen, hitId: 'hit', nativeId: 'canvas',
+      enabled: true, modal: false, actions: [] }
+    let lookup: PointHit | null = null, scans = 0, sent = 0
+    const { p } = fakePlatform({
+      name, restoreFocus: async () => window, screenshot: async () => ({ ...fakeShot, window }),
+      cursor: async () => ({ x: 100, y: 100 }),
+      pointAt: async (_, __, budget, purpose) => {
+        expect(budget).toBe(1500)
+        expect(purpose).toBe('click')
+        return lookup
+      },
+      uiTree: async () => { scans++; return { window, elements: [] } },
+      drag: async () => { sent++ }, pointerPath: async () => { sent++ }
+    })
+    const control = makeControl(p)
+    const drag = () => Effect.runPromise(Effect.result(control.drag(20, 100, 100, 100)))
+    const draw = async () => {
+      await Effect.runPromise(control.screenshot())
+      return Effect.runPromise(Effect.result(control.pointerPath({ paths: [stroke()] },
+        new AbortController().signal, { attempted: 0, completed: 0 })))
+    }
+    const blocked: Array<PointHit | null> = [
+      null, { window, control: null, reason: 'ambiguous' }, { window, control: canvas, reason: 'provider_failed' },
+      { window, control: null, reason: 'unsafe_ancestor' }, { window, control: null, reason: 'stale_hit' },
+      { window, control: null, reason: 'missing_identity' }, { window, control: null, reason: 'target_changed' },
+      { window: { ...window, blocked: true }, control: null },
+      { window: { ...window, bounds: {...window.bounds, x: 9} }, control: null },
+      { window: { ...window, modal: true }, control: canvas }, { window: { ...window, id: 'other' }, control: canvas },
+      ...[{ type: 'Button' }, { actions: ['Press'] }, { actions: ['Submit'] }, { actions: ['invoke'], type: 'Image' }, { name: 'Send' },
+        { actions: ['invoke'], nativeId: undefined }, { actions: ['invoke'], hitId: undefined },
+        { actions: ['invoke'], name: 'Preview' }, { actions: ['invoke'], width: 64 },
+        { modal: true }, { enabled: false }, { x: 21 }, { ancestors: [{ type: 'Link', name: 'Send' }] }]
+        .map(change => ({ window, control: { ...canvas, ...change } }))
+    ]
+    for (lookup of blocked) {
+      expect((await drag())._tag).toBe('Failure')
+      expect((await draw())._tag).toBe('Failure')
+    }
+    expect(sent).toBe(0)
+    const passive = [null, { ...fakeShot.screen, type: 'Unfamiliar', name: '' }, canvas,
+      { ...canvas, type: 'Slider', actions: ['range'] }]
+    for (const surface of passive) {
+      lookup = { window, control: surface }
+      expect((await draw())._tag).toBe('Success')
+      expect((await drag())._tag).toBe('Success')
+    }
+    expect(sent).toBe(passive.length * 2)
+    expect(scans).toBe(0)
+  })
+}
+
+for (const [name, action] of [['macos', 'Press'], ['linux', 'invoke']] as const) {
+  test(name + ' allows one gesture on a native pressable canvas inside a document', async () => {
+    const window = { ...fakeShot.window, id: 'editor', bounds: fakeShot.screen }
+    const doc = { type: 'Document', name: 'Page' }
+    const canvas = { ...fakeShot.screen, type: 'Canvas', name: 'Drawing canvas', enabled: true, modal: false,
+      hitId: 'hit', nativeId: 'image', actions: [action], ancestors: [doc] }
+    let lookup: PointHit = { window, control: canvas }
+    const sent: string[] = []
+    const { p } = fakePlatform({
+      name, restoreFocus: async () => window, screenshot: async () => ({ ...fakeShot, window }),
+      pointAt: async () => lookup,
+      drag: async () => { sent.push('drag') },
+      pointerPath: async () => { sent.push('stroke') }
+    })
+    const drag = () => Effect.runPromise(Effect.result(makeControl(p).drag(20, 100, 100, 100)))
+    const draw = async (paths = [stroke()]) => {
+      const c = makeControl(p)
+      await Effect.runPromise(c.screenshot())
+      return Effect.runPromise(Effect.result(c.pointerPath({ paths },
+        new AbortController().signal, { attempted: 0, completed: 0 })))
+    }
+    expect((await drag())._tag).toBe('Success')
+    expect((await draw())._tag).toBe('Success')
+    expect((await draw([stroke(), stroke(60)]))._tag).toBe('Failure')
+    // Both endpoints are inside. The middle of the stroke leaves the canvas.
+    lookup = { window, control: { ...canvas, height: 114 } }
+    expect((await draw())._tag).toBe('Failure')
+    for (lookup of [
+      { window: { ...fakeShot.window, id: window.id }, control: canvas },
+      ...[{ ancestors: [] }, { ancestors: [doc, { type: 'Link', name: 'More' }] }, { actions: [action, 'other'] },
+        { actions: ['select'] }, { type: 'Image' }, { name: 'Preview' }, { width: 100 },
+        { nativeId: '' }, { hitId: '' }, { modal: undefined }, { enabled: undefined }]
+        .map(change => ({ window, control: { ...canvas, ...change } }))
+    ]) {
+      expect((await drag())._tag).toBe('Failure')
+      expect((await draw())._tag).toBe('Failure')
+    }
+    expect(sent).toEqual(['drag', 'stroke'])
+  })
+}
+
+test('a Windows web canvas with a click handler needs native stroke verification and one selected drawing tool', async () => {
+  const window = { ...fakeShot.window, id: 'editor', bounds: fakeShot.screen }
+  const area = { ...fakeShot.screen, type: 'Document', name: 'Page', id: 2, nativeId: 'doc' }
+  const brush = { ...fakeShot.screen, type: 'Button', name: 'Draw', id: 4, checked: true, nativeId: 'tool' }
+  let elements: UiElement[] = [area, brush], proof: string | null = 'canvas', truncated = false
+  let verified = 0, sent = 0, drags = 0
+  let lookup: PointHit = { window, control: null, reason: 'unsafe_ancestor' }
+  const { p } = fakePlatform({
+    restoreFocus: async () => window, screenshot: async () => ({ ...fakeShot, window }),
+    pointAt: async () => lookup,
+    drag: async () => { drags++ },
+    uiTree: async () => ({ window: {...window, modal: true}, elements, truncated }),
+    elementState: async id => id === 2 ? area : brush,
+    checksPathSurface: true,
+    verifyCanvasStroke: async (x,y,id,tool) => {
+      expect([x,y,id,tool]).toEqual([20,100,2,brush])
+      verified++
+      return proof
+    },
+    pointerPath: async (_, __, ___, guard) => {
+      expect(guard).toEqual({surface: 2, tool: 4, canvas: {hitId:'canvas', brush}})
+      sent++
+    }
+  })
+  const draw = async (explicit = false) => {
+    const c = makeControl(p)
+    await Effect.runPromise(c.screenshot())
+    return Effect.runPromise(Effect.result(c.pointerPath({ paths: [stroke()], ...(explicit && { surface: 2, tool: 4 }) },
+      new AbortController().signal, { attempted: 0, completed: 0 })))
+  }
+  expect((await draw())._tag).toBe('Success')
+  expect((await draw(true))._tag).toBe('Success')
+  expect((await Effect.runPromise(Effect.result(makeControl(p).drag(20,100,100,100))))._tag).toBe('Failure')
+  lookup = {window, control: { ...fakeShot.screen, type: 'Canvas', name: 'Drawing canvas', enabled: true, modal: false,
+    nativeId: 'image', hitId: 'canvas', actions: ['invoke'], ancestors: [{ type: 'Document', name: 'Page' }] }}
+  expect((await draw())._tag).toBe('Success')
+  elements = [area, {...brush, name: 'Rectangle'}]
+  expect((await Effect.runPromise(Effect.result(makeControl(p).drag(20,100,100,100))))._tag).toBe('Success')
+  expect(drags).toBe(1)
+  elements = [area, brush]
+  proof = null
+  expect((await draw())._tag).toBe('Failure')
+  proof = 'canvas'
+  truncated = true
+  expect((await draw())._tag).toBe('Failure')
+  truncated = false
+  for (elements of [[area], [area, {...brush, checked:false}], [area, brush, {...brush, id:5}],
+    [area, brush, {...area,id:3}], [{...area,width:40},brush], [area,{...brush,name:'Share'}]]) {
+    expect((await draw())._tag).toBe('Failure')
+  }
+  expect(verified).toBe(4)
+  expect(sent).toBe(3)
+})
+
+test('drags respect window bounds, modal state and screen access even without an accessibility provider', async () => {
+  let window = { ...fakeShot.window, bounds: { x: 0, y: 0, width: 110, height: 110 }, modal: false }
+  let sent = 0
+  const {p} = fakePlatform({ controls: false, restoreFocus: async () => window, drag: async () => { sent++ } })
+  const c = makeControl(p)
+  const drag = (x: number) => Effect.runPromise(Effect.result(c.drag(20, 100, x, 100)))
+  expect((await drag(110))._tag).toBe('Failure')
+  window = {...window, modal: true}
+  expect((await drag(100))._tag).toBe('Failure')
+  window = {...window, modal: false}
+  c.bind(() => true, () => false, () => Effect.succeed(false))
+  expect((await drag(100))._tag).toBe('Failure')
+  expect(sent).toBe(0)
 })
 
 test('drags and unverified paths cannot substitute for a button click', async () => {

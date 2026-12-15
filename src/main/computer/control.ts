@@ -1,9 +1,11 @@
 import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, type PathInput } from './paths'
+import { isConsequential } from './actionRisk'
+import { canvasPattern } from './platform/editorPatterns'
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
 import { activationKey, makeDispatch, type Approval, type Input, type Delivery, type DispatchFailure } from './dispatch'
 import { DesktopInputError } from './platform/types'
-import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
+import type { FileHits, FocusedControl, Modifier, PathGuard, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string; readonly decision?: DispatchFailure }> {}
 
@@ -239,16 +241,56 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
 
   // Native buttons can fire on release anywhere inside their bounds. Refuse
   // gestures that start over an activation control, even for a long drag.
-  const checkPress = (w: WindowInfo, x: number, y: number) => Effect.gen(function* () {
-    if (p.controls === false) return
+  const checkPress = (w: WindowInfo, points: readonly { x: number; y: number }[], stroke = false): Ctl<PathGuard | undefined> => Effect.gen(function* () {
+    const { x, y } = points[0]!
     if (!mayInspect()) return yield* new ControlError({ message: 'Screen access required to check the gesture.' })
-    const activator = (el: { type: string }) => /^(button|splitbutton|menuitem|link|hyperlink|popupbutton|menubutton|togglebutton|checkbox|radiobutton)$/i.test(el.type)
-    if (p.pointAt && p.name !== 'macos') {
-      const hit = yield* lift(() => p.pointAt!(x, y))
-      if (hit && sameWindow(w, hit.window) && (!hit.control || !activator(hit.control))) return
+    if (w.blocked || w.modal || (w.bounds && !containsPath(w.bounds, points)))
+      return yield* new ControlError({ message: 'The gesture must stay inside the active, unobstructed window.' })
+    if (!p.pointAt && p.controls === false) return
+    const activator = (el: { type: string }) => /^(button|splitbutton|menuitem|link|hyperlink|popupbutton|menubutton|togglebutton|checkbox|radiobutton|sheet|dialog|systemdialog)$/i.test(el.type)
+    const current = (win: WindowInfo) => !win.blocked && sameWindow(w, win) &&
+      (!win.bounds || (containsPath(win.bounds, points) && (!w.bounds || sameRect(w.bounds, win.bounds))))
+    if (p.pointAt) {
+      // Teaching lookups may look through overlays. A successful native
+      // lookup can identify the owning window without naming a control.
+      const hit = yield* lift(() => p.pointAt!(x, y, 1500, 'click'))
+      const target = hit?.control
+      const owned = hit && current(hit.window) && !hit.window.modal
+      let canvas = false
+      if (owned && !hit.reason) {
+        if (!target) return
+        if (target.enabled !== false && !target.modal && containsPath(target, [{ x, y }]) &&
+            !activator(target) && !target.ancestors?.some(activator) && !isConsequential(target.name)) {
+          if (!target.actions?.length || (target.type !== 'Canvas' &&
+              !target.actions.some(a => /^(?:ax)?(?:press|invoke|click|open|toggle|activate|confirm|other)$/i.test(a) || isConsequential(a)))) return
+          // AX and AT-SPI verify the canvas label and document ancestry in
+          // the point lookup. Windows verifies strokes separately below.
+          const inDocument = w.bounds && hit.window.bounds && target.ancestors?.some(a => a.type === 'Document')
+          canvas = !!(w.id && target.hitId && target.nativeId && target.enabled && target.modal === false &&
+            target.type === 'Canvas' && canvasPattern.test(target.name) && containsPath(target, points) &&
+            inDocument && target.actions.length === 1 && /^(invoke|press)$/i.test(target.actions[0]!))
+          if (canvas && (!stroke || !p.verifyCanvasStroke)) return
+        }
+      }
+      if (stroke && p.verifyCanvasStroke && p.checksPathSurface && w.id && owned &&
+          (canvas || (!target && hit.reason === 'unsafe_ancestor'))) {
+        const tree = yield* lift(() => p.uiTree(400))
+        // A tree-wide modal flag can come from an inline color row. Only
+        // the native verifier can rule out a dialog over the actual hit.
+        if (!tree.truncated && current(tree.window)) {
+          const documents = tree.elements.filter(e => e.type === 'Document' && !e.disabled && e.nativeId && containsPath(e, points))
+          const tools = tree.elements.filter(e => !e.disabled && selectedTool(e))
+          const area = documents[0], brush = tools[0]
+          if (area && brush?.nativeId && documents.length === 1 && tools.length === 1) {
+            const hitId = yield* lift(() => p.verifyCanvasStroke!(x, y, area.id, brush))
+            if (hitId) return { surface: area.id, tool: brush.id, canvas: { hitId, brush } }
+          }
+        }
+      }
     } else {
       const t = yield* lift(() => p.uiTree(400))
-      if (!t.truncated && sameWindow(w, t.window) && !t.elements.some(e => activator(e) && containsPath(e, [{ x, y }]))) return
+      if (!t.truncated && !t.window.modal && current(t.window) &&
+          !t.elements.some(e => containsPath(e, [{ x, y }]) && (e.disabled || activator(e) || isConsequential(e.name)))) return
     }
     return yield* new ControlError({ message: 'Cannot rule out activating a control. Use a verified click for a button.' })
   })
@@ -281,8 +323,9 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       // Never restore a different window over a popup that opened between strokes.
       const win = !i ? yield* preflight : yield* lift(() => p.actualForeground?.() ?? p.foreground())
       yield* checkFrame(win)
-      if (!win.bounds || win.blocked || !mayInspect() || frame !== shot || signal.aborted)
+      if (!win.bounds || win.blocked || win.modal || !mayInspect() || frame !== shot || signal.aborted)
         return yield* new ControlError({ message: 'The window, permission or time limit changed. Check for partial strokes.' })
+      let guard: PathGuard | undefined
       if (guarded) {
         const area = yield* lift(() => p.elementState!(surface!))
         const brush = yield* lift(() => p.elementState!(tool!))
@@ -291,15 +334,18 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
             (prior && (!sameControl(prior.area, area) || !sameControl(prior.brush, brush))) ||
             !strokes.every(stroke => containsPath(area, stroke)))
           return yield* new ControlError({ message: 'Could not confirm the drawing surface, tool or bounds. Check for partial strokes and use one stroke at a time.' })
+        const hitId = area.type === 'Document' && p.verifyCanvasStroke
+          ? yield* lift(() => p.verifyCanvasStroke!(samples[0]!.x, samples[0]!.y, area.id, brush)) : null
+        guard = { surface: area.id, tool: brush.id, ...(hitId && { canvas: { hitId, brush } }) }
         prior = { area, brush }
-      } else yield* checkPress(win, samples[0]!.x, samples[0]!.y)
+      } else guard = yield* checkPress(win, samples, true)
       yield* pointer
       if (!mayInspect() || signal.aborted || frame !== shot)
         return yield* new ControlError({ message: 'The pointer path was interrupted. Check for partial strokes.' })
       // A racing Stop must wait for the native release before ownership can change.
       yield* dispatch(() => {
         progress.attempted++
-        return p.pointerPath!(samples, win, signal, guarded ? { surface: surface!, tool: tool! } : undefined)
+        return p.pointerPath!(samples, win, signal, guard)
       }).pipe(
         Effect.uninterruptible,
         Effect.catch((e): Act<void> => {
@@ -440,8 +486,9 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       if (!movedBeyondClick({ x: x1, y: y1 }, { x: x2, y: y2 }))
         return yield* new ControlError({ message: 'A drag must move at least 8 native pixels. Use a verified click for a button.' })
       const window = yield* preflight
-      yield* checkPress(window, x1, y1)
+      yield* checkPress(window, [{x: x1, y: y1}, {x: x2, y: y2}])
       yield* pointer
+      if (!mayInspect()) return yield* new ControlError({ message: 'Screen access changed during the gesture.' })
       yield* dispatch(() => p.drag(x1, y1, x2, y2))
       leave({ x: x2, y: y2 })
     }),

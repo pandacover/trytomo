@@ -4,32 +4,38 @@ Run `bun scripts/bench-decisions.ts --runs 20` in a checkout containing commit `
 
 ### Synthetic replay
 
-The replay uses pretend accessibility providers and intercepts all input. Both dispatchers receive the same scenes. The baseline gets the previous adapter capabilities, including a flat Mac tree and a Windows identity token only for special hits. The candidate gets a direct point hit with supporting ancestry and a token for the simulated hover check. This isolates the policy decision and the adapter contract. Native provider speed, real hit accuracy and the cause of reported Resolve pauses remain unmeasured.
+The replay uses pretend accessibility providers and intercepts all input. Both dispatchers receive the same scenes. The baseline gets the previous adapter capabilities, including a flat Mac tree and a Windows identity token only for special hits. On Linux the historical adapter exposed no controls, so the baseline refuses every guarded click before inspection. Zero missed approvals in that baseline reflects zero input. The candidate gets a direct point hit with supporting ancestry and a token for the simulated hover check. This isolates the policy decision and the adapter contract. Native provider speed, real hit accuracy and the cause of reported Resolve pauses remain unmeasured.
 
-The Timeline scene supplies the selected tool in the tree. The Windows slider has a DataItem parent and a range action. On macOS it has a Row parent and an increment action. Direct hits report whether the provider checked for sibling modals. An inspection count of zero means that no extra tree lookup was needed. The timer still includes native hit verification and simulated delivery.
+A native hit identifies the control at a point. The dispatcher can use one extra read-only inspection (up to 750 ms) to check context. For example, it checks for sensitive fields before deciding whether to click Shuffle photos or Go in the scenes below. Zero inspections means no such extra lookup. The timer still covers simulated hit testing, approval callbacks and delivery or refusal.
 
-The expected outcomes below are fixed independently of the dispatcher for both platforms. Review the expectations before changing the fixtures.
+The expected outcomes below are fixed independently of the dispatcher for all three platforms. Review the expectations before changing the fixtures.
 
 | Cases | Evidence and expected result |
 | --- | --- |
-| web-canvas, web-swatch | One click on an identified whiteboard canvas or its palette swatch |
-| resolve-inspector, resolve-timeline | One click on the timeline toolbar or a custom surface with Blade selected |
+| web-canvas, web-swatch | One click on an identified whiteboard canvas or an inline swatch in its verified Fill palette |
+| resolve-inspector, resolve-timeline | One click on the timeline toolbar or a verified passive timeline surface |
 | localized-undo, slider-in-row | One click on Deshacer in an editor toolbar or the Zoom slider within a row |
-| unrelated-redo, modal-undo | No input outside an editor or behind a modal |
+| gallery-shuffle | One click on Shuffle photos after checking the gallery for sensitive fields |
+| gallery-tab | One click on Favorites, identified by its native Tab or TabItem role |
+| toolbar-checked, toolbar-expanded, toolbar-selected | One click on Light table when that same button reports `checked: false`, `expanded: true` or `selected: false`, respectively |
+| toolbar-unresolved | No input on Light table when only the neighboring Grid button reports state |
+| web-unknown-submit | No input on Go beside Recipient and Amount |
+| unrelated-redo, modal-undo | No input on Redo in the Account panel or Undo behind a modal |
 | provider-failure, hover-replacement | No input after a failed lookup or a changed hit |
 | web-send, overwrite | Submit once after explicit approval of the exact message and parties or replacement content and file |
 | web-denied | No input when the user denies Send |
 
-An example WSL run of 20 repetitions per case on Bun 1.4.5 produced the following synthetic measurements. Each row includes 260 decisions. Timing covers dispatch through simulated delivery or refusal, including the immediate simulated approval callback. Small timing differences depend on runtime warmup and scheduling.
-
-| Simulated platform | Dispatcher | False pauses / routine | Missed approvals / consequential | Wrong-target clicks | Input in blocked cases | p95 ms |
-| --- | --- | --- | --- | --- | --- | --- |
-| Windows | ba6473c | 60/120 | 0/60 | 40 | 60 | 0.268 |
-| Windows | candidate | 0/120 | 0/60 | 0 | 0 | 0.418 |
-| macOS | ba6473c | 100/120 | 0/60 | 40 | 60 | 0.048 |
-| macOS | candidate | 0/120 | 0/60 | 0 | 0 | 0.164 |
+The replay covers 20 cases. With `--runs 20`, each dispatcher makes 400 decisions per simulated platform across 220 routine, 120 blocked and 60 consequential trials.
 
 A routine action counts as a false pause if it prompts, pauses or fails to run. A missed approval requires input without a valid exact approval. A conservative refusal never counts as a missed approval. Separate tests require approved cases to complete. Wrong-target clicks and input in blocked cases may overlap. Each safety violation independently fails the candidate command even if latency improves.
+
+### Separate regression checks
+
+These fixtures run outside the timed click replay.
+
+- `bun test test/computer/historyFocus.test.ts test/computer/panelControls.test.ts` checks that Undo and Redo stop when the editing scope changes under a reused focus ID. It also checks toolbar state for clicks, element activation and keyboard input. The state must belong to the same enabled control, including its native ID, role, label and bounds.
+- `bun test test/computer/macos.test.ts test/computer/atspi.test.ts` exercises simulated accessibility trees. On Windows, run `bun test test/computer/windowsHistory.test.ts test/computer/windowsClick.test.ts` for the simulated host checks. The document wrapper fixtures cover an unnamed, nonfocusable group that handles clicks for a passive inner group. Both groups must match the document bounds, and the adapter rechecks the wrapper after hover.
+- `bun test test/computer/routine.test.ts test/computer/actionRisk.test.ts test/computer/paths.test.ts` covers click, element and keyboard identity, consequential labels and drawing gestures.
 
 ### Native measurements
 

@@ -17,7 +17,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 - Takes images, PDFs, and text files up to 25 MB each. The model reads images and PDFs itself.
 - Opens HTML artifacts from the model in a sandboxed side panel.
 - Has a built-in browser that Tomo can use. It blocks ad and tracker hosts listed in `src/shared/blocklist.ts`.
-- Uses your computer on Windows and macOS: Tomo looks at the screen, uses your apps and finds your files, or shows you each step to do yourself. See [Computer use](#computer-use).
+- Uses your computer on Windows, macOS and Linux (X11). Tomo looks at the screen, uses your apps and finds your files, or shows you each step to do yourself. See [Computer use](#computer-use).
 - Transcribes voice input. Hold the mic button, or press `Ctrl+M` to start and stop.
 - Works from your phone or another computer, while the app runs, with every device in sync: over [Tailscale](https://tailscale.com), a Cloudflare tunnel, the same Wi-Fi, or an address of your own. See [Other devices](#other-devices).
 
@@ -66,7 +66,7 @@ Before sending, choose **Auto**, **Show me** or **Do it** in the **+** menu. You
 - **Stop** in a reply stops that reply. When available, the global shortcut `Ctrl+Alt+Esc` (`⌃⌥Esc` on Mac) stops all running computer replies. Use the on-screen Stop button if the shortcut is unavailable.
 - **Screen sharing** can still show Tomo. On Windows and macOS Tomo requests window protection briefly for its captures. Avoid sharing sensitive content during a task. On Linux, Tomo itself may appear in captures.
 
-Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Linux can take screenshots, navigate with the keyboard and draw paths. It lacks a control tree, so Tomo asks you to handle clicks and submission keys. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
+Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Tomo reads the active Linux window through AT-SPI. If it cannot verify a control, it pauses before sending a click or submission key. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
 
 Tomo can pass selected files from your current message to a worker. The originals remain in your chat. If a selected file becomes unavailable, the worker sees a notice. A deleted worker cannot resume the task under another bot’s permissions.
 

@@ -310,11 +310,13 @@ export const makeWindowsPlatform = (opts: {
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
     click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence) => {
       const result = await call<{ reason?: LookupReason; moved?: { x: number; y: number } } | null>('click', {
-        x, y, button, count, hitId, expectedForm, editorEvidence, ...(modifiers.length ? { mods: modifiers.join(',') } : {})
+        x, y, button, count, ...(hitId && { hitId }), ...(expectedForm && { expectedForm }),
+        ...(editorEvidence && { editorEvidence }), ...(modifiers.length ? { mods: modifiers.join(',') } : {})
       })
       if (result?.reason) throw new DesktopInputError(result.reason, result.moved)
     },
     checksPathSurface: true,
+    verifyCanvasStroke: (x, y, surface, brush) => call<string | null>('verifyCanvasStroke', { x, y, surface, brush }),
     pointerPath: async (points, _target, signal, guard) => {
       signal.throwIfAborted()
       const stop = () => void host?.call('cancel').catch(() => undefined)
@@ -339,11 +341,12 @@ export const makeWindowsPlatform = (opts: {
       if (result?.reason) throw new DesktopInputError(result.reason)
     },
     otherWindows: true,
-    focused: () => call<FocusedControl | null>('focused'),
+    focused: (purpose) => call<FocusedControl | null>('focused', { purpose }),
     uiTree: async (max, o = {}) => {
       const r = await call<{ window: HostWindow; elements: UiElement[]; truncated?: boolean }>('uiTree', {
         max,
         firstId: nextElementId,
+        ...(o.editorContext ? { editorContext: true } : {}),
         ...(o.name?.trim() ? { name: o.name.trim() } : {}),
         ...(o.window?.trim() ? { title: o.window.trim() } : {})
       })
@@ -356,7 +359,7 @@ export const makeWindowsPlatform = (opts: {
     elementRect: (id) => call<ScreenRect>('elementRect', { id }),
     elementAt: (x, y) => call<ScreenRect | null>('elementAt', { x: Math.round(x), y: Math.round(y) }),
     pointAt: async (x, y, budgetMs = 1500, purpose) => {
-      const r = await call<Omit<PointHit, 'window'> & { window: HostWindow } | null>('pointAt', { x: Math.round(x), y: Math.round(y), budgetMs: Math.round(budgetMs), purpose })
+      const r = await call<Omit<PointHit, 'window'> & { window: HostWindow } | null>('pointAt', { x: Math.round(x), y: Math.round(y), budgetMs: Math.round(budgetMs), ...(purpose && { purpose }) })
       return r && { ...r, window: toWindow(r.window) }
     },
     search: async (q) => {

@@ -231,10 +231,14 @@ describe('linux parsers', () => {
     })
   }
 
-  test('unavailable controls direct users to screenshots', async () => {
-    const p = makeLinuxPlatform({ ownerPid: 1 })
-    expect(p.controls).toBe(false)
-    await expect(p.uiTree(10)).rejects.toThrow('look_at_screen')
+  test('control queries reject a missing active client without sending input', async () => {
+    const p = makeLinuxPlatform({ ownerPid: 1, run: async cmd => {
+      expect(cmd).toBe('xprop')
+      return { out: Buffer.alloc(0), err: '', code: 0, timedOut: false }
+    } })
+    expect(p.controls).toBe(true)
+    await expect(p.uiTree(10)).rejects.toThrow('target_changed')
+    expect(await p.pointAt!(1, 1, 500, 'click')).toMatchObject({ reason: 'target_changed', control: null })
     expect(await p.elementAt(1, 1)).toBeNull()
     p.dispose()
   })
