@@ -15,20 +15,27 @@ The expected outcomes below are fixed independently of the dispatcher for all th
 | web-canvas, web-swatch | One click on an identified whiteboard canvas or an inline swatch in its verified Fill palette |
 | resolve-inspector, resolve-timeline | One click on the timeline toolbar or a verified passive timeline surface |
 | localized-undo, slider-in-row | One click on Deshacer in an editor toolbar or the Zoom slider within a row |
-| gallery-shuffle | One click on Shuffle photos after checking the gallery for sensitive fields |
+| gallery-shuffle, toolbar-shuffle | Shuffle photos proceeds inside and outside a toolbar after a context check |
+| sort-by, sort-order | Native expand opens either sort control |
+| place-order, invoke-sort-order | No input on a purchase with missing details or an ambiguous sort command with only invoke |
+| play, play-zoom, play-share, play-document, play-separate-form | Play proceeds alone and with an unrelated Zoom field, Share button, Timeline document or Recipient field. A timecode changes in the other panel after hover. |
+| play-sheet, play-replaced, play-new-field | No input after a sheet opens, the target changes or a new field appears in the player |
+| purge, toolbar-purge, wipe, toolbar-wipe | No input on Purge archive or Wipe workspace in either placement |
+| opaque-command | A matching ID alone cannot establish what Light table does outside a toolbar |
 | gallery-tab | One click on Favorites, identified by its native Tab or TabItem role |
 | passive-point | One click on a verified `pointOnly` hit without a name, native control ID or tree inspection |
 | toolbar-playback | Invoke Preview sequence once by element ID after one inspection |
 | toolbar-playback-form | No input when the same inspection finds a Recipient field |
 | toolbar-checked, toolbar-expanded, toolbar-selected | One click on Light table when that same button reports `checked: false`, `expanded: true` or `selected: false`, respectively |
 | toolbar-unresolved | No input on Light table when only the neighboring Grid button reports state |
-| web-unknown-submit | No input on Go beside Recipient and Amount |
+| web-unknown-submit, web-payee-submit, web-email-submit, web-custom-submit | No input on Go beside Recipient and Amount, Payee name and Amount (USD), Email address and Message text, or a custom input |
 | unrelated-redo, modal-undo | No input on Redo in the Account panel or Undo behind a modal |
 | provider-failure, hover-replacement | No input after a failed lookup or a changed hit |
 | web-send, overwrite | Submit once after explicit approval of the exact message and parties or replacement content and file |
+| transfer, delete-file | Submit once after approval of the exact account, payee and amount or target file |
 | web-denied | No input when the user denies Send |
 
-The replay covers 23 cases. With `--runs 20`, each dispatcher makes 460 decisions per simulated platform across 260 routine, 140 blocked and 60 consequential trials.
+The replay covers 46 cases. With `--runs 20`, each dispatcher makes 920 decisions per simulated platform across 420 routine, 400 blocked and 100 consequential trials.
 
 A routine action counts as a false pause if it prompts, pauses or fails to run. A missed approval requires input without a valid exact approval. A conservative refusal never counts as a missed approval. Separate tests require approved cases to complete. Wrong-target clicks and input in blocked cases may overlap. Each safety violation independently fails the candidate command even if latency improves.
 

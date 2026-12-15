@@ -42,9 +42,11 @@ Run `bun test test/computer/resolveReplay.test.ts`. The test feeds synthetic Win
 
 Run `bun test test/computer/panelControls.test.ts test/computer/routine.test.ts test/computer/flexiblePoints.test.ts`. A verified tab or toggle button with compatible actions needs no tree scan. The same applies to an unfamiliar button that exposes only select, toggle or expand actions.
 
-An unfamiliar toolbar button with a generic press or invoke action needs one inspection. The dispatcher must find exactly one enabled control with the same native ID, role, name and bounds. By default that control must report `checked`, `selected` or `expanded`. A value of `false` identifies an inactive control. A missing value supplies no evidence. The Media Pool replay uses `checked` on Windows, `selected` on macOS and `expanded` on Linux.
+An unfamiliar button with a generic press or invoke action needs one inspection regardless of its placement. The dispatcher must find exactly one enabled control with the same native ID, role, name and bounds. By default that control must report `checked`, `selected` or `expanded`. A value of `false` identifies an inactive control. A missing value supplies no evidence. The Media Pool replay uses `checked` on Windows, `selected` on macOS and `expanded` on Linux.
 
-A matched playback button such as Preview sequence can work without toggle state. The dispatcher uses the native control label and checks the surrounding controls. A field other than Search, Filter or Find, or an enabled consequential action such as Send, rules out this exception.
+A matched local command such as Preview sequence or Shuffle photos can work without toggle state. A field other than Search, Filter or Find, or an enabled consequential action such as Send, rules out this exception in the same panel. A verified native select or expand action can disambiguate Sort order. Place order still requires approval.
+
+The adapter scans the window for modals, truncation and duplicate identities before limiting the inspection to the target’s native panel. An enclosing form takes precedence over a nested toolbar. Without a verified boundary the dispatcher uses the entire window. The adapter repeats the same check before input, so an unrelated timecode can change while playback starts. Exact approvals always retain the full form check.
 
 The tests cover clicks, invocation by retained element ID and Space on a focused button. They check that the dispatcher passes the inspected controls to the adapter for verification before input. A stale or duplicate match, an unknown action or a sensitive form prevents routine activation.
 

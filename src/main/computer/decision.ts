@@ -40,7 +40,7 @@ export function selectionHit(t: DesktopTarget) {
   if (!actions?.length || !/^(button|togglebutton|splitbutton|menuitem|tab|tabitem)$/i.test(t.type)) return false
   if (tabRole.test(t.type) || /^togglebutton$/i.test(t.type))
     return actions.every(a => /^(select|toggle|press|invoke)$/i.test(a))
-  return actions.every(a => /^(select|toggle|expand)$/i.test(a))
+  return actions.every(a => /^(select|toggle|expand|showmenu)$/i.test(a))
 }
 
 // A point can be safe to use without a semantic control. A native hit token
@@ -63,13 +63,13 @@ export function inspectedButton(t: DesktopTarget, tree: readonly UiElement[], cl
   // selection or expanded state on that same object distinguishes a panel
   // control from a generic command. False means available but inactive.
   if (item.checked != null || item.selected != null || item.expanded != null) return true
-  // Playback controls often lack toggle state. Use the actual accessible
+  // Local playback and shuffle commands often lack toggle state. Use the actual accessible
   // name from the matching control, never a model-provided description.
   if (clearContext && /^(button|menuitem|splitbutton)$/i.test(t.type) &&
-      /^(play|pause|play\/pause|resume playback|stop playback|preview( sequence)?|reproducir|pausar|lecture|lire|wiedergabe|再生|一時停止|播放|暂停)$/i.test(item.name) &&
+      /^(shuffle(?: photos| tracks| songs)?|play|pause|play\/pause|resume playback|stop playback|preview( sequence)?|reproducir|pausar|lecture|lire|wiedergabe|再生|一時停止|播放|暂停)$/i.test(item.name) &&
       t.actions.every(a => /^(press|invoke)$/i.test(a))) return true
-  return /^button$/i.test(t.type) && !t.documentMount && !panel.test(t.panel ?? '') &&
-    !t.ancestors?.some(a => toolbar(a.type, a.name) || panel.test(a.name))
+  // Identity verifies which control will receive the press, not its effect.
+  return false
 }
 
 // Only controls which contributed evidence are rechecked after hover. In

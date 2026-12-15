@@ -134,10 +134,10 @@ def project(node, history=False):
     if state.contains(S.EXPANDABLE): item['expanded'] = state.contains(S.EXPANDED)
     return item
 
-def walk(win):
+def walk(win, panels=False):
     # Bounded even for cyclic trees, invisible panes and filtered requests.
     count = 0
-    def visit(node, depth):
+    def visit(node, depth, path):
         nonlocal count
         if depth > 64: fail('budget_exhausted')
         for child in children(node, 4096):
@@ -146,23 +146,39 @@ def walk(win):
             if child.app.bus_name != win.app.bus_name: fail('target_changed')
             state = state_of(child)
             if not shown(state): continue
-            yield child
+            yield child, path
             if role(child, state) != 'Password':
-                yield from visit(child, depth + 1)
-    yield from visit(win, 0)
+                branch = path
+                if panels:
+                    kind = child.get_role().value_nick
+                    if kind in ('form', 'tool-bar', 'panel'):
+                        branch += ((kind, native(child)),)
+                yield from visit(child, depth + 1, branch)
+    yield from visit(win, 0, ())
 
-def tree(win, limit, query=''):
-    elements = []
+def tree(win, limit, query='', panel_for=None):
+    elements, paths = [], []
     words = query.casefold().split()
-    for node in walk(win):
+    for node, path in walk(win, panels=bool(panel_for)):
         item = project(node)
         if item and all(word in item['name'].casefold() for word in words):
             if len(elements) >= limit: return dict(elements=elements, truncated=True)
             elements.append(item)
+            if panel_for: paths.append(path)
+    if panel_for:
+        matches = [i for i,e in enumerate(elements) if e['nativeId'] == panel_for]
+        if len(matches) == 1:
+            index = matches[0]
+            path = paths[index]
+            # An enclosing form includes its toolbar and all sibling fields.
+            panel = next((p for p in path if p[0] == 'form'), path[-1] if path else None)
+            if panel:
+                elements[index]['panelId'] = panel[1]
+                elements = [e for e,parents in zip(elements, paths) if panel in parents]
     return dict(elements=elements, truncated=False)
 
 def find(win, nativeId):
-    for node in walk(win):
+    for node, _ in walk(win):
         if native(node) == nativeId: return node
     fail('stale_hit')
 
@@ -190,7 +206,7 @@ def history_scope(win, node, item):
     return hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
 
 def focused(win, history=False):
-    found = [n for n in walk(win) if n.get_state_set().contains(S.FOCUSED)]
+    found = [n for n, _ in walk(win) if n.get_state_set().contains(S.FOCUSED)]
     if len(found) != 1: return None
     item = project(found[0], history)
     # Undo/Redo buttons still use the point hit and toolbar verification.

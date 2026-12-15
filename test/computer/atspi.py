@@ -430,4 +430,31 @@ mount.parent = Node(doc, 'panel')
 refuse('unsafe_ancestor')
 mount.parent = Node(doc, 'document-web')
 refuse('unsafe_ancestor')
+# Exercise native scoping after a complete window scan, independently of
+# the point lookup. A timecode in the inspector must not enter the proof.
+player = Node(None, 'frame')
+controls = Node(player, 'tool-bar', 'Playback')
+play = Node(controls, 'push-button', 'Play')
+inspector = Node(player, 'panel', 'Inspector')
+timecode = Node(inspector, 'label', '00:01')
+Node(inspector, 'push-button', 'Share')
+def playback(): return tree(player, 400, panel_for=native(play))['elements']
+proof = playback()
+assert len(proof) == 1 and proof[0]['panelId'] == native(controls)
+timecode.name = '00:02'
+assert playback() == proof
+assert tree(player, 2, panel_for=native(play))['truncated']
+sheet = Node(inspector, 'dialog')
+refuse('unsafe_ancestor', playback)
+inspector.children.remove(sheet)
+play.path += '/new'
+assert playback() != proof
+form = Node(player, 'form')
+recipient = Node(form, 'label', 'Email address')
+submit = Node(Node(form, 'tool-bar'), 'push-button', 'Go')
+fields = tree(player, 400, panel_for=native(submit))['elements']
+assert fields[-1]['panelId'] == native(form)
+assert native(recipient) in [e['nativeId'] for e in fields]
+assert native(timecode) not in [e['nativeId'] for e in fields]
+
 print(json.dumps(targets))

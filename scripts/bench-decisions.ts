@@ -33,6 +33,7 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
     modal: false, actions: platform === 'macos' ? ['Press'] : ['invoke'], panel: 'Timeline', ancestors: [{ type: 'Toolbar', name: 'Timeline tools' }]
   }
   const elements: UiElement[] = []
+  const otherPanel: UiElement[] = []
   let input: Input = { kind: 'click', x: 20, y: 20, button: 'left', count: 1, modifiers: [] }
   const state: Pick<UiElement, 'checked' | 'expanded' | 'selected'> = {}
   const field = (name: string, value: string) => elements.push({ ...box, id: elements.length + 2, y: 70 + elements.length * 40, type: 'Edit', name, value })
@@ -54,9 +55,40 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
       Object.assign(hit, { name: 'Zoom', type: 'Slider', actions: platform === 'macos' ? ['Increment'] : ['range'], ancestors: [{ type, name: 'View' }] })
       break
     }
+    case 'sort-by':
+    case 'sort-order':
+    case 'place-order':
+    case 'invoke-sort-order':
+      hit.name = scenario === 'place-order' ? 'Place order' : scenario === 'sort-by' ? 'Sort by' : 'Sort order'
+      if (scenario !== 'invoke-sort-order') hit.actions = ['expand']
+      break
+    case 'play':
+    case 'play-zoom':
+    case 'play-share':
+    case 'play-document':
+    case 'play-separate-form':
+    case 'play-sheet':
+    case 'play-replaced':
+    case 'play-new-field':
+      hit.name = 'Play'
+      if (scenario !== 'play') otherPanel.push({ ...box, id: 10, x: 200, type: 'Text', name: '00:01' })
+      if (scenario === 'play-zoom') otherPanel.push({ ...box, id: 11, x: 320, type: 'Edit', name: 'Zoom', value: '1.0' })
+      if (scenario === 'play-share') otherPanel.push({ ...box, id: 11, x: 320, type: 'Button', name: 'Share' })
+      if (scenario === 'play-document') otherPanel.push({ ...box, id: 11, x: 320, type: 'Document', name: 'Timeline' })
+      if (scenario === 'play-separate-form') otherPanel.push({ ...box, id: 11, x: 320, type: 'Edit', name: 'Recipient', value: 'a@example.test' })
+      break
+    case 'opaque-command':
+    case 'purge':
+    case 'toolbar-purge':
+    case 'wipe':
+    case 'toolbar-wipe':
+      hit.name = scenario === 'opaque-command' ? 'Light table' : scenario.endsWith('purge') ? 'Purge archive' : 'Wipe workspace'
+      if (!scenario.startsWith('toolbar-')) { hit.ancestors = []; delete hit.panel }
+      break
+    case 'toolbar-shuffle':
     case 'gallery-shuffle':
       window.process = 'gallery'
-      Object.assign(hit, { name: 'Shuffle photos', panel: 'Albums', ancestors: [] })
+      Object.assign(hit, { name: 'Shuffle photos', panel: 'Albums', ancestors: scenario === 'toolbar-shuffle' ? hit.ancestors : [] })
       break
     case 'gallery-tab':
       window.process = 'gallery'
@@ -88,12 +120,23 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
       if (scenario === 'toolbar-expanded') state.expanded = true
       if (scenario === 'toolbar-selected') state.selected = false
       break
+    case 'web-payee-submit':
+    case 'web-email-submit':
+    case 'web-custom-submit':
     case 'web-unknown-submit':
       hit.name = 'Go'
       delete hit.panel
       hit.ancestors = [{ type: 'Document', name: '' }]
-      field('Recipient', 'recipient@example.test')
-      field('Amount', '25.00')
+      if (scenario === 'web-email-submit') {
+        field('Email address', 'recipient@example.test')
+        field('Message text', 'Draft contents')
+      } else if (scenario === 'web-custom-submit') {
+        field('Custom parameter', '42')
+        state.checked = false
+      } else {
+        field(scenario === 'web-payee-submit' ? 'Payee name' : 'Recipient', 'recipient@example.test')
+        field(scenario === 'web-payee-submit' ? 'Amount (USD)' : 'Amount', '25.00')
+      }
       break
     case 'unrelated-redo': Object.assign(hit, { name: 'Redo', panel: 'Account', ancestors: [] }); break
     case 'modal-undo': hit.name = 'Undo'; break
@@ -105,6 +148,16 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
       field('Account', 'from@example.test')
       field('To', 'to@example.test')
       field('Message', 'Draft contents')
+      break
+    case 'transfer':
+      hit.name = 'Transfer'
+      field('Account', 'Checking')
+      field('Payee', 'Merchant')
+      field('Amount', '25.00')
+      break
+    case 'delete-file':
+      hit.name = 'Delete file'
+      field('Target file', 'example.txt')
       break
     case 'overwrite':
       hit.name = 'Overwrite'
@@ -120,6 +173,11 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
   const item = { ...box, name: hit.name, type: hit.type }
   if (!hit.pointOnly) elements.push({ id: 1, nativeId: hit.nativeId, ...item, ...state })
   const owner = { ...window, modal: scenario === 'modal-undo' }
+  // A scoped read still reports window-wide modal state. Repeat the same
+  // projection after hover, including any controls newly added to the panel.
+  const snapshot = (panelFor?: string) => otherPanel.length && panelFor === hit.nativeId
+    ? elements.map(e => e.nativeId === panelFor ? { ...e, panelId: 'player' } : e)
+    : [...elements, ...otherPanel]
   // The baseline had no AT-SPI provider and refused all guarded Linux input.
   const noControls = !!baseline && platform === 'linux'
   let treeReads = 0
@@ -127,10 +185,10 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
     controls: !noControls,
     name: platform, foreground: async () => window, restoreFocus: async () => window,
     elementState: async id => elements.find(e => e.id === id) ?? null,
-    uiTree: async () => {
+    uiTree: async (_, options) => {
       treeReads++
       if (noControls || scenario === 'provider-failure') throw Error('Private provider failure')
-      return { window: owner, elements }
+      return { window: owner, elements: snapshot(options?.panelFor) }
     },
     // The earlier Mac adapter only exposed a flat tree. Windows only bound
     // click identity for special labels and drawing canvases.
@@ -142,7 +200,10 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
   let asked = false, exactApproval = false, inputs = 0, wrongTargets = 0
   const dispatch = (baseline ?? makeDispatch)(p, (title, detail) => {
     asked = true
-    const expected = scenario === 'overwrite' ? ['example.txt', 'New contents'] : ['from@example.test', 'to@example.test', 'Draft contents']
+    const expected = scenario === 'overwrite' ? ['example.txt', 'New contents']
+      : scenario === 'transfer' ? ['Checking', 'Merchant', '25.00']
+      : scenario === 'delete-file' ? ['example.txt']
+      : ['from@example.test', 'to@example.test', 'Draft contents']
     exactApproval = scenario !== 'web-denied' && title.includes(hit.name) && expected.every(s => detail.includes(s))
     return Effect.succeed(scenario !== 'web-denied')
   })
@@ -150,6 +211,15 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
   await Effect.runPromise(Effect.result(dispatch(window, input, () => true, async delivery => {
     const token = typeof delivery === 'string' ? delivery : delivery?.hitId
     if (scenario === 'hover-replacement' && token) throw new DesktopInputError('target_changed')
+    if (otherPanel.length && !baseline) {
+      otherPanel[0] = { ...otherPanel[0]!, name: '00:02' }
+      if (scenario === 'play-new-field') field('Message text', 'Draft')
+      if (scenario === 'play-replaced') elements[0] = { ...elements[0]!, nativeId: 'replacement' }
+      const expected = delivery.expectedForm
+      const actual = snapshot(expected?.find(e => e.panelId)?.nativeId)
+      if (!token || !expected || scenario === 'play-sheet' || JSON.stringify(expected) !== JSON.stringify(actual))
+        throw new DesktopInputError('target_changed')
+    }
     inputs++
     if (scenario === 'hover-replacement' || scenario === 'modal-undo' || inputs > 1) wrongTargets++
   })))

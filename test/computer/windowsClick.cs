@@ -145,7 +145,40 @@ public static class ClickFixture
     const uint KEYEVENTF_KEYUP = 2, KEYEVENTF_EXTENDEDKEY = 1;
     const uint MOUSEEVENTF_LEFTDOWN = 2, MOUSEEVENTF_LEFTUP = 4, MOUSEEVENTF_RIGHTDOWN = 8,
         MOUSEEVENTF_RIGHTUP = 16, MOUSEEVENTF_MIDDLEDOWN = 32, MOUSEEVENTF_MIDDLEUP = 64;
-    static bool MatchesForm(object[] expectedForm) { return true; }
+    const int UiTreeBudgetMs = 2500;
+    static AutomationElement inspector, timecode;
+    static Data UiTree(int max, int first, string title, string query, bool retain, bool editor, string panelFor)
+    {
+        var items = new List<object>();
+        foreach (var el in new[] { hit, timecode, inspector })
+            items.Add(new Data { {"nativeId", RuntimeIdentity(el)}, {"name", el.Name} });
+        if (panelFor == RuntimeIdentity(hit))
+            ScopePanel(root, hit, panelFor, Condition.TrueCondition, items, Stopwatch.StartNew());
+        var window = new Data();
+        if (fault == "sheet") window["modal"] = true;
+        return new Data { {"window", window}, {"elements", items} };
+    }
+
+    static void Playback()
+    {
+        Reset();
+        var bar = new AutomationElement(ControlType.ToolBar, "Playback", root.BoundingRectangle, root);
+        hit = new AutomationElement(ControlType.Button, "Play", root.BoundingRectangle, bar);
+        inspector = new AutomationElement(ControlType.Edit, "Zoom", root.BoundingRectangle, root);
+        timecode = new AutomationElement(ControlType.Text, "00:01", root.BoundingRectangle, root);
+        var expected = ((List<object>)UiTree(400, 1, "", "", true, false, RuntimeIdentity(hit))["elements"]).ToArray();
+        Require(expected.Length == 1 && Str((Data)expected[0], "panelId") == RuntimeIdentity(bar), "playback scope");
+        timecode.Name = "00:02";
+        Require(MatchesForm(expected), "unrelated timecode");
+        fault = "sheet";
+        Require(!MatchesForm(expected), "sheet over player");
+        fault = "";
+        bar.children.Add(inspector);
+        Require(!MatchesForm(expected), "new local field");
+        bar.children.Remove(inspector);
+        bar.id++;
+        Require(!MatchesForm(expected), "replaced panel");
+    }
     static short GetAsyncKeyState(int key) { return fault == "physical" || (key == 0x10 && shift) ? (short)-1 : (short)0; }
     struct INPUT { public uint flags; public ushort key; }
     static INPUT Key(ushort vk, ushort scan, uint flags) { return new INPUT { key = vk, flags = flags }; }
@@ -804,6 +837,7 @@ public static class ClickFixture
 
     public static void Test()
     {
+        Playback();
         foreach (var change in new[] { "", "tool-reset", "tool-hidden", "tool-sheet", "tool-replaced",
             "different-document", "covered", "dialog", "link", "sheet", "focusable", "action", "label", "nested" })
             CanvasStroke(change);

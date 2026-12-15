@@ -22,6 +22,8 @@ test.skipIf(process.platform !== 'win32')('Windows resolves topmost clicks and r
   const methods = [
     section('    static object Click(', '    // Invoked by a fresh helper'),
     section('    static readonly HashSet<ControlType> Interactive', '    static Condition treeCondition'),
+    section('    static void ScopePanel(', '    static CacheRequest ControlCache()'),
+    section('    static bool MatchesForm(', '    // Chromium exposes'),
     section('    // Chromium exposes', '    static Dictionary<string, object> Expected('),
     section('    static Dictionary<string, object> Rect(', '\n}')
   ].join('\n')

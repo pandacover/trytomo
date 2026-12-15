@@ -562,7 +562,8 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
             const current = describe(front, win);
             if (current.modal) return 'unsafe_ancestor';
             if (proof.form) {
-              const tree = enumerate(win, current, [], 400, deadline);
+              const local = proof.form.find(e => e.panelId);
+              const tree = enumerate(win, current, [], 400, deadline, local && local.nativeId);
               if (tree.modal || tree.truncated ||
                   JSON.stringify(tree.elements.map(({ref,...item}) => item)) !== JSON.stringify(proof.form))
                 return 'target_changed';
@@ -597,7 +598,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         ${MAC_WINDOWS} ${MAC_CONTROLS} ${MAC_TREE}
         const target = ${JSON.stringify(target)};
         const {w} = findWindow(target);
-        return enumerate(w,target,${JSON.stringify(words)},${max},${deadline});`, UI_TREE_BUDGET_MS + 100)
+        return enumerate(w,target,${JSON.stringify(words)},${max},${deadline},${JSON.stringify(o.panelFor ?? '')});`, UI_TREE_BUDGET_MS + 100)
         .catch((error) => {
           checkpoint(gen)
           if (Date.now() < deadline) throw error

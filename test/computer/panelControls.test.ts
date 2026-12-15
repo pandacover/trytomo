@@ -57,6 +57,24 @@ for (const os of ['windows', 'macos', 'linux'] as const) {
     }
   })
 
+  test(os + ' only native expansion or selection disambiguates Sort order', async () => {
+    const sort = { ...button, name: 'Sort order' }
+    for (const input of [click, invoke(sort), { kind: 'keys', combo: 'space' } as const]) {
+      for (const action of ['select', os === 'macos' ? 'ShowMenu' : 'expand']) {
+        const { decision } = await run(sort, input, { actions: [action] })
+        expect(decision.outcome).toBe('allowed')
+      }
+      for (const actions of [[press], [press, 'expand'], ['toggle'], []]) {
+        const { decision } = await run(sort, input, { actions })
+        expect(decision.outcome).toBe('blocked')
+      }
+    }
+    for (const name of ['Purge archive', 'Wipe workspace', 'Place order', 'Sort order and pay']) {
+      const { decision } = await run({ ...button, name, checked: true }, click, { actions: ['expand'] })
+      expect(decision.reason).toBe('approval_required')
+    }
+  })
+
   test(os + ' a press-only toolbar button binds its own state after one inspection', async () => {
     for (const state of [
       { name: 'Media Pool', selected: false }, { name: 'Mixer', expanded: false },

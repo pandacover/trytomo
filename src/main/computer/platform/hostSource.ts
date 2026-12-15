@@ -305,7 +305,7 @@ public static class ChatV2Host
             case "type": TypeText(Str(p, "text")); return true;
             case "keys": return Keys(Str(p, "combo"), p);
             case "parseKeys": return ParseCombo(Str(p, "combo")); // diagnostics and tests: the virtual keys, nothing pressed
-            case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "firstId", 1), Str(p, "title"), Str(p, "name"), true, p.ContainsKey("editorContext") && true.Equals(p["editorContext"]));
+            case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "firstId", 1), Str(p, "title"), Str(p, "name"), true, p.ContainsKey("editorContext") && true.Equals(p["editorContext"]), Str(p, "panelFor"));
             case "ownAt": return OwnAt(Int(p, "x"), Int(p, "y")); // diagnostics and tests: nothing is sent
             case "invoke": return Invoke(Int(p, "id"), Expected(p));
             case "setValue": return SetValue(Int(p, "id"), Str(p, "text"), Expected(p));
@@ -1163,7 +1163,7 @@ public static class ChatV2Host
      * Never the app's own window, so no id ever names one of its controls.
      */
     const int UiTreeBudgetMs = 2500;
-    static object UiTree(int max, int firstId, string title, string nameFilter, bool retain = true, bool editorContext = false)
+    static object UiTree(int max, int firstId, string title, string nameFilter, bool retain = true, bool editorContext = false, string panelFor = "")
     {
         if (firstId > nextElementId) nextElementId = firstId;
         var target = title.Length > 0 ? FindWindowByTitle(title) : TargetWindow();
@@ -1177,6 +1177,7 @@ public static class ChatV2Host
         var outList = new List<object>();
         var texts = new List<object>();
         bool truncated = false;
+        AutomationElement localTarget = null;
         bool modal = true.Equals(root.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true));
         using (cr.Activate())
         {
@@ -1217,11 +1218,14 @@ public static class ChatV2Host
                 bool enabled = true; try { enabled = el.Cached.IsEnabled; } catch { }
                 if (!enabled) d["disabled"] = true;
                 if (interactive || workspace) AddState(el, ct, d);
+                if (panelFor.Length > 0 && Str(d, "nativeId") == panelFor) localTarget = el;
                 if (interactive || workspace) outList.Add(d); else texts.Add(d);
                 return outList.Count + texts.Count < max;
             });
         }
         outList.AddRange(texts);
+        if (localTarget != null && !truncated && !modal)
+            ScopePanel(root, localTarget, panelFor, condition, outList, clock);
         var res = new Dictionary<string, object>();
         var window = (Dictionary<string, object>)Describe(target);
         if (modal) window["modal"] = true;
@@ -1230,6 +1234,51 @@ public static class ChatV2Host
         if (truncated) res["truncated"] = true;
         res["ms"] = clock.ElapsedMilliseconds;
         return res;
+    }
+
+    // Scope only after the full window scan, including sibling dialogs and
+    // duplicate identities. Retain the window projection if no panel is proven.
+    static void ScopePanel(AutomationElement root, AutomationElement target, string id, Condition condition,
+        List<object> items, Stopwatch clock)
+    {
+        Dictionary<string, object> match = null;
+        foreach (Dictionary<string, object> item in items)
+            if (Str(item, "nativeId") == id)
+            {
+                if (match != null) return;
+                match = item;
+            }
+        var rootId = RuntimeIdentity(root);
+        var node = target;
+        AutomationElement panel = null;
+        // UIA_AriaRolePropertyId is not exposed by older .NET UIA clients.
+        var ariaRole = AutomationProperty.LookupById(30101);
+        for (int depth = 0; depth < 32; depth++)
+        {
+            CheckLookup(clock, UiTreeBudgetMs);
+            node = TreeWalker.RawViewWalker.GetParent(node);
+            if (node == null) return;
+            if (RuntimeIdentity(node) == rootId) break;
+            if (depth == 31) return;
+            var kind = node.Current.ControlType;
+            if (ariaRole != null && "form".Equals(node.GetCurrentPropertyValue(ariaRole))) panel = node;
+            if (panel == null && (kind == ControlType.ToolBar ||
+                ((kind == ControlType.Group || kind == ControlType.Pane) && !string.IsNullOrEmpty(node.Current.Name))))
+                panel = node;
+        }
+        if (panel == null) return;
+        var ids = new HashSet<string>();
+        foreach (AutomationElement child in panel.FindAll(TreeScope.Descendants, condition))
+        {
+            CheckLookup(clock, UiTreeBudgetMs);
+            ids.Add(RuntimeIdentity(child));
+        }
+        if (!ids.Contains(id)) throw new ClickFailure("target_changed");
+        match["panelId"] = RuntimeIdentity(panel);
+        items.RemoveAll(o => {
+            var key = Str((Dictionary<string, object>)o, "nativeId");
+            return key.Length > 0 && !ids.Contains(key);
+        });
     }
 
     static CacheRequest ControlCache()
@@ -1574,7 +1623,10 @@ public static class ChatV2Host
     static bool MatchesForm(object[] expectedForm)
     {
         if (expectedForm.Length == 0 || expectedForm.Length >= 400) return false;
-        var tree = (Dictionary<string, object>)UiTree(400, 0, "", "", false);
+        string panelFor = "";
+        foreach (Dictionary<string, object> e in expectedForm)
+            if (e.ContainsKey("panelId")) panelFor = Str(e, "nativeId");
+        var tree = (Dictionary<string, object>)UiTree(400, 0, "", "", false, false, panelFor);
         if (tree.ContainsKey("truncated") || ((Dictionary<string, object>)tree["window"]).ContainsKey("modal")) return false;
         var actual = (List<object>)tree["elements"];
         if (expectedForm.Length != actual.Count) return false;

@@ -346,6 +346,7 @@ export const makeWindowsPlatform = (opts: {
       const r = await call<{ window: HostWindow; elements: UiElement[]; truncated?: boolean }>('uiTree', {
         max,
         firstId: nextElementId,
+        ...(o.panelFor && { panelFor: o.panelFor }),
         ...(o.editorContext ? { editorContext: true } : {}),
         ...(o.name?.trim() ? { name: o.name.trim() } : {}),
         ...(o.window?.trim() ? { title: o.window.trim() } : {})

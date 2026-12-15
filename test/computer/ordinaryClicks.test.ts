@@ -57,6 +57,6 @@ test('click by element ID verifies Preview sequence without a toggle state', asy
 test('click refuses an unfamiliar high-risk toolbar command even with a verified element ID', async () => {
   const { result, sent } = await toolbar('Purge archive')
   expect(result).toMatchObject({ isError: true })
-  expect(textOf(result)).toContain('Could not verify the action')
+  expect(textOf(result)).toContain('An exact approval is required')
   expect(sent).toEqual([])
 })

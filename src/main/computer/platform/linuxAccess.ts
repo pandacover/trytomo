@@ -34,7 +34,8 @@ def verify():
     # Re-resolve the window and all contributing evidence after every hover.
     win = window_node()
     if 'expectedForm' in req:
-        snapshot = tree(win, 400)
+        panel_for = next((e['nativeId'] for e in req['expectedForm'] if e.get('panelId')), None)
+        snapshot = tree(win, 400, panel_for=panel_for)
         if snapshot['truncated'] or snapshot['elements'] != req['expectedForm']: fail('target_changed')
     for expected in req.get('editorEvidence', []):
         if live(win, expected)[1] != expected: fail('target_changed')
@@ -57,7 +58,7 @@ def perform():
     xcheck(point)
     win = window_node()
     if op == 'point': result = resolve(win, *point)
-    elif op == 'tree': result = tree(win, req['limit'], req['query'])
+    elif op == 'tree': result = tree(win, req['limit'], req['query'], req.get('panelFor'))
     elif op == 'focused': result = focused(win, req.get('purpose') == 'history')
     elif op == 'state': result = live(win, req['expected'])[1]
     elif op == 'set':
@@ -163,7 +164,7 @@ export function makeLinuxAccess(ownerPid: number, owner: () => Promise<Owner>, r
   const uiTree: Platform['uiTree'] = async (limit, options) => {
     if (options?.window) throw new Error('Focus the window before reading its controls.')
     const current = await owner()
-    const tree = await request<{ elements: Item[]; truncated: boolean }>(current, { op: 'tree', limit, query: options?.name ?? '' })
+    const tree = await request<{ elements: Item[]; truncated: boolean }>(current, { op: 'tree', limit, query: options?.name ?? '', panelFor: options?.panelFor })
     const elements = ids.add(tree.elements.map(e => ({ ...e, owner: current }))).map(({ owner: _, ...e }) => e)
     return { window: current.window, elements, truncated: tree.truncated }
   }

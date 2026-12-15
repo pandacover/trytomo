@@ -396,7 +396,8 @@ export const MAC_HIT_CLICK = `
     for (let n = 1; n <= count; n++) {
       if (form) {
         const {w} = findWindow(before.window);
-        const tree = enumerate(w,before.window,[],400,deadline);
+        const local = JSON.parse(form).find(e => e.panelId);
+        const tree = enumerate(w,before.window,[],400,deadline,local && local.nativeId);
         if (tree.truncated || tree.modal || JSON.stringify(tree.elements.map(({ref,...item}) => item)) !== form)
           throw 'target_changed';
       }

@@ -51,6 +51,8 @@ export interface ShotOptions {
 export type Modifier = 'ctrl' | 'shift' | 'alt' | 'cmd'
 
 export interface UiElement {
+  /** Only on the unique target of a native panel read. Recheck the same scope before pressing. */
+  panelId?: string
   nativeId?: string
   id: number
   type: string
@@ -220,10 +222,13 @@ export interface Platform {
   type(text: string, expected?: { window: WindowInfo; field: FocusedControl | null }): Promise<void>
   keys(combo: string, check?: KeyCheck): Promise<void>
   /**
+   * `panelFor` requests the enclosing form or panel of a unique native ID.
+   * Check modals and truncation across the window first. Without a proven
+   * boundary return the full list. Approval reads always omit this option.
    * `truncated`: the time budget or `max` cut the search short. Element ids are never reused
    * while the app runs: an id from an older list is the same control, or it fails as stale.
    */
-  uiTree(max: number, opts?: { window?: string; name?: string; editorContext?: boolean }): Promise<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }>
+  uiTree(max: number, opts?: { window?: string; name?: string; editorContext?: boolean; panelFor?: string }): Promise<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }>
   /**
    * `uiTree`'s `window` (part of a window title, or an app name) picks a window other than the
    * active one. True where that works; absent means only the active window can be read.

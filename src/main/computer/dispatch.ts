@@ -91,6 +91,7 @@ const sensitiveForm = (elements: readonly UiElement[]) => elements.some(e => {
   if (!field(e) && !button(e) && !/^(text|statictext|popupbutton|spinner)$/i.test(e.type)) return false
   const label = clean(e.name).split(':', 1)[0]!.replace(/(?:\s*\*|\s*\(required\))$/i, '').trim()
   return [labels.destination, labels.file, labels.amount, labels.body, labels.replacement].some(re => re.test(label)) ||
+    /^(payee name|amount \([a-z]{3}\)|e-?mail address|message text)$/i.test(label) ||
     /^(password|passcode|card number|security code|bank account|one.time code|verification code)$/i.test(label) ||
     /^(recipient(?: e-?mail(?: address)?)?|ontvanger|destinataire|destinatario|empfänger|宛先|收件人|수신자|получатель|المستلم)$/iu.test(label)
 })
@@ -163,10 +164,10 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
   active: () => boolean, inspect: () => void): Promise<Proposal> => {
   const guard = () => { if (!active()) reject('stopped') }
   let inspected: readonly UiElement[] | undefined
-  const controls = async (editorContext = false) => {
+  const controls = async (options?: { editorContext?: boolean; panelFor?: string }) => {
     guard()
     if (inspected) return inspected
-    const tree = await p.uiTree(400, editorContext ? { editorContext } : undefined)
+    const tree = await p.uiTree(400, options)
     if (!sameWindow(w, tree.window)) reject('target_changed')
     if (tree.window.modal) reject('unsafe_ancestor')
     if (tree.truncated) reject('budget_exhausted')
@@ -239,7 +240,10 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     gesture = 'Left click at screen point (' + op.x + ', ' + op.y + ')'
   }
   const name = clean(target.name)
-  const consequential = isConsequential(target.name)
+  // "Order" can describe sorting. Only a verified native selection or
+  // expansion below can disambiguate it from a purchase.
+  const sortOrder = /^sort order$/i.test(name) && button(target)
+  const consequential = !sortOrder && isConsequential(target.name)
   if ('disabled' in target && target.disabled) reject('stale_hit')
   const single = op.kind !== 'click' || (op.button === 'left' && op.count === 1 && !op.modifiers.length)
   if ('pointOnly' in target && target.pointOnly) {
@@ -269,7 +273,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     } else {
       // Resolve the control by its retained identity, never its label alone.
       if (!('x' in target)) inspect()
-      const candidates = 'x' in target ? [target] : (await controls(!unfamiliar)).filter(e => e.nativeId && e.nativeId === target.id)
+      const candidates = 'x' in target ? [target] : (await controls(unfamiliar ? { panelFor: target.id } : { editorContext: true })).filter(e => e.nativeId && e.nativeId === target.id)
       const el = candidates.length === 1 ? candidates[0] : null
       if (!el || !el.nativeId || el.name !== target.name || el.type !== target.type) return reject('missing_identity')
       at = { x: Math.round(el.x + el.width / 2), y: Math.round(el.y + el.height / 2) }
@@ -283,15 +287,18 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     // are useful evidence, not a prerequisite for a routine interaction.
     const inline = t.ancestors?.[0]?.type === 'InlinePalette'
     const direct = !!t.nativeId && t.enabled === true && t.modal === false
+    if (sortOrder && (!direct || !selectionHit(t) || !t.actions?.every(a => /^(select|expand|showmenu)$/i.test(a)))) reject('ambiguous')
     if (sensitivePanel(t) && !navigation.test(name)) reject('ambiguous')
     const ordinary = !inline && direct && (button(t) || tab) && !!complete(name) && name.length < 120 &&
       (!editing || selectionHit(t))
     if (ordinary && unfamiliar && !selectionHit(t)) {
       if (!inspected) inspect()
-      const context = await controls()
+      const context = await controls({ panelFor: t.nativeId })
       if (sensitiveForm(context)) reject('approval_required')
-      const clearContext = !context.some(e => (field(e) && !/^(search|filter|find)\b/i.test(clean(e.name))) ||
-          (button(e) && isConsequential(e.name) && !e.disabled))
+      // Unrecognized field labels are common in localized and custom forms.
+      // A generic press beside an editable draft cannot establish a local effect.
+      if (context.some(e => field(e) && !/^(search|filter|find)\b/i.test(clean(e.name)))) reject('ambiguous')
+      const clearContext = !context.some(e => button(e) && isConsequential(e.name) && !e.disabled)
       if (!inspectedButton(t, context, clearContext)) reject('ambiguous')
       // The same button can expose a new form on hover. Bind the native
       // pre-press check to the context that justified this decision.
@@ -306,7 +313,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     // An older provider may only report a sheet in the accessibility tree.
     if (needsEvidence || t.modal !== false) {
       if (!inspected) inspect()
-      const tree = await controls(needsEvidence)
+      const tree = await controls(needsEvidence ? { editorContext: true } : undefined)
       const context = needsEvidence ? editorEvidence(w, t, tree) : []
       if (!editorTarget(w, t, context)) reject('ambiguous')
       if (context.length) delivery.editorEvidence = context

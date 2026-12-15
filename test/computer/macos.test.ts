@@ -36,6 +36,7 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
   const state = {
     hitRole: 'AXSlider', hitName: 'Zoom', hitId: 'zoom-control', hitCost: 0, hitError: 0,
     enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, toolRole: 'AXRadioButton', selectedTool: true, swapped: false, afterHover: () => {}, afterRelease: () => {},
+    contents: undefined as undefined | ((owner: AXNode) => AXNode[]),
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
     windowDocument: '', duplicateTitle: false, numbered: false, focusParent: (win: AXNode): AXNode | null => win,
     valueReads: 0, expanded: undefined as boolean | undefined,
@@ -81,7 +82,7 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
       entireContents() {
         state.enumerated++
         clock += state.enumerationMs
-        return Array.from({ length: state.ui.count }, (_, i) => button(i, this))
+        return state.contents?.(this) ?? Array.from({ length: state.ui.count }, (_, i) => button(i, this))
       },
       actions: { byName: () => ({ perform: () => {
         if (state.refuse) return
@@ -896,6 +897,46 @@ describe('macOS native point lookup', () => {
     state.focused = 1
     await expect(p.keys('cmd+z', { focusId: check.focusId })).rejects.toThrow('target_changed')
     expect(state.strokes).toHaveLength(1)
+  })
+  test('AX playback rechecks the same panel after hover and includes an enclosing form', async () => {
+    for (const change of ['timecode', 'sheet', 'replacement', 'new-field', 'form']) {
+      const {p, state} = mac(notes)
+      state.hitRole = 'AXButton'
+      state.hitName = 'Play'
+      state.hitId = 'play'
+      let hovered = false
+      state.contents = owner => {
+        const node = (role: string, name: string, id: string, parent: AXNode) => ({
+          role: () => role, name: () => name, position: () => [0, 0], size: () => [100, 20],
+          enabled: () => true, subrole: () => '', value: () => 'draft',
+          attributes: attributes({ AXIdentifier: id, AXParent: parent })
+        })
+        const form = node('AXForm', 'Compose', 'form', owner)
+        const bar = node('AXToolbar', 'Timeline tools', 'bar', change === 'form' ? form : owner)
+        const play = node('AXButton', 'Play', hovered && change === 'replacement' ? 'new' : 'play', bar)
+        const inspector = node('AXGroup', 'Inspector', 'inspector', owner)
+        const clock = node('AXStaticText', hovered ? '00:02' : '00:01', 'clock', inspector)
+        const field = node('AXTextField', 'Email address', 'field', change === 'form' ? form :
+          hovered && change === 'new-field' ? bar : inspector)
+        return [form, bar, play, inspector, clock, field]
+      }
+      const panel = await p.uiTree(400, {panelFor: 'play'})
+      if (change === 'form') {
+        expect(panel.elements.map(e => e.name)).toEqual(['Timeline tools', 'Play', 'Email address'])
+        continue
+      }
+      expect(panel.elements.map(e => e.panelId)).toEqual(['bar'])
+      const hit = await p.pointAt!(10,10,500,'click')
+      state.afterHover = () => { hovered = true; state.sheet = change === 'sheet' }
+      const click = p.click(10,10,'left',1,[],hit!.control!.hitId,panel.elements)
+      if (change === 'timecode') {
+        await click
+        expect(state.events).toEqual([5,1,2])
+      } else {
+        await expect(click).rejects.toThrow()
+        expect(state.events).toEqual([5])
+      }
+    }
   })
   test('a changed form after hover prevents submission', async () => {
     const {p, state} = mac(notes)

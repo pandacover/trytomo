@@ -13,7 +13,7 @@ const commands = (terms: string) => terms.split('|').map(term =>
 
 const action = commands(
   'send|submit|post|publish|share|pay|transfer|buy|purchase|checkout|place order|donate|subscribe|invite|' +
-  'schedule|upload|order|book|delete|remove|erase|empty|trash|overwrite|replace|install|uninstall|reset|' +
+  'schedule|upload|order|book|delete|purge|wipe|remove|erase|empty|trash|overwrite|replace|install|uninstall|reset|' +
   'grant|revoke|allow|confirm|approve|accept|apply|save changes|sign|authorize|proceed|continue|finish|' +
   'complete|agree|log in|enable|disable|destroy|discard|unsubscribe|unfollow|yes|ok'
 )

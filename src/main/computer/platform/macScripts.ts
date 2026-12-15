@@ -180,9 +180,45 @@ export const MAC_RESOLVE = `
 /** Keep form revalidation and ui_elements on exactly the same projection. The
  * deadline must already be running when System Events enumerates the window. */
 export const MAC_TREE = `
-  const enumerate = (w, target, words, max, deadline) => {
+  // Read the whole window first so a sibling sheet, duplicate control or
+  // incomplete scan cannot disappear when we narrow to the local panel.
+  const panelElements = (out, all, panelFor, deadline) => {
+    const matches = out.filter(e => e.nativeId === panelFor);
+    if (matches.length !== 1) return out;
+    const target = matches[0];
+    const parents = item => {
+      let node = all[item.ref.index];
+      const path = [];
+      for (let depth = 0; depth < 32 && Date.now() < deadline; depth++) {
+        node = attr(node,'AXParent');
+        if (!node) return null;
+        const role = node.role();
+        if (role === 'AXWindow') return path;
+        if (role === 'AXGroup' || role === 'AXToolbar' || role === 'AXForm') {
+          const id = attr(node,'AXIdentifier');
+          const form = role === 'AXForm' || attr(node,'AXSubrole') === 'AXLandmarkForm';
+          if (form && !id) return null;
+          if (typeof id === 'string' && id) path.push({id,form});
+        }
+      }
+      return null;
+    };
+    const path = parents(target);
+    if (!path || !path.length) return out;
+    const panel = path.find(p => p.form) || path[0];
+    if (out.filter(e => e.nativeId === panel.id).length !== 1) return out;
+    const local = [];
+    for (const item of out) {
+      const chain = item === target ? path : parents(item);
+      if (!chain) return out;
+      if (chain.some(p => p.id === panel.id)) local.push(item);
+    }
+    target.panelId = panel.id;
+    return local;
+  };
+  const enumerate = (w, target, words, max, deadline, panelFor) => {
     const out = []; let truncated = false, modal = !!target.modal;
-    const want = new Set(['AXButton','AXToggleButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar']);
+    const want = new Set(['AXButton','AXToggleButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar','AXForm']);
     const all = w.entireContents();
     for (let index = 0; index < all.length; index++) {
       if (Date.now() >= deadline) { truncated = true; break; }
@@ -200,6 +236,7 @@ export const MAC_TREE = `
         out.push(item);
       } catch (_) { truncated = true; }
     }
-    return { elements:out, truncated:truncated || Date.now() >= deadline, modal };
+    const elements = panelFor && !truncated && !modal ? panelElements(out, all, panelFor, deadline) : out;
+    return { elements, truncated:truncated || Date.now() >= deadline, modal };
   };
 `
