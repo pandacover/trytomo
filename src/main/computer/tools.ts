@@ -1,6 +1,7 @@
 import { createSdkMcpServer, tool } from '../agent/runtime'
 import { Cause, Effect } from 'effect'
 import { z } from 'zod'
+import { planning, recovery } from './activity'
 import { pathInput } from './paths'
 import { exact, liveTarget, resolveInput, sameTarget, switchTarget, type LiveTarget } from './targets'
 import { expectation, liveExpectation, ready, sameContext, verify, type Expectation } from './verification'
@@ -24,8 +25,7 @@ export interface ToolDeps {
   readonly setActing: (on: boolean) => void
   readonly remember: (fact: string) => Promise<void>
   readonly step: (step: Step) => void
-  /** Shows the tool running now in the reply's step list (null once it ends). */
-  readonly doing: (doing: ComputerDoing | null) => void
+  readonly doing: (doing: ComputerDoing) => void
   /** The reply's mode now; the user can switch it mid-reply. */
   readonly mode: () => Mode
   readonly canObserve: () => boolean
@@ -161,7 +161,9 @@ const allToolDefs = (d: ToolDeps) => {
 
   type ToolEffect = Effect.Effect<CallToolResult, { readonly _tag: string; readonly message?: string }>
   let takeoverReported = false
-  // Stop blocks queued calls and interrupts running ones. The saved step replaces the live line.
+  // Reads can overlap. A fast read ending must not hide another still in progress.
+  const active = new Map<symbol, ComputerDoing>()
+  const show = (fallback: ComputerDoing) => d.doing([...active.values()].at(-1) ?? fallback)
   const run = (
     name: string,
     label: string,
@@ -188,10 +190,16 @@ const allToolDefs = (d: ToolDeps) => {
     if (name === 'teach_step' && d.mode() !== 'teach') return Promise.resolve(text(DO_MODE, true))
     if (!guarded && d.control.paused()) return Promise.resolve(text('The user has taken over. Wait for their next request.', true))
     if (!d.count(opts.read ? 'read' : 'act')) return Promise.resolve(text(opts.read ? TOO_MANY_READS_TEXT : TOO_MANY_TEXT, true))
-    if (opts.live !== false) {
+    const id = Symbol()
+    let next = planning
+    const update = (phase: ComputerDoing['phase'], label: string, quiet = true) => {
+      const state = { phase, label, quiet }
+      if (phase === 'recovery') next = state
+      active.set(id, state)
       trace?.activity()
-      d.doing(opts.quiet ? { label: opts.live ?? label, quiet: true } : { label, ...(detail ? { detail } : {}), quiet: false })
+      show(state)
     }
+    if (opts.live !== false) update(name === 'wait' ? 'waiting' : 'execution', opts.live ?? label, !!opts.quiet)
     let marked = false
     const mark = (ok: boolean) => {
       if (opts.quiet || marked) return
@@ -209,7 +217,7 @@ const allToolDefs = (d: ToolDeps) => {
     const operationBody = name === 'wait' ? timed('settleMs', eff)
       : guarded || name === 'find_files' || name === 'ui_elements' || name === 'list_windows' ? timed('executionMs', eff) : eff
     const feedback = opts.feedback
-    const observed = feedback ? observe(name, feedback, operationBody) : operationBody
+    const observed = feedback ? observe(name, feedback, operationBody, update) : operationBody
     const withFeedback = feedback?.expect?.target ? observed.pipe(Effect.timeoutOrElse({
       duration: feedback.timeout_ms ?? 3000,
       orElse: () => Effect.sync(() => {
@@ -228,11 +236,13 @@ const allToolDefs = (d: ToolDeps) => {
         Effect.raceFirst(request ? Effect.andThen(whenAborted(request), stopped) : Effect.never),
         Effect.map((r) => {
           if (trace && !r.isError && r.content.some(b => b.type === 'image')) trace.observation()
+          if (r.isError) next = recovery
           mark(!r.isError)
           return withModeNote(r)
         }),
         Effect.catch((e) =>
           Effect.sync(() => {
+            next = recovery
             mark(false)
             if (e._tag === 'Stopped') return text(STOPPED_TEXT, true)
             if (e._tag === 'UserTookOver' || (guarded && d.control.pointing())) {
@@ -259,7 +269,10 @@ const allToolDefs = (d: ToolDeps) => {
             return text(`That failed unexpectedly: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300), true)
           })
         ),
-        Effect.ensuring(Effect.sync(() => d.doing(null)))
+        Effect.ensuring(Effect.sync(() => {
+          active.delete(id)
+          show(next)
+        }))
       )
     )
   }
@@ -302,7 +315,8 @@ const allToolDefs = (d: ToolDeps) => {
   /** The pointer of a full screenshot, in its pixels (call after it became the frame). */
   const pointerIn = (s: Screenshot) => (s.cursor ? d.control.rectToImage({ ...s.cursor, width: 0, height: 0 }) : null)
 
-  const observe = (name: string, o: Feedback, action: ToolEffect): ToolEffect => Effect.gen(function* () {
+  // A crop can help the model decide what changed, but cannot authorize more input.
+  const observe = (name: string, o: Feedback, action: ToolEffect, update: (phase: ComputerDoing['phase'], label: string) => void): ToolEffect => Effect.gen(function* () {
     const c = d.control
     // Wait and lesson calls have their own explicit screen permission check.
     const allowed = () => name === 'wait' || name === 'teach_step' || d.canObserve()
@@ -331,8 +345,10 @@ const allToolDefs = (d: ToolDeps) => {
     if (o.shouldCapture?.() === false || !allowed()) return { ...r, _meta: review }
     const did = r.content[0]?.type === 'text' ? r.content[0].text : ''
     if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
+    if (o.expect || first || watch) update('verification', o.expect?.value != null || o.expect?.focus ? 'Checking the field' : 'Checking the result')
     let verdict = o.expect ? yield* timed('verificationMs', verify(c, o.expect, o.scope ?? initial, o.expect.target ? o.timeout_ms ?? 3000 : undefined)) : null
     if (verdict) trace?.verdict(verdict)
+    if (verdict && verdict !== 'verified') update('recovery', verdict === 'mismatch' ? 'Check failed · Replanning' : 'Check inconclusive · Replanning')
     const summary = () => scrubSecrets((o.expect?.target && verdict === 'verified' ? 'Completed. ' : '') + did + (verdict ? ` Local check: ${verdict}.` : ''))
     if (o.expect?.target && verdict !== 'verified')
       return { ...text('Uncertain. ' + summary() + ' Inspect the current state before retrying.', true), _meta: review }
@@ -359,9 +375,11 @@ const allToolDefs = (d: ToolDeps) => {
     // Verification and explicit waits have already waited for the UI. Overlap
     // protection with the end of a normal settle, including its fast path.
     const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : d.settleMs ?? SETTLE_MS
+    if (settle > 0) update('waiting', 'Waiting for the app')
     const lead = Math.min(settle, d.shield?.leadMs ?? 0)
     yield* timed('settleMs', ready(c, previous, settle - lead))
     if (!allowed()) return { ...r, _meta: review }
+    if (!verdict || verdict === 'verified') update('verification', 'Checking the screen')
     const s = yield* Effect.acquireUseRelease(
       Effect.sync(() => d.shield?.hold() ?? (() => {})),
       () => timed('settleMs', Effect.sleep(lead)).pipe(
@@ -381,6 +399,7 @@ const allToolDefs = (d: ToolDeps) => {
     if (verdict === 'verified' && (s instanceof ControlError || !(yield* c.stillVerified(s.window)))) verdict = 'unknown'
     const f = focus && !verdict ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
     const note = scrubSecrets(summary() + f)
+    if (s instanceof ControlError) update('recovery', 'Screen unavailable · Replanning')
     if (s instanceof ControlError) return { ...text(scrubSecrets(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`)), _meta: review }
     const replan = verdict || first || watch || name === 'teach_step' || (before && !sameContext(before, s.window))
     return {
@@ -472,7 +491,7 @@ const allToolDefs = (d: ToolDeps) => {
             const more = total > lines.length ? ` (first ${lines.length} of ${total}${t.truncated ? '+' : ''}; pass name to narrow)` : ''
             return text(`${head}${more}:\n${lines.join('\n')}${cut ? `\n${cut}` : ''}`)
           }),
-          { quiet: true, read: true, live: a.name ? `Looking for “${a.name}”` : 'Reading the controls' }
+          { quiet: true, read: true, live: a.name ? 'Finding the control' : 'Reading the controls' }
         ),
       { searchHint: 'accessibility tree buttons controls elements find button by name ui automation' }
     ),
@@ -674,7 +693,7 @@ const allToolDefs = (d: ToolDeps) => {
             const did = how === 'set' || how === 'replaced' ? "Replaced the field's text" : 'Typed'
             return text(a.submit ? `${did} and pressed Enter.` : `${did}.`)
           }),
-          { acting: true, request, feedback: a }
+          { acting: true, request, feedback: a, live: 'Typing' }
         )
       },
       { searchHint: 'type text keyboard enter write into field input desktop app' }
@@ -793,7 +812,7 @@ const allToolDefs = (d: ToolDeps) => {
       'wait',
       'Wait for something on the user\'s computer to load.',
       { seconds: z.number().min(0.2).max(10), screenshot: look },
-      ({ seconds, screenshot }) => run('wait', 'Wait', `${seconds}s`, Effect.sleep(`${seconds} seconds`).pipe(Effect.as(text('Waited.'))), { quiet: true, read: true, live: 'Waiting for it to load', feedback: { screenshot } }),
+      ({ seconds, screenshot }) => run('wait', 'Wait', `${seconds}s`, Effect.sleep(`${seconds} seconds`).pipe(Effect.as(text('Waited.'))), { quiet: true, read: true, live: 'Waiting for the app', feedback: { screenshot } }),
       { searchHint: 'wait pause sleep let it load' }
     ),
 

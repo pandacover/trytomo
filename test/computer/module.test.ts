@@ -94,19 +94,19 @@ describe('stopping mid-task', () => {
 
   test('the notch says what a running reply is doing, and goes when it ends', async () => {
     const { h, r } = await startReply('teach')
-    expect(h.overlay.last().activity).toEqual({ text: 'Working', waiting: false })
+    expect(h.overlay.last().activity).toEqual({ text: 'Planning the next step', waiting: false })
     await r.tool('look_at_screen')
     const step = r.tool('teach_step', { instruction: 'Click Personalize', step: 1, total: 3, element: 4 })
     await until(() => h.cu.waiting()?.kind === 'teach')
     expect(h.overlay.last().activity).toEqual({ text: 'Your turn · Step 1 of 3 · Click Personalize', waiting: true })
     h.overlay.pressDone()
     await step
-    expect(h.overlay.last().activity).toEqual({ text: 'Working · Step 1 of 3 · Click Personalize', waiting: false })
+    expect(h.overlay.last().activity).toEqual({ text: 'Planning the next step', waiting: false })
     h.setMode('do')
     await r.tool('scroll', { x: 10, y: 10, amount: -3, horizontal: true })
-    expect(h.overlay.last().activity?.text).toBe('Working · Scroll · left 3')
+    expect(h.overlay.last().activity?.text).toBe('Planning the next step')
     await r.tool('type_text', { text: 'a fairly long sentence typed into the field, longer than fits' })
-    expect(h.overlay.last().activity?.text).toBe('Working · Type · Focused field')
+    expect(h.overlay.last().activity?.text).toBe('Planning the next step')
     await r.mod.end!()
     expect(h.overlay.last().activity).toBeNull()
   })
@@ -708,25 +708,29 @@ describe('what the driver gets', () => {
 })
 
 describe('user controls', () => {
-  test('each tool shows live while it runs, quiet looks plainly; the live line goes after the finished step lands', async () => {
+  test('live activity never repeats arguments, even during a slow step save', async () => {
     const { h, r } = await startReply()
     const log: string[] = []
-    h.cu.onDoing((e) => log.push(e.doing ? `doing ${e.doing.label}${e.doing.detail ? ` · ${e.doing.detail}` : ''}${e.doing.quiet ? ' (quiet)' : ''}` : 'doing none'))
-    const steps = r.steps
-    // A slow save: the live line must wait for it.
+    h.cu.onDoing(({ doing }) => log.push(doing?.label ?? 'none'))
+    const save = Promise.withResolvers<void>()
     ;(r.ctx as { step: (s: Step) => Promise<void> }).step = async (s) => {
-      await sleep(20)
-      steps.push(s)
-      log.push(`step ${s.label}`)
+      await save.promise
+      r.steps.push(s)
     }
     await r.tool('look_at_screen')
-    await until(() => log.length === 2)
-    await r.tool('click', { x: 10, y: 10 })
-    await until(() => log.length === 5)
-    expect(log).toEqual(['doing Looking at the screen (quiet)', 'doing none', 'doing Click · 10, 10', 'step Click', 'doing none'])
-    const typing = r.tool('type_text', { text: 'x'.repeat(32) })
-    await until(() => h.overlay.last().activity?.text.startsWith('Working · Type') ?? false)
+    await r.tool('ui_elements', { name: 'private filter' })
+    const typing = r.tool('type_text', { text: 'private contents' })
+    await until(() => h.overlay.last().activity?.text === 'Typing')
     await typing
+    expect(log).toEqual(['Looking at the screen', 'Planning the next step', 'Finding the control', 'Planning the next step',
+      'Typing', 'Waiting for the app', 'Checking the screen', 'Planning the next step'])
+    expect(JSON.stringify(h.overlay.shown)).not.toContain('private')
+    expect(r.steps).toHaveLength(0)
+    await r.mod.end!()
+    save.resolve()
+    await until(() => r.steps.length === 1)
+    expect(log.at(-1)).toBe('none')
+    expect(h.overlay.last().activity).toBeNull()
   })
 
   test("the callout's Can't find it and Do it for me answer the step they show, and Do it for me switches the reply to do", async () => {

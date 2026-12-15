@@ -25,6 +25,11 @@ const script: Script = async function* (t) {
     yield* t.text('Ready.')
     return void (yield t.result())
   }
+  if (prompt.includes('slow reply')) {
+    await t.wait(new Promise((resolve) => setTimeout(resolve, 1800)))
+    yield* t.text('Ready now.')
+    return void (yield t.result())
+  }
   yield* t.tool('mcp__computer__look_at_screen')
   const said = (r: { result: { content: Array<{ text?: string }> } | null }) => (r.result?.content ?? []).map((c) => c.text ?? '').join('')
   // A message with a Point attached: say back what came with it.

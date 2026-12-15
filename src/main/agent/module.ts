@@ -16,7 +16,13 @@ export interface RunContext {
   readonly signal: AbortSignal
 }
 
+export type ReplyActivity =
+  | { kind: 'planning' | 'writing' | 'retry' | 'connected' | 'recovery' }
+  | { kind: 'tool'; name: string }
+
 export interface ToolModule {
+  /** Transient runtime state, separate from the saved steps and the model's context. */
+  readonly activity?: (event: ReplyActivity) => void
   /** The MCP server name; the model sees its tools as `mcp__<name>__<tool>`. */
   readonly name: string
   readonly instructions: string

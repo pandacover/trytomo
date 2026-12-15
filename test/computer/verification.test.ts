@@ -32,6 +32,8 @@ describe('taking control', () => {
     await r.tool('click', { x: 2, y: 3, screenshot: false })
     h.moveMouse(800, 450)
     for (let i = 0; i < 3; i++) expect(textOf(await r.tool('press_keys', tab))).toContain('taken over')
+    r.mod.activity!({ kind: 'planning' })
+    expect(h.overlay.last().activity?.text).toBe('You have control')
     expect(h.calls).not.toContain('keys tab')
     expect(r.steps.filter(s => s.tool === 'computer_takeover')).toHaveLength(1)
     await h.run(h.cu.userTurn)

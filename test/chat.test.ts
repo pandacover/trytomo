@@ -1125,7 +1125,12 @@ describe('computer use', () => {
     expect(results[1]).toContain('the mode is do from now on')
     expect(click).toBe('allow')
     expect((await t.run(Chat.use((c) => c.view(s.id)))).session.computerMode).toBe('do')
-    expect(doings()).toEqual(['Looking at the screen', null, 'Step 1 of 2', null, 'Step 2 of 2', null, 'Click', null])
+    expect(doings()).toEqual([
+      'Planning the next step', 'Looking at the screen', 'Planning the next step',
+      'Step 1 of 2', 'Checking the screen', 'Planning the next step',
+      'Step 2 of 2', 'Checking the screen', 'Planning the next step',
+      'Click', 'Waiting for the app', 'Checking the screen', 'Planning the next step', 'Writing a reply', null
+    ])
     const content = (await messageOf(t, s.id)).content
     expect(content).toContain(stepLine({ tool: 'computer_teach_step', label: 'Step 1 of 2', ok: true, detail: "Click Display · Couldn't find it" }))
     expect(content).toContain(stepLine({ tool: 'computer_teach_step', label: 'Step 2 of 2', ok: true, detail: 'Click Scale · Handed over' }))

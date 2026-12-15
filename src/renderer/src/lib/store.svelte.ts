@@ -327,7 +327,7 @@ class AppState {
   groupOperators = $derived(this.computerSupported ? this.groupMembers.filter((bot) => bot.modules.includes('computer')) : [])
   groupOperator = $derived(this.groupOperators.find((bot) => bot.id === this.groupComputer?.operatorId))
   computerWait = $state<ComputerWait>(null)
-  /** The computer tool each running reply is using now, by message id (live only; never saved). */
+  /** Current computer activity, by message id (live only; never saved). */
   computerDoing = new SvelteMap<string, ComputerDoing>()
   computerModes = new SvelteMap<string, ComputerMode>()
   computerOwners = new SvelteMap<string, string>()
@@ -708,6 +708,9 @@ class AppState {
 
   /** Reload after a remote restart or a gap too large for event replay. */
   private async resync() {
+    // We may have missed the end of a reply. Drop stale lines even if the snapshot fails.
+    this.computerDoing.clear()
+    this.retrying.clear()
     void this.loadComputer()
     void api.bots.presence().then((p) => (this.activity = p)).catch(() => {})
     void api.asks.list().then((a) => (this.asks = a)).catch(() => {})

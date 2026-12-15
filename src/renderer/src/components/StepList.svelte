@@ -6,7 +6,7 @@
   import Icon from './Icon.svelte'
 
   /**
-   * `doing`: the computer tool running now in this reply, shown live until its step lands.
+   * `doing`: live computer activity, including time between tools.
    * `browsing`: what the browser is doing for this reply, when it is the one driving it.
    */
   let {
@@ -33,35 +33,19 @@
   const mcp = $derived(!desktop && !memory && !team && !video && isMcpRun(steps) ? mcpServersOf(steps) : null)
   const own = $derived(!desktop ? ownRunOf(steps) : null)
 
-  /**
-   * The live tool's step lands a moment before main says the tool is over. From then on the
-   * finished step stands for it, so the same line never shows twice (live and done) for a frame.
-   * `since` is how many steps there were when this tool started: its step lands at that index.
-   */
-  let since = $state<{ doing: ComputerDoing | null; count: number }>({ doing: null, count: 0 })
-  $effect.pre(() => {
-    const d = doing
-    untrack(() => {
-      if (d !== since.doing) since = { doing: d, count: steps.length }
-    })
-  })
-  const landed = $derived(!!doing && since.doing === doing && !doing.quiet && steps.length > since.count)
-  const liveDoing = $derived(landed ? null : doing)
-
-  const now = $derived<{ label: string; detail?: string; quiet: boolean } | null>(
-    !running ? null : liveDoing ? liveDoing : browsing ? { label: browsing, quiet: false } : null
+  const now = $derived<{ label: string; quiet: boolean } | null>(
+    !running ? null : doing ?? (browsing ? { label: browsing, quiet: false } : null)
   )
 
   type Line = { key: string; label: string; detail?: string; tone: 'live' | 'quiet' | 'done' | 'failed' | 'summary'; summary?: string }
-  const IDLE: Line = { key: 'working', label: 'Working', tone: 'quiet' }
   // The folded line: the action under way, else the last one; once the reply is over, the count.
   const line = $derived.by<Line | null>(() => {
     if (done) return { key: 'summary', label: '', tone: 'summary' }
-    if (now) return { key: `${now.label}\n${now.detail ?? ''}`, label: now.label, detail: now.detail, tone: now.quiet ? 'quiet' : 'live' }
+    if (now) return { key: now.label, label: now.label, tone: now.quiet ? 'quiet' : 'live' }
+    // A cleared computer status (Stop, a wait card, resync) must not expose the last action.
+    if (running && desktop) return null
     const last = steps.at(-1)
-    // Between tools, before the first step is in: the last line stays (below), or if there was none
-    // yet, the line says it is at work.
-    if (!last) return running ? IDLE : null
+    if (!last) return null
     return { key: `${last.label}\n${last.detail ?? ''}`, label: last.label, detail: last.detail, tone: last.ok ? 'done' : 'failed' }
   })
 
@@ -80,15 +64,12 @@
     const next = line
     untrack(() => {
       clearTimeout(pending)
-      // A moment between tools keeps the line that is up rather than rolling to "Working" and on.
-      if (next === IDLE && shown) return
       const wait = shownAt + DWELL - performance.now()
-      if (!shown || !next || next.key === shown.key || wait <= 0) {
+      if (!shown || !next || next.tone === 'summary' || next.key === shown.key || wait <= 0) {
         if (next?.key !== shown?.key) shownAt = performance.now()
         shown = next
       } else
         pending = setTimeout(() => {
-          if (line === IDLE && shown) return
           shown = line
           shownAt = performance.now()
         }, wait)
@@ -150,8 +131,7 @@
   {#if open}
     <div class="flex flex-col px-4 pb-4" transition:slide>
       {#each shownSteps as step, i (hidden + i)}
-        <!-- A step that just stood live in the row below takes its place without moving. -->
-        <div class="flex items-start gap-2 text-body/6" in:fly={{ y: 4, duration: live && hidden + i !== since.count ? 200 : 0 }}>
+        <div class="flex items-start gap-2 text-body/6" in:fly={{ y: 4, duration: live && !doing ? 200 : 0 }}>
           <span class="grid h-6 w-4 shrink-0 place-items-center">{@render dot(step.denied ? 'denied' : step.ok ? 'done' : 'failed')}</span>
           <span class="min-w-0 break-words {step.ok ? (step.denied ? 'text-fg-3' : 'text-fg-2') : 'text-danger'}">
             {step.label}{#if step.detail}{' '}<span class="text-fg-3">{step.detail}</span>{/if}
@@ -162,7 +142,7 @@
         <div class="flex items-start gap-2 text-body/6" in:fly={{ y: 4, duration: 200 }} data-step-now>
           <span class="grid h-6 w-4 shrink-0 place-items-center">{@render dot(now.quiet ? 'quiet' : 'live')}</span>
           <span class="min-w-0 break-words {now.quiet ? 'text-fg-3' : 'text-fg'}">
-            {now.label}{#if now.detail}{' '}<span class="text-fg-3">{now.detail}</span>{/if}
+            {now.label}
           </span>
         </div>
       {/if}

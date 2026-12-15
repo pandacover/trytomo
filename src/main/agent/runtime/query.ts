@@ -405,9 +405,16 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return visible
   }
 
+  let reconnecting = false
   const retried = (attempt: number, error: string) => {
     trace?.retry()
+    reconnecting = true
     out.push({ type: 'system', subtype: 'api_retry', attempt, error, session_id: sessionId, uuid: randomUUID() })
+  }
+  const connected = () => {
+    if (!reconnecting) return
+    reconnecting = false
+    out.push({ type: 'system', subtype: 'api_reconnected', session_id: sessionId, uuid: randomUUID() })
   }
   const streamEvent = (event: SDKStreamEvent['event']) => out.push({ type: 'stream_event', event, parent_tool_use_id: null, uuid: randomUUID(), session_id: sessionId })
 
@@ -419,7 +426,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       ...(o.fetch ? { fetch: o.fetch } : {}),
       ...(o.clientApp ? { clientApp: o.clientApp } : {}),
       signal,
-      onRetry: retried
+      onRetry: retried,
+      onOpen: connected
     }
   }
 
@@ -460,6 +468,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         break
       } catch (e) {
         if (signal.aborted || attempt >= 3 || (e instanceof ApiError && !e.retryable)) throw e
+        retried(attempt + 1, (e as Error)?.message ?? String(e))
         await sleep(backoff(attempt + 1, e instanceof ApiError ? e.retryAfter : null), signal)
       }
     }
@@ -552,6 +561,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       await writer.flush()
     }
     if (step.signal.aborted) return finish([{ type: 'text', text: 'The user stopped the reply before this tool call ran.' }], true)
+    o.onToolStart?.(def.name)
     let blocks: ContentBlock[]
     let isError = false
     let response: unknown
@@ -710,7 +720,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       try {
         for await (const e of streamResponse(body, {
           ...clientOptions(step.signal),
-          onOpen: () => (opened = true),
+          onOpen: () => { opened = true; connected() },
           onRequest: () => {
             onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
             onModelRequest = undefined

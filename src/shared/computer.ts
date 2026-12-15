@@ -16,13 +16,10 @@ export const APPROVE_ARM_MS = 700
 /** The model operates the computer (do), or shows the user each step to do themselves (teach). */
 export type ComputerMode = 'do' | 'teach'
 
-/**
- * The computer tool running now in a reply, shown live in its step list until it ends. Quiet ones
- * (looking at the screen, reading controls) leave no step behind, so they are shown subtly.
- */
+/** Ephemeral activity shared by the notch and chat. Only a safe label, never step details. */
 export interface ComputerDoing {
+  phase: 'planning' | 'execution' | 'waiting' | 'verification' | 'recovery' | 'retry' | 'writing' | 'paused'
   label: string
-  detail?: string
   quiet: boolean
 }
 

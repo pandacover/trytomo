@@ -106,6 +106,7 @@ export interface SDKRateLimitInfo {
 export type SDKMessage =
   | { type: 'system'; subtype: 'init'; tools: string[]; mcp_servers: Array<{ name: string; status: string }>; model: string; session_id: string; uuid: string }
   | { type: 'system'; subtype: 'api_retry'; attempt: number; error: string; session_id: string; uuid: string }
+  | { type: 'system'; subtype: 'api_reconnected'; session_id: string; uuid: string }
   | SDKStreamEvent
   | SDKAssistantMessage
   | (SDKUserMessage & { uuid: string; session_id: string })
@@ -195,6 +196,8 @@ export interface Options {
   tools?: string[]
   mcpServers?: Record<string, McpServerConfig>
   canUseTool?: CanUseTool
+  /** Actual dispatch, after permission and batch checks. No tool arguments. */
+  onToolStart?: (name: string) => void
   /** A worker may have received new directions while the model was replying or a card was open. */
   beforeDesktopAction?: () => string | null
   hooks?: Hooks

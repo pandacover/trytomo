@@ -10,7 +10,7 @@ import { Context, Layer } from 'effect'
 import { ellipsize, type Step } from '@shared/steps'
 import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
 import { errorMessage } from '../errors'
-import { ownsTool, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
+import { ownsTool, type ReplyActivity, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
 import { REJECTED } from '../usage/sdk'
 
@@ -414,6 +414,9 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       attach: (file) => hooks.attach(file)
     }
     const modules: ToolModule[] = []
+    const activity = (event: ReplyActivity) => {
+      for (const m of modules) m.activity?.(event)
+    }
     // A pause away from a hook: the query is interrupted (aborted if that fails or takes too
     // long), and the reply ends paused with everything it did kept.
     let pausing: Pause | null = null
@@ -482,6 +485,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         tools: modules.length > 0 ? ['ToolSearch', ...new Set(modules.flatMap((m) => m.builtins ?? []))] : [],
         mcpServers: Object.fromEntries(modules.map((m) => [m.name, m.server])),
         canUseTool: permit(modules),
+        onToolStart: (name) => activity({ kind: 'tool', name }),
         includePartialMessages: true,
         ...(req.session.persist === false ? { persistSession: false } : {}),
         // No cap on model calls: the watch pauses a reply that is stuck instead.
@@ -500,6 +504,13 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       // A failure on a rate limit pauses the reply (services/Chat.ts).
       let rejected = false
       let retries = 0
+      let reconnecting = false
+      const connected = () => {
+        if (!reconnecting) return
+        reconnecting = false
+        activity({ kind: 'connected' })
+        hooks.retry?.(0)
+      }
       const limited = (said: string) => {
         if (rejected || (failure?.kind ?? kindOf(said)) !== 'rate_limit') return
         rejected = true
@@ -512,15 +523,24 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
           if (abort.signal.aborted) break
           if (m.type === 'system' && m.subtype === 'api_retry') {
             retries = Math.max(retries, m.attempt)
+            reconnecting = true
+            activity({ kind: 'retry' })
             hooks.retry?.(m.attempt)
+            continue
+          }
+          if (m.type === 'system' && m.subtype === 'api_reconnected') {
+            connected()
             continue
           }
           if (m.type === 'stream_event') {
             const e = m.event
             // Once paused, what still streams in before the query ends isn't kept.
             if (pausing || watch?.paused) continue
-            if (e.type === 'content_block_start' && e.content_block.type === 'text' && wroteText) text(endsWithNewline ? '\n' : '\n\n')
-            else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') {
+            connected()
+            if (e.type === 'content_block_start' && e.content_block.type === 'text') {
+              activity({ kind: 'writing' })
+              if (wroteText) text(endsWithNewline ? '\n' : '\n\n')
+            } else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') {
               text(e.delta.text)
               watch?.text(e.delta.text)
             }
@@ -532,7 +552,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             if (m.error) failure = { kind: m.error, text: textOf(m.message.content) }
             else if (retries > 0) {
               retries = 0
-              hooks.retry?.(0)
+              connected()
             }
             if (m.error === 'rate_limit') limited('')
             // A tool call: the text before it is done, so a step line can come now.
@@ -551,6 +571,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             const uuid = (m as { uuid?: string }).uuid
             if (uuid) hooks.checkpoint(uuid)
             const content = m.message.content
+            if (Array.isArray(content)) {
+              const failed = content.some((b) => b.type === 'tool_result' && b.is_error)
+              activity({ kind: failed ? 'recovery' : 'planning' })
+            }
             for (const b of Array.isArray(content) ? content : []) {
               if (b.type === 'tool_result') {
                 // A skipped call never ran. It cannot be evidence that the bot is looping.

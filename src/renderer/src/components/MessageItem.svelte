@@ -111,19 +111,8 @@
     })
   })
   $effect(() => () => clearTimeout(waitRelease))
-  /** Hold Working between tools until the first step arrives to avoid flashing Thinking. */
-  const hasSteps = $derived(blocks.some((b) => b.type === 'steps'))
-  const browsing = $derived(streaming ? app.browsingFor(message.id) : null)
-  let computerLatched = $state(false)
-  $effect.pre(() => {
-    const on = streaming && (!!browsing || !!doing) && !hasSteps
-    const still = streaming
-    untrack(() => {
-      if (!still) computerLatched = false
-      else if (on) computerLatched = true
-    })
-  })
-  const placeholder = $derived(streaming && blocks.at(-1)?.type !== 'steps' && (!!browsing || !!doing || (computerLatched && !hasSteps)))
+  const browsing = $derived(streaming && !computerRun ? app.browsingFor(message.id) : null)
+  const placeholder = $derived(streaming && blocks.at(-1)?.type !== 'steps' && (!!browsing || !!doing))
   const mode = $derived(computerRun ? (app.computerModes.get(message.id) ?? null) : null)
   // The turn you just sent slides in; opening, switching or forking a chat renders still.
   const fresh = untrack(
@@ -207,7 +196,7 @@
   }
 
   /** The retry the reply's model call is on, while its connection is being restored (0 when it isn't). */
-  const reconnecting = $derived(streaming ? (app.retrying.get(message.id) ?? 0) : 0)
+  const reconnecting = $derived(streaming && !doing && !wait ? (app.retrying.get(message.id) ?? 0) : 0)
 
   const notice: Record<string, string> = {
     interrupted: 'Tomo closed before this reply finished. Everything so far is kept.',
