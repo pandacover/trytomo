@@ -12,6 +12,8 @@ import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
 import { playbookBlock } from '../reconciler'
 import { browserModule } from '../agent/browser'
+import { browserAuthorization } from '../agent/browserApproval'
+import { ruleValue } from '@shared/rules'
 import { Agent, type Auth, type PromptBlock, type ReplyHooks, SessionGone } from '../agent/driver'
 import { type PrimaryContext, judgeModel, primaryJudge, smallModelJudge } from '../agent/judge'
 import { deputyInstructions, deputyMayAnswer, deputyPrompt, parseDeputy } from '../agent/deputy'
@@ -250,7 +252,11 @@ export class Chat extends Context.Service<
       const computerOn = (session: Session, bot: Bot) => moduleOn(session, bot, 'computer') && computer.supported
       const gateFor = (bot: Bot, session: Session, messageId: string): Gate => ({
         decide: (tool, input) => {
-          const decision = decideAccess(bot, tool, input)
+          // Bot settings can change while a worker is running or a card is open.
+          const current = tool.startsWith('mcp__browser__')
+            ? Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
+            : bot
+          const decision = decideAccess(current ?? { ...bot, modules: [] }, tool, input)
           if ((decision.rule === 'browser.act' || decision.rule === 'browser.script') &&
               (computerReplies.get(messageId)?.mode ?? (session.kind === 'worker' ? lastMode(session.id) : null)) === 'teach')
             return { ...decision, verdict: 'block', reason: 'In Show me mode, guide the user instead of operating the page for them.' }
@@ -293,7 +299,27 @@ export class Chat extends Context.Service<
         return [
           ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
-          ...(moduleOn(session, bot, 'browser') ? [ruled(browserModule(browser), gate)] : []),
+          ...(moduleOn(session, bot, 'browser') ? [ruled((ctx) => {
+            const beforeInput = () => {
+              if (ctx.signal.aborted || stopRequested.has(messageId)) return 'The user stopped this reply.'
+              if (inbox.get(session.id)?.length) return 'The worker received new instructions.'
+              const current = gate.decide('mcp__browser__click', {})
+              if (current.verdict === 'block') return current.reason ?? 'Browser input was blocked.'
+              if (current.verdict === 'ask' && ruleValue(bot.rules, 'browser.act') !== 'ask')
+                return 'Browser permissions changed. Review the next step again.'
+              return null
+            }
+            const authorize = browserAuthorization((title, detail, signal) => {
+              // Use the user's own card, even when a deputy can answer ordinary prompts.
+              const current = Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
+              if (!current || ruleValue(current.rules, 'computer.irreversible') === 'block') return Promise.resolve(false)
+              return gate.ask(ctx, title, detail, signal)
+            })
+            return browserModule(browser, {
+              beforeInput, authorize,
+              canObserve: () => gate.decide('mcp__browser__snapshot', {}).verdict === 'allow'
+            })(ctx)
+          }, gate)] : []),
           ...(computerOn(session, bot)
             ? [
                 (ctx: Parameters<ToolModuleFactory>[0]) =>
