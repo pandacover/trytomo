@@ -513,7 +513,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     }
     // A correction delivered while waiting for permission must reach the model
     // before this command is journaled or dispatched, even for the first step.
-    if (def.server === 'computer' && !def.readOnly && !step.signal.aborted) {
+    if ((def.server === 'computer' || def.server === 'browser') && !def.readOnly && !step.signal.aborted) {
       const steering = o.beforeDesktopAction?.()
       if (steering) {
         skip = 'The worker received new instructions.'
@@ -563,7 +563,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const server = servers.find((s) => s.name === def.server)
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
         const r = await callMcp(server, def, input)
-        if (!server.external && server.name === 'computer') {
+        if (!server.external && (server.name === 'computer' || server.name === 'browser')) {
           replan = r._meta?.['tomo/replan'] === true
           verified = r._meta?.['tomo/verified'] === true
         }
@@ -879,11 +879,15 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         outcomes.push(...(await Promise.all(call.calls.map((c) => callTool(c).then(save)))))
       } else {
         const batch = desktopBatch(call.calls)
+        let stopped = false
         for (const c of call.calls) {
-          const skip = batch?.before(c)
+          const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)
           const outcome = save(await callTool(c, skip))
           outcomes.push(outcome)
-          if (outcome.stop || step.signal.aborted) break
+          if (outcome.stop || step.signal.aborted) {
+            if (!batch) break
+            stopped = true
+          }
           if (!skip) batch?.after(c, { failed: outcome.block.is_error, replan: outcome.replan, verified: outcome.verified })
         }
       }
