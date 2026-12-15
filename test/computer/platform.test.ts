@@ -302,7 +302,11 @@ describe.skipIf(process.platform !== 'win32')('windows host process', () => {
           const live = await host.call<UiElement | null>('elementState', { id }).catch(() => null)
           if (live) expect(live.id).toBe(id)
         }
-        await expect(host.call('elementState', { id: -1 })).rejects.toThrow('stale')
+        // Await the child process before entering Bun's matcher. On Windows
+        // rejects.toThrow can keep the pipe's data event waiting until timeout.
+        const stale = await host.call('elementState', { id: -1 }).catch((e: Error) => e)
+        expect(stale).toBeInstanceOf(Error)
+        expect((stale as Error).message).toBe('Element -1 is stale or unknown (not in a recent control list); call ui_elements again')
         // Key names: parsed only, nothing is pressed.
         expect(await host.call('parseKeys', { combo: 'ctrl+/' })).toEqual([0x11, 0xbf])
         expect(await host.call('parseKeys', { combo: 'ctrl++' })).toEqual([0x11, 0xbb])

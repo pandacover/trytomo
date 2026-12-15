@@ -1,4 +1,4 @@
-import { describe, expect, setDefaultTimeout, test } from 'bun:test'
+import { describe, expect, setDefaultTimeout, spyOn, test } from 'bun:test'
 import { Effect, Layer, ManagedRuntime } from 'effect'
 import type { Bot, Message } from '../src/shared/types'
 import { Attachments } from '../src/main/services/Attachments'
@@ -100,6 +100,89 @@ const shape = async (t: T) => {
 }
 
 describe('the team tools', () => {
+  test('regenerating a delegation or follow-up reuses the original work, but a new request is independent', async () => {
+    const t = setup()
+    await t.addBot({ name: 'Scout' })
+    for (const [index, text] of ['start Scout | Map the route', 'tell Map the route | Find tolls'].entries()) {
+      await t.send(text)
+      await t.until(async () => (await t.posts('Map the route')).length === 2 * (index + 1))
+      await t.until(t.idle)
+      const turns = await t.conversation()
+      const reply = turns[turns.findIndex((n) => n.message.content === text) + 1]!.message
+      await t.run(Chat.use((c) => c.regenerate({ sessionId: reply.sessionId, assistantId: reply.id })))
+      await t.until(t.idle)
+      expect(await t.d((d) => d.listJobs())).toHaveLength(1)
+      expect(await t.posts('Map the route')).toHaveLength(2 * (index + 1))
+    }
+    await t.send('start Scout | Map the route')
+    await t.until(async () => (await t.d((d) => d.listJobs())).length === 2)
+    await t.until(t.idle)
+    await t.send('tell Map the route | Ambiguous')
+    await t.until(t.idle)
+    expect((await t.conversation()).at(-1)!.message.content).toContain('No unique job')
+    expect(t.replies().filter((c) => botOf(c) === 'Scout')).toHaveLength(3)
+  })
+
+  test('a browser-only worker inherits the lesson restriction even without a desktop controller', async () => {
+    const app = makeTestApp({
+      dir: tempDir(),
+      script: async function* (t) {
+        if (botOf(t.call) === 'Scout') {
+          const tried = say(yield* t.tool('mcp__browser__click', { ref: 'e1' }))
+          yield* t.text(tried)
+        } else if (!promptText(t.call).includes('kind="report"')) {
+          yield* t.tool('mcp__team__start_job', { bot: 'Scout', mode: 'teach', task: 'Guide me' })
+        }
+        yield t.result()
+      }
+    })
+    const runtime = ManagedRuntime.make(Layer.mergeAll(app.jobs, app.team, app.providers))
+    runtimes.push(runtime)
+    const a = teamActions(runtime.runPromise, app.fake.calls)
+    await a.addBot({ name: 'Scout', modules: ['browser'] })
+    await a.send('Show me how to use the page')
+    await a.until(() => a.replies().length >= 3)
+    await a.until(a.idle)
+    expect(a.replies()[1]!.prompt.at(-1)?.text).toStartWith('[mode: teach]')
+    expect(promptText(a.replies()[2]!)).toContain('denied: In Show me mode')
+  })
+
+  test('an explicit user choice changes an existing worker, and a restarted lesson retains its mode and origin', async () => {
+    const t = setup()
+    const scout = await t.addBot({ name: 'Scout', modules: ['browser'] })
+    await t.run(Jobs.use((j) => j.send({ text: 'start Scout | Map', requestedMode: 'teach', attachmentIds: [] })))
+    await t.until(() => t.tomoAnswers().length === 1)
+    await t.until(t.idle)
+    const worker = () => t.d((d) => d.workerThread(d.listJobs()[0]!.id, scout.id)!)
+    expect((await worker()).computerMode).toBe('teach')
+    await t.run(Jobs.use((j) => j.send({ text: 'tell Map | Draw the route', requestedMode: 'do', attachmentIds: [] })))
+    await t.until(() => t.tomoAnswers().length === 2)
+    await t.until(t.idle)
+    expect((await worker()).computerMode).toBe('do')
+
+    // Exit after committing the post and before dispatching the worker.
+    const dispatch = spyOn(await t.run(Chat), 'dispatchWorker').mockImplementation(() => Effect.succeed(false))
+    const text = 'tell Map | Show me how to adjust the route'
+    await t.send(text)
+    await t.until(() => dispatch.mock.calls.length === 1)
+    await t.until(t.idle)
+    dispatch.mockRestore()
+    const source = (await t.conversation()).find((n) => n.message.content === text)!.message.id
+    const thread = await worker()
+    expect(thread.computerMode).toBe('teach')
+    await t.runtime.dispose()
+
+    const next = setup(t.dir)
+    expect(await next.run(Team.use((team) => team.resume))).toBe(1)
+    await next.until(() => next.tomoAnswers().length === 1)
+    await next.until(next.idle)
+    const calls = next.replies().filter((c) => botOf(c) === 'Scout')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]!.prompt.at(-1)?.text).toStartWith('[mode: teach]')
+    expect(await next.d((d) => d.originOfReply(d.activeLeaf(thread)))).toBe(source)
+    expect(await next.run(Team.use((team) => team.resume))).toBe(0)
+  })
+
   test('bot chat shows the live job request and reply without adding either to the direct branch', async () => {
     const t = setup()
     const scout = await t.addBot({ name: 'Scout' })

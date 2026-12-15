@@ -72,7 +72,7 @@ const newReply = (d: DbApi, session: Session, settings: Settings | null, parentI
 export { lowerEffort }
 
 export const BROWSER_AND_COMPUTER_NOTE =
-  "Both the browser panel and computer use are on. Use the browser panel's tools for web pages, so the user can watch in the chat window, and the computer tools for their own apps, files and settings. Open a page in the user's own browser only when they ask for that."
+  "Both the browser panel and computer use are on. In teach mode, guide the user in their own app using teach_step. In do mode, use the browser panel's tools for web pages, so the user can watch in the chat window, and the computer tools for their own apps, files and settings. Open a page in the user's own browser only when they ask for that."
 
 const sumUsage = (a: Usage | null, b: Usage): Usage =>
   a
@@ -146,6 +146,16 @@ interface SendInput {
   via?: string | null
 }
 
+interface BotTurn {
+  sessionId: string
+  text: string
+  from: string
+  post?: Post | null
+  via?: string | null
+  aboutJobId?: string
+  attachmentIds?: readonly string[]
+}
+
 export interface RunningReply {
   messageId: string
   sessionId: string
@@ -160,15 +170,10 @@ export class Chat extends Context.Service<
     readonly send: (input: SendInput) => Effect.Effect<SessionView, ChatError>
     /** `send`, for a caller that shows the chat some other way: the whole chat is not read for it. */
     readonly add: (input: SendInput) => Effect.Effect<void, ChatError>
+    /** Start or steer a worker whose turn was committed with the shared post. */
+    readonly dispatchWorker: (turn: Message, mode?: Mode) => Effect.Effect<boolean, ChatError>
     /** Queue a bot turn after any running reply. Set `via` to show it in the primary conversation. */
-    readonly queue: (input: {
-      sessionId: string
-      text: string
-      from: string
-      post?: Post | null
-      via?: string | null
-      attachmentIds?: readonly string[]
-    }) => Effect.Effect<{ messageId: string; started: boolean; steering: boolean }, ChatError>
+    readonly queue: (input: BotTurn) => Effect.Effect<{ messageId: string; started: boolean; steering: boolean }, ChatError>
     /** Answer all held turns in one reply, on startup or after a reply ends. */
     readonly drain: (sessionId: string) => Effect.Effect<boolean, ChatError>
     /** Adds tool sets to every reply: for each, the factories a reply in `session` by `bot` gets. */
@@ -196,7 +201,7 @@ export class Chat extends Context.Service<
     readonly computerSnapshot: () => ComputerSnapshot
     readonly answerLesson: (input: LessonAnswer) => Effect.Effect<void, InvalidInput>
     /** Withdraw queued input or hand over the pending lesson for this reply. */
-    readonly setComputerMode: (input: { sessionId: string; messageId: string; mode: Mode }) => Effect.Effect<void>
+    readonly setComputerMode: (input: { sessionId: string; messageId: string; mode: Mode; inherited?: boolean }) => Effect.Effect<void>
     readonly switchBranch: (input: { sessionId: string; messageId: string }) => Effect.Effect<SessionView, ChatError>
     readonly linesSince: (messageId: string, fromIndex: number) => Effect.Effect<{ lines: string[]; status: MessageStatus }, ChatError>
     /** What happened to the last message memory looked at (this run of the app only). */
@@ -243,8 +248,14 @@ export class Chat extends Context.Service<
       // The primary delegates browser and computer work to job threads so tool traffic stays out of chat.
       const moduleOn = (session: Session, bot: Bot, id: 'browser' | 'computer') => session.kind !== 'primary' && bot.modules.includes(id)
       const computerOn = (session: Session, bot: Bot) => moduleOn(session, bot, 'computer') && computer.supported
-      const gateFor = (bot: Bot): Gate => ({
-        decide: (tool, input) => decideAccess(bot, tool, input),
+      const gateFor = (bot: Bot, session: Session, messageId: string): Gate => ({
+        decide: (tool, input) => {
+          const decision = decideAccess(bot, tool, input)
+          if ((decision.rule === 'browser.act' || decision.rule === 'browser.script') &&
+              (computerReplies.get(messageId)?.mode ?? (session.kind === 'worker' ? lastMode(session.id) : null)) === 'teach')
+            return { ...decision, verdict: 'block', reason: 'In Show me mode, guide the user instead of operating the page for them.' }
+          return decision
+        },
         ask: (ctx, title, detail, signal, rule) => Effect.runPromise(computer.ask({ sessionId: ctx.sessionId, messageId: ctx.messageId }, title, detail, rule), { signal })
       })
       /** What the chat's last message was read as (do it, or show me how); a follow-up like "next" keeps it. */
@@ -253,14 +264,17 @@ export class Chat extends Context.Service<
       const saveMode = (sessionId: string, mode: Mode) =>
         Effect.runSync(db.use((d) => d.updateSession(sessionId, { computerMode: mode })).pipe(Effect.ignore))
       /** Tracked by message so Stop and mode changes reach the running computer task. */
-      const switchMode = (sessionId: string, messageId: string, mode: Mode) => {
+      const switchMode = (sessionId: string, messageId: string, mode: Mode, inherited = false) => {
         const run = computerReplies.get(messageId)
         if (!run || run.sessionId !== sessionId) return false
         if (run.mode === mode) return true
         run.mode = mode
         computer.modeChanged(messageId, mode)
         if (groupStops.has(messageId)) Effect.runSync(db.use((d) => d.setGroupComputerMode(sessionId, mode)).pipe(Effect.ignore))
-        else saveMode(sessionId, mode)
+        else Effect.runSync(db.use((d) => d.transaction(() => {
+          d.updateSession(sessionId, { computerMode: mode })
+          if (!inherited) d.recordModeSwitch(messageId, mode)
+        })).pipe(Effect.ignore))
         broadcaster.send({ type: 'computerMode', messageId, sessionId, mode })
         return true
       }
@@ -274,8 +288,8 @@ export class Chat extends Context.Service<
 
       const providers: Array<(session: Session, bot: Bot, task: SkillTask) => ToolModuleFactory[]> = []
       const answerers: Array<(sessionId: string, text: string) => boolean> = []
-      const toolSets = (session: Session, bot: Bot, withMemory: boolean, task: SkillTask): ToolModuleFactory[] => {
-        const gate = gateFor(bot)
+      const toolSets = (session: Session, messageId: string, bot: Bot, withMemory: boolean, task: SkillTask): ToolModuleFactory[] => {
+        const gate = gateFor(bot, session, messageId)
         return [
           ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
@@ -540,6 +554,7 @@ export class Chat extends Context.Service<
             ? user?.requestedMode ?? (decideMode(userAsked, lastMode(session.id)) === 'teach' ? 'teach' : null)
             : null
           if (teamComputer && userAsked !== null) saveMode(session.id, handoffMode ?? 'do')
+          const browserLesson = !usesComputer && session.kind === 'worker' && bot.modules.includes('browser') && lastMode(session.id) === 'teach'
           // Include current job context on new turns only.
           const jobs =
             (session.jobId || session.kind === 'primary') && partial === null ? yield* db.use((d) => jobsBlock(d.jobOfSession(session.id) ?? null, d.listJobs())) : ''
@@ -557,7 +572,7 @@ export class Chat extends Context.Service<
             // Planned again without a session that went missing: the end read may not reach far enough now.
             if (gone.size > 0) lineage = yield* db.use((d) => d.lineageUntil(assistant.parentId!, plannable(look)))
             const plan = yield* db.use((d) => planTurn(lineage, assistant, partial !== null, look))
-            const prompt = yield* promptFor(plan, partial, mode ?? handoffMode, pausedFor, nameOf)
+            const prompt = yield* promptFor(plan, partial, browserLesson ? 'teach' : mode ?? handoffMode, pausedFor, nameOf)
             if (jobs) prompt.unshift({ type: 'text', text: jobs })
             if (hint) prompt.unshift({ type: 'text', text: hint })
             // Claim the session before starting so concurrent replies can decide whether to fork.
@@ -588,6 +603,7 @@ export class Chat extends Context.Service<
             WRITING_GUIDELINES,
             settings.artifactsEnabled ? ARTIFACT_INSTRUCTIONS : '',
             HISTORY_NOTE,
+            browserLesson ? 'This is a walkthrough. You can look up information, but cannot highlight controls or act for the user. Explain any steps the user must take.' : '',
             moduleOn(session, bot, 'browser') && usesComputer ? BROWSER_AND_COMPUTER_NOTE : ''
           ]
             .map((s) => s.trim())
@@ -636,7 +652,7 @@ export class Chat extends Context.Service<
                 profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
                 prompt,
                 session: { id: sessionId, resume: plan.resume, baseCost: plan.baseCost },
-                modules: toolSets(session, bot, !!settings.memoryModel, task),
+                modules: toolSets(session, assistant.id, bot, !!settings.memoryModel, task),
                 auth,
                 watch: (control) =>
                   makeWatch(
@@ -753,8 +769,7 @@ export class Chat extends Context.Service<
       const insertUserTurn = Effect.fn('Chat.insertUserTurn')(function* (
         input: SendInput & {
           post?: Post | null
-          /** Leave it unanswered for now (a reply still runs in the thread): `drain` answers it. */
-          hold?: boolean
+          aboutJobId?: string
           append?: boolean
         }
       ) {
@@ -777,13 +792,14 @@ export class Chat extends Context.Service<
             content: input.text,
             status: 'complete',
             requestedMode: input.requestedMode,
+            aboutJobId: input.aboutJobId,
             authorBotId: fromBot,
             post: fromBot ? (input.post ?? null) : null
           })
           d.bindAttachments(input.attachmentIds, user.id)
           if (input.via) d.markVia(user.id, input.via)
           if (placeholder) d.updateSession(session.id, { title: placeholder })
-          const hold = input.append ? d.streamingIds(session.id).length > 0 : input.hold
+          const hold = input.append && d.streamingIds(session.id).length > 0
           const assistant = hold ? null : newReply(d, session, settings, user.id)
           const parent = d.getMessage(parentId)
           return {
@@ -826,20 +842,14 @@ export class Chat extends Context.Service<
         return yield* yield* add(input)
       })
 
-      const queue = Effect.fn('Chat.queue')(function* (input: { sessionId: string; text: string; from: string; post?: Post | null; via?: string | null; attachmentIds?: readonly string[] }) {
+      const queue = Effect.fn('Chat.queue')(function* (input: BotTurn) {
         const session = yield* singleBotSession(input.sessionId)
-        const { parentId, busy } = yield* db.use((d) => ({ parentId: d.activeLeaf(session), busy: d.streamingIds(session.id).length > 0 }))
+        // Read the leaf and busy state inside the same transaction as the append.
+        // Two concurrent reports must not become siblings or both start a reply.
         const turn = yield* insertUserTurn({
-          sessionId: session.id,
-          parentId,
-          text: input.text,
-          attachmentIds: [...(input.attachmentIds ?? [])],
-          from: input.from,
-          post: input.post ?? null,
-          hold: busy,
-          via: input.via ?? null
+          ...input, parentId: session.rootId, append: true, attachmentIds: [...(input.attachmentIds ?? [])]
         })
-        // A bot's own thread, mid-reply: the running reply takes the message in at its next tool call.
+        const busy = !turn.started
         const steering = busy && session.kind === 'worker'
         if (steering) inbox.set(session.id, [...(inbox.get(session.id) ?? []), turn.userId])
         // Held, but the reply may have ended since `busy` was read (its drain saw nothing then): answer it now.
@@ -950,9 +960,9 @@ export class Chat extends Context.Service<
           yield* FiberMap.remove(generations, messageId)
         })
 
-      const setComputerMode = (input: { sessionId: string; messageId: string; mode: Mode }) =>
+      const setComputerMode = (input: { sessionId: string; messageId: string; mode: Mode; inherited?: boolean }) =>
         Effect.gen(function* () {
-          if (!switchMode(input.sessionId, input.messageId, input.mode)) return
+          if (!switchMode(input.sessionId, input.messageId, input.mode, input.inherited)) return
           const waiting = computer.teachWait()
           if (input.mode === 'do' && waiting?.messageId === input.messageId)
             yield* computer.teachDone(waiting.id, { kind: 'hand_over' })
@@ -1041,6 +1051,15 @@ export class Chat extends Context.Service<
         send,
         add: (input) => Effect.asVoid(add(input)),
         queue,
+        dispatchWorker: (turn, mode) => Effect.gen(function* () {
+          const sessionId = turn.sessionId
+          const running = [...runningReplies.values()].find((r) => r.sessionId === sessionId)
+          if (running) {
+            inbox.set(sessionId, [...(inbox.get(sessionId) ?? []), turn.id])
+            if (mode) yield* setComputerMode({ ...running, mode, inherited: true })
+          }
+          return yield* drain(sessionId)
+        }),
         drain,
         provideTools: (provider) => void providers.push(provider),
         answerMessages: (take) => void answerers.push(take),

@@ -9,7 +9,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 - Lists chat models from your ChatGPT plan or OpenAI API key. Choose the model and reasoning effort beside the message box.
 - Keeps a conversation and draft for each bot in SQLite. Each bot’s chat also shows its incoming tasks, scheduled messages, group contributions and live replies. Open a job or group from its label to follow up there. Typing in the bot’s chat sends a private message. Press `Ctrl+K` to find a bot and `Ctrl+N` to start a new topic with the current bot.
 - Brings 2–12 bots into a [group chat](docs/group-chat.md). Address one bot, compare independent answers or let members discuss a question. Click the group name to manage roles, memory, skills and activity. Choose a computer operator for a single request from **+**.
-- Lets you choose a doodle or upload a picture in **Settings → Bots**. Pick a landscape in **Settings → Appearance**. Each has a day and night version.
+- Lets you choose a doodle or upload a picture in **Settings → Bots**. In **Settings → Appearance**, choose a landscape, solid color or gradient. Use the pencil to pick your own colors or enter hex codes.
 - Branches a chat when you edit a message or regenerate a reply.
 - Keeps a reply going when you reload or close the window. If the app quits mid-reply, **Continue** resumes it.
 - Remembers facts about you across chats. The **Memory** tab in Settings lists every version and restores any of them.
@@ -58,7 +58,7 @@ Open **Settings › Bots**, choose Tomo or a worker, and enable **Computer**. Th
 
 Before sending, choose **Auto**, **Show me** or **Do it** in the **+** menu. Your choice applies to the next request, including work handed to another bot. In Auto, “show me how” starts a lesson and a follow-up like “next” keeps the current mode. Use the mode switch in a running reply to change course.
 
-- **Show me** guides you through one action at a time. Drag the instruction box if it covers something. Choose **Done**, **Can’t find it** or **Do it for me** in the chat or on the overlay. You can also type what happened.
+- **Show me** guides you through one action at a time. Drag the instruction box if it covers something. Choose **Done**, **Can’t find it** or **Do it for me** in the chat or on the overlay. You can also type what happened. Keyboard shortcuts appear without a pointer. If you choose **Do it for me**, Tomo checks the screen and finishes the remaining steps. Its report carries your choice back to chat.
 - **Do it** lets the bot operate your apps. It can run short sequences with local checks between steps. If you take over the mouse, tell the bot when to continue.
 - **Approvals** show the proposed action and target. Review them before approving. Check the tools menu for auto-approval settings.
 - **Stop** in a reply stops that reply. When available, the global shortcut `Ctrl+Alt+Esc` (`⌃⌥Esc` on Mac) stops all running computer replies. Use the on-screen Stop button if the shortcut is unavailable.
@@ -106,7 +106,7 @@ Tomo keeps its files in `%APPDATA%\chat-v2` on Windows, `~/Library/Application S
 - `sessions/` holds the agent sessions each chat's turns resume from, one JSONL file each.
 - `chatgpt.json` holds the encrypted ChatGPT sign-in.
 
-For tests (in an unpackaged build only), `CHAT_V2_FAKE_QUERY` names a module whose `query` stands in for the runtime's, `CHAT_V2_FAKE_COMPUTER` one whose `platform` stands in for the real computer, and `ELEVENLABS_BASE_URL` points voice input at a mock server. `CHAT_V2_HEADLESS=1` keeps the windows hidden. `node test/computer/e2e.mjs <playwright-core dir> [out dir]`, after `bun run build`, drives computer use in the hidden app with both. `node test/remote/smoke.mjs <playwright-core dir> [out dir]` pairs two browser pages with the hidden app and checks they stay in sync with its window, through a drop.
+For tests (in an unpackaged build only), `CHAT_V2_FAKE_QUERY` names a module whose `query` stands in for the runtime's, `CHAT_V2_FAKE_COMPUTER` one whose `platform` stands in for the real computer, and `ELEVENLABS_BASE_URL` points voice input at a mock server. `CHAT_V2_HEADLESS=1` keeps the windows hidden. `node test/computer/guided.mjs <playwright-core dir> [out dir]`, after `bun run build`, replays a delegated lesson, handover and Stop in the hidden app with both. `node test/remote/smoke.mjs <playwright-core dir> [out dir]` pairs two browser pages with the hidden app and checks they stay in sync with its window, through a drop.
 
 ## Releases
 

@@ -128,6 +128,8 @@ export const MODE_SWITCHED: Record<Mode, string> = {
   teach: "The user switched to show-me mode: from now on, don't act for them; guide them with teach_step."
 }
 
+const DO_MODE = 'Do mode is active. No lesson was shown. Check the current screen and do the remaining work yourself.'
+
 export const FOLLOW_MS = 1000
 /** A control that moved or resized by more than this (input pixels) moves the spotlight. */
 const FOLLOW_PX = 2
@@ -174,6 +176,7 @@ const allToolDefs = (d: ToolDeps) => {
     if (d.control.stopped()) return Promise.resolve(text(STOPPED_TEXT, true))
     const guarded = opts.acting || name === 'reveal_file'
     if (guarded && d.mode() === 'teach') return Promise.resolve(text(MODE_SWITCHED.teach, true))
+    if (name === 'teach_step' && d.mode() !== 'teach') return Promise.resolve(text(DO_MODE, true))
     if (!guarded && d.control.paused()) return Promise.resolve(text('The user has taken over. Wait for their next request.', true))
     if (!d.count(opts.read ? 'read' : 'act')) return Promise.resolve(text(opts.read ? TOO_MANY_READS_TEXT : TOO_MANY_TEXT, true))
     if (opts.live !== false)
@@ -287,7 +290,10 @@ const allToolDefs = (d: ToolDeps) => {
       ? yield* c.focused().pipe(Effect.timeout(100), Effect.orElseSucceed(() => null)) : null
     const first = o.inspect ? yield* c.zoom(o.inspect, true) : null
     const r = yield* action
-    if (r.isError || !observationAllowed || o.shouldCapture?.() === false) return r
+    if (r.isError || !observationAllowed) return r
+    // The user's answer can supersede the entire plan, including actions that
+    // were disallowed before they handed over. Always replan after a lesson.
+    if (o.shouldCapture?.() === false) return { ...r, _meta: { 'tomo/replan': true } }
     const did = r.content[0]?.type === 'text' ? r.content[0].text : ''
     if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
     const verdict = o.expect ? yield* verify(c, o.expect, initial) : null
@@ -335,7 +341,7 @@ const allToolDefs = (d: ToolDeps) => {
     const note = scrubSecrets(summary + f)
     if (s instanceof ControlError) return { ...text(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`), _meta: { 'tomo/replan': true } }
     return {
-      ...(verdict ? { _meta: meta } : {}),
+      ...(verdict || name === 'teach_step' ? { _meta: meta } : {}),
       content: [
         { type: 'text', text: note },
         image(s),
@@ -505,8 +511,10 @@ const allToolDefs = (d: ToolDeps) => {
             let did = 'Clicked.'
             if (a.element != null) {
               if (button === 'left' && count === 1 && !mods.length) {
-                const how = yield* d.control.invoke(a.element)
-                did = `Done (${how}).`
+                const e = a.expect
+                const goal = e?.element === a.element && (e.checked != null || e.expanded != null || e.selected != null) ? e : undefined
+                const how = yield* d.control.invoke(a.element, goal)
+                did = how === 'already set' ? 'Already in the requested state. No click sent.' : `Done (${how}).`
               } else {
                 const c = centre(yield* d.control.elementRect(a.element))
                 yield* d.control.click(c.x, c.y, button, count, mods)
@@ -563,16 +571,22 @@ const allToolDefs = (d: ToolDeps) => {
           clip(shownText(a.text), 48) + (a.element != null ? ` → ${describe(a.element)}` : ''),
           Effect.gen(function* () {
             let how = 'typed'
+            // Only an explicit full-value goal on this target makes text
+            // entry idempotent. Unqualified repeats can be intentional.
+            const goal = a.expect?.value === value && a.expect.element === a.element
             if (a.element != null) {
               const window = a.submit ? yield* d.control.foreground() : null
-              how = yield* d.control.setValue(a.element, value)
+              how = yield* d.control.setValue(a.element, value, goal)
               // A value set through UI Automation doesn't move focus: put it in the field before Enter.
               if (a.submit && how === 'set') {
                 const c = centre(yield* d.control.elementRect(a.element))
                 yield* d.control.click(c.x, c.y, 'left', 1)
               }
-              if (window) yield* d.control.submitField(a.element, window)
-            } else yield* d.control.type(value, a.submit)
+              if (window && how !== 'already set') yield* d.control.submitField(a.element, window, goal ? value : undefined)
+            } else how = yield* d.control.type(value, a.submit, goal ? a.expect?.focus : undefined)
+            if (how === 'already set') return a.submit
+              ? text('The field already has the requested text. Enter was not pressed. Check whether the form was already submitted before continuing.', true)
+              : text('The field already has the requested text. No typing needed.')
             const did = how === 'set' || how === 'replaced' ? "Replaced the field's text" : 'Typed'
             return text(a.submit ? `${did} and pressed Enter.` : `${did}.`)
           }),
@@ -670,16 +684,16 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'teach_step',
-      'Show-me mode: highlight one control on screen with an instruction and wait until the user has done it (they press Done or click the control, press “Can’t find it” or “Do it for me”, or reply). Target an element id from ui_elements (most precise), or else the CENTER point of the control in the latest screenshot (x, y); the highlight snaps to the control found there.',
+      'Show-me mode: give one instruction and wait for the user to click the target, press Done, “Can’t find it” or “Do it for me”, or reply. For keyboard shortcuts omit the target entirely. For a highlight use an element id from ui_elements or the CENTER point (x, y) in the latest screenshot. The highlight snaps to the control found there.',
       {
-        instruction: z.string().describe('One short action, e.g. "Click Display"'),
+        instruction: z.string().trim().min(1).describe('One short action, e.g. "Click Display" or "Press Alt+Tab to switch windows"'),
         step: z.number().int().min(1),
         total: z.number().int().min(1),
         element: z.number().int().optional(),
         x: z.number().optional().describe('Center of the control, screenshot pixels'),
         y: z.number().optional().describe('Center of the control, screenshot pixels'),
-        width: z.number().optional().describe('Approximate control size, used only if no control is found at x,y'),
-        height: z.number().optional()
+        width: z.number().positive().optional().describe('Approximate control size, used only if no control is found at x,y'),
+        height: z.number().positive().optional()
       },
       (a) => {
         let after = ''
@@ -695,11 +709,15 @@ const allToolDefs = (d: ToolDeps) => {
                 ? { rect: yield* d.control.elementRect(a.element), snapped: true }
                 : a.x != null && a.y != null
                   ? yield* pointTarget(a.x, a.y, a.width, a.height)
-                  : null
-            if (!target) return text('Give an element id or x/y.', true)
+                  : a.x == null && a.y == null && a.width == null && a.height == null
+                    ? { rect: null, snapped: false }
+                    : null
+            if (!target) return text('Give both x and y, an element id, or omit all target fields for a keyboard step.', true)
             const { rect } = target
             // The user may have brought the chat forward to finish the previous step.
             yield* Effect.ignore(d.control.restoreFocus())
+            // They can switch modes during a slow control lookup or focus change.
+            if (d.mode() !== 'teach') return text(DO_MODE, true)
             const element = a.element
             // The spotlight follows a control it knows (an element id, or a snapped control of
             // about the same size found again at its middle); a bare pixel box stays put.
@@ -707,17 +725,17 @@ const allToolDefs = (d: ToolDeps) => {
             const reread =
               element != null
                 ? () => d.control.elementRect(element)
-                : target.snapped
+                : target.snapped && rect
                   ? (last: ScreenRect) =>
                       d.control
                         .elementAt(Math.round(last.x + last.width / 2), Math.round(last.y + last.height / 2))
                         .pipe(Effect.map((r) => (r && near(r.width, rect.width) && near(r.height, rect.height) ? r : null)))
                   : null
             const waiting = d.interaction.teach(d.owner, { rect, instruction: a.instruction, step: a.step, total: a.total })
-            const outcome = yield* reread ? Effect.raceFirst(waiting, follow(reread, rect)) : waiting
+            const outcome = yield* reread && rect ? Effect.raceFirst(waiting, follow(reread, rect)) : waiting
             d.control.answered()
             yield* d.interaction.clearTeach()
-            capture = outcome.kind === 'done' || outcome.kind === 'clicked' || outcome.kind === 'cant_find'
+            capture = outcome.kind !== 'stopped' && (outcome.kind !== 'said' || d.mode() === 'do')
             switch (outcome.kind) {
               case 'done':
                 return text('The user did it. Look at the screen before the next step.')
@@ -732,7 +750,7 @@ const allToolDefs = (d: ToolDeps) => {
                 after = 'Handed over'
                 // The mode note would repeat this.
                 told = 'do'
-                return text('The user pressed "Do it for me": the mode is do from now on. Do this step and the rest yourself.')
+                return text('The user pressed "Do it for me": the mode is do from now on. Check what is already done and complete only the remaining work yourself. Do not restart the lesson.')
               case 'said':
                 after = `You said “${outcome.text}”`
                 return text(`The user said: "${outcome.text}"`)

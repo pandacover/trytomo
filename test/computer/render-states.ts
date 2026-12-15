@@ -147,9 +147,12 @@ const renderInElectron = async (outDir: string) => {
       await shot(`acting-corner-${tag}`, { x: 0, y: 0, width: 160, height: 120 }, 0)
       overlay.show(true, null, { text: 'Working · Click · “Display”', waiting: false })
       await shot(`notch-working-${tag}`, '.notch')
+      const edge = { x: W - 25, y: 1, width: 24, height: 24 }
+      overlay.show(false, teach(edge, 1, 15, 'Select the oval tool.'), { text: 'Your turn', waiting: true })
+      await shot(`teach-edge-${tag}`, '.spot, .callout')
       if (wp !== 'busy') continue
       overlay.show(false, teach(target, 2, 4), null)
-      await shot(`teach-${tag}`, { x: target.x - 40, y: target.y - 40, width: 420, height: 240 }, 0)
+      await shot(`teach-${tag}`, '.spot, .callout')
       overlay.show(false, teach(target, 2, 4), { text: 'Your turn · Step 2 of 4 · Click Display to open the screen settings.', waiting: true })
       await shot(`notch-waiting-${tag}`, '.notch')
       overlay.show(false, null, { text: 'Needs your OK', waiting: true, approval })
@@ -185,7 +188,7 @@ const renderInElectron = async (outDir: string) => {
         wc().send('computer-overlay:point-hit', { x: 460, y: 318, control: { rect: { x: 400, y: 300, width: 120, height: 36 }, label: 'Button · Save' } })
       }
       if (drag) {
-        await wc().executeJavaScript(`Element.prototype.setPointerCapture = () => {}; 0`)
+        await wc().executeJavaScript(`document.querySelector('[data-point]').setPointerCapture = () => {}; 0`)
         await fire('pointerdown', 360, 260, 1)
         await fire('pointermove', 700, 420, 1)
       }
@@ -193,7 +196,7 @@ const renderInElectron = async (outDir: string) => {
     }
     await point(false, false)
     await shot(`point-hint-${theme}`, '.hint')
-    await shot(`point-idle-${theme}`, { x: Math.round(W / 2 - 320), y: 0, width: 640, height: 140 }, 0)
+    await shot(`point-idle-${theme}`, '.hint')
     await point(true, false)
     await shot(`point-hover-${theme}`, { x: 360, y: 250, width: 220, height: 120 }, 0)
     const fire = await point(false, true)
@@ -203,13 +206,15 @@ const renderInElectron = async (outDir: string) => {
     overlay.point(null)
     overlay.show(true, null, { text: 'Working · Click · “Display”', waiting: false })
     await point(false, false)
-    await shot(`point-hint-below-notch-${theme}`, { x: Math.round(W / 2 - 320), y: 0, width: 640, height: 140 }, 0)
+    await shot(`point-hint-with-notch-${theme}`, '.hint')
+    if (await wc().executeJavaScript(`document.querySelector('.notch')?.checkVisibility({ visibilityProperty: true })`))
+      throw new Error('Point should hide inaccessible actions')
     wc().send('computer-overlay:point', null)
     overlay.point(null)
     const onEdge = await point(false, false)
     // (After Point starts: it has main send its own state.)
     send({ acting: true, teach: null, notch: { text: 'Working · Click · “Display”', waiting: false, camera: { width: 200, height: 37 } } })
-    await shot(`point-hint-below-camera-${theme}`, { x: Math.round(W / 2 - 360), y: 0, width: 720, height: 140 }, 0)
+    await shot(`point-hint-with-camera-${theme}`, '.hint')
     // A control at the screen's right edge with a long label: its tag stays on screen.
     await onEdge('pointermove', W - 30, 318)
     await sleep(150)

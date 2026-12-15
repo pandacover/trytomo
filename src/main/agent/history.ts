@@ -94,7 +94,7 @@ const attr = (s: string) => s.replace(/&/g, '&amp;').replace(/"/g, '&quot;').rep
 
 /** What a bot sent another bot's thread, as that bot's prompt shows it. */
 export const fromBotText = (m: Pick<Message, 'content' | 'authorBotId' | 'post'>, nameOf: NameOf, job: TurnJob | null = null) =>
-  `<from_bot name="${nameOf(m.authorBotId)}"${m.post ? ` kind="${m.post.kind}"` : ''}${job ? ` job="${attr(job.title)}" job_id="${job.id}"` : ''}>\n${m.content}\n</from_bot>`
+  `<from_bot name="${nameOf(m.authorBotId)}"${m.post ? ` kind="${m.post.kind}"` : ''}${job ? ` job="${attr(job.title)}" job_id="${job.id}"` : ''}${m.post?.switchedMode ? ` user_switched_to="${m.post.switchedMode}"` : ''}${m.post?.outcome === 'stopped' ? ' stopped="true"' : ''}>\n${m.content}\n</from_bot>`
 
 /** Comes with the result of a tool call when a bot wrote to a thread mid-reply (Chat's steering). */
 export const STEER_NOTE =

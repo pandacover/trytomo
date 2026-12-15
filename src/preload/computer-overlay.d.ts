@@ -8,9 +8,9 @@ export interface OverlayRect {
   height: number
 }
 
-/** A Show-me step, with its rect in DIPs relative to the overlay window. */
+/** A Show-me step. Keyboard instructions have no spotlight, otherwise the rect is in overlay DIPs. */
 export interface OverlayTeach {
-  rect: OverlayRect
+  rect: OverlayRect | null
   instruction: string
   step: number
   total: number

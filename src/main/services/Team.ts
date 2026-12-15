@@ -5,9 +5,9 @@ import { Context, Effect, Layer, Option } from 'effect'
 import { parseContent } from '@shared/artifacts'
 import { splitSteps } from '@shared/steps'
 import { RULE_ITEMS } from '@shared/rules'
-import type { Bot, BotPatch, Job, JobDetail, Message, Post, Presence, Session } from '@shared/types'
+import type { Bot, BotPatch, Job, JobDetail, Message, MessageStatus, Post, Presence, Session } from '@shared/types'
 import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
-import { ComputerUse, decideMode } from '../computer'
+import { ComputerUse, decideMode, handsOver } from '../computer'
 import { exceeds } from '../agent/rules'
 import { bouncing } from '../agent/stuck'
 import { userSaid } from '../agent/deputy'
@@ -56,8 +56,26 @@ export const findBot = (bots: readonly Bot[], name: string) => bots.find((b) => 
 export const jobFor = (d: DbApi, ctx: RunContext, thread: string | undefined): Job | null => {
   if (!thread?.trim()) return ctx.jobId ? (d.getJob(ctx.jobId) ?? null) : null
   const t = thread.trim()
-  return d.getJob(t) ?? d.listJobs().find((j) => same(j.title, t)) ?? null
+  const exact = d.getJob(t)
+  if (exact) return exact
+  const matches = d.listJobs().filter((j) => same(j.title, t))
+  return matches.length === 1 ? matches[0]! : null
 }
+
+type Delivery = Pick<Post, 'kind' | 'outcome' | 'switchedMode'>
+
+/** The contiguous turns this reply answers, newest first. Older requests have already been answered. */
+const answeringTurns = (d: DbApi, ctx: RunContext) => {
+  const parent = d.getMessage(ctx.messageId)?.parentId
+  const lineage = parent ? d.lineageUntil(parent, (end) => end.some((m) => m.role !== 'user')) : []
+  const turns: Message[] = []
+  for (let i = lineage.length - 1; i >= 0 && lineage[i]!.role === 'user'; i--) turns.push(lineage[i]!)
+  return turns
+}
+
+const terminalReport = (m: Message, me: Bot) =>
+  m.post?.kind === 'report' && (m.post.outcome === 'stopped' ||
+    (m.post.outcome === 'complete' && (m.authorBotId === me.id || !!m.post.switchedMode)))
 
 export interface WakeInput {
   botId: string
@@ -156,39 +174,30 @@ export class Team extends Context.Service<
       const fail = (text: string): TeamResult => ({ ok: false, text, step: null })
 
       /** Deliver a post to the recipient’s own thread, creating it if necessary. */
-      const deliver = (job: Job, from: Bot, to: Bot, text: string, kind: Post['kind'], files: readonly string[] = [], guide = false) =>
+      const deliver = (job: Job, from: Bot, to: Bot, text: string, delivery: Delivery, files: readonly string[] = []) =>
         Effect.gen(function* () {
           const thread = sync((d) => d.workerThread(job.id, to.id, true))
           if (!thread) return null
-          // A second worker brought into a walkthrough must inherit the same restriction, even
-          // if the task arrives as a steering message in the middle of an existing reply.
-          if (guide) {
-            sync((d) => d.updateSession(thread.id, { computerMode: 'teach' }))
-            for (const r of chat.running()) {
-              if (r.sessionId === thread.id) yield* chat.setComputerMode({ ...r, mode: 'teach' })
-            }
-          }
-          const turn = yield* chat.queue({ sessionId: thread.id, text, from: from.id, post: { kind, to: to.id, state: null }, attachmentIds: files })
+          const turn = yield* chat.queue({ sessionId: thread.id, text, from: from.id, post: { ...delivery, to: to.id, state: null }, attachmentIds: files })
           const state: 'started' | 'steering' | 'held' = turn.started ? 'started' : turn.steering ? 'steering' : 'held'
           return { id: thread.id, state, messageId: turn.messageId }
         })
 
       /** Keep the shared post as job history and deliver a separate turn in primary chat. */
-      const toPrimary = (job: Job, from: Bot, text: string, kind: Post['kind'], files: readonly string[] = []) =>
+      const toPrimary = (job: Job, from: Bot, text: string, delivery: Delivery, files: readonly string[] = []) =>
         Effect.gen(function* () {
           const { session, primary } = sync((d) => ({ session: d.primarySession(), primary: d.primaryBot() }))
-          const turn = yield* chat.queue({ sessionId: session.id, text, from: from.id, post: { kind, to: primary.id, state: null }, via: session.id, attachmentIds: files })
-          sync((d) => d.setTurnJob(turn.messageId, job.id))
+          yield* chat.queue({ sessionId: session.id, text, from: from.id, post: { ...delivery, to: primary.id, state: null }, via: session.id, aboutJobId: job.id, attachmentIds: files })
           return session.id
         })
 
       /** Prefer the primary’s worker thread for self-assigned jobs, unless it sent the report. */
-      const toPrimaryOn = (job: Job, from: Bot, fromThread: string, text: string, kind: Post['kind'], files: readonly string[] = []) =>
+      const toPrimaryOn = (job: Job, from: Bot, fromThread: string, text: string, delivery: Delivery, files: readonly string[] = []) =>
         Effect.gen(function* () {
           const primary = sync((d) => d.primaryBot())
           const own = sync((d) => d.workerThread(job.id, primary.id))
-          if (own && own.id !== fromThread) return (yield* deliver(job, from, primary, text, kind, files))?.id ?? own.id
-          return yield* toPrimary(job, from, text, kind, files)
+          if (own && own.id !== fromThread) return (yield* deliver(job, from, primary, text, delivery, files))?.id ?? own.id
+          return yield* toPrimary(job, from, text, delivery, files)
         })
 
       /** Set `via` to mirror a notice in primary chat. Bind report files to the post as well. */
@@ -270,16 +279,12 @@ export class Team extends Context.Service<
               }
               if (place === 'own')
                 return fail("You're working on a job in its own thread: do the work here, or ask one of your bots on this job with message. If it needs a job of its own, say so in your report.")
-              // A report from a self-assigned job must not accidentally reopen the same task.
-              const answering = sync((d) => {
-                const reply = d.getMessage(ctx.messageId)
-                const lineage = reply?.parentId ? d.lineageUntil(reply.parentId, (end) => end.some((m) => m.role !== 'user')) : []
-                const turns: Message[] = []
-                for (let i = lineage.length - 1; i >= 0 && lineage[i]!.role === 'user'; i--) turns.push(lineage[i]!)
-                return turns
-              })
-              if (answering.some((m) => m.authorBotId === me.id && m.post?.kind === 'report') && !answering.some((m) => !m.authorBotId))
+              const answering = sync((d) => answeringTurns(d, ctx))
+              const user = answering.find((m) => !m.authorBotId && !m.post)
+              if (!user && answering.some((m) => m.authorBotId === me.id && m.post?.kind === 'report'))
                 return fail("This turn is your own report coming back: the work you handed yourself is done. Tell the user how it went; open another job only when they ask for more.")
+              if (!user && answering.some((m) => terminalReport(m, me)))
+                return fail("The user stopped this job or changed how it was completed. Report the outcome and wait for a new request.")
               const doer = SELF_NAMES.test(input.bot.trim()) ? me : findBot(bots, input.bot)
               const workers = bots.filter((b) => !b.isPrimary)
               if (!doer) return fail(`There is no bot called “${input.bot}”. ${workers.length ? `Your bots: ${nameList(workers)}, or yourself.` : 'You have no other bots: hand it to yourself.'}`)
@@ -287,20 +292,28 @@ export class Team extends Context.Service<
               if (!task) return fail('The task is empty.')
               const title = titleFrom(input.title?.trim() || task)
               // Preserve an explicit choice and never let a bot turn a walkthrough into input.
-              const user = answering.find((m) => !m.authorBotId)
               const previous = sync((d) => d.getSession(ctx.sessionId)?.computerMode ?? 'do')
               const guidance = user && decideMode(user.content, previous) === 'teach'
               const mode = user?.requestedMode ?? (guidance ? 'teach' : input.mode ?? 'do')
-              const { job } = sync((d) =>
-                d.createJob({ title, botId: doer.id, threadBotId: me.id, parentJobId: input.subTask ? (ctx.jobId ?? null) : null })
-              )
-              sync((d) => {
-                const thread = d.workerThread(job.id, doer.id, true)
-                if (thread) d.updateSession(thread.id, { computerMode: mode })
-              })
-              post(job, me, task, { kind: 'task', to: doer.id, state: null })
-              const thread = yield* deliver(job, me, doer, task, 'task')
-              changed(job.threadId, thread?.id)
+              const source = user?.id ?? answering[0]?.id ?? ctx.messageId
+              // Persist the job and its first *unanswered* turn together. Startup's
+              // normal drain can recover even a self-handoff if we exit before launch.
+              const created = sync((d) => d.transaction(() => {
+                const prior = d.priorPost(source, 'task', doer.id, task)
+                if (prior) return { prior }
+                const { job } = d.createJob({ title, botId: doer.id, threadBotId: me.id, parentJobId: input.subTask ? (ctx.jobId ?? null) : null })
+                const thread = d.workerThread(job.id, doer.id, true)!
+                d.updateSession(thread.id, { computerMode: mode })
+                const taskPost = { kind: 'task' as const, to: doer.id, state: null }
+                d.appendPost({ threadId: job.threadId!, authorBotId: me.id, text: task, post: taskPost, sourceTurnId: source })
+                d.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: task, status: 'complete', sourceTurnId: source, authorBotId: me.id, post: taskPost })
+                return { job, thread }
+              }))
+              if (created.prior)
+                return { ok: true, text: `Already handed off this task (job id ${created.prior.jobId}). No duplicate job was started.`, step: null }
+              const { job, thread } = created
+              yield* chat.drain(thread.id)
+              changed(job.threadId, thread.id)
               pushPresence()
               const self = doer.id === me.id
               const teaching =
@@ -324,8 +337,16 @@ export class Team extends Context.Service<
               // Workers can post only on their current job.
               const onlyHere = !me.isPrimary || place === 'own'
               const job = sync((d) => jobFor(d, ctx, input.thread))
-              if (!job?.threadId) return fail(input.thread ? `There is no job “${input.thread}”. list_jobs shows them.` : "This conversation isn't on a job: name one with thread.")
+              if (!job?.threadId) return fail(input.thread ? `No unique job matches “${input.thread}”. Use its id from list_jobs.` : "This conversation isn't on a job: name one with thread.")
               if (onlyHere && job.id !== ctx.jobId) return fail('You post only in the job you are working on.')
+              // A message can restart a finished worker just as start_job can.
+              // Bind the guard to this report's job, never to its words or title.
+              const turns = sync((d) => answeringTurns(d, ctx))
+              const user = turns.find((m) => !m.authorBotId && !m.post)
+              const source = user?.id ?? turns[0]?.id ?? ctx.messageId
+              if (!user && turns.some((m) => terminalReport(m, me) &&
+                  (place === 'chat' ? sync((d) => d.jobOfTurn(m.id)?.id) : ctx.jobId) === job.id))
+                return fail('This job already finished or was stopped. Tell the user the outcome. Only resume it on a new user request.')
               const text = input.text.trim()
               if (!text) return fail('The message is empty.')
               const everyone = !input.to?.trim() || /^(everyone|all|everybody)$/i.test(input.to.trim())
@@ -344,6 +365,11 @@ export class Team extends Context.Service<
                   `No one else is on “${job.title}”, so a message to everyone would reach no one. Name a bot with to to bring it in${me.isPrimary ? ', or hand the work on with start_job' : `, or tell ${primary.name}`}.`
                 )
 
+              const prior = sync((d) => d.priorPost(source, 'message', to?.id ?? null, text, job.threadId!))
+              if (prior) return prior.post?.state
+                ? fail('That request was already held or refused. It was not sent again.')
+                : { ok: true, text: 'That message was already posted. It was not sent again.', step: null }
+
               if (to && !me.isPrimary && !to.isPrimary && bounced(job, me, to, text, 'message')) {
                 changed(job.threadId, sync((d) => d.primarySession().id))
                 return fail(`You and ${to.name} have passed the same request back and forth too many times, so it wasn't passed on. Tell ${primary.name} what is blocking you instead.`)
@@ -352,9 +378,12 @@ export class Team extends Context.Service<
               // A worker asking a worker that can do more than it can: the user's OK first.
               const stronger = me.isPrimary ? [] : recipients.filter((b) => !b.isPrimary && exceeds(me, b).exceeds)
               const held = stronger.length > 0
-              const posted = post(job, me, text, { kind: 'message', to: to?.id ?? null, state: held ? 'held' : null })
-              changed(job.threadId)
+              const shared = { threadId: job.threadId!, authorBotId: me.id, text, sourceTurnId: source }
+              const address = { kind: 'message' as const, to: to?.id ?? null }
+              let heldId: string | undefined
               if (held) {
+                heldId = sync((d) => d.appendPost({ ...shared, post: { ...address, state: 'held' } }).message.id)
+                changed(job.threadId)
                 const beyond = [...new Set(stronger.flatMap((b) => exceeds(me, b).beyond))].map((id) => RULE_ITEMS.get(id)?.label.toLowerCase() ?? id)
                 const doers = stronger.map((b) => b.name).join(' and ')
                 const approved = yield* Effect.promise(() =>
@@ -368,36 +397,56 @@ export class Team extends Context.Service<
                     { signal }
                   ).catch(() => false)
                 )
-                sync((d) => d.setPostState(posted.message.id, approved ? null : 'declined'))
-                changed(job.threadId)
-                if (!approved)
+                if (!approved) {
+                  sync((d) => d.setPostState(heldId!, 'declined'))
+                  changed(job.threadId)
                   return {
                     ok: false,
                     text: `The user didn't approve passing this on to ${doers}. Don't ask again another way: tell ${primary.name} or the user what you need.`,
                     step: { tool: 'team_message', label: `Asked ${doers}`, ok: false, denied: true, detail: text.slice(0, 120) }
                   } satisfies TeamResult
+                }
               }
+              // Publish each worker turn and its mode with the shared post. A crash
+              // before dispatch leaves an unanswered turn for the startup drain.
+              const pending = sync((d) => d.transaction(() => {
+                if (heldId) d.setPostState(heldId, null)
+                else d.appendPost({ ...shared, post: { ...address, state: null } })
+                const previous = d.getSession(ctx.sessionId)?.computerMode ?? 'do'
+                // Only a direct request can lift an existing walkthrough restriction.
+                const mode = user?.requestedMode ?? (user && handsOver(user.content) ? 'do'
+                  : (user ? decideMode(user.content, previous) : previous) === 'teach' ? 'teach' : undefined)
+                const sourceTurnId = user?.id ?? d.originOfReply(ctx.messageId)
+                const turns = new Map<string, Message>()
+                for (const b of recipients) {
+                  if (b.isPrimary && b.id !== me.id) continue
+                  const thread = d.workerThread(job.id, b.id, true)!
+                  if (mode) d.updateSession(thread.id, { computerMode: mode })
+                  turns.set(b.id, d.insertMessage({
+                    sessionId: thread.id, parentId: d.activeLeaf(thread), role: 'user', content: text,
+                    status: 'complete', sourceTurnId, authorBotId: me.id, post: { ...address, to: b.id, state: null }
+                  }))
+                }
+                return { turns, mode }
+              }))
               const brought: string[] = []
               const threads: string[] = []
               const fates: string[] = []
-              const guide = sync((d) => d.getSession(ctx.sessionId)?.computerMode === 'teach')
               for (const b of recipients) {
                 const self = b.id === me.id
                 if (b.isPrimary && !self) {
-                  threads.push(yield* toPrimaryOn(job, me, ctx.sessionId, text, 'message'))
+                  threads.push(yield* toPrimaryOn(job, me, ctx.sessionId, text, { kind: 'message' }))
                   continue
                 }
                 if (!onJob.includes(b.id)) brought.push(b.name)
-                const thread = yield* deliver(job, me, b, text, 'message', [], guide)
-                if (!thread) continue
-                threads.push(thread.id)
+                const turn = pending.turns.get(b.id)!
+                const started = yield* chat.dispatchWorker(turn, pending.mode)
+                threads.push(turn.sessionId)
                 const name = self ? 'Your own thread on the job' : b.name
                 fates.push(
-                  thread.state === 'started'
+                  started
                     ? `${name} started on it.`
-                    : thread.state === 'steering'
-                      ? `${name} is mid-reply: it gets this with the result of its next tool call and takes it into account then (if it calls none, it answers right after).`
-                      : `${name} is mid-reply: it answers this once that reply ends.`
+                    : `${name} is mid-reply: it gets this with the result of its next tool call and takes it into account then (if it calls none, it answers right after).`
                 )
               }
               const asked = recipients.some((b) => !b.isPrimary || b.id === me.id)
@@ -467,7 +516,7 @@ export class Team extends Context.Service<
           const { me, place } = deps.who(ctx)
           if (!me.isPrimary || place === 'own') return fail('Only the primary bot approves for the user, from its chat with them or a job’s shared thread.')
           const job = input.thread || !input.everywhere ? sync((d) => jobFor(d, ctx, input.thread)) : null
-          if (input.thread && !job) return fail(`There is no job “${input.thread}”. list_jobs shows them.`)
+          if (input.thread && !job) return fail(`No unique job matches “${input.thread}”. Use its id from list_jobs.`)
           // Not about one job (or said outside any): it holds everywhere, on new jobs and threads too.
           const everywhere = !job
           if (input.words === null) {
@@ -532,7 +581,7 @@ export class Team extends Context.Service<
       chat.provideTools((session: Session) => (session.kind === 'primary' || (session.botId && sync((d) => d.listBots().length) > 1) ? [module] : []))
 
       /** Report a worker’s reply to the sender, then let Chat drain held turns. */
-      const report = (messageId: string, status: string, limited = false) =>
+      const report = (messageId: string, status: MessageStatus, limited = false) =>
         Effect.gen(function* () {
           const wasAsking = asking.delete(messageId)
           const info = sync((d) => {
@@ -543,15 +592,26 @@ export class Team extends Context.Service<
             const bot = d.getBot(thread.botId)
             // Who asked: the nearest turn that wasn't a report (answering a report reports to whoever asked before it).
             const askedIn = (end: readonly Message[]) => end.findLast((m) => m.role === 'user' && m.post?.kind !== 'report')
-            const asked = reply.parentId ? askedIn(d.lineageUntil(reply.parentId, (end) => askedIn(end) !== undefined)) : undefined
+            const lineage = reply.parentId ? d.lineageUntil(reply.parentId, (end) => askedIn(end) !== undefined) : []
+            const asked = askedIn(lineage)
+            // A nested worker may have received the user's handover. Relay it with the
+            // report without granting another bot control of the desktop.
+            const replies = lineage.slice(asked ? lineage.indexOf(asked) + 1 : 0)
+            let switchedMode = d.modeSwitch(messageId)
+            for (let i = replies.length - 1; !switchedMode && i >= 0; i--) {
+              const m = replies[i]!
+              switchedMode = m.role === 'assistant' ? d.modeSwitch(m.id) : m.post?.switchedMode
+            }
+            const outcome = status === 'complete' && replies.some((m) => m.post?.outcome === 'stopped') ? 'stopped' : status
+            const delivery: Delivery = { kind: 'report', outcome, switchedMode }
             const requester = asked?.authorBotId ? d.getBot(asked.authorBotId) : undefined
             const files = (d.storedAttachmentsFor([reply.id]).get(reply.id) ?? []).map((a) => a.id)
             // A wake-up the bot scheduled for itself (services/Scheduler.ts): no one asked.
             const selfWake = !!asked && d.isSelfWake(asked.id)
-            return job?.threadId && bot ? { reply, job, bot, requester, files, selfWake } : null
+            return job?.threadId && bot ? { reply, job, bot, requester, files, selfWake, delivery } : null
           })
           if (!info) return
-          const { reply, job, bot, requester, files, selfWake } = info
+          const { reply, job, bot, requester, files, selfWake, delivery } = info
           // Quitting cuts replies off; they report when continued. A reply that asked another bot
           // reports once the answer is in.
           // Paused at a usage limit, it goes on by itself at the reset, and reports when it ends.
@@ -570,15 +630,15 @@ export class Team extends Context.Service<
                   : `${bot.name} was stopped.${said ? `\n\nSo far:\n${said}` : ''}`
           if (selfWake) {
             // A scheduled self-wake has no requester. Posting it back would start a loop.
-            post(job, bot, text, { kind: 'report', to: bot.id, state: null }, false, files)
+            post(job, bot, text, { ...delivery, to: bot.id, state: null }, false, files)
             changed(job.threadId)
           } else if (!requester.isPrimary && bounced(job, bot, requester, text, 'report')) {
             changed(job.threadId, sync((d) => d.primarySession().id))
           } else {
-            post(job, bot, text, { kind: 'report', to: requester.id, state: null }, false, files)
+            post(job, bot, text, { ...delivery, to: requester.id, state: null }, false, files)
             const back = requester.isPrimary
-              ? yield* toPrimaryOn(job, bot, reply.sessionId, text, 'report', files)
-              : (yield* deliver(job, bot, requester, text, 'report', files))?.id
+              ? yield* toPrimaryOn(job, bot, reply.sessionId, text, delivery, files)
+              : (yield* deliver(job, bot, requester, text, delivery, files))?.id
             changed(job.threadId, back)
           }
           pushPresence()
@@ -599,7 +659,7 @@ export class Team extends Context.Service<
           })
           for (const { message } of unread) {
             const turn = yield* chat
-              .queue({ sessionId: thread.id, text: message.content, from: message.authorBotId!, post: { kind: message.post?.kind ?? 'message', to: thread.botId!, state: null } })
+              .queue({ sessionId: thread.id, text: message.content, from: message.authorBotId!, post: { ...message.post, kind: message.post?.kind ?? 'message', to: thread.botId!, state: null } })
               .pipe(Effect.orElseSucceed(() => null))
             if (turn?.started) going.add(thread.id)
           }
@@ -630,7 +690,7 @@ export class Team extends Context.Service<
           if (!input.jobId) {
             const { job } = sync((d) => d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id }))
             post(job, from, input.text, { kind: 'task', to: bot.id, state: null })
-            const thread = yield* deliver(job, from, bot, input.text, 'task')
+            const thread = yield* deliver(job, from, bot, input.text, { kind: 'task' })
             if (!thread) return yield* fail("The new job's thread couldn't be opened.")
             changed(job.threadId, thread.id)
             pushPresence()

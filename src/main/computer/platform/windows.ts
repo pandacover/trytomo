@@ -72,8 +72,8 @@ interface HostMsg {
  */
 export const hostTimeout = (method: string, params: Record<string, unknown> = {}): number => {
   if (method === 'sleep') return Number(params['ms'] ?? 100) + 10_000
-  // Typing takes about 5 ms a character, and setValue types the whole text in one call where the
-  // control has no value to set: a long text is not a hung host.
+  // setValue may type the whole text in one call where the control has no value to set.
+  // Leave room for slow accessibility providers during the intervening focus checks.
   if (method === 'type' || method === 'setValue') return 15_000 + 20 * String(params['text'] ?? '').length
   if (method === 'uiTree' || method === 'elementAt' || method === 'sql') return 30_000
   // Only a note after an action: a slow app shouldn't hold the reply up for long.

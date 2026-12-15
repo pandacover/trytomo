@@ -427,7 +427,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     focused: () => jxa<FocusedControl | null>(`${MAC_WINDOWS} ${MAC_CONTROLS}
       const p = frontProcess();
       return p.unixId() === ${opts.ownerPid} ? null : readFocus(p);`, 5000),
-    elementState: (id) => live(id),
+    elementState: (id) => live(id, true),
     invoke: async (id) => {
       await clickElement(id, generation)
       return 'clicked'

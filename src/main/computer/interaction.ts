@@ -30,9 +30,9 @@ export interface Owner {
   readonly messageId: string
 }
 
-/** A Show-me step: the control to spotlight (input space) and what to do with it. */
+/** A Show-me step. Keyboard instructions have no control to spotlight. */
 export interface TeachTarget {
-  rect: ScreenRect
+  rect: ScreenRect | null
   instruction: string
   step: number
   total: number

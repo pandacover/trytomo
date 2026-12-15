@@ -1,6 +1,6 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
-import { type Control, sameWindow } from './control'
+import { type Control, sameField, sameWindow } from './control'
 import type { FocusedControl, UiElement, WindowInfo } from './platform/types'
 
 export const expectation = z.object({
@@ -42,6 +42,22 @@ export const compareState = (e: Expectation, w: WindowInfo, f: FocusedControl | 
   return 'verified'
 }
 
+const readState = (c: Control, e: Expectation) => Effect.gen(function* () {
+  const field = e.focus || (!e.element && e.value != null) ? yield* c.focused() : null
+  const el = e.element ? yield* c.elementState(e.element) : null
+  return { field, el }
+})
+
+/** Remember the model's requested condition and the target identity only.
+ * Do not retain the observed field contents or the control list. */
+const recheck = (c: Control, e: Expectation, window: WindowInfo, identity: FocusedControl | null) =>
+  (fg: WindowInfo) => Effect.gen(function* () {
+    if (!sameWindow(window, fg)) return false
+    const { field, el } = yield* readState(c, e)
+    if (identity && (!field || !sameField(identity, field))) return false
+    return compareState(e, fg, field, el) === 'verified'
+  }).pipe(Effect.timeout(750), Effect.orElseSucceed(() => false))
+
 /** Only live state can authorize the next call. Poll briefly for delayed UI updates.
  * Neither the actual field value nor the expected text is included in the verdict. */
 export const verify = (c: Control, expected: Expectation, initial: WindowInfo | null, budget = 750) =>
@@ -51,11 +67,10 @@ export const verify = (c: Control, expected: Expectation, initial: WindowInfo | 
     for (;;) {
       const w = yield* c.actualForeground()
       if (w.blocked || (!expected.window && initial && !sameWindow(initial, w))) return 'mismatch' as const
-      const field = expected.focus || (!expected.element && expected.value != null) ? yield* c.focused() : null
-      const el = expected.element ? yield* c.elementState(expected.element) : null
+      const { field, el } = yield* readState(c, expected)
       const state = compareState(expected, w, field, el)
       if (state === 'verified') {
-        c.rememberVerified(w, field)
+        c.rememberVerified(recheck(c, expected, w, field && { id: field.id, type: field.type, name: field.name }))
         return state
       }
       if (Date.now() + delay >= deadline) return state

@@ -12,10 +12,12 @@
   --cu-font: 'Inter Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
   --cu-display: 'Geist Variable', 'Inter Variable', system-ui, sans-serif;
   --cu-mono: 'Geist Mono Variable', ui-monospace, 'Cascadia Mono', Consolas, monospace;
-  /* The orb's blue: the overlay's "working" colour (the chat uses its own --accent). */
-  --cu-accent: #a0b9d1;
-  --cu-ink: #000000;
-  --cu-ink-raised: #161618;
+  /* Overlay contrast is independent of the chat's active theme. */
+  --cu-accent: #8cebd4;
+  --cu-ink: #1d1d27;
+  --cu-ink-raised: #12121a;
+  --cu-keyline: rgb(22 23 37 / 0.75);
+  --cu-outline: 0 0 0 1px var(--cu-keyline), 0 0 0 3px var(--cu-accent), 0 0 0 4px var(--cu-keyline);
   --cu-paper: #ffffff;
   --cu-r-pill: 999px;
   /* The chat's card corner: cards in the chat and on the overlay share one. */
@@ -40,49 +42,46 @@
   --cu-primary-hover: color-mix(in oklab, var(--fg) 86%, var(--bg));
 }
 
-/* A paper surface (the overlay's Show-me step box): white, with the chat's light-theme ink. */
-.cu-paper {
-  --cu-fg: #0c0a09;
-  --cu-fg-2: #292524;
-  --cu-fg-3: #777169;
-  --cu-hair: #ebe8e4;
-  --cu-hair-strong: #d7d2cc;
-  --cu-wash: rgb(0 0 0 / 0.05);
-  --cu-primary-bg: #000000;
-  --cu-primary-fg: #ffffff;
-  --cu-primary-hover: #292524;
-  background: var(--cu-paper);
-  color: var(--cu-fg);
-  box-shadow:
-    0 0 0 1px rgb(0 0 0 / 0.08),
-    0 20px 50px -12px rgb(0 0 0 / 0.5);
-}
-
 /* An ink surface (the overlay's notch and hints). */
 .cu-ink {
   --cu-fg: var(--cu-paper);
   --cu-fg-2: rgb(255 255 255 / 0.9);
-  --cu-fg-3: rgb(255 255 255 / 0.55);
+  --cu-fg-3: rgb(255 255 255 / 0.7);
   --cu-hair: rgb(255 255 255 / 0.08);
   --cu-hair-strong: rgb(255 255 255 / 0.22);
   --cu-wash: rgb(255 255 255 / 0.18);
   --cu-primary-bg: var(--cu-paper);
   --cu-primary-fg: var(--cu-ink);
   --cu-primary-hover: #e7e5e4;
-  background: var(--cu-ink);
+  background: linear-gradient(#ffffff09, transparent), var(--cu-ink);
   color: var(--cu-fg);
   /* The inner hairline keeps the edge on a dark wallpaper; the shadow lifts it off a light one. */
   box-shadow:
-    0 0 0 1px var(--cu-hair),
-    0 16px 40px -10px rgb(0 0 0 / 0.7);
+    inset 0 0 0 1px rgb(255 255 255 / 0.17),
+    0 2px 5px rgb(0 0 0 / 0.12),
+    0 10px 24px -8px rgb(12 12 24 / 0.42);
 }
 /* On ink, a quiet button is a faint pill (Point), as the notch's other controls. */
-.cu-ink .cu-btn:not(.line):not(.primary) {
+.cu-ink .cu-btn:where(:not(.line, .primary)) {
   background: rgb(255 255 255 / 0.1);
   color: var(--cu-fg);
 }
-.cu-ink .cu-btn:not(.line):not(.primary):hover:not(:disabled) {
+.cu-ink .cu-btn:where(:not(.line, .primary)):hover:not(:disabled) {
   background: var(--cu-wash);
+}
+
+.cu-ink .cu-btn.cu-stop {
+  color: #ffceca;
+  background: #ff928b24;
+}
+.cu-ink .cu-btn.cu-stop:hover:not(:disabled) {
+  background: #ff928b42;
+}
+.cu-stop span {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
 }
 
 /* ------------------------------------------------------------------ buttons: pills */
@@ -120,7 +119,7 @@
   color: var(--cu-fg);
 }
 .cu-btn:focus-visible {
-  outline: 2px solid var(--accent, #2b7fff);
+  outline: 2px solid var(--accent, var(--cu-accent));
   outline-offset: 2px;
   border-radius: var(--cu-r-pill);
 }
@@ -257,22 +256,6 @@
     transform: scale(0.7);
     opacity: 0.55;
   }
-}
-
-/* Progress dashes (a Show-me lesson's steps). */
-.cu-dashes {
-  display: inline-flex;
-  gap: 3px;
-}
-.cu-dashes i {
-  width: 12px;
-  height: 2px;
-  border-radius: 1px;
-  background: var(--cu-hair-strong);
-  transition: background-color var(--cu-enter) var(--cu-ease);
-}
-.cu-dashes i.on {
-  background: var(--cu-fg);
 }
 
 @media (prefers-reduced-motion: reduce) {

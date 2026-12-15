@@ -766,15 +766,33 @@ public static class ChatV2Host
 
     static void TypeText(string text, AutomationElement field = null, IntPtr window = default(IntPtr))
     {
-        int n = 0;
-        foreach (char c in text)
+        // A short Unicode run goes into the input queue in one call. Keep
+        // surrogate pairs together and check Stop and the window between runs.
+        for (int i = 0; i < text.Length;)
         {
             CheckTarget();
-            if (field != null && !char.IsLowSurrogate(c) && n++ % 16 == 0) CheckField(field, window);
-            if (c == '\r') continue;
-            if (c == '\n') { KeyTap(0x0D); continue; }
-            if (c == '\t') { KeyTap(0x09); continue; }
-            Send(Key(0, c, KEYEVENTF_UNICODE), Key(0, c, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
+            if (field != null) CheckField(field, window);
+            char c = text[i];
+            if (c == '\r') { i++; continue; }
+            if (c == '\n' || c == '\t')
+            {
+                KeyTap((ushort)(c == '\n' ? 0x0D : 0x09));
+                i++;
+            }
+            else
+            {
+                int start = i;
+                while (i < text.Length && i - start < 8 && text[i] != '\r' && text[i] != '\n' && text[i] != '\t')
+                    i += char.IsSurrogatePair(text, i) ? 2 : 1;
+                var keys = new INPUT[2 * (i - start)];
+                for (int j = start; j < i; j++)
+                {
+                    keys[2 * (j - start)] = Key(0, text[j], KEYEVENTF_UNICODE);
+                    keys[2 * (j - start) + 1] = Key(0, text[j], KEYEVENTF_UNICODE | KEYEVENTF_KEYUP);
+                }
+                if (SendInput((uint)keys.Length, keys, Marshal.SizeOf(typeof(INPUT))) != keys.Length)
+                    throw new Exception("Windows did not accept all the text. Check for partial input before continuing.");
+            }
             System.Threading.Thread.Sleep(4);
         }
     }
@@ -981,7 +999,7 @@ public static class ChatV2Host
     // is stale after an action and walking the whole window can take seconds.
     static object ElementState(int id)
     {
-        var current = Element(id).GetUpdatedCache(ControlCache());
+        var current = Element(id, true).GetUpdatedCache(ControlCache());
         var c = current.Cached;
         var r = c.BoundingRectangle;
         if (r.IsEmpty || r.Width < 2 || r.Height < 2) return null;

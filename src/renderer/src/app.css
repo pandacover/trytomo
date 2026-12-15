@@ -247,12 +247,12 @@ body {
     color 200ms var(--ease-out);
 }
 
-/* Fade the landscape into the light or dark workspace base while reading. */
+/* Keep the same reading contrast before, during and after the first message. */
 .workspace {
-  --landscape: var(--landscape-light);
+  --wallpaper: var(--workspace-light);
   --corner-haze: rgb(249 247 255 / .75);
-  --scene-opacity: .84;
-  --reading-opacity: .17;
+  --wallpaper-opacity: .24;
+  --landscape-opacity: .17;
   --pane-tint: rgb(255 255 255 / .32);
   --composer-tint: rgb(255 255 255 / .43);
   --pane-edge: rgb(255 255 255 / .52);
@@ -264,10 +264,10 @@ body {
   isolation: isolate;
 }
 [data-theme='dark'] .workspace {
-  --landscape: var(--landscape-dark);
+  --wallpaper: var(--workspace-dark);
   --corner-haze: rgb(10 12 30 / .66);
-  --scene-opacity: 1;
-  --reading-opacity: .13;
+  --wallpaper-opacity: .19;
+  --landscape-opacity: .13;
   --pane-tint: rgb(13 16 35 / .26);
   --composer-tint: rgb(45 49 82 / .4);
   --pane-edge: rgb(255 255 255 / .19);
@@ -282,16 +282,16 @@ body {
   inset: 0;
   z-index: -1;
   pointer-events: none;
+  background: var(--wallpaper);
+  opacity: var(--wallpaper-opacity);
+}
+[data-background='landscape'] .workspace::before {
   /* Soften busy scenery beneath the window controls and account label. */
   background:
     radial-gradient(320px 100px at bottom left, var(--corner-haze) 30%, transparent),
     radial-gradient(300px 92px at top right, var(--corner-haze) 40%, transparent),
-    var(--landscape) 66% 55% / cover no-repeat;
-  opacity: var(--scene-opacity);
-  transition: opacity 220ms var(--ease-studio);
-}
-.workspace.reading::before {
-  opacity: var(--reading-opacity);
+    var(--wallpaper) 66% 55% / cover no-repeat;
+  opacity: var(--landscape-opacity);
 }
 .right-pane {
   isolation: isolate;

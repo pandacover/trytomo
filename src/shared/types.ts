@@ -106,6 +106,9 @@ export interface Message {
  * Topic and rollover are session boundaries. The latter is hidden and carries a summary forward. */
 export interface Post {
   kind: 'task' | 'message' | 'report' | 'topic' | 'rollover'
+  /** Facts recorded by the app, independent of what the reporting bot wrote. */
+  outcome?: MessageStatus
+  switchedMode?: ComputerMode
   to: string | null
   state: 'held' | 'declined' | 'stopped' | 'steered' | null
 }

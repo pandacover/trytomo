@@ -104,9 +104,11 @@ describe('the observed frame', () => {
     const r = await h.reply()
     await r.tool('look_at_screen')
     for (const name of ['click', 'move_mouse', 'scroll', 'teach_step']) {
+      h.setMode(name === 'teach_step' ? 'teach' : 'do')
       const result = await r.tool(name, { x: 1024, y: -1, amount: 1, step: 1, total: 1, instruction: 'Click Save' })
       expect(textOf(result)).toContain('outside')
     }
+    h.setMode('do')
     for (const x of ['from_x', 'to_x']) {
       const result = await r.tool('drag', { from_x: 1, from_y: 2, to_x: 5, to_y: 6, [x]: -1 })
       expect(textOf(result)).toContain('outside')
@@ -258,5 +260,153 @@ describe('verified sequences', () => {
     await h.run(h.cu.stop)
     expect(textOf(await checking)).toContain('stopped')
     expect(shots).toBe(0)
+  })
+})
+
+describe('repeating an action with an explicit goal', () => {
+  const toggle = { id: 7, type: 'CheckBox', name: 'Grid', x: 90, y: 150, width: 20, height: 20 }
+  for (const state of ['checked', 'selected', 'expanded'] as const) {
+    for (const goal of [true, false]) test(`repeated ${state}=${goal} clicks send one action`, async () => {
+      let value = !goal, invoked = 0
+      const h = await harness({
+        elementState: async () => ({ ...toggle, [state]: value }),
+        invoke: async () => { invoked++; value = !value; return 'toggled' }
+      })
+      const r = await h.reply()
+      const args = { element: toggle.id, expect: { element: toggle.id, [state]: goal }, screenshot: false }
+      expect(textOf(await r.tool('click', args))).toContain('Local check: verified')
+      for (let i = 0; i < 4; i++) {
+        const result = await r.tool('click', args)
+        expect(textOf(result)).toContain('No click sent')
+        expect(result).toMatchObject({ _meta: { 'tomo/verified': true } })
+      }
+      expect(invoked).toBe(1)
+      expect(value).toBe(goal)
+    })
+  }
+
+  test('a missing, mixed, unrelated or disabled state never permits a blind toggle', async () => {
+    let invoked = 0
+    for (const current of [null, toggle, { ...toggle, checked: 'mixed' as const }, { ...toggle, id: 20, checked: false }, { ...toggle, disabled: true, checked: true }]) {
+      const h = await harness({
+        elementState: async () => current,
+        invoke: async () => { invoked++; return 'toggled' }
+      })
+      const r = await h.reply()
+      const result = await r.tool('click', { element: toggle.id, expect: { element: toggle.id, checked: true } })
+      expect(result).toMatchObject({ isError: true })
+      expect(textOf(result)).toContain('No click was sent')
+    }
+    expect(invoked).toBe(0)
+  })
+
+  test('button clicks with no matching goal and intentional repeated text still run', async () => {
+    let invoked = 0
+    const h = await harness({
+      elementState: async () => ({ ...toggle, checked: true }),
+      invoke: async () => { invoked++; return 'invoked' },
+      focused: async () => ({ ...entry, value: 'a' })
+    })
+    const r = await h.reply()
+    for (let n = 0; n < 2; n++) {
+      await r.tool('click', { element: 10, expect: { element: toggle.id, checked: true }, screenshot: false })
+      await r.tool('type_text', { text: 'a', screenshot: false })
+    }
+    expect(invoked).toBe(2)
+    expect(h.calls.filter(c => c === 'type a')).toHaveLength(2)
+  })
+
+  test('a full field goal cannot append the same text twice, or type into a different field', async () => {
+    let value = '', name = entry.name
+    const h = await harness({
+      focused: async () => ({ ...entry, name, value }),
+      type: async text => { value += text }
+    })
+    const r = await h.reply()
+    const args = { text: 'cats', expect: { focus: entry.name, value: 'cats' }, screenshot: false }
+    expect(textOf(await r.tool('type_text', args))).toContain('Local check: verified')
+    expect(textOf(await r.tool('type_text', args))).toContain('No typing needed')
+    expect(value).toBe('cats')
+    await r.tool('look_at_screen')
+    name = 'Address bar'
+    expect(textOf(await r.tool('type_text', args))).toContain('does not have focus')
+    expect(value).toBe('cats')
+  })
+
+  test('an explicit field goal never appends to a partial or unreadable draft', async () => {
+    for (const current of [{ value: 'ca' }, {}, { value: 'cats', valueTruncated: true }]) {
+      const h = await harness({ focused: async () => ({ ...entry, ...current }) })
+      const r = await h.reply()
+      const result = await r.tool('type_text', { text: 'cats', expect: { focus: entry.name, value: 'cats' }, submit: true })
+      expect(result).toMatchObject({ isError: true })
+      expect(h.calls.filter(c => c !== 'remember')).toEqual([])
+    }
+  })
+
+  for (const byId of [false, true]) test('a repeated full-value submission leaves Enter to a separate decision, by id=' + byId, async () => {
+    let value = byId ? 'ca' : ''
+    const h = await harness({
+      focused: async () => ({ ...entry, value }),
+      elementState: async id => ({ ...toggle, ...entry, id, value }),
+      type: async text => { value += text },
+      setValue: async (_, text) => { value = text; return 'set' }
+    })
+    const r = await h.reply()
+    const args = {
+      text: 'cats', submit: true, screenshot: false,
+      ...(byId ? { element: 7, expect: { element: 7, value: 'cats' } } : { expect: { focus: entry.name, value: 'cats' } })
+    }
+    expect(textOf(await r.tool('type_text', args))).toContain('Local check: verified')
+    expect(textOf(await r.tool('type_text', args))).toContain('Enter was not pressed')
+    expect(h.calls.filter(c => c === 'keys enter')).toHaveLength(1)
+    expect(value).toBe('cats')
+  })
+
+  test('a dropped final character blocks Enter even if focus has not changed', async () => {
+    let value = ''
+    const h = await harness({
+      focused: async () => ({ ...entry, value }),
+      type: async () => { value = 'cat' }
+    })
+    const r = await h.reply()
+    const result = await r.tool('type_text', { text: 'cats', submit: true, expect: { focus: entry.name, value: 'cats' } })
+    expect(textOf(result)).toContain('Enter was not pressed')
+    expect(h.calls).not.toContain('keys enter')
+  })
+
+  for (const target of ['same field value', 'element value', 'checkbox state', 'same window title']) {
+    test('rechecks a changed ' + target + ' before Enter, without exposing its value', async () => {
+      let moved = false
+      const win = () => ({ ...fakeShot.window, id: 'same-window', title: moved && target === 'same window title' ? 'Other tab' : 'Editor' })
+      const field = () => ({ ...entry, id: 'same-field', value: moved ? 'new private contents' : 'cats' })
+      const h = await harness({
+        restoreFocus: async () => win(), foreground: async () => win(),
+        focused: async () => field(),
+        elementState: async () => ({ ...toggle, value: field().value, checked: !moved })
+      })
+      const r = await h.reply()
+      const goal = target === 'same field value' ? { focus: 'Search', value: 'cats' } :
+        target === 'element value' ? { element: toggle.id, value: 'cats' } :
+        target === 'checkbox state' ? { element: toggle.id, checked: true } : { window: 'Editor' }
+      expect(textOf(await r.tool('press_keys', { ...tab, expect: goal }))).toContain('Local check: verified')
+      moved = true
+      const next = textOf(await r.tool('press_keys', { combo: 'enter' }))
+      expect(next).toContain('verified target changed')
+      expect(next).not.toContain('new private contents')
+      expect(h.calls).not.toContain('keys enter')
+    })
+  }
+
+  for (const key of ['\t', '\n']) test('Windows rechecks focus after ' + JSON.stringify(key) + ' before entering the rest', async () => {
+    let typed = ''
+    const h = await harness({
+      type: async text => { typed += text },
+      focused: async () => ({ ...entry, id: typed.includes(key) ? 'another field' : 'original field' })
+    })
+    const r = await h.reply()
+    const result = await r.tool('type_text', { text: 'abc' + key + 'def', submit: true })
+    expect(textOf(result)).toContain('Focus changed')
+    expect(typed).toBe('abc' + key)
+    expect(h.calls).not.toContain('keys enter')
   })
 })
