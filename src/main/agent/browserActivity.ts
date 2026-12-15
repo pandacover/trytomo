@@ -11,7 +11,18 @@ const shortcut = /^(?:(?:alt|option|control|ctrl|meta|cmd|command|win|super|shif
 export const pressedLabel = (keys: string) => shortcut.test(keys) ? keys : '[key hidden]'
 
 /** The original arguments go to permission checks and dispatch only. */
-export const browserLogInput = (name: string, input: Record<string, unknown>): Record<string, unknown> => {
+export const toolLogInput = (name: string, input: Record<string, unknown>): Record<string, unknown> => {
+  if (name.startsWith('mcp__computer__')) {
+    // Any desktop action can check a field value, even a window switch or a
+    // Tab key. Keep the check intact for dispatch and mask its journal copy.
+    const logged = { ...input }
+    if (name === 'mcp__computer__type_text') logged.text = typedLabel(String(input.text ?? ''))
+    if (name === 'mcp__computer__press_keys') logged.combo = pressedLabel(String(input.combo ?? ''))
+    const check = input.expect
+    if (check && typeof check === 'object' && 'value' in check)
+      logged.expect = { ...check, value: '[text hidden]' }
+    return logged
+  }
   switch (name) {
     case 'mcp__browser__type':
       return { ref: input.ref, text: typedLabel(String(input.text ?? '')), submit: input.submit === true }
