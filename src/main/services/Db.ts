@@ -211,7 +211,13 @@ export const MIGRATIONS: string[] = [
   GROUP_MEMORY_MIGRATION,
   // Look up delivered tasks without scanning every ordinary chat message.
   `create index messages_delivered on messages(session_id, id)
-     where role = 'user' and (author_bot_id is not null or post_kind is not null) and via_session_id is null;`
+     where role = 'user' and (author_bot_id is not null or post_kind is not null) and via_session_id is null;`,
+  // Keep user handovers and the result of each report across restarts. Source turns
+  // identify retries of delegation without comparing unrelated conversations.
+  `alter table messages add column switched_mode text;
+   alter table messages add column report_outcome text;
+   alter table messages add column source_turn_id text;
+   create index messages_source_turn on messages(source_turn_id) where source_turn_id is not null;`
 ]
 
 interface SessionRow {
@@ -260,6 +266,8 @@ interface MessageRow {
   post_to: string | null
   post_state: string | null
   requested_mode: ComputerMode | null
+  switched_mode: ComputerMode | null
+  report_outcome: MessageStatus | null
 }
 
 interface AttachmentRow {
@@ -350,7 +358,12 @@ const POST_KINDS = ['task', 'message', 'report', 'topic', 'rollover'] as const
 const POST_STATES = ['held', 'declined', 'stopped', 'steered'] as const
 const postOf = (r: MessageRow): Post | null => {
   const kind = POST_KINDS.find((k) => k === r.post_kind)
-  return kind ? { kind, to: r.post_to, state: POST_STATES.find((s) => s === r.post_state) ?? null } : null
+  if (!kind) return null
+  return {
+    kind, to: r.post_to, state: POST_STATES.find((s) => s === r.post_state) ?? null,
+    ...(r.report_outcome ? { outcome: r.report_outcome } : {}),
+    ...(r.switched_mode ? { switchedMode: r.switched_mode } : {})
+  }
 }
 
 export const BUSY_TIMEOUT_MS = 3000
@@ -490,8 +503,8 @@ export const makeDb = (file: string) => {
     const id = randomUUID()
     const now = Date.now()
     run(
-      `insert into messages (id, session_id, parent_id, role, content, status, line_count, model, created_at, author_bot_id, post_kind, post_to, post_state, requested_mode)
-       values (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
+      `insert into messages (id, session_id, parent_id, role, content, status, line_count, model, created_at, author_bot_id, post_kind, post_to, post_state, requested_mode, switched_mode, report_outcome, source_turn_id, about_job_id)
+       values (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       m.sessionId,
       m.parentId,
@@ -504,7 +517,11 @@ export const makeDb = (file: string) => {
       m.post?.kind ?? null,
       m.post?.to ?? null,
       m.post?.state ?? null,
-      m.requestedMode ?? null
+      m.requestedMode ?? null,
+      m.post?.switchedMode ?? null,
+      m.post?.outcome ?? null,
+      m.sourceTurnId ?? null,
+      m.aboutJobId ?? null
     )
     const parent = prepare('update messages set active_child_id = ? where id = ? and session_id = ?').run(id, m.parentId, m.sessionId)
     if (!parent.changes) throw new Error('Message parent not found in this session')

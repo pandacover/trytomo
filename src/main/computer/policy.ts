@@ -117,7 +117,8 @@ export const makePolicy =
     if (d.control.stopped()) return { behavior: 'deny', message: STOPPED_TEXT, interrupt: true }
     // MCP tool calls are counted when they run; built-ins only pass through here.
     if (!name.startsWith('mcp__') && !d.count()) return { behavior: 'deny', message: STOPPED_TEXT, interrupt: true }
-    const acting = ACT_TOOLS.has(name) || name === 'mcp__computer__reveal_file'
+    const acting = ACT_TOOLS.has(name) || name === 'mcp__computer__reveal_file' ||
+      name === 'Write' || name === 'Edit' || (name === 'Bash' && rule.rule !== 'shell.read')
     if (acting && d.mode() === 'teach')
       return { behavior: 'deny', message: "The user wants to learn this (teach mode): don't act for them. Guide them with teach_step instead." }
     if (rule.verdict === 'allow' || name === ASK_APPROVAL) return allow(input)

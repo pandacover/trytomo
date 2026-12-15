@@ -914,7 +914,7 @@ describe('user controls', () => {
     const step = r.tool('teach_step', { instruction: 'Click Display', step: 1, total: 1, element: 4 })
     await until(() => h.cu.waiting()?.kind === 'teach')
     rect = { x: 300, y: 250, width: 40, height: 20 }
-    await until(() => h.overlay.last().teach?.rect.x === 300, FOLLOW_MS + 800)
+    await until(() => h.overlay.last().teach?.rect?.x === 300, FOLLOW_MS + 800)
     expect(h.overlay.last().teach).toMatchObject({ rect, instruction: 'Click Display', id: h.cu.waiting()!.id })
     h.overlay.pressDone()
     await step
@@ -933,11 +933,11 @@ describe('user controls', () => {
     await until(() => h.cu.waiting()?.kind === 'teach')
     expect(h.overlay.last().teach?.rect).toEqual(at)
     at = { x: 40, y: 30, width: 300, height: 40 }
-    await until(() => h.overlay.last().teach?.rect.x === 40, FOLLOW_MS + 800)
+    await until(() => h.overlay.last().teach?.rect?.x === 40, FOLLOW_MS + 800)
     // Something much bigger there now (the window behind): not followed.
     at = { x: 0, y: 0, width: 1600, height: 900 }
     await sleep(FOLLOW_MS + 200)
-    expect(h.overlay.last().teach?.rect.x).toBe(40)
+    expect(h.overlay.last().teach?.rect?.x).toBe(40)
     h.overlay.pressDone()
     await step
   })

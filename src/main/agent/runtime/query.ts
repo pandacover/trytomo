@@ -267,13 +267,14 @@ const outputOf = (blocks: ContentBlock[]): string | Item[] => {
 }
 
 const parseArgs = (raw: unknown): Record<string, unknown> => {
-  if (typeof raw !== 'string' || !raw.trim()) return {}
-  try {
-    const v = JSON.parse(raw)
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}
-  } catch {
-    return {}
+  if (typeof raw === 'string') {
+    try {
+      const v = JSON.parse(raw)
+      if (v && typeof v === 'object' && !Array.isArray(v)) return v
+    } catch {}
   }
+  // Defaulting malformed JSON to {} could dispatch an action with default arguments.
+  throw new Error('The model returned invalid tool arguments. No actions from this batch were run.')
 }
 
 const zeroUsage = (): CallUsage => ({
@@ -371,6 +372,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   let parent: string | null = chain.at(-1)?.uuid ?? null
   let cost = baseCost
   const loaded = new Set(chain.flatMap((e) => e.loaded ?? []))
+  // The journal identifies a tool execution by call_id, including across Continue.
+  // Distinct ids with identical arguments can be intentional (e.g. pressing Tab twice).
+  const seenCalls = new Set<string>()
+  for (const e of chain) for (const i of e.items)
+    if (i.type === 'function_call' && typeof i.call_id === 'string') seenCalls.add(i.call_id)
   const record = (kind: Entry['kind'], items: Item[], uuid: string = randomUUID(), extra: Pick<Entry, 'error' | 'failed' | 'running'> = {}) => {
     const e: Entry = { uuid, parentUuid: parent, kind, items, cost, ...extra, ...(loaded.size > 0 ? { loaded: [...loaded] } : {}), at: new Date().toISOString() }
     chain.push(e)
@@ -752,7 +758,24 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       }
     }
     // Items go back as the API sent them, less what it won't take as input.
-    const kept = items.filter((i) => i.type === 'message' || i.type === 'reasoning' || i.type === 'function_call')
+    // Validate the whole batch before recording or dispatching any part. Coalesce an
+    // identical duplicated stream item, but never guess between conflicting actions.
+    const batch = new Map<string, Item>()
+    const kept = items.filter((i) => {
+      if (i.type !== 'function_call') return i.type === 'message' || i.type === 'reasoning'
+      const id = i.call_id
+      if (typeof id !== 'string' || !id.trim() || seenCalls.has(id))
+        throw new Error('The model returned a missing or reused tool call ID. No actions from this batch were run.')
+      if (typeof i.name !== 'string' || !i.name.trim())
+        throw new Error('The model returned an invalid tool name. No actions from this batch were run.')
+      const prior = batch.get(id)
+      if (prior) {
+        if (prior.name === i.name && prior.arguments === i.arguments) return false
+        throw new Error('The model returned conflicting actions for one tool call. No actions from this batch were run.')
+      }
+      batch.set(id, i)
+      return true
+    })
     const calls = kept
       .filter((i) => i.type === 'function_call')
       .map((i) => {
@@ -835,6 +858,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
       if (call.text) content.push({ type: 'text', text: call.text })
       for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: c.input })
+      for (const c of call.calls) seenCalls.add(c.call_id)
       const a = record('assistant', call.items)
       await writer?.flush()
       out.push({ type: 'assistant', message: { id: call.id, role: 'assistant', model, content, usage: call.usage }, parent_tool_use_id: null, uuid: a.uuid, session_id: sessionId })

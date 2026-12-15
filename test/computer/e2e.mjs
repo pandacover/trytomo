@@ -153,7 +153,7 @@ try {
 
   // The notch: the chat window isn't focused (it is hidden here), so it says what's happening.
   const notch = overlay.locator('.notch')
-  await until(async () => (await notch.count()) === 1 && (await notch.innerText()).includes('Your turn · Step 1 of 3'), 'the notch shows the step waiting on the user')
+  await until(async () => (await notch.count()) === 1 && (await notch.innerText()).includes('Your turn'), 'the notch waits for the user without repeating the lesson')
   await capture('overlay-notch', { url: 'computer-overlay.html' })
 
   // A delayed handoff phrase cannot follow the lesson to another step or become a new message.
@@ -308,7 +308,7 @@ try {
   const primary = await app.evaluate(({ screen }) => screen.getPrimaryDisplay().bounds)
   ok(JSON.stringify(await pointsOn()) === JSON.stringify(primary), 'the overlay covers the display under the pointer')
   await capture('point-idle', { url: 'computer-overlay.html' })
-  ok((await overlay.locator('.hint.below-notch').count()) === 0, 'with no notch up, the hint sits at the top')
+  ok(await overlay.locator('.hint').isVisible(), 'Point explains how to mark a spot or a box')
   await overlay.mouse.move(300, 200)
   await overlay.mouse.move(460, 318, { steps: 4 })
   const highlight = overlay.locator('.control')

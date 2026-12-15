@@ -15,25 +15,9 @@
   /** How long the pointer rests before main is asked what is under it. */
   const REST_MS = 70
 
+  let canStop = $state(false)
+  $effect(() => bridge.onState((state) => { canStop = !!state.notch }))
   let point = $state<OverlayPoint | null>(null)
-  /**
-   * The notch is up (Overlay.svelte draws it, in this same page): the hint lines up under it, at
-   * its width and left edge with a clear gap, and follows it as it opens or folds (an approval).
-   */
-  let notch = $state<{ left: number; width: number; bottom: number } | null>(null)
-  $effect(() => {
-    if (!point) return
-    let raf = 0
-    const measure = () => {
-      const el = [...document.querySelectorAll<HTMLElement>('.notch')].find((e) => !e.closest('[inert]'))
-      const r = el?.getBoundingClientRect()
-      const next = r ? { left: Math.round(r.left), width: Math.round(r.width), bottom: Math.round(r.bottom) } : null
-      if (JSON.stringify(next) !== JSON.stringify(notch)) notch = next
-      raf = requestAnimationFrame(measure)
-    }
-    measure()
-    return () => cancelAnimationFrame(raf)
-  })
   let hover = $state<OverlayPointHit['control']>(null)
   let box = $state<OverlayRect | null>(null)
   let down: { x: number; y: number; id: number } | null = null
@@ -44,6 +28,7 @@
 
   const reset = () => {
     clearTimeout(rest)
+    at = asked = { x: -1, y: -1 }
     hover = null
     box = null
     down = null
@@ -60,7 +45,7 @@
 
   $effect(() =>
     bridge.onPointHit((hit) => {
-      if (!point || dragging || hit.x !== asked.x || hit.y !== asked.y) return
+      if (!point || down || hit.x !== asked.x || hit.y !== asked.y) return
       const r = hit.control?.rect
       // Only while the pointer is still on it.
       hover = r && inside(r, at.x, at.y) ? hit.control : null
@@ -68,7 +53,8 @@
   )
 
   const ondown = (e: PointerEvent) => {
-    if (!point || e.button !== 0) return
+    if (!point || down || e.button !== 0) return
+    clearTimeout(rest)
     e.preventDefault()
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
     down = { x: e.clientX, y: e.clientY, id: e.pointerId }
@@ -77,6 +63,7 @@
     if (!point) return
     at = { x: e.clientX, y: e.clientY }
     if (down) {
+      if (down.id !== e.pointerId) return
       if (!dragging && Math.hypot(e.clientX - down.x, e.clientY - down.y) < DRAG_PX) return
       if (!dragging) {
         dragging = true
@@ -118,7 +105,7 @@
     }
   }
 
-  const tagAbove = (r: OverlayRect) => (r.y >= 32 ? r.y - 28 : r.y + r.height + 6)
+  const tagAbove = (r: OverlayRect) => Math.max(8, Math.min(innerHeight - 34, r.y >= 42 ? r.y - 34 : r.y + r.height + 8))
   /** A tag starts at its mark's left edge, but stays 8 px inside the screen. */
   let tagW = $state(0)
   const tagLeft = (r: OverlayRect) => Math.max(8, Math.min(r.x, innerWidth - tagW - 8))
@@ -160,64 +147,69 @@
   </div>
   <div
     class="hint cu-ink"
-    class:below-notch={!!notch}
-    style={notch ? `left:${notch.left}px;width:${notch.width}px;top:${notch.bottom + 8}px` : ''}
+    class:dragging={!!box}
     role="status"
     in:fade={{ duration: 200, y: -6 }}
   >
-    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"
-      ><circle cx="12" cy="12" r="8" /><path d="M12 2v4M12 18v4M2 12h4M18 12h4" /></svg
-    >
-    <span>Click a spot or a control, or drag a box</span>
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M6 2H2v4M14 2h4v4M2 14v4h4M18 14v4h-4M6 10h8M10 6v8" />
+    </svg>
+    <span>Click a spot or drag to select an area</span>
     <button class="cu-btn small" onclick={cancel}>Cancel <kbd class="cu-kbd">Esc</kbd></button>
+    {#if canStop}
+      <button class="cu-btn small cu-stop" onclick={() => { cancel(); bridge.press('stop') }}>
+        <span aria-hidden="true"></span>Stop
+      </button>
+    {/if}
   </div>
 {/if}
 
 <style>
-  /* Computer use's shared look (computer.css): the hint and tags are ink, like the notch and the
-     callout. The mark is the app's ember, as it is drawn into the image that goes with the message. */
+  /* Only this layer takes input while Point is active. Hide the lesson and status without
+     destroying them or re-arming approvals. Their geometry is restored when Point ends. */
+  :global(#app:has([data-point]) > :is(.notch, .callout, .frame, .spot)) {
+    visibility: hidden;
+  }
   .point {
     position: fixed;
     inset: 0;
     cursor: crosshair;
-    background: rgb(12 11 10 / 0.2);
+    background: rgb(20 20 36 / 0.12);
     touch-action: none;
   }
   /* While a box is drawn the dim moves to the box's shadow, so the box itself shows clear. */
   .point.boxing {
     background: transparent;
   }
-  .box {
-    position: absolute;
-    border-radius: 4px;
-    box-shadow:
-      0 0 0 200vmax rgb(12 11 10 / 0.2),
-      inset 0 0 0 2px var(--cu-accent);
-    pointer-events: none;
-  }
+  .box,
   .control {
     position: absolute;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--cu-accent) 10%, transparent);
-    box-shadow:
-      inset 0 0 0 2px var(--cu-accent),
-      0 0 0 1px rgb(20 19 17 / 0.25);
     pointer-events: none;
-    transition:
-      left 80ms ease-out,
-      top 80ms ease-out,
-      width 80ms ease-out,
-      height 80ms ease-out;
+    border-radius: 6px;
+    box-shadow: var(--cu-outline);
+  }
+  .box {
+    border-radius: 2px;
+    box-shadow: var(--cu-outline), 0 0 0 200vmax rgb(20 20 36 / 0.2);
+  }
+  .box::after {
+    content: '';
+    position: absolute;
+    inset: -6px;
+    --handle: radial-gradient(circle, var(--cu-accent) 2px, var(--cu-ink) 3px, transparent 4px);
+    background: var(--handle) top left, var(--handle) top right, var(--handle) bottom left, var(--handle) bottom right;
+    background-size: 8px 8px;
+    background-repeat: no-repeat;
   }
   .tag {
     position: absolute;
-    max-width: 360px;
-    height: 22px;
-    padding: 0 9px;
-    border-radius: var(--cu-r-pill);
-    font-size: 11.5px;
+    max-width: min(360px, 100vw - 16px);
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 9px;
+    font-size: 12px;
     font-weight: 500;
-    line-height: 22px;
+    line-height: 26px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -225,48 +217,39 @@
   }
   .mono {
     font-family: var(--cu-mono);
-    font-size: 11px;
+    color: var(--cu-accent);
     font-variant-numeric: tabular-nums;
   }
-
   .hint {
     position: fixed;
-    top: 16px;
+    bottom: 24px;
     left: 0;
     right: 0;
     width: max-content;
+    max-width: calc(100vw - 16px);
     margin: 0 auto;
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 36px;
-    padding: 0 5px 0 14px;
-    border-radius: var(--cu-r-pill);
-    color: var(--cu-fg-2);
-    font-size: 12.5px;
-    white-space: nowrap;
+    min-height: 42px;
+    padding: 7px 7px 7px 14px;
+    border-radius: 21px;
     cursor: default;
+    pointer-events: none;
   }
-  .hint > span {
-    color: var(--cu-fg);
+  .hint.dragging {
+    visibility: hidden;
   }
-  /* Under the notch: its width and left edge (set from its box), its insets, the text to the left. */
-  .hint.below-notch {
-    right: auto;
-    margin: 0;
-    padding: 0 8px 0 14px;
-  }
-  .hint.below-notch .cu-btn {
-    margin-left: auto;
-  }
-  .hint.below-notch > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
+  .hint svg {
+    flex: none;
+    color: var(--cu-accent);
   }
   .hint .cu-btn {
     margin-left: 2px;
+    height: 28px;
+    pointer-events: auto;
   }
   .hint .cu-kbd {
-    color: var(--cu-fg-3);
+    color: var(--cu-fg-2);
   }
 </style>

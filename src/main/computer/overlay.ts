@@ -197,8 +197,8 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
       return
     }
     let display = pointOn ?? screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
-    let local: OverlayTeach | null = null
-    if (teach) {
+    let local: OverlayTeach | null = teach
+    if (teach?.rect) {
       const dip = toDip(teach.rect)
       if (!pointOn) display = screen.getDisplayMatching(dip)
       local = { ...teach, rect: { ...dip, x: dip.x - display.bounds.x, y: dip.y - display.bounds.y } }

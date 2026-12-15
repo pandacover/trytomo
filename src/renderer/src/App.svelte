@@ -171,7 +171,7 @@
 <div class="app-drag fixed inset-x-0 top-0 h-[var(--bar-h)]" aria-hidden="true"></div>
 
 {#if ready}
-  <div class:reading={!app.emptyChat || (!!app.group && app.panelOpen)} class="workspace relative flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen || !!app.groupEditor || !!app.skillDraft} in:fade={{ duration: 200 }}>
+  <div class="workspace relative flex h-full {resizing ? 'cursor-col-resize select-none' : ''}" inert={app.settingsOpen || app.findOpen || !!app.groupEditor || !!app.skillDraft} in:fade={{ duration: 200 }}>
     <Sidebar />
     {#if app.narrow && app.sidebarOpen}
       <button class="fixed inset-0 z-30 bg-scrim" aria-label="Close the sidebar" transition:fade={{ duration: 200 }} onclick={() => (app.sidebarOpen = false)}></button>

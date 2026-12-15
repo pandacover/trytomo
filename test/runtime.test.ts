@@ -73,6 +73,47 @@ describe('streaming', () => {
 })
 
 describe('tools', () => {
+  test('duplicated tool events are dispatched and journaled once, distinct IDs still run', async () => {
+    const ran: string[] = []
+    const action = { name: 'mcp__srv__echo', args: { text: 'next' }, id: 'first' }
+    const api = fakeApi(calls([action, action, { ...action, id: 'second' }], true), text('Done'))
+    const messages = await run('move twice', opts(api.fetch, { mcpServers: { srv: echoServer(ran) } }))
+    expect(ran).toEqual(['next', 'next'])
+    expect(toolResults(messages).map((r) => r.tool_use_id)).toEqual(['first', 'second'])
+    expect(outputsIn(api.requests[1]!)).toHaveLength(2)
+  })
+
+  test('a conflicting or malformed call blocks the entire batch before any permission prompt', async () => {
+    const first = { type: 'function_call', call_id: 'a', name: 'mcp__srv__echo', arguments: '{"text":"first"}' }
+    for (const other of [
+      { ...first, arguments: '{"text":"other"}' }, { ...first, name: 'something_else' },
+      { ...first, call_id: 'b', name: [first.name] }, { ...first, call_id: 'b', name: '' },
+      { ...first, call_id: '' }, { ...first, call_id: 'b', arguments: '{' }, { ...first, call_id: 'b', arguments: '[]' }
+    ]) {
+      const ran: string[] = []
+      let asks = 0
+      const api = fakeApi(sse([{ type: 'response.completed', response: { output: [first, other] } }]))
+      const msgs = await run('test', opts(api.fetch, {
+        mcpServers: { srv: echoServer(ran) }, canUseTool: async () => { asks++; return { behavior: 'allow' } }
+      }))
+      expect(resultOf(msgs).is_error).toBe(true)
+      expect(resultOf(msgs).result).toContain('No actions from this batch were run')
+      expect(asks).toBe(0)
+      expect(ran).toEqual([])
+    }
+  })
+
+  test('a replay after resuming cannot execute an earlier call ID again', async () => {
+    const ran: string[] = []
+    const execute = () => call('mcp__srv__echo', { text: 'add once' }, 'saved')
+    const api = fakeApi(execute(), text('Done'), execute())
+    const options = opts(api.fetch, { sessionsDir: tempDir(), persistSession: true, mcpServers: { srv: echoServer(ran) } })
+    await run('start', { ...options, sessionId: 'prior' })
+    const messages = await run('continue', { ...options, resume: 'prior', mcpServers: { srv: echoServer(ran) } })
+    expect(ran).toEqual(['add once'])
+    expect(resultOf(messages).result).toContain('reused tool call ID')
+  })
+
   test('an in-process MCP tool runs after canUseTool, and its output goes back as function_call_output', async () => {
     const ran: string[] = []
     const asked: Array<{ name: string; input: Record<string, unknown>; id: string }> = []

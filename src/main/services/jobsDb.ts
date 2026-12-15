@@ -184,6 +184,8 @@ export interface NewMessage {
   model?: string | null
   authorBotId?: string | null
   requestedMode?: Message['requestedMode']
+  sourceTurnId?: string
+  aboutJobId?: string
   post?: Post | null
 }
 
@@ -278,6 +280,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     authorBotId: string
     text: string
     post: Post
+    sourceTurnId?: string
     via?: string | null
   }): { message: Message; seq: number } =>
     transaction(() => {
@@ -289,6 +292,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
         content: input.text,
         status: 'complete',
         authorBotId: input.authorBotId,
+        sourceTurnId: input.sourceTurnId,
         post: input.post
       })
       if (input.via) run('update messages set via_session_id = ? where id = ?', input.via, message.id)
@@ -473,6 +477,36 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       return [...out].filter(([b]) => getBot(b)).map(([botId, threadId]) => ({ botId, threadId }))
     },
     appendPost,
+    /** A retry may change the title or refer to the same bot by id instead of name. */
+    priorPost: (source: string, kind: 'task' | 'message', to: string | null, text: string, threadId?: string) => {
+      const row = one<{ id: string; job_id: string }>(
+        `select m.id, s.job_id from messages m join sessions s on s.id = m.session_id
+         where m.source_turn_id = ? and m.role = 'assistant' and m.post_kind = ? and m.post_to is ? and m.content = ?
+           and (? is null or m.session_id = ?) order by m.seq limit 1`,
+        source, kind, to, text, threadId ?? null, threadId ?? null
+      )
+      return row && { jobId: row.job_id, post: getMessage(row.id)?.post }
+    },
+    originOfReply: (replyId: string) =>
+      one<{ source_turn_id: string | null }>(
+        'select turn.source_turn_id from messages reply join messages turn on turn.id = reply.parent_id where reply.id = ?', replyId
+      )?.source_turn_id ?? undefined,
+    modeSwitch: (replyId: string) =>
+      one<{ switched_mode: Post['switchedMode'] | null }>('select switched_mode from messages where id = ?', replyId)?.switched_mode ?? undefined,
+    recordModeSwitch: (replyId: string, mode: NonNullable<Post['switchedMode']>) => {
+      run('update messages set switched_mode = ? where id = ?', mode, replyId)
+      // A handover follows the initiating request back to primary chat. An old job
+      // must never change the mode of a newer request or a new topic.
+      run(`update sessions set computer_mode = ? where kind = 'primary' and id = (
+             select origin.session_id from messages reply
+             join messages turn on turn.id = reply.parent_id
+             join messages origin on origin.id = turn.source_turn_id and origin.role = 'user' and origin.author_bot_id is null
+             where reply.id = ? and not exists (
+               select 1 from messages newer where newer.session_id = origin.session_id and newer.seq > origin.seq
+                 and ((newer.role = 'user' and newer.author_bot_id is null) or newer.post_kind = 'topic')
+             )
+           )`, mode, replyId)
+    },
     setPostState: (messageId: string, state: Post['state']) => {
       run('update messages set post_state = ? where id = ?', state, messageId)
     },

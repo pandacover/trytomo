@@ -75,7 +75,11 @@ const renderInElectron = async (outDir: string) => {
     `(() => { const r = document.querySelector('.housing').getBoundingClientRect(); return { centre: r.left + r.width / 2, width: r.width, screen: innerWidth / 2 } })()`
   )
   console.log(`[overlay] camera gap: ${gap.width} px wide, centred at ${gap.centre} (screen centre ${gap.screen})`)
-  // A long lesson: the count stays, the progress dashes go.
+  overlay.show(false, { id: 'keys', rect: null, step: 1, total: 15, instruction: 'Use Alt+Tab to switch to Excalidraw.' }, { waiting: true, text: 'Your turn' })
+  await shoot('teach-keys', true)
+  const keys = await overlay.window!.webContents.executeJavaScript(`!!document.querySelector('.callout') && !document.querySelector('.spot, .cue')`)
+  if (!keys) throw new Error('A keyboard step needs a card and no spotlight')
+  // A long lesson stays compact.
   const teach = (r: typeof rect, step: number, total: number, instruction = 'Click Display to open the screen settings.') =>
     overlay.show(false, { rect: r, instruction, step, total }, null)
   teach(rect, 12, 20)
@@ -92,11 +96,11 @@ const renderInElectron = async (outDir: string) => {
   // Pinned: drag the callout (input sent to the hidden window only), then a next target away from
   // it keeps it there, and one under it unpins it.
   teach(rect, 1, 3)
-  await sleep(700)
+  await shoot('teach-before-pin', true)
   const b = await box()
   const wc = overlay.window!.webContents
   const at = (type: 'mouseDown' | 'mouseMove' | 'mouseUp', x: number, y: number) =>
-    wc.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1 })
+    wc.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button: 'left', clickCount: 1, modifiers: type === 'mouseMove' ? ['leftbuttondown'] : [] })
   at('mouseDown', b.x + 40, b.y + 10)
   for (let i = 1; i <= 5; i++) at('mouseMove', b.x + 40 + i * 80, b.y + 10 + i * 60)
   at('mouseUp', b.x + 440, b.y + 310)
@@ -108,6 +112,7 @@ const renderInElectron = async (outDir: string) => {
   teach({ x: Math.round((pinned.x + 20) * s + d.bounds.x * s), y: Math.round((pinned.y + 20) * s + d.bounds.y * s), width: Math.round(120 * s), height: Math.round(32 * s) }, 3, 3, 'Click Apply.')
   await shoot('teach-pinned-covered', true)
   const moved = await box()
+  if (!pinned.pinned || !kept.pinned || moved.pinned) throw new Error('A pinned card must move out of the way of the next target')
   console.log(`[overlay] pinned at ${pinned.x},${pinned.y} (${pinned.pinned}); next target elsewhere: ${kept.x},${kept.y} (${kept.pinned}); next target under it: ${moved.x},${moved.y} (${moved.pinned})`)
   overlay.show(false, null, null)
   // Simulate a hover and drag in the hidden page.
@@ -125,7 +130,7 @@ const renderInElectron = async (outDir: string) => {
     wc.send('computer-overlay:point-hit', { x: 460, y: 318, control: { rect: { x: 400, y: 300, width: 120, height: 36 }, label: 'Button · Save' } })
     await shoot(`point-hover-${theme}`, true)
     // Drag a box; pointer capture needs a real pointer, so it is skipped in the page.
-    await wc.executeJavaScript(`Element.prototype.setPointerCapture = () => {}; 0`)
+    await wc.executeJavaScript(`document.querySelector('[data-point]').setPointerCapture = () => {}; 0`)
     await fire('pointerdown', 360, 260, 1)
     await fire('pointermove', 700, 420, 1)
     await shoot(`point-box-${theme}`, true)

@@ -19,7 +19,7 @@ export const SHOT_WIDTH = 1024
 export const ZOOM_WIDTH = 1024
 export const ZOOM_HEIGHT = 768
 const ZOOM_MIN = 8
-/** Typed text goes to the host in chunks this long (~4 ms a character), so Stop lands within ~100 ms. */
+/** Bound the amount typed between focus, takeover and Stop checks. */
 export const TYPE_CHUNK = 16
 const MAX_NAMES = 2000
 
@@ -34,18 +34,27 @@ export const whenAborted = (signal: AbortSignal): Effect.Effect<void> =>
 
 export const centre = (r: ScreenRect) => ({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) })
 
-/** Split text for typing without breaking a surrogate pair. */
-export const typeChunks = (text: string, size = TYPE_CHUNK): string[] => {
-  const chars = Array.from(text)
+/** Windows turns tabs and line feeds into key presses that can change focus.
+ * Start a fresh target check before any more text, keeping surrogate pairs intact. */
+export const typeChunks = (text: string, size = TYPE_CHUNK, splitKeys = false): string[] => {
   const out: string[] = []
-  for (let i = 0; i < chars.length; i += size) out.push(chars.slice(i, i + size).join(''))
+  let part = '', count = 0
+  for (const char of text) {
+    part += char
+    if (++count >= size || (splitKeys && (char === '\n' || char === '\t'))) {
+      out.push(part)
+      part = ''
+      count = 0
+    }
+  }
+  if (part) out.push(part)
   return out
 }
 
 export const sameWindow = (a: WindowInfo, b: WindowInfo) =>
   a.process === b.process && (a.id || b.id ? a.id === b.id : a.title === b.title)
 
-const sameField = (a: FocusedControl, b: FocusedControl) =>
+export const sameField = (a: FocusedControl, b: FocusedControl) =>
   a.id || b.id ? a.id === b.id : a.type === b.type && a.name === b.name
 
 const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
@@ -55,8 +64,9 @@ type Capture = (signal: AbortSignal, ...args: Parameters<Platform['screenshot']>
 
 export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.screenshot(...args)) => {
   let shot: Pick<Screenshot, 'imageWidth' | 'imageHeight' | 'screen' | 'window'> | null = null
-  // Keep identity only, never a field value. The next dispatch may be delayed by an approval.
-  let verified: { window: WindowInfo; field: FocusedControl | null } | null = null
+  // Recheck the last verified postcondition after any intervening approval.
+  type Recheck = (window: WindowInfo) => Effect.Effect<boolean>
+  let verified: Recheck | null = null
   let leftAt: { x: number; y: number } | null = null
   let graceUntil = 0
   const leave = (at: { x: number; y: number }) => {
@@ -122,17 +132,14 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     yield* checkFrame(fg)
     const prior = verified
     verified = null
-    if (prior) {
-      const current = prior.field ? yield* focused() : null
-      if (!sameWindow(prior.window, fg) || (prior.field && (!current || !sameField(prior.field, current)))) {
-        shot = null
-        return yield* new ControlError({ message: 'The verified target changed. No input was sent. Check the screen again.' })
-      }
+    if (prior && (!mayInspect() || !(yield* prior(fg)))) {
+      shot = null
+      return yield* new ControlError({ message: 'The verified target changed. No input was sent. Check the screen again.' })
     }
     yield* checkInput
     return fg
   })
-  const confirmEntry = (window: WindowInfo, field: FocusedControl | null) => Effect.gen(function* () {
+  const confirmEntry = (window: WindowInfo, field: FocusedControl | null, expectedText?: string) => Effect.gen(function* () {
     yield* pointer
     const current = yield* lift(() => p.actualForeground?.() ?? p.foreground())
     const now = field && (yield* focused())
@@ -140,6 +147,8 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       shot = null
       return yield* new ControlError({ message: 'Focus changed during entry. Some text may have been entered. Check the field before continuing.' })
     }
+    if (expectedText != null && (!now || now.valueTruncated || now.value !== expectedText || expectedText.endsWith('…')))
+      return yield* new ControlError({ message: 'Could not verify the completed field. Enter was not pressed. Inspect the field before continuing.' })
     yield* checkInput
   })
 
@@ -175,9 +184,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     interrupt,
     foreground: () => lift(() => p.foreground()),
     actualForeground: () => lift(() => p.actualForeground?.() ?? p.foreground()),
-    rememberVerified: (window: WindowInfo, field: FocusedControl | null) => {
-      verified = { window, field: field && { type: field.type, name: field.name, id: field.id } }
-    },
+    rememberVerified: (check: Recheck) => { verified = check },
     elementState: (id: number) => p.elementState ? lift(() => p.elementState!(id)) : Effect.succeed(null),
     checkFrame: () => lift(() => p.foreground()).pipe(Effect.flatMap(checkFrame)),
     checkInput,
@@ -248,12 +255,21 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
     drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => act(() => p.drag(x1, y1, x2, y2), { x: x2, y: y2 }),
     scroll: (x: number, y: number, dy: number, dx: number): Act<void> => act(() => p.scroll(x, y, dy, dx), { x, y }),
-    type: (text: string, submit = false): Act<void> =>
+    type: (text: string, submit = false, target?: string): Act<'typed' | 'already set'> =>
       Effect.gen(function* () {
         const window = yield* preflight
-        const parts = typeChunks(text, p.typeChunkSize)
+        const parts = typeChunks(text, p.typeChunkSize, p.name === 'windows')
         const monitor = parts.length > 1 || submit
-        const field = monitor ? yield* focused() : null
+        const field = monitor || target ? yield* focused() : null
+        if (target) {
+          if (!field || field.name.trim().toLowerCase() !== target.trim().toLowerCase())
+            return yield* new ControlError({ message: 'The requested field does not have focus. No text was entered.' })
+          if (!field.valueTruncated && field.value === text && !text.endsWith('…')) return 'already set' as const
+          // A caret can be anywhere in a partially filled field. Appending the
+          // full goal or guessing a missing suffix would risk corrupting it.
+          if (field.value !== '' || field.valueTruncated)
+            return yield* new ControlError({ message: 'The field is not known to be empty. No text was entered. Inspect it and use the field id to replace its text if appropriate.' })
+        }
         if (monitor && !leftAt && Date.now() >= graceUntil) leftAt = yield* lift(() => p.cursor())
         for (const [i, part] of parts.entries()) {
           if (i) yield* p.checksTypingTarget ? pointer : confirmEntry(window, field)
@@ -261,16 +277,17 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
           yield* lift(() => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part))
         }
         if (submit) {
-          yield* confirmEntry(window, field)
+          yield* confirmEntry(window, field, target ? text : undefined)
           yield* lift(() => p.keys('enter'))
         }
+        return 'typed' as const
       }),
-    submitField: (id: number, window: WindowInfo): Act<void> => Effect.gen(function* () {
+    submitField: (id: number, window: WindowInfo, expectedText?: string): Act<void> => Effect.gen(function* () {
       const field = yield* focused()
       const expected = names.get(id)
       if (expected && field && field.name !== expected)
         return yield* new ControlError({ message: 'The intended field does not have focus. Enter was not pressed.' })
-      yield* confirmEntry(window, field)
+      yield* confirmEntry(window, field, expectedText)
       yield* lift(() => p.keys('enter'))
     }),
     keys: (combo: string): Act<void> => act(() => p.keys(combo)),
@@ -285,25 +302,40 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         )
       ),
     elementName: (id: number): string | undefined => names.get(id),
-    invoke: (id: number): Act<string> =>
+    invoke: (id: number, goal?: Pick<UiElement, 'checked' | 'selected' | 'expanded'>): Act<string> =>
       Effect.gen(function* () {
-        yield* checkpoint
-        const r = yield* lift(() => p.elementRect(id))
-        const how = yield* act(() => p.invoke(id))
+        yield* preflight
+        let r: ScreenRect
+        if (goal) {
+          // A blind second toggle could undo the first. Read the live control
+          // after focus restoration, even when the model reuses an older list.
+          const current = mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null
+          const keys = (['checked', 'selected', 'expanded'] as const).filter(key => goal[key] != null)
+          if (!current || current.id !== id || current.disabled || keys.some(key => typeof current[key] !== 'boolean'))
+            return yield* new ControlError({ message: 'Could not confirm the control state. No click was sent. Inspect the control before continuing.' })
+          if (keys.every(key => current[key] === goal[key])) return 'already set'
+          r = current
+        } else r = yield* lift(() => p.elementRect(id))
+        yield* pointer
+        const how = yield* lift(() => p.invoke(id))
         // Only a fallback click moves the cursor; UI Automation patterns don't.
         if (how === 'clicked') leave(centre(r))
         return how
       }),
-    setValue: (id: number, text: string): Act<string> =>
-      p.name !== 'macos'
-        ? act(() => p.setValue(id, text))
-        : // macOS puts text in a control by clicking it first, which leaves the pointer on it. Not
-          // noted, the next action took that for the user grabbing the mouse and paused.
-          Effect.gen(function* () {
-            yield* checkpoint
-            const r = yield* lift(() => p.elementRect(id))
-            return yield* act(() => p.setValue(id, text), centre(r))
-          }),
+    setValue: (id: number, text: string, matchValue = false): Act<string> =>
+      Effect.gen(function* () {
+        yield* preflight
+        const current = matchValue && mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null
+        if (matchValue && (!current || current.id !== id || current.disabled))
+          return yield* new ControlError({ message: 'Could not confirm the target field. No text was entered.' })
+        if (current && !current.valueTruncated && current.value === text && !text.endsWith('…')) return 'already set'
+        // macOS clicks before entry. This is our cursor move, not a user takeover.
+        const at = p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
+        if (current || at) yield* pointer
+        const how = yield* lift(() => p.setValue(id, text))
+        if (at) leave(at)
+        return how
+      }),
     elementRect: (id: number): Ctl<ScreenRect> => lift(() => p.elementRect(id)),
     /** Map a point from the last screenshot to screen space and return the control there, if any. */
     elementAtImagePoint: (x: number, y: number): Ctl<{ point: { x: number; y: number }; rect: ScreenRect | null }> =>

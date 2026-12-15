@@ -4,13 +4,14 @@
   import type { MemoryRecord, MemoryRevision, MemoryRun, MemoryVersion, MemoryWriter, ReconcilerRun, Settings, UpdateState } from '@shared/types'
   import { shortcut } from '@/lib/keys'
   import { modelName } from '@shared/models'
-  import { BACKGROUNDS, CODE_FONTS, READING_FONTS, READING_SIZES, UI_FONTS, appearance, type FontOption, type ReadingSize } from '@/lib/appearance.svelte'
+  import { CODE_FONTS, READING_FONTS, READING_SIZES, UI_FONTS, appearance, type FontOption, type ReadingSize } from '@/lib/appearance.svelte'
   import { fade, pop } from '@/lib/motion'
   import { app } from '@/lib/store.svelte'
   import { debounced } from '@/lib/debounce'
   import { focusSelect } from '@/lib/focus'
   import { dimsBar, theme, type ThemePref } from '@/lib/theme.svelte'
   import { confirmRestart } from '@/lib/confirm.svelte'
+  import BackgroundPicker from './BackgroundPicker.svelte'
   import SkillsSettings from './SkillsSettings.svelte'
   import SecretsSettings from './SecretsSettings.svelte'
   import RemoteSettings from './RemoteSettings.svelte'
@@ -47,7 +48,7 @@
     { id: 'model', label: 'Model', icon: 'sparkle', keywords: 'small summaries artifacts' },
     { id: 'memory', label: 'Memory', icon: 'brain', keywords: 'history facts lessons review' },
     { id: 'voice', label: 'Voice', icon: 'mic', keywords: 'microphone speech language transcription' },
-    { id: 'appearance', label: 'Appearance', icon: 'sun', keywords: 'theme light dark wallpaper landscape background fonts reading size pin keep on top' },
+    { id: 'appearance', label: 'Appearance', icon: 'sun', keywords: 'theme light dark wallpaper landscape background gradient solid color colour fonts reading size pin keep on top' },
     { id: 'devices', label: 'Devices', icon: 'monitor', keywords: 'remote access phone pairing' },
     { id: 'about', label: 'About', icon: 'info', keywords: 'version updates' }
   ]
@@ -424,7 +425,7 @@
     class="settings-card relative flex h-[min(748px,calc(var(--vvh,100vh)-var(--card-top)-24px))] w-[min(992px,calc(100vw-48px))] overflow-hidden rounded-2xl outline-none max-sm:h-full max-sm:w-full max-sm:rounded-none max-sm:pt-[var(--safe-t)]"
     transition:pop={{ duration: 170 }}
   >
-    <nav style:--scene={`url("${appearance.background.preview[theme.resolved]}")`} class="settings-nav flex w-[clamp(192px,24vw,244px)] shrink-0 flex-col px-3 pt-6" aria-label="Settings sections">
+    <nav style:--scene={appearance.background.preview[theme.resolved]} class="settings-nav flex w-[clamp(192px,24vw,244px)] shrink-0 flex-col px-3 pt-6" aria-label="Settings sections">
       <div class="mb-4 flex items-center justify-between px-2">
         <h2 class="t-title flex items-center gap-2"><Mascot size={32} />Settings</h2>
         <button class="icon-btn sm:!hidden" aria-label="Close settings" onclick={close}><Icon name="x" size={16} /></button>
@@ -848,40 +849,11 @@
           </header>
           <div class="group-card">
             <div class="srow">
-              <div class="l"><b>Theme</b><span>Each landscape has a day and night view.</span></div>
+              <div class="l"><b>Theme</b><span>Backgrounds adapt to light and dark mode.</span></div>
               <Segmented options={themes} value={theme.pref} onpick={(v) => theme.set(v as ThemePref)} />
             </div>
             <div class="srow !block">
-              <fieldset>
-                <legend class="font-medium">Background</legend>
-                <div class="scene-picker mt-3 grid grid-cols-2 gap-3">
-                  {#each BACKGROUNDS as scene (scene.id)}
-                    {@const selected = appearance.background.id === scene.id}
-                    <label class="relative cursor-pointer text-center text-caption">
-                      <input
-                        type="radio"
-                        name="background"
-                        class="peer sr-only"
-                        value={scene.id}
-                        checked={selected}
-                        onchange={() => appearance.set('background', scene.id)}
-                      />
-                      <img
-                        class="mb-2 aspect-[4/3] w-full rounded-xl object-cover transition-shadow peer-checked:ring-2 peer-checked:ring-accent peer-checked:ring-offset-2 peer-checked:ring-offset-canvas peer-focus-visible:outline-2 peer-focus-visible:outline-offset-4"
-                        src={scene.preview[theme.resolved]}
-                        draggable="false"
-                        alt=""
-                      />
-                      {#if selected}
-                        <span class="absolute top-1.5 right-1.5 grid size-5 place-items-center rounded-full bg-accent text-white shadow-sm">
-                          <Icon name="check" size={14} />
-                        </span>
-                      {/if}
-                      <span class={selected ? 'font-medium text-fg' : 'text-fg-3'}>{scene.label}</span>
-                    </label>
-                  {/each}
-                </div>
-              </fieldset>
+              <BackgroundPicker />
             </div>
             <div class="srow !flex-nowrap">
               <div class="l"><b>Keep on top</b><span>Keep Tomo above other windows.</span></div>
@@ -1024,8 +996,15 @@
     inset: auto 0 0;
     height: min(46%, 300px);
     z-index: -1;
-    background: var(--scene) 55% 60% / cover;
+    background: var(--scene);
+    background-position: 55% 60%;
+    background-size: cover;
     mask-image: linear-gradient(transparent, rgb(0 0 0 / .22) 65%, rgb(0 0 0 / .68));
+  }
+  :global([data-background='solid']) .settings-nav::before,
+  :global([data-background='gradient']) .settings-nav::before {
+    /* Custom colors can be pure white or black under the navigation labels. */
+    opacity: .38;
   }
   .settings-search {
     background: var(--wash);
@@ -1111,11 +1090,6 @@
   @container (max-width: 390px) {
     .font-options {
       grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-  }
-  @container (min-width: 510px) {
-    .scene-picker {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
     }
   }
   @container (max-width: 460px) {

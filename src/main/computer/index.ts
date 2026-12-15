@@ -77,7 +77,7 @@ export const PROTECT_MS = 80
 const NOTCH_MAX = 60
 
 /** Show-me steps a click on the control completes ("Click Display", "Turn on Night light"); not "Type…" or "Drag…". */
-export const CLICK_STEP = /^(?!.*\b(?:twice|double|triple|right[- ]click|secondary|ctrl|shift|alt|control[- ]click)\b)\s*(click|tap|select|choose|pick|open|toggle|turn (on|off)|switch (on|off)|check|uncheck|tick|untick|expand)\b/i
+export const CLICK_STEP = /^(?![\s\S]*\b(?:twice|double|triple|right[- ]click|secondary|ctrl|shift|alt|cmd|command|option|control[- ]click|drag|hold|then)\b)\s*(click|tap|select|choose|pick|open|toggle|turn (on|off)|switch (on|off)|check|uncheck|tick|untick|expand)\b/i
 export const CLICK_POLL_MS = 40
 /** After a click inside the spotlight, the app gets this long to react before the step counts as done. */
 export const CLICK_SETTLE_MS = 600
@@ -177,9 +177,10 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     }
     const w = interaction.teachWait()
     if (w?.id !== a.id) return
-    // "Do it for me" is "just do it" typed: the reply may act from the next tool call on.
-    if (a.kind === 'hand_over') modeSetters.get(w.messageId)?.('do')
-    void Effect.runFork(interaction.resolveTeach({ kind: a.kind }, a.id))
+    // Claim the wait synchronously. A double press (Done followed by Do it for me)
+    // must never switch modes once another answer has already won.
+    if (Effect.runSync(interaction.resolveTeach({ kind: a.kind }, a.id)) && a.kind === 'hand_over')
+      modeSetters.get(w.messageId)?.('do')
   })
   interaction.subscribe((w) => {
     if (w?.kind === 'approval' && w.id !== approvalAt.id) approvalAt = { id: w.id, at: Date.now() }
@@ -197,14 +198,15 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     clicks = null
   }
   const watchClicks = () => {
-    const t = interaction.teachTarget()
-    const id = t?.id && p?.pressed && CLICK_STEP.test(t.instruction) ? t.id : null
+    const t = interaction.current()?.kind === 'teach' ? interaction.teachTarget() : null
+    const id = t?.id && t.rect && p?.pressed && CLICK_STEP.test(t.instruction) ? t.id : null
     if (id === (clicks?.id ?? null)) return
     unwatchClicks()
     if (!id || !p?.pressed) return
     // A button already down when the step appears, or held while moving from
     // the overlay into the target, is not a new press inside the spotlight.
     let wasDown = true
+    let pressedInside = false
     let busy = false
     const timer = setInterval(() => {
       if (busy) return
@@ -213,16 +215,25 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         const c = await p.pressed!()
         const fresh = !wasDown
         wasDown = !!c
-        if (!fresh || !c || overlay.pointerOnControl?.() || pointsNow()) return
         const r = interaction.teachTarget()
-        if (r?.id !== id || clicks?.id !== id) return
-        const inside =
-          c.x >= r.rect.x - CLICK_SLOP && c.x < r.rect.x + r.rect.width + CLICK_SLOP && c.y >= r.rect.y - CLICK_SLOP && c.y < r.rect.y + r.rect.height + CLICK_SLOP
-        if (!inside) return
+        if (r?.id !== id || !r.rect || clicks?.timer !== timer) return
+        if (overlay.pointerOnControl?.() || pointsNow()) {
+          pressedInside = false
+          return
+        }
+        // A press is not a click until released. Discard a drag out of the
+        // target, even if the pointer later moves back in while held.
+        if (c) {
+          pressedInside = (fresh || pressedInside) &&
+            c.x >= r.rect.x - CLICK_SLOP && c.x < r.rect.x + r.rect.width + CLICK_SLOP &&
+            c.y >= r.rect.y - CLICK_SLOP && c.y < r.rect.y + r.rect.height + CLICK_SLOP
+          return
+        }
+        if (!pressedInside) return
         unwatchClicks()
         setTimeout(() => void Effect.runFork(interaction.resolveTeach({ kind: 'clicked' }, id)), CLICK_SETTLE_MS)
       })()
-        .catch(() => undefined)
+        .catch(() => { pressedInside = false; wasDown = true })
         .finally(() => (busy = false))
     }, CLICK_POLL_MS)
     timer.unref?.()

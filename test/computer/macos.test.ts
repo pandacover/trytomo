@@ -257,6 +257,7 @@ describe('macOS live state and targeting', () => {
     await p.invoke(id)
     expect(runs.find((r) => r.script.includes('CGEventCreateMouseEvent'))!.script).toContain('[5,590,12]')
     state.covered = true
+    await expect(p.elementState!(id)).rejects.toThrow('covered')
     await expect(p.invoke(id)).rejects.toThrow('covered')
     state.covered = false
     state.changed = true

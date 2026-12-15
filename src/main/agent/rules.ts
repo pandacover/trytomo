@@ -208,7 +208,13 @@ export const ruled =
       if (!ownsTool(m, name)) return m.canUseTool ? m.canUseTool(name, input, signal) : null
       const d = gate.decide(name, input)
       if (d.verdict === 'block') return { behavior: 'deny', message: d.reason ?? DENIED }
-      if (d.verdict === 'ask' && !(await gate.ask(ctx, d.title, d.detail, signal, d.rule ?? undefined).catch(() => false))) return { behavior: 'deny', message: DENIED }
+      if (d.verdict === 'ask') {
+        const ok = await gate.ask(ctx, d.title, d.detail, signal, d.rule ?? undefined).catch(() => false)
+        if (!ok || signal.aborted) return { behavior: 'deny', message: DENIED }
+        // The user may have switched back to Show me while the card was open.
+        const current = gate.decide(name, input)
+        if (current.verdict === 'block') return { behavior: 'deny', message: current.reason ?? DENIED }
+      }
       return (m.canUseTool ? await m.canUseTool(name, input, signal) : null) ?? { behavior: 'allow', updatedInput: input }
     }
     return { ...m, canUseTool }

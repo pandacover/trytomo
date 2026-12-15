@@ -1247,6 +1247,26 @@ describe('rules', () => {
     r.permission.behavior === 'deny' ? `denied: ${r.permission.message}` : (r.result?.content ?? []).map((c) => c.text ?? '').join('').slice(0, 30)
   const waitsOf = (t: ReturnType<typeof setup>) => t.events.flatMap((e) => (e.type === 'computer' ? [e.waiting] : []))
 
+  test('switching to Show me revokes an outstanding browser action and blocks scripts', async () => {
+    const log: string[] = []
+    const out: string[] = []
+    const t = setup(async function* (t) {
+      out.push(textOf(yield* t.tool('mcp__browser__click', { ref: 'e1' })))
+      out.push(textOf(yield* t.tool('mcp__browser__evaluate', { code: 'return true' })))
+      yield* t.text('Your turn.')
+      yield t.result()
+    }, undefined, undefined, log, { platform: fakePlatform().p, overlay: fakeOverlay().port })
+    const s = await t.run(chatWith(['browser', 'computer'], { 'browser.act': 'ask', 'browser.script': 'allow' }))
+    await t.run(sendTo(s, s.rootId, 'Click the button'))
+    await settle(() => waitsOf(t).at(-1)?.kind === 'approval')
+    const card = waitsOf(t).at(-1)!
+    await t.run(Chat.use((c) => c.setComputerMode({ sessionId: s.id, messageId: card.messageId, mode: 'teach' })))
+    await t.run(ComputerUse.use((c) => c.approve(card.id, true)))
+    await t.waitForDone(1)
+    expect(out).toEqual([expect.stringContaining('denied: In Show me'), expect.stringContaining('denied: In Show me')])
+    expect(log.some((l) => l.startsWith('click') || l.startsWith('evaluate'))).toBe(false)
+  })
+
   test('a blocked tool is refused in the reply with why, and never runs; the rest of the module still works', async () => {
     const out: string[] = []
     const log: string[] = []
