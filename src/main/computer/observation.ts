@@ -6,6 +6,8 @@ import { compareCrops, type decodeFrame } from './visual'
 
 /** Action arguments that can narrow feedback. None of these imply a postcondition. */
 export interface Feedback {
+  scope?: WindowInfo
+  timeout_ms?: number
   screenshot?: boolean
   expect?: Expectation
   inspect?: ScreenRect

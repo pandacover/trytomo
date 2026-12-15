@@ -11,6 +11,7 @@ export class UserTookOver extends Data.TaggedError('UserTookOver')<{}> {}
 export class Stopped extends Data.TaggedError('Stopped')<{}> {}
 
 type Ctl<A> = Effect.Effect<A, ControlError>
+type ElementTarget = number | ((window: WindowInfo) => Ctl<UiElement>)
 type Act<A> = Effect.Effect<A, ControlError | UserTookOver | Stopped>
 
 const TAKEOVER_PX = 28
@@ -186,6 +187,14 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       Effect.andThen(dispatch(f)),
       Effect.tap(() => Effect.sync(() => cursorAfter && leave(cursorAfter)))
     )
+
+  const resolveElement = (target: ElementTarget) => Effect.gen(function* () {
+    const window = yield* preflight
+    if (typeof target === 'number') return { id: target, live: null, window }
+    if (!mayInspect()) return yield* new ControlError({ message: 'Screen access is required for a named target.' })
+    const live = yield* target(window)
+    return { id: live.id, live, window }
+  })
 
   const needShot = Effect.suspend(() =>
     shot ? Effect.succeed(shot) : Effect.fail(new ControlError({ message: 'Call look_at_screen first so coordinates have a frame of reference.' }))
@@ -433,33 +442,37 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         )
       ),
     elementName: (id: number): string | undefined => names.get(id),
-    invoke: (id: number, goal?: Pick<UiElement, 'checked' | 'selected' | 'expanded'>): Act<string> =>
+    invoke: (target: ElementTarget, goal?: Pick<UiElement, 'checked' | 'selected' | 'expanded'>): Act<string> =>
       Effect.gen(function* () {
-        const window = yield* preflight
+        const { id, live, window } = yield* resolveElement(target)
         let r: ScreenRect
         if (goal) {
           // A blind second toggle could undo the first. Read the live control
           // after focus restoration, even when the model reuses an older list.
-          const current = mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null
+          const current = live ?? (mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null)
           const keys = (['checked', 'selected', 'expanded'] as const).filter(key => goal[key] != null)
           if (!current || current.id !== id || current.disabled || keys.some(key => typeof current[key] !== 'boolean'))
             return yield* new ControlError({ message: 'Could not confirm the control state. No click was sent. Inspect the control before continuing.' })
           if (keys.every(key => current[key] === goal[key])) return 'already set'
           r = current
-        } else r = yield* lift(() => p.elementRect(id))
+        } else r = live ?? (yield* lift(() => p.elementRect(id)))
         yield* pointer
         const how = yield* guarded(window, { kind: 'invoke', id }, () => p.invoke(id))
         // Only a fallback click moves the cursor; UI Automation patterns don't.
         if (how === 'clicked') leave(centre(r))
         return how
       }),
-    setValue: (id: number, text: string, matchValue = false): Act<string> =>
+    setValue: (target: ElementTarget, text: string, matchValue = false): Act<string> =>
       Effect.gen(function* () {
-        const window = yield* preflight
-        const current = matchValue && mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null
+        const { id, live, window } = yield* resolveElement(target)
+        const current = live ?? (matchValue && mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null)
+        if (live && (!/^(Edit|TextField|TextArea|ComboBox)$/i.test(live.type) || live.value == null || live.valueTruncated || live.value.endsWith('…')))
+          return yield* new ControlError({ message: 'Cannot confirm a readable text field. No text was entered.' })
         if (matchValue && (!current || current.id !== id || current.disabled))
           return yield* new ControlError({ message: 'Could not confirm the target field. No text was entered.' })
         if (current && !current.valueTruncated && current.value === text && !text.endsWith('…')) return 'already set'
+        if (live && live.value !== '')
+          return yield* new ControlError({ message: 'The field has other text. Inspect it before replacing anything.' })
         // macOS clicks before entry. This is our cursor move, not a user takeover.
         const at = p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
         if (current || at) yield* pointer

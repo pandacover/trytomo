@@ -2,7 +2,8 @@ import { createSdkMcpServer, tool } from '../agent/runtime'
 import { Cause, Effect } from 'effect'
 import { z } from 'zod'
 import { pathInput } from './paths'
-import { expectation, ready, sameContext, verify } from './verification'
+import { exact, liveTarget, resolveInput, sameTarget, switchTarget, type LiveTarget } from './targets'
+import { expectation, liveExpectation, ready, sameContext, verify, type Expectation } from './verification'
 import { changedRegion, localArea, stableChange, trackChange, type Feedback } from './observation'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
@@ -207,7 +208,16 @@ const allToolDefs = (d: ToolDeps) => {
     })
     const operationBody = name === 'wait' ? timed('settleMs', eff)
       : guarded || name === 'find_files' || name === 'ui_elements' || name === 'list_windows' ? timed('executionMs', eff) : eff
-    const withFeedback = opts.feedback ? observe(name, opts.feedback, operationBody) : operationBody
+    const feedback = opts.feedback
+    const observed = feedback ? observe(name, feedback, operationBody) : operationBody
+    const withFeedback = feedback?.expect?.target ? observed.pipe(Effect.timeoutOrElse({
+      duration: feedback.timeout_ms ?? 3000,
+      orElse: () => Effect.sync(() => {
+        d.control.interrupt()
+        d.control.forgetShot()
+        return text('Uncertain. Step deadline reached. Inspect the result before retrying.', true)
+      })
+    })) : observed
     const operation = guarded ? Effect.andThen(d.control.checkInput, withFeedback) : withFeedback
     // MCP may cancel one call while its reply is still alive (e.g. timeout).
     const request = (opts.request as { signal?: AbortSignal } | undefined)?.signal
@@ -236,7 +246,7 @@ const allToolDefs = (d: ToolDeps) => {
                 true
               )
             }
-            return text(e.message ?? String(e), true)
+            return text((feedback?.expect?.target ? 'Uncertain. ' : '') + (e.message ?? String(e)), true)
           })
         ),
         Effect.raceFirst(Effect.andThen(d.control.whenStopped, stopped)),
@@ -303,7 +313,7 @@ const allToolDefs = (d: ToolDeps) => {
     }
     if (o.expect && o.inspect) return text('Choose a local expectation or an inspection region, not both.', true)
     const before = c.lastWindow()
-    const initial = o.expect && !before ? yield* c.foreground() : before
+    const initial = o.expect && !o.expect.target && !before && !o.expect.window ? yield* c.foreground() : before
     const focus = name === 'press_keys' || name === 'click' || name === 'type_text'
     const secret = name === 'type_text' && hasSecretRef(o.text ?? '')
     const auto = o.screenshot == null && !o.expect && !o.inspect
@@ -321,9 +331,11 @@ const allToolDefs = (d: ToolDeps) => {
     if (o.shouldCapture?.() === false || !allowed()) return { ...r, _meta: review }
     const did = r.content[0]?.type === 'text' ? r.content[0].text : ''
     if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
-    let verdict = o.expect ? yield* timed('verificationMs', verify(c, o.expect, initial)) : null
+    let verdict = o.expect ? yield* timed('verificationMs', verify(c, o.expect, o.scope ?? initial, o.expect.target ? o.timeout_ms ?? 3000 : undefined)) : null
     if (verdict) trace?.verdict(verdict)
-    const summary = () => scrubSecrets(did + (verdict ? ` Local check: ${verdict}.` : ''))
+    const summary = () => scrubSecrets((o.expect?.target && verdict === 'verified' ? 'Completed. ' : '') + did + (verdict ? ` Local check: ${verdict}.` : ''))
+    if (o.expect?.target && verdict !== 'verified')
+      return { ...text('Uncertain. ' + summary() + ' Inspect the current state before retrying.', true), _meta: review }
     if (o.screenshot === false && !first && !verdict) return r
     if (verdict === 'verified' && (o.screenshot !== true || secret) && allowed())
       return { ...text(summary()), _meta: { 'tomo/verified': true } }
@@ -394,6 +406,14 @@ const allToolDefs = (d: ToolDeps) => {
     inspect: zoomArea.optional().describe('Review a stable change here with before/after crops in full-frame coordinates. Falls back to a full frame. Ends a batch.')
   }
 
+  const namedFeedback = {
+    ...feedback,
+    expect: z.union([expectation, liveExpectation]).optional(),
+    timeout_ms: z.number().int().min(100).max(5000).optional().describe('Deadline for a named step including its check, default 3000 ms')
+  }
+  const target = liveTarget.optional().describe('Resolve live in the foreground window. Requires expect. No pixels or element id.')
+  const namedDetail = (t: LiveTarget) => scrubSecrets(`${t.process} · ${t.role} “${clip(t.label, 48)}”`)
+  const invalid = (reason: string) => Promise.resolve(text('Skipped without running. ' + reason, true))
   return [
     tool(
       'look_at_screen',
@@ -521,7 +541,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'click',
-      `Click in the active app on the user's computer. Give an element id from ui_elements (preferred), or x/y pixels in the latest full screenshot. double / triple click (triple selects a line or paragraph); modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}).`,
+      `Click in the active app on the user's computer. Give an element id from ui_elements, x/y pixels in the latest full screenshot, or a named target with expect.target for a control that will appear or change state. double / triple click (triple selects a line or paragraph); modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}). Answers with a screenshot taken just after.`,
       {
         element: z.number().int().optional(),
         x: z.number().optional(),
@@ -530,9 +550,24 @@ const allToolDefs = (d: ToolDeps) => {
         double: z.boolean().optional(),
         triple: z.boolean().optional(),
         modifiers: z.array(z.enum(['ctrl', 'shift', 'alt', 'cmd'])).optional().describe(d.control.platform === 'macos' ? 'cmd is Command' : 'ctrl, shift or alt'),
-        ...feedback
+        target, ...namedFeedback
       },
       (a, request) => {
+        if (a.target) {
+          const e: Expectation | undefined = a.expect
+          if (!d.control.controls || a.element != null || a.x != null || a.y != null || a.double || a.triple ||
+              a.modifiers?.length || (a.button && a.button !== 'left') || !e?.target || !exact(e.target.process, a.target.process))
+            return invalid('A named click needs a single left click and expect.target in the same app.')
+          const same = sameTarget(a.target, e.target)
+          const goal = same && (e.checked != null || e.selected != null || e.expanded != null) ? e : undefined
+          if (same && !goal) return invalid('Specify a state change or a different control that will appear.')
+          const o: Feedback = { ...a, expect: e }
+          const resolve = resolveInput(d.control, a.target, w => { o.scope = w }, same ? undefined : e.target)
+          return run('click', 'Click', namedDetail(a.target), d.control.invoke(resolve, goal).pipe(
+            Effect.map(how => text(how === 'already set' ? 'Already in the requested state. No click sent.' : `Done (${how}).`))
+          ), { acting: true, request, feedback: o })
+        }
+        if ((a.expect && 'target' in a.expect) || a.timeout_ms != null) return invalid('Give a live target for a named click.')
         const mods = [...new Set(a.modifiers ?? [])]
         const kind = a.triple ? 'Triple-click' : a.double ? 'Double-click' : a.button === 'right' ? 'Right-click' : 'Click'
         return run(
@@ -545,7 +580,7 @@ const allToolDefs = (d: ToolDeps) => {
             let did = 'Clicked.'
             if (a.element != null) {
               if (button === 'left' && count === 1 && !mods.length) {
-                const e = a.expect
+                const e: Expectation | undefined = a.expect
                 const goal = e?.element === a.element && (e.checked != null || e.expanded != null || e.selected != null) ? e : undefined
                 const how = yield* d.control.invoke(a.element, goal)
                 if (how === 'already set') trace?.skip('alreadySet')
@@ -593,10 +628,23 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'type_text',
-      "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With a live text field id, its text is replaced. Set submit to press Enter afterwards. The tool pauses for approval before a verified submission. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed.",
-      { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), ...feedback },
+      "Type text in the active app. A named target fills an empty field and requires expect.value equal to text, without submit. Without element or target, text is typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed. Answers with a screenshot taken just after and, where it can be read, the control that has focus.",
+      { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), target, ...namedFeedback },
       (a, request) => {
-        // Neither drafts nor substituted secrets belong in the saved step or live activity.
+        if (a.target) {
+          const e: Expectation | undefined = a.expect
+          if (!d.control.controls || a.element != null || a.submit || !a.text || a.text.length > 80 || /[\r\n\t]/.test(a.text) ||
+              a.text.endsWith('…') || hasSecretRef(a.text) || e?.value !== a.text || e.element || e.focus || e.window ||
+              (e.target && !sameTarget(e.target, a.target)) || e.checked != null || e.selected != null || e.expanded != null)
+            return invalid('Use a named field with expect.value equal to the exact short non-sensitive text. Submit separately.')
+          const o: Feedback = { ...a, expect: { target: a.target, value: a.text } }
+          const resolve = resolveInput(d.control, a.target, w => { o.scope = w })
+          return run('type_text', 'Type', namedDetail(a.target), d.control.setValue(resolve, a.text, true).pipe(
+            Effect.map(how => text(how === 'already set' ? 'Already set. No typing needed.' : 'Filled the field.'))
+          ), { acting: true, request, feedback: o })
+        }
+        if ((a.expect && 'target' in a.expect) || a.timeout_ms != null) return invalid('Give a live target for a named field.')
+        // {{secret:name}} becomes the saved value only here: the step line and the overlay show the name.
         const typed = withSecrets(a.text)
         if ('error' in typed) return Promise.resolve(text(typed.error, true))
         const value = typed.text
@@ -721,15 +769,23 @@ const allToolDefs = (d: ToolDeps) => {
     tool(
       'focus_window',
       'Bring an open window to the front by part of its title or its app name.',
-      { title: z.string().trim().min(1), ...feedback },
-      (a) =>
-        run(
+      { title: z.string().trim().min(1), ...namedFeedback },
+      (a) => {
+        const o: Feedback = { ...a }
+        if (o.expect?.target && (!d.control.controls || !exact(a.title, o.expect.target.window ?? o.expect.target.process)))
+          return invalid('Use the exact destination title or process from expect.target.')
+        if (!o.expect?.target && a.timeout_ms != null) return invalid('Specify expect.target for a named switch.')
+        return run(
           'focus_window',
           'Switch to',
           a.title,
-          d.control.focusWindow(a.title).pipe(Effect.map((w) => text(`Now in "${w.title}" (${w.process}).`))),
-          { acting: true, feedback: a }
-        ),
+          (o.expect?.target ? switchTarget(d.control, a.title, o.expect.target) : d.control.focusWindow(a.title)).pipe(Effect.map((w) => {
+            if (o.expect?.target) o.scope = w
+            return text(`Now in "${w.title}" (${w.process}).`)
+          })),
+          { acting: true, feedback: o }
+        )
+      },
       { searchHint: 'switch to window bring to front focus activate app' }
     ),
 

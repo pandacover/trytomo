@@ -429,6 +429,8 @@ public static class ChatV2Host
         d["pid"] = (int)pid;
         d["title"] = Title(h);
         d["process"] = ProcName(pid);
+        var cls = new StringBuilder(64);
+        if (GetClassName(h, cls, cls.Capacity) > 0 && cls.ToString() == "#32770") d["modal"] = true;
         d["elevated"] = IsElevated(pid);
         d["hostElevated"] = IsElevated((uint)Process.GetCurrentProcess().Id);
         d["monitor"] = MonitorRect(h);
@@ -962,7 +964,11 @@ public static class ChatV2Host
             if (snapOnly && (ct == ControlType.Document || ct == ControlType.MenuBar)) continue;
             types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ct));
         }
-        if (withText) types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+        if (withText)
+        {
+            types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+            types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window));
+        }
         return new AndCondition(new PropertyCondition(AutomationElement.IsOffscreenProperty, false), new OrCondition(types.ToArray()));
     }
 
@@ -981,7 +987,7 @@ public static class ChatV2Host
         var clock = Stopwatch.StartNew();
         var walker = TreeWalker.ControlViewWalker;
         AutomationElement branch = null;
-        try { branch = walker.GetFirstChild(root, cr); } catch { }
+        try { branch = walker.GetFirstChild(root, cr); } catch { return true; }
         bool first = true;
         while (branch != null)
         {
@@ -989,11 +995,11 @@ public static class ChatV2Host
             if (!first && clock.ElapsedMilliseconds > budgetMs) return true;
             first = false;
             AutomationElementCollection found = null;
-            try { found = branch.FindAll(TreeScope.Subtree, cond); } catch { } // the branch went away mid-walk
+            try { found = branch.FindAll(TreeScope.Subtree, cond); } catch { return true; } // the branch went away mid-walk
             if (found != null)
                 foreach (AutomationElement el in found)
                     if (!visit(el)) return true;
-            try { branch = walker.GetNextSibling(branch, cr); } catch { branch = null; }
+            try { branch = walker.GetNextSibling(branch, cr); } catch { return true; }
         }
         return false;
     }
@@ -1019,6 +1025,7 @@ public static class ChatV2Host
         var outList = new List<object>();
         var texts = new List<object>();
         bool truncated = false;
+        bool modal = true.Equals(root.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true));
         using (cr.Activate())
         {
             truncated = FindInBranches(root, treeCondition, cr, UiTreeBudgetMs, delegate (AutomationElement el)
@@ -1027,7 +1034,9 @@ public static class ChatV2Host
                 string name;
                 System.Windows.Rect r;
                 try { ct = el.Cached.ControlType; name = el.Cached.Name ?? ""; r = el.Cached.BoundingRectangle; }
-                catch { return true; }
+                catch { return false; }
+                // Check dialogs before applying the caller's label filter.
+                if (ct == ControlType.Window && true.Equals(CachedProp(el, WindowPattern.IsModalProperty))) modal = true;
                 if (r.IsEmpty || r.Width < 2 || r.Height < 2) return true;
                 foreach (string word in words) if (name.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) return true;
                 bool interactive = Interactive.Contains(ct);
@@ -1052,7 +1061,9 @@ public static class ChatV2Host
         }
         outList.AddRange(texts);
         var res = new Dictionary<string, object>();
-        res["window"] = Describe(target);
+        var window = (Dictionary<string, object>)Describe(target);
+        if (modal) window["modal"] = true;
+        res["window"] = window;
         res["elements"] = outList;
         if (truncated) res["truncated"] = true;
         res["ms"] = clock.ElapsedMilliseconds;
@@ -1068,6 +1079,7 @@ public static class ChatV2Host
         cr.Add(AutomationElement.IsEnabledProperty);
         // Control state, fetched in the same cross-process call; unsupported patterns read as NotSupported.
         cr.Add(AutomationElement.IsPasswordProperty);
+        cr.Add(WindowPattern.IsModalProperty);
         cr.Add(ValuePattern.ValueProperty);
         cr.Add(RangeValuePattern.ValueProperty);
         cr.Add(TogglePattern.ToggleStateProperty);

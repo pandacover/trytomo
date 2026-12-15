@@ -17,6 +17,7 @@ export const MAC_WINDOWS = `
   const frontProcess = () => se.processes.whose({ frontmost:true })[0];
   const describe = (p,w) => {
     const info = windowRef(p,w);
+    if (attr(w,'AXModal') === true || ['AXDialog','AXSystemDialog'].includes(attr(w,'AXSubrole'))) info.modal = true;
     ObjC.import('AppKit');
     const screens = $.NSScreen.screens;
     const top = screens.objectAtIndex(0).frame.size.height;

@@ -19,6 +19,10 @@ export const ACT_TOOLS = new Set<string>(ACT.map(n => desktop + n))
 export const desktopAction = (call: PlannedCall) => ACT_TOOLS.has(call.name) || call.name === desktop + 'reveal_file'
 const observation = new Set(['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'wait'])
 
+const liveStep = ({ name, input }: PlannedCall) =>
+  ((name === desktop + 'click' || name === desktop + 'type_text') && input.target != null) ||
+  (name === desktop + 'focus_window' && (input.expect as { target?: unknown } | undefined)?.target != null)
+
 /**
  * A response can contain several browser and desktop actions. The model has only seen the
  * screen from before that response. A local check can authorize the next
@@ -26,11 +30,14 @@ const observation = new Set(['look_at_screen', 'ui_elements', 'list_windows', 'f
  */
 export const desktopBatch = (calls: PlannedCall[]) => {
   if (!calls.some((c) => c.name.startsWith(desktop) || c.name.startsWith(browser))) return null
+  const deadline = calls.some(liveStep) ? performance.now() + 12_000 : undefined
+  let steps = 0
   let changed = false
   let needsCheck = false
   let skipped: string | undefined
   let reason: 'pixels' | 'unverified' | 'failed' | 'replan' = 'replan'
   return {
+    deadline,
     get reason() { return reason },
     before(call: PlannedCall): string | undefined {
       if (independentRead(call)) return undefined
@@ -44,6 +51,14 @@ export const desktopBatch = (calls: PlannedCall[]) => {
       if (needsCheck && !observation.has(tool) && !def?.readOnly) {
         reason = 'unverified'
         return (skipped = 'The preceding action has no verified outcome. Check its result before deciding what to do next.')
+      }
+      if (deadline != null) {
+        if (++steps > 6 || performance.now() >= deadline)
+          return (skipped = 'Named plan limit reached. Review completed steps and plan again.')
+        if (tool === 'ask_approval' || tool === 'teach_step')
+          return (skipped = 'End the plan before approval or guidance. Request it separately.')
+        if (!liveStep(call) || (changed && tool === 'focus_window'))
+          return (skipped = 'Use a separate response for other actions. Only an initial window switch may precede named steps.')
       }
       return undefined
     },

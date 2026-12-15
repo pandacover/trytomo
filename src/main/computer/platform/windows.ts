@@ -15,6 +15,7 @@ interface HostWindow {
   bounds?: ScreenRect
   title: string
   process: string
+  modal?: boolean
   elevated?: boolean
   hostElevated?: boolean
   minimized?: boolean
@@ -24,6 +25,7 @@ const toWindow = (w: HostWindow): WindowInfo => ({
   ...(w.hwnd ? { id: `${w.pid}:${w.hwnd}` } : {}),
   ...(w.monitor ? { screen: w.monitor } : {}),
   ...(w.bounds ? { bounds: w.bounds } : {}),
+  ...(w.modal ? { modal: true } : {}),
   title: w.title,
   process: w.process,
   ...(w.elevated && !w.hostElevated ? { blocked: true } : {})

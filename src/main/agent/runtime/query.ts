@@ -498,7 +498,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return next
   }
 
-  const callTool = async (call: PlannedCall, skip?: string): Promise<CallOutcome> => {
+  const callTool = async (call: PlannedCall, skip?: string, liveDeadline?: number): Promise<CallOutcome> => {
     const finish = (blocks: ContentBlock[], isError: boolean, extra: Partial<CallOutcome> = {}): CallOutcome => ({
       block: { type: 'tool_result', tool_use_id: call.call_id, content: blocks, ...(isError ? { is_error: true } : {}), ...(skip ? { skipped: true } : {}) },
       item: { type: 'function_call_output', call_id: call.call_id, output: outputOf(blocks.length > 0 ? blocks : [{ type: 'text', text: '(no output)' }]) },
@@ -510,6 +510,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const def = call.def
     if (!def) return finish([{ type: 'text', text: `<tool_use_error>No such tool: ${call.name}. Load deferred tools with ToolSearch first.</tool_use_error>` }], true)
     let input = call.input
+    let approvalBoundary = false
     if (def.kind !== 'toolsearch' && o.canUseTool) {
       const ask = o.canUseTool
       const answer = await askInTurn(() => {
@@ -522,6 +523,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         return finish([{ type: 'text', text: answer.message }], true, answer.interrupt ? { stop: true } : {})
       }
       if (answer.updatedInput) input = answer.updatedInput
+      approvalBoundary = liveDeadline != null && answer.approved === true
     }
     // A correction delivered while waiting for permission must reach the model
     // before this command is journaled or dispatched, even for the first step.
@@ -532,6 +534,17 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         skip = 'The worker received new instructions.'
         return finish([{ type: 'text', text: `Skipped without running. ${skip}\n\n<system-reminder>\n${steering}\n</system-reminder>` }], true)
       }
+    }
+    // Permission may have waited on a human. Never start an expired plan.
+    if (liveDeadline != null) {
+      const remaining = Math.floor(liveDeadline - performance.now())
+      if (remaining < 100) {
+        skip = 'Named plan deadline reached.'
+        return finish([{ type: 'text', text: `Skipped without running. ${skip}` }], true)
+      }
+      const budget = input.timeout_ms ?? 3000
+      if (typeof budget === 'number' && Number.isInteger(budget) && budget <= 5000 && remaining < budget)
+        input = { ...input, timeout_ms: remaining }
     }
     // Only journal approved actions. If the write fails, the action must never start.
     if (!def.readOnly && writer && !step.signal.aborted) {
@@ -577,7 +590,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
         const r = await callMcp(server, def, input)
         if (!server.external && (server.name === 'computer' || server.name === 'browser')) {
-          replan = r._meta?.['tomo/replan'] === true
+          replan = approvalBoundary || r._meta?.['tomo/replan'] === true
           verified = r._meta?.['tomo/verified'] === true
         }
         blocks = blocksOfMcp(r)
@@ -918,7 +931,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           action?.beginAction()
           if (skip && batch) action?.skip(stopped ? 'stopped' : batch.reason)
           else if (!c.def) action?.skip('unavailable')
-          const outcome = save(await callTool(c, skip))
+          const outcome = save(await callTool(c, skip, batch?.deadline))
           action?.skip(step.signal.aborted ? 'stopped' : 'guard')
           outcomes.push(outcome)
           if (outcome.stop || step.signal.aborted) {

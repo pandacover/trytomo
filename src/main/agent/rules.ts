@@ -112,9 +112,12 @@ const preview = (text: string, limit = 120) => {
 /** Both the card and the deputy see the actual action before any secret is substituted. */
 const computerDetail = (tool: string, a: Record<string, unknown>, target: ComputerTarget) => {
   const point = (x: unknown, y: unknown) => `(${x}, ${y})`
-  const at = a.element != null
-    ? [target.elementName && `“${preview(target.elementName, 72)}”`, `element ${a.element}`].filter(Boolean).join(' · ')
-    : a.x != null && a.y != null ? point(a.x, a.y) : 'focused control'
+  const named = a.target as { role?: string; label?: string; process?: string; window?: string } | undefined
+  const at = named?.role && named.label && named.process
+    ? preview([named.process, named.window, `${named.role} “${named.label}”`].filter(Boolean).join(' · '), 180)
+    : a.element != null
+      ? [target.elementName && `“${preview(target.elementName, 72)}”`, `element ${a.element}`].filter(Boolean).join(' · ')
+      : a.x != null && a.y != null ? point(a.x, a.y) : 'focused control'
   const action = () => {
     switch (tool) {
       case 'click': {

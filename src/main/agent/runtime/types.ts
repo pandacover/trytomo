@@ -111,7 +111,7 @@ export type SDKMessage =
   | (SDKUserMessage & { uuid: string; session_id: string })
   | SDKResultMessage
 
-export type PermissionResult = { behavior: 'allow'; updatedInput?: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: boolean }
+export type PermissionResult = { behavior: 'allow'; approved?: boolean; updatedInput?: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: boolean }
 
 export type CanUseTool = (name: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string }) => Promise<PermissionResult>
 

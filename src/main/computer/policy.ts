@@ -101,7 +101,7 @@ export interface PolicyDeps {
   readonly ask: (owner: Owner, title: string, detail: string, kind?: ApprovalKind) => Effect.Effect<boolean>
 }
 
-const allow = (input: Record<string, unknown>): PermissionResult => ({ behavior: 'allow', updatedInput: input })
+const allow = (input: Record<string, unknown>, approved = false): PermissionResult => ({ behavior: 'allow', updatedInput: input, ...(approved ? { approved } : {}) })
 
 /** Show-me blocks input regardless of bot rules. Return null for another tool set's calls. */
 export const makePolicy =
@@ -125,7 +125,7 @@ export const makePolicy =
     const decision = acting ? AbortSignal.any([signal, d.inputSignal()]) : signal
     return Effect.runPromise(d.ask(d.owner, rule.title, rule.detail, rule.rule ?? undefined), { signal: decision })
       .then(
-        (ok): PermissionResult => (ok && !decision.aborted && !d.ended() && (!acting || d.mode() === 'do') ? allow(input) : { behavior: 'deny', message: 'The user denied this.' }),
+        (ok): PermissionResult => (ok && !decision.aborted && !d.ended() && (!acting || d.mode() === 'do') ? allow(input, true) : { behavior: 'deny', message: 'The user denied this.' }),
         (): PermissionResult => ({ behavior: 'deny', message: 'The user denied this.' })
       )
       .finally(() => d.control.answered())

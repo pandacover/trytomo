@@ -19,6 +19,8 @@ export interface WindowInfo {
   process: string
   /** Windows: the target runs elevated and the host does not, so input will be dropped. */
   blocked?: boolean
+  /** A modal dialog or sheet blocks normal controls in this window. */
+  modal?: boolean
 }
 
 export interface Screenshot {

@@ -476,12 +476,12 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     uiTree: async (max, o = {}) => {
       const target = o.window ? await matchWindow(o.window) : await frontApp(true)
       const words = (o.name ?? '').toLowerCase().split(/\s+/).filter(Boolean)
-      const result = await jxa<{ elements: Array<Omit<MacElement, 'id'>>; truncated: boolean }>(`
+      const result = await jxa<{ elements: Array<Omit<MacElement, 'id'>>; truncated: boolean; modal: boolean }>(`
         ${MAC_WINDOWS} ${MAC_CONTROLS}
         const target = ${JSON.stringify(target)};
         const {p,w} = findWindow(target);
         const words = ${JSON.stringify(words)};
-        const out = []; let truncated = false;
+        const out = []; let truncated = false, modal = false;
         const want = new Set(['AXButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText']);
         const all = w.entireContents();
         const t0 = Date.now();
@@ -489,7 +489,9 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
           if (Date.now() - t0 > ${UI_TREE_BUDGET_MS}) { truncated = true; break; }
           try {
             const el = all[index];
-            const role = el.role(); if (!want.has(role)) continue;
+            const role = el.role();
+            if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
+            if (!want.has(role)) continue;
             const name = label(el);
             if (!words.every(word => name.toLowerCase().includes(word))) continue;
             const item = readControl(el,role,name);
@@ -497,11 +499,11 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
             if (out.length >= ${max}) { truncated = true; break; }
             item.ref = { window:target, index, role, name, identifier:attr(el,'AXIdentifier') || null };
             out.push(item);
-          } catch (_) {}
+          } catch (_) { truncated = true; }
         }
-        return { elements:out, truncated };`)
+        return { elements:out, truncated, modal };`)
       const elements = ids.add(result.elements).map(({ ref, ...el }) => el)
-      return { window: target, elements, ...(result.truncated ? { truncated: true } : {}) }
+      return { window: result.modal ? { ...target, modal: true } : target, elements, ...(result.truncated ? { truncated: true } : {}) }
     },
     focused: () => jxa<FocusedControl | null>(`${MAC_WINDOWS} ${MAC_CONTROLS}
       const p = frontProcess();
