@@ -29,7 +29,7 @@ test('a browser approval shows the real destination and covers only one dispatch
 })
 
 test('typing a draft does not submit, but type-and-submit, Enter and send all require approval', async () => {
-  for (const action of [enter, send, { ...send, action: 'type' as const, submit: true }]) {
+  for (const action of [enter, { ...enter, keys: 'Spacebar' }, { ...enter, keys: 'Enter+' }, send, { ...send, action: 'type' as const, submit: true }]) {
     let cards = 0
     const approve = browserAuthorization(async () => { cards++; return false })
     expect(await approve({ ...send, action: 'type', submit: false }, signal)).toBe(true)

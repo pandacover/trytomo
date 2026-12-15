@@ -387,7 +387,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           if (blocked) throw new Error(blocked)
           if (live() !== wc || (observation && current?.observation !== observation)) throw new Error('Browser tab changed.')
           if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
-          return (await within(wc.debugger.sendCommand(method, params), commandMs, 'The page')) as unknown
+          return (await within(wc.debugger.sendCommand(method, params), method === 'Runtime.evaluate' ? evaluateMs : commandMs, 'The page')) as unknown
         })
 
       // Use the main frame. WebContents.executeJavaScript can block on slow subframes.
@@ -495,7 +495,15 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           // Once the button is down, Stop must not strand it there.
           yield* Effect.uninterruptible(Effect.gen(function* () {
             yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, guards, target.observation)
-            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+            // A mousedown handler can change the form before click is fired.
+            // Release off the control if its identity or authorization changed.
+            const release = (x: number, y: number) =>
+              cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+            yield* resolve(wc, target, check, point).pipe(
+              Effect.flatMap(() => guards?.beforeInput?.() ? Effect.fail(stale()) : Effect.void),
+              Effect.onError(() => release(-1, -1).pipe(Effect.ignore))
+            )
+            yield* release(x, y)
           }))
           emit({ type: 'cursor', x, y, click: true })
         })
@@ -697,7 +705,15 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         evaluate: (code) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            const result = yield* exec<unknown>(wc, `(async () => { ${code} })()`, evaluateMs)
+            // Don't let a script synthesize an unapproved click or form submission.
+            // V8 refuses operations it can't establish are free of side effects.
+            const response = (yield* cdp(wc, 'Runtime.evaluate', {
+              expression: `(() => { ${code}\n})()`,
+              throwOnSideEffect: true, returnByValue: true, silent: true, timeout: evaluateMs
+            })) as { result?: { value?: unknown }; exceptionDetails?: unknown }
+            if (response.exceptionDetails || !response.result)
+              return yield* Effect.fail(fail('Could not inspect this page without possible side effects. Use snapshot or the dedicated action tools.'))
+            const result = response.result.value
             const text = typeof result === 'string' ? result : JSON.stringify(result ?? null)
             return text.length > 8000 ? `${text.slice(0, 8000)}…[truncated]` : text
           }),

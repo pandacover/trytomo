@@ -130,17 +130,20 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const scope = form || subject.closest('[role=dialog],dialog,fieldset,section,article,main') || document.body
   const name = field => field.getAttribute('aria-label') || field.labels?.[0]?.innerText ||
     (!field.isContentEditable && !protectedField(field) && field.innerText) ||
-    (field.type === 'submit' && field.value) || field.placeholder || field.title || field.name || ''
+    (field.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(field.type) && (field.value || field.alt)) || field.placeholder || field.title || field.name || ''
   const value = field => field.isContentEditable ? field.innerText : field.value
   const fields = [...new Set([...(form?.elements || []), ...scope.querySelectorAll('input,textarea,select,[contenteditable=true],[contenteditable=""]')])]
-  const submitter = form?.querySelector('button:not([type]),button[type=submit],input[type=submit]')
+  const submitControl = field => field.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]')
+  const submits = !!form && submitControl(subject)
+  const submitter = submits ? subject : form && (editing || check === 'enter') ? fields.find(submitControl) : null
+  if (submitter?.disabled && (check === 'enter' || check === 'submit')) return null
   const account = document.querySelector('[data-account]') || document.querySelector('[aria-label*=account i],[aria-label*=profile i]')
   const accountName = account && [account.getAttribute('data-account'), name(account)].filter(Boolean).join(' · ')
   const destination = subject.href || (subject.hasAttribute('formaction') && subject.formAction) ||
     (submitter?.hasAttribute('formaction') && submitter.formAction) || form?.action
   const label = pageKey ? document.title : name(subject)
-  const role = subject.getAttribute('role') || subject.tagName.toLowerCase()
-  const submits = !!form && subject.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]')
+  const role = subject.matches('input:is([type=button],[type=submit],[type=reset],[type=image])') ? 'button' :
+    subject.getAttribute('role') || subject.tagName.toLowerCase()
   const privateValues = fields.filter(protectedField).map(value).filter(Boolean)
   const redact = text => privateValues.reduce((out, secret) => out.replaceAll(secret, '[protected]'), text)
   const summary = [

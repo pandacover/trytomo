@@ -276,7 +276,7 @@ export const browserModule =
       ),
       tool(
         'evaluate',
-        'Run JavaScript in the page and return the result. Write a function body; use return.',
+        'Inspect the page with a synchronous JavaScript function body. Use return. Operations with possible side effects are refused. Use the browser action tools for input.',
         { code: z.string() },
         (a) =>
           run('evaluate', Effect.gen(function* () {
