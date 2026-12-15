@@ -778,9 +778,9 @@ public static class ChatV2Host
         {
             for (int i = 0; i < Math.Min(3, Math.Max(1, count)); i++)
             {
-                if (i > 0)
+                if (i > 0 || (held.Count != 0 && hitId.Length != 0))
                 {
-                    // A preceding press can change the UI. A failure here is
+                    // A modifier or preceding press can change the UI. A failure here is
                     // partial delivery, never a safe pre-press rejection.
                     try
                     {
@@ -1616,10 +1616,14 @@ public static class ChatV2Host
         return false;
     }
 
-    static string RuntimeIdentity(AutomationElement element)
+    static string RuntimeIdentity(AutomationElement element, bool allowMissing = false)
     {
         int[] ids = element.GetRuntimeId();
-        if (ids == null || ids.Length == 0) throw new ClickFailure("missing_identity");
+        if (ids == null || ids.Length == 0)
+        {
+            if (allowMissing) return "";
+            throw new ClickFailure("missing_identity");
+        }
         return string.Join(".", ids);
     }
 
@@ -1667,13 +1671,20 @@ public static class ChatV2Host
     }
 
     // Unsupported or unavailable properties cannot prove that a hit is inert.
-    static bool NoClickActions(AutomationElement el)
+    static bool NoClickActions(AutomationElement el, bool documentAncestor = false)
     {
         foreach (var property in new[] { AutomationElement.IsInvokePatternAvailableProperty,
             AutomationElement.IsSelectionItemPatternAvailableProperty, AutomationElement.IsTogglePatternAvailableProperty,
             AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsRangeValuePatternAvailableProperty,
             AutomationElement.IsValuePatternAvailableProperty })
-            if (!false.Equals(el.GetCurrentPropertyValue(property, true))) return false;
+        {
+            var available = el.GetCurrentPropertyValue(property, true);
+            if (false.Equals(available)) continue;
+            // Browsers may expose the document address as a read-only value.
+            if (documentAncestor && property == AutomationElement.IsValuePatternAvailableProperty &&
+                true.Equals(available) && true.Equals(el.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true))) continue;
+            return false;
+        }
         return true;
     }
 
@@ -1854,10 +1865,14 @@ public static class ChatV2Host
         return actions.Count == 1 && actions[0] == "invoke";
     }
 
-    static bool PassiveLeaf(AutomationElement el)
+    // Even without an advertised action, window chrome and these controls
+    // can respond to a press. Never use the passive point path for them.
+    static bool MayActivate(ControlType type)
     {
-        return !el.Current.IsKeyboardFocusable && NoClickActions(el) &&
-            TreeWalker.RawViewWalker.GetFirstChild(el) == null;
+        return (Interactive.Contains(type) && type != ControlType.Document) ||
+            type == ControlType.Window || type == ControlType.TitleBar || type == ControlType.ToolTip ||
+            type == ControlType.Menu || type == ControlType.HeaderItem || type == ControlType.Calendar ||
+            type == ControlType.ScrollBar || type == ControlType.Thumb;
     }
 
     // A provider can report a document-sized backing image on the first
@@ -1891,7 +1906,8 @@ public static class ChatV2Host
     {
         var timer = Stopwatch.StartNew();
         CheckLookup(timer, budgetMs);
-        if (hwnd == IntPtr.Zero || IsOwn(hwnd) || GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2) != hwnd)
+        var nativeAt = WindowFromPoint(new POINT { X = x, Y = y });
+        if (hwnd == IntPtr.Zero || IsOwn(hwnd) || GetAncestor(nativeAt, 2) != hwnd)
             throw new ClickFailure("target_changed");
         var window = (Dictionary<string, object>)Describe(hwnd);
         if (window.ContainsKey("modal")) throw new ClickFailure("unsafe_ancestor");
@@ -1929,11 +1945,11 @@ public static class ChatV2Host
             !string.IsNullOrEmpty(hit.Current.Name) || ClickActions(hit).Exists(a => a != "invoke")))
             throw new ClickFailure("ambiguous");
         bool surfaceOrLabel = kind == ControlType.Group || kind == ControlType.Image || kind == ControlType.Custom;
-        bool passive = kind == ControlType.Document || kind == ControlType.Pane || kind == ControlType.Text;
+        bool passive = !canvas && !MayActivate(kind) && kind != ControlType.Tab;
         var target = surfaceOrLabel || passive ? hit : null;
         var ancestors = new List<Dictionary<string, object>>();
         var chain = new List<string>();
-        string panel = null;
+        string panel = null, parentId = null;
         string palette = null;
         bool inDocument = false, mount = false, sameOwner = true;
         int panelDepth = -1;
@@ -1949,7 +1965,9 @@ public static class ChatV2Host
             if (!el.Current.IsEnabled || el.Current.IsOffscreen) throw new ClickFailure("unsafe_ancestor");
             if (passive && depth > 0 && (el.Current.ProcessId != (int)pid ||
                 !ContainsPoint(el.Current.BoundingRectangle, x, y) ||
-                (ct == ControlType.Document && !NoClickActions(el))))
+                (root && (Interactive.Contains(ct) || !NoClickActions(el))) ||
+                (ct == ControlType.Document && !mount && !NoClickActions(el, true)) ||
+                (!root && MayActivate(ct) && !Interactive.Contains(ct))))
                 throw new ClickFailure("unsafe_ancestor");
             bool paletteRow = false;
             if (ct == ControlType.Window && !root && (depth == 1 || (depth == 2 && previous.Current.ControlType == ControlType.Group)))
@@ -2016,7 +2034,7 @@ public static class ChatV2Host
             {
                 // A button's text belongs to the button. Only use the leaf
                 // itself if the entire walk finds no enclosing control.
-                if (passive && Interactive.Contains(ct))
+                if (passive && !surfaceOrLabel && Interactive.Contains(ct))
                 {
                     passive = false;
                     target = el;
@@ -2038,7 +2056,17 @@ public static class ChatV2Host
                 chain.Add("invoke:" + previous.Current.IsKeyboardFocusable + ":" + el.Current.BoundingRectangle);
             }
             if (ct == ControlType.Document) inDocument = true;
-            chain.Add(RuntimeIdentity(el));
+            // Some passive pixels have no runtime ID of their own. Their
+            // enclosing native elements must still identify the location.
+            var elementId = RuntimeIdentity(el, depth == 0 && passive && !root);
+            if (depth == 1) parentId = elementId;
+            chain.Add(elementId);
+            if (passive)
+            {
+                if (depth == 0) chain.Add(el.Current.AutomationId);
+                chain.Add(el.Current.NativeWindowHandle.ToString());
+                chain.Add(el.Current.BoundingRectangle.ToString());
+            }
             if (target != null && el != target)
             {
                 string ancestorName = paletteRow ? palette : el.Current.Name ?? "";
@@ -2060,7 +2088,6 @@ public static class ChatV2Host
         CheckLookup(timer, budgetMs);
         if ((palette != null || canvas || mount) && !inDocument) throw new ClickFailure("unsafe_ancestor");
         if (target == null) throw new ClickFailure("ambiguous");
-        if (passive && !PassiveLeaf(hit)) throw new ClickFailure("ambiguous");
         // A sibling popup need not be in the hit chain. Query only immediate
         // modal children of the owning window, never its entire subtree.
         if (el.FindFirst(TreeScope.Children, new PropertyCondition(WindowPattern.IsModalProperty, true)) != null)
@@ -2070,17 +2097,24 @@ public static class ChatV2Host
         if (!ContainsPoint(r, x, y)) throw new ClickFailure("target_changed");
         string name = target.Current.Name ?? "";
         string type = target.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
-        if (surfaceOrLabel)
+        if (surfaceOrLabel || passive)
         {
             var children = hit.FindAll(TreeScope.Children, Condition.TrueCondition);
             CheckLookup(timer, budgetMs);
             if (children.Count > 64) throw new ClickFailure("budget_exhausted");
-            if (children.Count == 0 && !canvas)
+            // A group can activate a labelled choice even outside the
+            // choice's own bounds. Resolve that case before testing gaps.
+            bool labelledChoice = false;
+            if (kind == ControlType.Group)
             {
-                // An inert leaf is a usable surface even without a label.
-                if (!PassiveLeaf(hit)) throw new ClickFailure("ambiguous");
+                foreach (AutomationElement child in children)
+                {
+                    CheckLookup(timer, budgetMs);
+                    var ct = child.Current.ControlType;
+                    if (ct == ControlType.RadioButton || ct == ControlType.CheckBox) labelledChoice = true;
+                }
             }
-            else if (kind == ControlType.Image)
+            if (kind == ControlType.Image && (canvas || children.Count > 0))
             {
                 if (name.Length != 0 || children.Count != 1 || children[0].Current.ControlType != ControlType.Text)
                     throw new ClickFailure("ambiguous");
@@ -2099,7 +2133,7 @@ public static class ChatV2Host
                     throw new ClickFailure("ambiguous");
                 type = "Canvas"; // The shared policy checks the fallback text.
             }
-            else if (kind == ControlType.Group)
+            else if (labelledChoice)
             {
                 AutomationElement choice = null;
                 foreach (AutomationElement child in children)
@@ -2118,11 +2152,24 @@ public static class ChatV2Host
                 if (label.Length == 0 || name.Length >= 120 || (name != label && !name.StartsWith(label + " — ", StringComparison.Ordinal)))
                     throw new ClickFailure("ambiguous");
                 target = choice;
+                passive = false;
                 type = choice.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
             }
-            else throw new ClickFailure("ambiguous");
+            else
+            {
+                if (hit.Current.IsKeyboardFocusable || !NoClickActions(hit)) throw new ClickFailure("ambiguous");
+                foreach (AutomationElement child in children)
+                {
+                    CheckLookup(timer, budgetMs);
+                    var bounds = child.Current.BoundingRectangle;
+                    if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0 || ContainsPoint(bounds, x, y) ||
+                        child.Current.ProcessId != (int)pid || true.Equals(child.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)))
+                        throw new ClickFailure("ambiguous");
+                }
+            }
         }
-        if (initialImage != null && RuntimeIdentity(initialImage) != chain[0])
+        if (!passive && chain[0].Length == 0) throw new ClickFailure("missing_identity");
+        if (initialImage != null && RuntimeIdentity(initialImage, passive) != chain[0])
         {
             // A labelled choice is known only after checking its sole control.
             // Command groups may expose a focusable button instead of a toggle.
@@ -2145,8 +2192,10 @@ public static class ChatV2Host
         result["ancestors"] = ancestors;
         if (mount) result["documentMount"] = true;
         result["actions"] = ClickActions(target);
-        result["nativeId"] = RuntimeIdentity(target);
-        if (surfaceOrLabel || palette != null) result["labelled"] = true;
+        if (passive) result["pointOnly"] = true;
+        else if (surfaceOrLabel || palette != null) result["labelled"] = true;
+        var nativeId = passive ? chain[0] : RuntimeIdentity(target);
+        if (nativeId.Length > 0) result["nativeId"] = nativeId;
         if (panel != null) result["panel"] = panel;
         if (true.Equals(target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true)) ||
             ToggleState.On.Equals(target.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true)))
@@ -2154,17 +2203,28 @@ public static class ChatV2Host
         // Bind the full hit, owner, ancestors, action semantics and exact
         // unrounded bounds. Never return a concatenation of private labels.
         var hitBounds = hit.Current.BoundingRectangle;
-        var evidence = new object[] { window, chain, result, name, r.ToString(), hitBounds.ToString(), target.Current.BoundingRectangle.ToString() };
+        var evidence = new object[] { hwnd.ToInt64(), nativeAt.ToInt64(), pid, window, x, y, chain, result, name, r.ToString(),
+            hitBounds.ToString(), target.Current.BoundingRectangle.ToString() };
         using (var sha = System.Security.Cryptography.SHA256.Create())
             result["hitId"] = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(NewJson().Serialize(evidence))));
         CheckLookup(timer, budgetMs);
         // An overlay can appear while a slow ancestor provider is answering.
         // Check the native owner and original leaf once more before returning.
         var finalHit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
-        if (finalHit == null || RuntimeIdentity(finalHit) != chain[0] ||
+        if (finalHit == null || RuntimeIdentity(finalHit, passive) != chain[0] ||
+            (passive && (finalHit.Current.ProcessId != (int)pid || finalHit.Current.ControlType != kind ||
+                finalHit.Current.IsKeyboardFocusable || !NoClickActions(finalHit) ||
+                finalHit.Current.AutomationId != hit.Current.AutomationId ||
+                finalHit.Current.NativeWindowHandle != hit.Current.NativeWindowHandle || finalHit.Current.Name != hit.Current.Name)) ||
             finalHit.Current.BoundingRectangle != hitBounds || !finalHit.Current.IsEnabled ||
-            finalHit.Current.IsOffscreen || !target.Current.IsEnabled || target.Current.IsOffscreen ||
-            GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2) != hwnd)
+            finalHit.Current.IsOffscreen || !target.Current.IsEnabled || target.Current.IsOffscreen)
+            throw new ClickFailure("target_changed");
+        if (chain[0].Length == 0)
+        {
+            var parent = TreeWalker.RawViewWalker.GetParent(finalHit);
+            if (parent == null || RuntimeIdentity(parent) != parentId) throw new ClickFailure("target_changed");
+        }
+        if (WindowFromPoint(new POINT { X = x, Y = y }) != nativeAt || GetAncestor(nativeAt, 2) != hwnd)
             throw new ClickFailure("target_changed");
         CheckLookup(timer, budgetMs);
         return result;

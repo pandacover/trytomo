@@ -49,13 +49,16 @@ ${fixture}
     const rows: {scenario: string; hit: PointHit; elements: UiElement[]; point?: {x: number; y: number}}[] =
       r.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
     const palettes = ['cold', 'stroke', 'fill', 'plain', 'strip']
-    const passive = ['Document', 'Pane', 'Text']
+    const passive = ['Document', 'Pane', 'Text', 'Separator', 'anonymous', 'gap']
     const web = ['shared-swatch', 'shared-canvas', 'shared-radio', 'shared-undo', 'grouped-undo',
       'draw', 'rectangle', 'group', 'image', 'custom', 'canvas', 'picker', 'grouped-picker',
       'cold-draw', 'cold-rectangle', 'cold-canvas']
     expect(rows.map(r => r.scenario)).toEqual(['data', 'list', 'actionable', 'selectable', 'unknown', 'selected', 'missing', 'blade', ...palettes, 'account', ...passive, ...web])
     for (const { scenario, hit, elements, point = {x: 102, y: 102} } of rows) {
       const palette = palettes.includes(scenario) || scenario.endsWith('picker') || scenario === 'shared-swatch'
+      const compound = scenario === 'anonymous' || scenario === 'gap'
+      if (passive.includes(scenario)) expect(hit.control).toMatchObject({ pointOnly: true, enabled: true, modal: false, actions: [] })
+      if (scenario === 'anonymous') expect(hit.control?.nativeId).toBeUndefined()
       if (scenario === 'shared-swatch') expect(hit.control?.ancestors?.[0]?.type).toBe('InlinePalette')
       if (scenario === 'grouped-undo') expect(hit.control).toMatchObject({ documentMount: true, type: 'Button', name: 'Undo' })
       if (scenario === 'shared-undo') expect(hit.control?.ancestors?.[0]?.type).toBe('ToolBar')
@@ -69,7 +72,7 @@ ${fixture}
       })
       const dispatch = makeDispatch(p, () => Effect.die('Unexpected approval'))
       const result = await Effect.runPromise(Effect.result(dispatch(window, scenario === 'strip' ? {kind: 'invoke', id: 1} : {
-        kind: 'click', button: 'left', count: 1, ...point, modifiers: []
+        kind: 'click', button: compound ? 'right' : 'left', count: compound ? 2 : 1, ...point, modifiers: compound ? ['shift'] : []
       }, () => true, async delivery => {
         if (!delivery.hitId || delivery.hitId !== hit.control?.hitId) throw Error('Missing hit')
         if (scenario === 'strip') expect(delivery.point).toEqual({x:111,y:111})

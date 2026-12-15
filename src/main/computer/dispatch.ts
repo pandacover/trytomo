@@ -3,7 +3,7 @@ import { Effect } from 'effect'
 import { sameControl } from './paths'
 import { isConsequential, normalizeLabel as clean } from './actionRisk'
 import { scrubSecrets } from '../agent/secrets'
-import { editorCommand, editorEvidence, editorTarget, historyShortcut, inspectedButton, isHistoryShortcut, selectionHit, tabRole, type Decision, type DecisionReason } from './decision'
+import { editorCommand, editorEvidence, editorTarget, historyShortcut, inspectedButton, isHistoryShortcut, passivePoint, selectionHit, tabRole, type Decision, type DecisionReason } from './decision'
 import { DesktopInputError, lookupReasons, type DesktopTarget, type FocusedControl, type KeyCheck, type Platform, type ScreenRect, type UiElement, type WindowInfo } from './platform/types'
 
 export type Approval = (title: string, detail: string) => Effect.Effect<boolean>
@@ -30,6 +30,10 @@ const localEntry = (c: FocusedControl | UiElement, w: WindowInfo) => field(c) &&
 const button = (e: { type: string }) => /^(button|togglebutton|splitbutton|menuitem|link|hyperlink)$/i.test(e.type)
 // Familiar navigation does not need an inspection of surrounding form fields.
 const navigation = /^(back|forward|home|refresh|reload|search|find|find next|find previous|filter|compose|new (draft|message|email|tab|window)|zoom (in|out)|show more|show less|expand|collapse|help|settings|preferences|menu|cancel)$/i
+const sensitivePanel = (t: DesktopTarget) =>
+  // Window and document titles describe the work, not the clicked action.
+  [t.panel, ...(t.ancestors ?? []).filter(a => !/^(window|document|webarea)$/i.test(a.type)).map(a => a.name)].some(s =>
+    s && (isConsequential(s) || /^(account|payment|checkout|security|permissions|purchase|billing)$/i.test(clean(s))))
 const complete = (s: string) => s.trim() && !/(?:…|\.\.\.)$/.test(s) && !/[\u202a-\u202e\u2066-\u2069]/.test(s) && scrubSecrets(s) === s
 
 // A key sequence must not prepare one target and then activate a different one.
@@ -225,6 +229,11 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
   const consequential = isConsequential(target.name)
   if ('disabled' in target && target.disabled) reject('stale_hit')
   const single = op.kind !== 'click' || (op.button === 'left' && op.count === 1 && !op.modifiers.length)
+  if ('pointOnly' in target && target.pointOnly) {
+    if (consequential) reject('approval_required')
+    if (op.kind !== 'click' || !w.id || sensitivePanel(target) || !passivePoint(target)) reject('ambiguous')
+    return delivery
+  }
   const choice = /^(radiobutton|checkbox)$/i.test(target.type)
   const editing = choice ? /^(blade|trim|cuchilla|recortar)(?:\s+—.*)?$/i.test(name) : editorCommand.test(name)
   if (choice && !editing && editorCommand.test(name)) reject('ambiguous')
@@ -261,16 +270,16 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     // are useful evidence, not a prerequisite for a routine interaction.
     const inline = t.ancestors?.[0]?.type === 'InlinePalette'
     const direct = !!t.nativeId && t.enabled === true && t.modal === false
-    const sensitivePanel = [t.panel, ...(t.ancestors ?? []).map(a => a.name)].some(s =>
-      s && /^(account|payment|checkout|security|permissions|purchase|billing)$/i.test(clean(s)))
-    if (sensitivePanel && !navigation.test(name)) reject('ambiguous')
+    if (sensitivePanel(t) && !navigation.test(name)) reject('ambiguous')
     const ordinary = !inline && direct && (button(t) || tab) && !!complete(name) && name.length < 120 &&
       (!editing || selectionHit(t))
     if (ordinary && unfamiliar && !selectionHit(t)) {
       if (!inspected) inspect()
       const context = await controls()
       if (sensitiveForm(context)) reject('approval_required')
-      if (!inspectedButton(t, context)) reject('ambiguous')
+      const clearContext = !context.some(e => (field(e) && !/^(search|filter|find)\b/i.test(clean(e.name))) ||
+          (button(e) && isConsequential(e.name) && !e.disabled))
+      if (!inspectedButton(t, context, clearContext)) reject('ambiguous')
       // The same button can expose a new form on hover. Bind the native
       // pre-press check to the context that justified this decision.
       delivery.expectedForm = context

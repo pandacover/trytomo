@@ -22,8 +22,13 @@ ROLES = {
     'window':'Window', 'frame':'Window'
 }
 CHOICES = ('RadioButton', 'CheckBox')
-SURFACES = ('Group', 'Image', 'Canvas', 'Custom')
 PASSIVE = ('Group', 'Pane', 'Document', 'ToolBar', 'Text', 'Container')
+SURFACES = PASSIVE + ('Image', 'Canvas', 'Custom')
+# Some AT-SPI roles can activate even without an Action interface. Don't
+# mistake these for an unclassified workspace or a passive ancestor.
+ACTIVE_ROLES = ('invalid', 'title-bar', 'tool-tip', 'scroll-bar', 'menu', 'popup-menu',
+    'check-menu-item', 'radio-menu-item', 'tearoff-menu-item', 'switch', 'calendar',
+    'table-column-header', 'table-row-header', 'column-header', 'row-header')
 
 def native(node):
     if not node or not node.app or not node.app.bus_name or not node.path:
@@ -40,7 +45,10 @@ def children(node, maximum):
         yield child
 
 def role(node, state):
-    key = node.get_role().value_nick
+    return role_type(node.get_role().value_nick, state)
+
+def role_type(key, state):
+    if not key: fail('provider_failed')
     if key.startswith('document-'): return 'Document'
     if key == 'text': return 'Edit' if state.contains(S.EDITABLE) else 'Text'
     if key == 'password-text': return 'Password'
@@ -213,16 +221,16 @@ def evidence(node, win, palette_parent=False):
     if (node.app.bus_name != win.app.bus_name or node.get_process_id() != req['pid']
         or not shown(state) or not enabled(state)):
         fail('unsafe_ancestor')
-    kind = role(node, state)
+    key = node.get_role().value_nick
+    kind = role_type(key, state)
     if kind in ('Password','Dialog') or not node.get_component_iface(): fail('unsafe_ancestor')
-    item = dict(box(node), nativeId=native(node), type=kind, name=node.get_name() or '',
+    item = dict(box(node), nativeId=native(node), type=kind, role=key, name=node.get_name() or '',
         actions=actions(node, kind), expanded=state.contains(S.EXPANDED),
         expandable=state.contains(S.EXPANDABLE) or state.contains(S.COLLAPSED),
         focusable=state.contains(S.FOCUSABLE), focused=state.contains(S.FOCUSED),
         editable=state.contains(S.EDITABLE), modal=state.contains(S.MODAL))
-    if kind in ('Row', 'ListItem'):
-        item['selectable'] = any(state.contains(s) for s in (
-            S.SELECTABLE, S.SELECTED, S.CHECKABLE, S.CHECKED, S.INDETERMINATE, S.PRESSED))
+    item['selectable'] = any(state.contains(s) for s in (
+        S.SELECTABLE, S.SELECTED, S.CHECKABLE, S.CHECKED, S.INDETERMINATE, S.PRESSED))
     return item
 
 def document_mount(chain, index, i):
@@ -281,6 +289,7 @@ def leaf_at(win, x, y):
     fail('budget_exhausted')
 
 def resolve(win, x, y):
+    if not inside(req['window']['bounds'], x, y): fail('target_changed')
     leaf = leaf_at(win, x, y)
     node = leaf
     path, proof = [], []
@@ -298,7 +307,8 @@ def resolve(win, x, y):
     if not path: fail('ambiguous')
     index = 0
     # A passive text child can be the actual hit inside a button.
-    if len(path) > 1 and proof[0]['type'] == 'Text' and not proof[0]['actions']:
+    if (len(path) > 1 and proof[0]['type'] == 'Text' and not proof[0]['actions']
+        and (proof[1]['type'] not in PASSIVE or proof[1]['type'] == 'Group' or proof[1]['actions'])):
         index = 1
     hit = proof[index]
     ancestors = []
@@ -312,7 +322,7 @@ def resolve(win, x, y):
             if (i != 1 or hit['type'] != 'Slider' or hit['actions'] != ['range'] or not encloses(item, hit)
                 or item['actions'] or item['selectable'] or item['focusable'] or item['focused']
                 or item['editable'] or item['expandable'] or item['expanded']): fail('unsafe_ancestor')
-        elif item['type'] not in PASSIVE: fail('unsafe_ancestor')
+        elif item['type'] not in PASSIVE or item['role'] in ACTIVE_ROLES: fail('unsafe_ancestor')
         ancestor = dict(type=item['type'], name=item['name'][:120])
         if item['actions']:
             if mounted or not document_mount(proof[:len(path)], index, i): fail('unsafe_ancestor')
@@ -333,7 +343,7 @@ def resolve(win, x, y):
     result.update(name=hit['name'][:120], enabled=True, ancestors=ancestors, modal=False)
     if mounted: result['documentMount'] = True
     if hit['type'] in SURFACES:
-        if hit['editable'] or hit['expandable'] or hit['expanded']: fail('ambiguous')
+        if hit['editable'] or hit['expandable'] or hit['expanded'] or hit['role'] in ACTIVE_ROLES: fail('ambiguous')
         nodes = list(children(path[index], 64))
         kids = [evidence(n, win) for n in nodes]
         proof.extend(kids)
@@ -348,7 +358,7 @@ def resolve(win, x, y):
                 if not any(a['type'] == 'Document' for a in ancestors): fail('unsafe_ancestor')
             result.update(type='Canvas', name=text['name'])
         elif hit['actions']: fail('ambiguous')
-        elif hit['type'] == 'Group' and kids:
+        elif hit['type'] == 'Group' and any(item['type'] in CHOICES for item in kids):
             choices = [item for item in kids if item['type'] in CHOICES]
             if len(choices) != 1 or any(item['type'] != 'Text' or item['actions'] for item in kids if item not in choices):
                 fail('ambiguous')
@@ -356,8 +366,16 @@ def resolve(win, x, y):
             if (not choice['name'] or len(name) >= 120 or not encloses(hit, choice)
                 or not (name == choice['name'] or name.startswith(choice['name'] + ' — '))): fail('ambiguous')
             result.update(type=choice['type'], nativeId=choice['nativeId'], actions=choice['actions'])
-        elif kids: fail('ambiguous')
-        elif mounted and (hit['focused'] or hit['focusable']): fail('unsafe_ancestor')
+        else:
+            # A container can own the gap between its controls. Bind their
+            # bounds to the hit so a moved or newly overlapping child stops
+            # delivery. Never reinterpret an ambiguous choice as a gap.
+            if any(k['width'] <= 0 or k['height'] <= 0 or inside(k, x, y) for k in kids): fail('ambiguous')
+        if result['type'] not in CHOICES and not hit['actions']:
+            if hit['focused'] or hit['focusable']: fail('unsafe_ancestor' if mounted else 'ambiguous')
+            if any(n['selectable'] or n['editable'] or n['expandable'] or n['expanded']
+                for n in proof[:len(path)]): fail('unsafe_ancestor')
+            result['pointOnly'] = True
     if native(leaf_at(win, x, y)) != native(leaf): fail('target_changed')
     signature = [req['pid'], req['window'], native(win), proof, result, x, y]
     result['hitId'] = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()

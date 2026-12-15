@@ -43,7 +43,16 @@ export function selectionHit(t: DesktopTarget) {
   return actions.every(a => /^(select|toggle|expand)$/i.test(a))
 }
 
-export function inspectedButton(t: DesktopTarget, tree: readonly UiElement[]) {
+// A point can be safe to use without a semantic control. A native hit token
+// binds the pixel to the verified owner and geometry through hover. Never use
+// an absent action list or a failed lookup as evidence of a passive surface.
+export function passivePoint(t: DesktopTarget) {
+  return !!t.hitId && t.pointOnly === true && t.enabled === true && t.modal === false &&
+    t.actions?.length === 0 && !/^(?:.*button|menuitem|link|hyperlink|checkbox|switch|tab|tabitem|dialog|sheet|password)$/i.test(t.type) &&
+    !t.ancestors?.some(a => /^(?:.*button|menuitem|link|hyperlink|checkbox|switch|tab|tabitem|dialog|sheet|inlinepalette)$/i.test(a.type))
+}
+
+export function inspectedButton(t: DesktopTarget, tree: readonly UiElement[], clearContext = false) {
   if (!t.nativeId || !/^(button|togglebutton|splitbutton|menuitem|tab|tabitem)$/i.test(t.type)) return false
   const matches = tree.filter(e => e.nativeId === t.nativeId)
   const item = matches[0]
@@ -54,6 +63,11 @@ export function inspectedButton(t: DesktopTarget, tree: readonly UiElement[]) {
   // selection or expanded state on that same object distinguishes a panel
   // control from a generic command. False means available but inactive.
   if (item.checked != null || item.selected != null || item.expanded != null) return true
+  // Playback controls often lack toggle state. Use the actual accessible
+  // name from the matching control, never a model-provided description.
+  if (clearContext && /^(button|menuitem|splitbutton)$/i.test(t.type) &&
+      /^(play|pause|play\/pause|resume playback|stop playback|preview( sequence)?|reproducir|pausar|lecture|lire|wiedergabe|再生|一時停止|播放|暂停)$/i.test(item.name) &&
+      t.actions.every(a => /^(press|invoke)$/i.test(a))) return true
   return /^button$/i.test(t.type) && !t.documentMount && !panel.test(t.panel ?? '') &&
     !t.ancestors?.some(a => toolbar(a.type, a.name) || panel.test(a.name))
 }

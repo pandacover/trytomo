@@ -35,11 +35,11 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = {
     hitRole: 'AXSlider', hitName: 'Zoom', hitId: 'zoom-control', hitCost: 0, hitError: 0,
-    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, toolRole: 'AXRadioButton', selectedTool: true, swapped: false, afterHover: () => {},
+    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, toolRole: 'AXRadioButton', selectedTool: true, swapped: false, afterHover: () => {}, afterRelease: () => {},
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
     windowDocument: '', duplicateTitle: false, numbered: false, focusParent: (win: AXNode): AXNode | null => win,
     valueReads: 0, expanded: undefined as boolean | undefined,
-    held: false, modifierFlags: 0, failRelease: false, events: [] as number[], offset: 0, cursorX: 10,
+    held: false, modifierFlags: 0, failRelease: false, events: [] as number[], flags: [] as number[], offset: 0, cursorX: 10,
     covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0, focusIdentifier: '', enabled: true
   }
 
@@ -115,10 +115,10 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     // Fake the native AX boundary, leaving the production lookup, ancestor
     // walk, budget, hover, cancellation marker and press logic intact.
     const axWindow = {AXPosition: {x: 0, y: 0}, AXSize: {width: 1200, height: 700}}
-    const panel = {AXRole: 'AXGroup', AXTitle: 'Inspector', AXParent: axWindow}
+    const panel = {...axWindow, AXWindow: axWindow, AXRole: 'AXGroup', AXTitle: 'Inspector', AXParent: axWindow}
     const row = state.hitRole === 'AXButton'
-      ? {AXRole: 'AXToolbar', AXTitle: 'Timeline tools', AXParent: panel}
-      : {AXRole: 'AXRow', AXTitle: 'Transform', AXParent: panel}
+      ? {...panel, AXRole: 'AXToolbar', AXTitle: 'Timeline tools', AXParent: panel}
+      : {...panel, AXRole: 'AXRow', AXTitle: 'Transform', AXParent: panel}
     const hit = scene?.(axWindow) ?? {
       AXRole: state.hitRole, AXTitle: state.hitName, AXEnabled: true, AXWindow: axWindow, AXIdentifier: state.hitId,
       AXPosition: {x: 0, y: 0}, AXSize: {width: 100, height: 20}, AXParent: row
@@ -174,12 +174,13 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
       CGPointMake: (x: number, y: number) => ({ x, y }),
       CGEventCreateMouseEvent: (_: unknown, t: number) => t,
       CGEventSetIntegerValueField: () => {},
+      CGEventSetFlags: (_: number, flags: number) => { state.flags.push(flags) },
       CGEventPost: (_: number, t: number) => {
         state.events.push(t)
         if (t === 5) state.afterHover()
         if (t === 1) state.held = true
         if (t === 2 && state.failRelease) { state.failRelease = false; throw new Error('release failed') }
-        if (t === 2) state.held = false
+        if (t === 2) { state.held = false; state.afterRelease() }
         if (t === 1 && state.cancelAt === 'press') void p.cancel!()
         if (t === 5 && state.cancelAt === 'move') state.offset++
         if (t === 2 && state.cancelAt === 'click') void p.cancel!()
@@ -408,7 +409,7 @@ describe('macOS editor structures', () => {
       const {p,state} = mac(notes, owner => ({
         AXRole:role, AXTitle: role === 'AXButton' ? 'Rectangle' : '', AXIdentifier:'leaf',
         AXEnabled:true, AXPosition:{x:0,y:0}, AXSize:{width:180,height:24},
-        AXWindow:owner, AXParent:{AXParent:owner,AXRole:'AXGroup'},
+        AXWindow:owner, AXParent:{...owner,AXWindow:owner,AXParent:owner,AXRole:'AXGroup'},
         actionError: role === 'AXButton' ? undefined : -25206
       }))
       const hit = await p.pointAt!(10,10,500,'click')
@@ -420,7 +421,7 @@ describe('macOS editor structures', () => {
   test('a passive leaf cannot activate an enclosing group on hover', async () => {
     let group: AXNode
     const {p,state} = mac(notes, owner => {
-      group = {AXParent:owner, AXRole:'AXGroup'}
+      group = {...owner, AXWindow:owner, AXParent:owner, AXRole:'AXGroup'}
       return {AXRole:'AXImage', AXIdentifier:'leaf', AXEnabled:true, AXWindow:owner, AXParent:group,
         AXPosition:{x:0,y:0}, AXSize:{width:180,height:24}}
     })
@@ -495,6 +496,108 @@ describe('macOS editor structures', () => {
 })
 
 describe('macOS native point lookup', () => {
+  test('inert AX leaves without an identifier support modified and secondary clicks', async () => {
+    for (const role of ['AXCustom','AXUnknown','AXStaticText','AXImage','AXGroup']) {
+      const {p,state} = mac(notes, owner => ({
+        AXRole:role, AXWindow:owner, AXParent:owner, AXEnabled:true, actionError:-25206,
+        AXPosition:{x:2,y:3}, AXSize:{width:100,height:40}
+      }))
+      const hit = await p.pointAt!(10,10,500,'click')
+      expect(hit?.control).toMatchObject({type:role.slice(2), name:'', actions:[], enabled:true, modal:false, pointOnly:true})
+      expect(hit?.control?.nativeId).toBeUndefined()
+      expect(hit?.control?.hitId).toHaveLength(64)
+      await Effect.runPromise(makeControl(p).click(10,10,'right',1,['shift']))
+      expect(state.events).toEqual([5,3,4])
+      expect(state.flags).toEqual([0x20000,0x20000,0x20000])
+      expect(state.enumerated).toBe(0)
+    }
+  })
+  test('a static label exposed only as AXValue still identifies a consequential action', async () => {
+    const {p,state} = mac(notes, owner => ({
+      AXRole:'AXStaticText', AXValue:'Send', AXWindow:owner, AXParent:owner, AXEnabled:true, actionError:-25206,
+      AXPosition:{x:2,y:3}, AXSize:{width:100,height:40}
+    }))
+    expect((await p.pointAt!(10,10,500,'click'))?.control?.name).toBe('Send')
+    const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
+    expect(result._tag).toBe('Failure')
+    expect(state.events).toEqual([])
+  })
+  test('missing identity never turns an action, provider failure or labelled choice into a gap', async () => {
+    for (const attrs of [{actions:['AXPress']}, {actionError:-25204}, {AXRole:'AXButton', actions:[]},
+      {AXRole:'AXStaticText', AXServesAsTitleForUIElements:children({AXRole:'AXButton'})},
+      {AXExpanded:false}, {AXSelected:false}, {AXEnabled:false}, {AXRole:'AXGroup', AXTitle:'Send'}]) {
+      const {p,state} = mac(notes, owner => {
+        const item: AXNode = {...owner, AXRole:'AXCustom', AXWindow:owner, AXParent:owner, AXEnabled:true, ...attrs}
+        if (item.AXRole === 'AXGroup') item.AXChildren = children({
+          AXRole:'AXCheckBox', AXTitle:'Send', AXIdentifier:'send', actions:['AXPress'], AXEnabled:true,
+          AXParent:item, AXWindow:owner, AXPosition:{x:30,y:0}, AXSize:{width:20,height:20}
+        })
+        return item
+      })
+      expect((await p.pointAt!(10,10,500,'click'))?.control).toBeNull()
+      expect(state.events).toEqual([])
+    }
+  })
+  test('a point token cannot be omitted as an empty string or moved within the same surface', async () => {
+    const {p,state} = mac(notes)
+    state.hitRole = 'AXCustom'
+    state.hitId = ''
+    const hit = await p.pointAt!(10,10,500,'click')
+    await expect(p.click(10,10,'left',1,[],'')).rejects.toThrow('stale_hit')
+    await expect(p.click(11,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow('target_changed')
+    expect(state.events).toEqual([])
+  })
+  test('only the verified gap between controls accepts multiple presses', async () => {
+    for (const role of ['AXGroup','AXCustom','AXWebArea','AXScrollArea','AXToolbar']) {
+      const {p,state} = mac(notes, owner => {
+        const gap: AXNode = {...owner, AXRole:role, AXWindow:owner, AXParent:owner, AXEnabled:true}
+        const button = {AXRole:'AXButton', AXWindow:owner, AXParent:gap, AXEnabled:true, AXSize:{width:8,height:20}}
+        gap.AXChildren = children({...button, AXPosition:{x:0,y:0}}, {...button, AXPosition:{x:12,y:0}})
+        return gap
+      })
+      expect((await p.pointAt!(5,10,500,'click'))?.control).toBeNull()
+      await Effect.runPromise(makeControl(p).click(10,10,'left',2))
+      expect(state.events).toEqual([5,1,2,1,2])
+      expect(state.enumerated).toBe(0)
+    }
+  })
+  test('a passive gap stays bound to native geometry, actions, parent and child references after hover', async () => {
+    for (const change of ['move','press','child','foreign','parent','provider','cover','swap','focusable','sheet']) {
+      let gap: AXNode, child: AXNode, parent: AXNode
+      const {p,state} = mac(notes, owner => {
+        parent = {...owner, AXRole:'AXGroup', AXWindow:owner, AXParent:owner}
+        gap = {...owner, AXRole:'AXCustom', AXWindow:owner, AXParent:parent, AXEnabled:true}
+        child = {AXRole:'AXButton', AXWindow:owner, AXParent:gap, AXEnabled:true, AXPosition:{x:20,y:0}, AXSize:{width:20,height:20}}
+        gap.AXChildren = children(child)
+        return gap
+      })
+      const hit = await p.pointAt!(10,10,500,'click')
+      expect(hit?.control?.pointOnly).toBe(true)
+      state.afterHover = () => {
+        if (change === 'move') gap.AXPosition = {x:1,y:0}
+        if (change === 'press') gap.actions = ['AXPress']
+        if (change === 'child') gap.AXChildren = children({...child})
+        if (change === 'foreign') parent.pid = 88
+        if (change === 'parent') parent.AXSize = {width:100,height:100}
+        if (change === 'provider') child.actionError = -25204
+        if (change === 'cover') state.covered = true
+        if (change === 'swap') state.swapped = true
+        if (change === 'focusable') gap.focusable = true
+        if (change === 'sheet') state.sheet = true
+      }
+      await expect(p.click(10,10,'left',2,[],hit!.control!.hitId)).rejects.toThrow()
+      expect(state.events).toEqual([5])
+    }
+  })
+  test('a changed point after the first press stops a double-click with uncertain delivery', async () => {
+    const {p,state} = mac(notes)
+    state.hitRole = 'AXCustom'
+    state.hitId = ''
+    const hit = await p.pointAt!(10,10,500,'click')
+    state.afterRelease = () => { state.covered = true }
+    await expect(p.click(10,10,'left',2,[],hit!.control!.hitId)).rejects.toThrow('may have been delivered')
+    expect(state.events).toEqual([5,1,2])
+  })
   test('a slider inside a row among 650 controls is selected by AX without a tree walk', async () => {
     const {p, state} = mac(notes)
     state.ui.count = 650
@@ -555,6 +658,8 @@ describe('macOS native point lookup', () => {
       expect((await p.uiTree(1)).elements[0]?.type).toBe(role.slice(2))
     }
     state.hitId = ''
+    expect(await p.pointAt!(10,10,500,'click')).toMatchObject({control:{pointOnly:true,actions:[]}})
+    state.hitRole = 'AXButton'
     expect(await p.pointAt!(10,10,500,'click')).toMatchObject({control:null, reason:'missing_identity'})
   })
   for (const sheet of [false, true]) {

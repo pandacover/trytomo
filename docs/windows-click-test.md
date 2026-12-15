@@ -16,6 +16,8 @@ The same point falls inside a 36×36 label and outside its 13×13 radio button. 
 
 A stable double-click delivers two pairs. If the first pair changes the target, foreground window, pointer position or physical input state, the recorder must see exactly one pair and the host must report uncertain delivery. A sheet appearing before the first press blocks the entire gesture.
 
+The host marks verified passive hits as `pointOnly`. The fixture covers documents, panes, text, separators, a gap in a group and a status bar without a runtime ID. The last two receive a Shift-modified right double-click without a tree scan. The hit token must fail at an adjacent pixel, after a change to the parent’s identity or bounds, or when a child covers the point. A change after Shift goes down or between presses must stop further input and release Shift. Labelled radio buttons still require native IDs.
+
 The fixture also pipes the C# resolver output into the shared TypeScript dispatcher. It checks a labelled Blade radio, a custom Timeline with and without a selected tool, and Zoom sliders inside passive, actionable and ambiguous rows. Changing the selected tool during hover must prevent input.
 
 One synthetic document contains a Background swatch, a canvas, a Rectangle radio inside its label and an Undo toolbar button. All four share a full-size wrapper that handles clicks for the editor. Each point must resolve to the intended control and receive one press and release without a tree scan. A link, button, focusable wrapper or mismatched bounds must block input. Replacing the wrapper during hover must also stop the click. See the [panel control tests](resolve-pauses.md#toolbar-verification) for toolbar buttons that need a tree inspection.

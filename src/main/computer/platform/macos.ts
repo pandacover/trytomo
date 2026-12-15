@@ -192,7 +192,14 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     checkpoint(gen)
     if (Date.now() >= deadline) return unavailable('budget_exhausted')
     if (!result?.window) return unavailable(result?.reason ?? 'provider_failed')
-    if (!result.control || !result.signature) return {window: result.window, control: null, reason: result.reason ?? 'missing_identity'}
+    if (result.reason || !result.control || typeof result.signature !== 'string' || !result.signature)
+      return {window: result.window, control: null, reason: result.reason ?? 'missing_identity'}
+    // A verified point has no AXIdentifier requirement. Its one-use hitId
+    // binds the coordinates, window and AX observations checked on delivery.
+    const { pointOnly, nativeId, enabled, actions, modal } = result.control
+    if (!pointOnly && !nativeId) return unavailable('missing_identity')
+    if (pointOnly && (enabled !== true || modal !== false || !Array.isArray(actions) || actions.length))
+      return unavailable('ambiguous')
     const hitId = createHash('sha256').update(result.signature).digest('hex')
     signatures.set(hitId, result.signature)
     if (signatures.size > 8) signatures.delete(signatures.keys().next().value!)
@@ -425,7 +432,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     pointAt,
     click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence) => {
       const [down, up, btn] = button === 'right' ? [3, 4, 1] : button === 'middle' ? [25, 26, 2] : [1, 2, 0]
-      if (hitId) return guardedClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence)
+      if (hitId !== undefined) return guardedClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence)
       if (expectedForm || editorEvidence) throw new DesktopInputError('missing_identity')
       const evs: Array<[number, number, number, number?]> = [[5, x, y]]
       for (let i = 1; i <= Math.min(3, Math.max(1, count)); i++) evs.push([down, x, y, i], [up, x, y, i])

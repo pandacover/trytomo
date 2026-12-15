@@ -18,7 +18,8 @@ public static class ClickFixture
     static AutomationElement root, hit, radio, coldHit;
     static string fault;
     static int nextId, downs, ups, scans;
-    static Action hover, afterPair;
+    static Action hover, afterPair, onShift;
+    static bool shift;
     static Data selected;
     static AutomationElement area, brush;
     static AutomationElement Element(int id, bool acting) { return id == 1 ? area : brush; }
@@ -37,7 +38,7 @@ public static class ClickFixture
         public Rect BoundingRectangle;
         public ControlType ControlType;
         public string Name, AutomationId = "";
-        public bool IsKeyboardFocusable, invoke, modal, picker, expanded, toggle;
+        public bool IsKeyboardFocusable, invoke, modal, picker, expanded, toggle, missingId;
         public AutomationElement parent;
         public List<AutomationElement> children = new List<AutomationElement>();
         public AutomationElement Current { get { FailAt("property"); return this; } }
@@ -51,7 +52,7 @@ public static class ClickFixture
         public int[] GetRuntimeId()
         {
             FailAt("id");
-            return fault == "missing" ? null : new[] { id };
+            return missingId || fault == "missing" ? null : new[] { id };
         }
         public static AutomationElement FromPoint(Point point)
         {
@@ -79,6 +80,11 @@ public static class ClickFixture
             if (((this == hit && fault == "missing-action") || (ControlType == ControlType.Text && fault == "unsupported-text")) &&
                 property == IsValuePatternAvailableProperty)
                 return ignoreDefault ? null : (object)false;
+            if (this != hit && ControlType == ControlType.Document && (fault == "readonly-doc" || fault == "editable-doc"))
+            {
+                if (property == IsValuePatternAvailableProperty) return true;
+                if (property == ValuePattern.IsReadOnlyProperty) return fault == "readonly-doc";
+            }
             if (property == WindowPattern.IsModalProperty) return modal;
             if (property == IsExpandCollapsePatternAvailableProperty) return picker;
             if (property == IsTogglePatternAvailableProperty) return toggle;
@@ -114,6 +120,8 @@ public static class ClickFixture
             FailAt("parent");
             if (fault == "overlay" && el == hit)
                 hit = new AutomationElement(ControlType.Button, "overlay", hit.BoundingRectangle, root);
+            if (fault == "reparent" && el == hit)
+                hit = new AutomationElement(el.ControlType, el.Name, el.BoundingRectangle, root) { missingId = true };
             return el.parent;
         }
     }
@@ -133,19 +141,25 @@ public static class ClickFixture
         return true;
     }
     static void RefuseOwnAt(int x, int y, POINT from) {}
-    static readonly Dictionary<string, ushort> Vk = new Dictionary<string, ushort>();
+    static readonly Dictionary<string, ushort> Vk = new Dictionary<string, ushort> { {"shift", 0x10} };
     const uint KEYEVENTF_KEYUP = 2, KEYEVENTF_EXTENDEDKEY = 1;
     const uint MOUSEEVENTF_LEFTDOWN = 2, MOUSEEVENTF_LEFTUP = 4, MOUSEEVENTF_RIGHTDOWN = 8,
         MOUSEEVENTF_RIGHTUP = 16, MOUSEEVENTF_MIDDLEDOWN = 32, MOUSEEVENTF_MIDDLEUP = 64;
     static bool MatchesForm(object[] expectedForm) { return true; }
-    static short GetAsyncKeyState(int key) { return fault == "physical" ? (short)-1 : (short)0; }
-    struct INPUT { public uint flags; }
-    static INPUT Key(ushort vk, ushort scan, uint flags) { throw new Exception("unexpected key"); }
+    static short GetAsyncKeyState(int key) { return fault == "physical" || (key == 0x10 && shift) ? (short)-1 : (short)0; }
+    struct INPUT { public uint flags; public ushort key; }
+    static INPUT Key(ushort vk, ushort scan, uint flags) { return new INPUT { key = vk, flags = flags }; }
     static INPUT Mouse(uint flags, uint data) { return new INPUT { flags = flags }; }
     static void Send(params INPUT[] events)
     {
         foreach (var e in events)
         {
+            if (e.key == 0x10)
+            {
+                shift = (e.flags & KEYEVENTF_KEYUP) == 0;
+                if (shift && onShift != null) onShift();
+                continue;
+            }
             if ((e.flags & (2 | 8 | 32)) != 0) downs++;
             if ((e.flags & (4 | 16 | 64)) != 0) ups++;
         }
@@ -184,7 +198,7 @@ public static class ClickFixture
 
     static AutomationElement ResetDocument()
     {
-        downs = ups = scans = 0; coldHit = null; fault = null; hover = afterPair = null;
+        downs = ups = scans = 0; coldHit = null; fault = null; hover = afterPair = onShift = null;
         var bounds = new Rect(0, 0, 900, 600);
         root = new AutomationElement(ControlType.Window, "", bounds) { NativeWindowHandle = 1 };
         return new AutomationElement(ControlType.Document, "", bounds, root);
@@ -331,6 +345,9 @@ public static class ClickFixture
             case "missing-action": fault = change; break;
             case "foreign": owner.ProcessId++; break;
             case "parent-action": owner.picker = true; break;
+            case "window-action": root.invoke = true; break;
+            case "readonly-doc":
+            case "editable-doc": owner.ControlType = ControlType.Document; fault = change; break;
             case "document-action": owner.ControlType = ControlType.Document; owner.invoke = true; break;
             case "modal": owner.modal = true; break;
             case "sheet": fault = change; break;
@@ -338,6 +355,14 @@ public static class ClickFixture
         var lookup = (Data)PointAt(102, 102, 1500, true);
         var control = lookup["control"] as Data;
         var role = type.ProgrammaticName.Replace("ControlType.", "");
+        if (change == "readonly-doc")
+        {
+            Require(control != null, "lost passive " + role + " in a read-only document");
+            hover = () => fault = "editable-doc";
+            Click(102, 102, "left", 1, "", Str(control, "hitId"));
+            Require(downs == 0, "pressed through an editable document on hover");
+            return;
+        }
         if (change != "")
         {
             Require(control == null, "unsafe " + role + " " + change);
@@ -369,6 +394,53 @@ public static class ClickFixture
         catch (Exception e) { uncertain = e.Message.Contains("Uncertain"); }
         Require(downs == (change == "stable" ? 2 : 1) && ups == downs, "double-click " + change + " sent " + downs + " presses");
         Require(uncertain == (change != "stable"), "wrong partial delivery outcome");
+    }
+
+    static void RoutinePoint(ControlType type, string scenario)
+    {
+        var parent = ResetDocument();
+        hit = new AutomationElement(type, "", parent.BoundingRectangle, parent) { missingId = scenario == "anonymous" };
+        var child = new AutomationElement(ControlType.Button, "Send", new Rect(200, 100, 20, 20), hit);
+        var lookup = (Data)PointAt(102, 102, 1500, true);
+        var control = lookup["control"] as Data;
+        Require(control != null && true.Equals(control["pointOnly"]) && !control.ContainsKey("labelled") &&
+            control.ContainsKey("nativeId") != hit.missingId && ((List<string>)control["actions"]).Count == 0,
+            "missed " + scenario + " gap " + Str(lookup, "reason"));
+        Console.WriteLine(NewJson().Serialize(new Data { {"scenario", scenario}, {"hit", lookup}, {"elements", new object[0]} }));
+        var id = Str(control, "hitId");
+        Require(id.Length > 0, "unverified point");
+        Click(103, 102, "left", 1, "", id);
+        Click(102, 103, "left", 1, "", id);
+        Require(downs == 0, "hit token was reused at another pixel");
+        Click(102, 102, "right", 2, "shift", id);
+        Require(downs == 2 && ups == 2 && !shift && scans == 0, "missed modified double click " + scenario);
+        hover = () => parent.id++;
+        Click(102, 102, "left", 1, "", id);
+        parent.id--;
+        hover = () => parent.BoundingRectangle = new Rect(0, 0, 899, 600);
+        Click(102, 102, "left", 1, "", id);
+        parent.BoundingRectangle = hit.BoundingRectangle;
+        hover = () => child.BoundingRectangle = hit.BoundingRectangle;
+        Click(102, 102, "left", 1, "", id);
+        Require(downs == 2 && ups == 2, "pressed stale gap " + scenario);
+        hover = null;
+        child.BoundingRectangle = new Rect(200, 100, 20, 20);
+        if (scenario == "anonymous")
+        {
+            var original = hit;
+            fault = "reparent";
+            var moved = (Data)PointAt(102, 102, 1500, true);
+            Require(moved["control"] == null && Str(moved, "reason") == "target_changed", "lost anonymous point owner");
+            fault = null;
+            hit = original;
+            onShift = () => hit.invoke = true;
+        }
+        else afterPair = () => child.BoundingRectangle = hit.BoundingRectangle;
+        bool uncertain = false;
+        try { Click(102, 102, "left", 2, "shift", id); }
+        catch (Exception e) { uncertain = e.Message.Contains("Uncertain"); }
+        Require(uncertain && downs == (scenario == "anonymous" ? 2 : 3) && ups == downs && !shift,
+            "missed change after modifier or press " + scenario);
     }
 
     static void Palette(string change)
@@ -768,6 +840,12 @@ public static class ClickFixture
         Exercise("two choices", false);
         Reset(); radio.IsEnabled = false; Exercise("disabled radio", false);
         Reset(); hit.Name = "other"; Exercise("mismatched label", false);
+        Reset(); hit.missingId = true; Exercise("anonymous label", false, null, "missing_identity");
+        Reset(); radio.missingId = true; Exercise("anonymous radio", false, null, "missing_identity");
+        Reset();
+        var label = (Data)((Data)PointAt(102, 102, 1500, true))["control"];
+        Click(102, 102, "right", 2, "", Str(label, "hitId"));
+        Require(downs == 0 && !label.ContainsKey("pointOnly"), "treated a labelled choice as a passive gap");
         Reset(); hit.ProcessId++; Exercise("different process", false, null, "target_changed");
         Reset(); root.NativeWindowHandle++; Exercise("different window", false, null, "unsafe_ancestor");
         Reset(); hit.parent = null; Exercise("missing parent", false, null, "unsafe_ancestor");
@@ -820,10 +898,12 @@ public static class ClickFixture
         EditorTarget(ControlType.Button);
         EditorTarget(ControlType.Button, true);
         EditorTarget(ControlType.Custom);
-        foreach (var type in new[] { ControlType.Document, ControlType.Pane, ControlType.Text })
+        foreach (var type in new[] { ControlType.Document, ControlType.Pane, ControlType.Text, ControlType.Separator })
             foreach (var change in new[] { "", "nested", "disabled", "hidden", "focusable", "toggle", "invoke",
-                "missing-action", "foreign", "parent-action", "document-action", "modal", "sheet" })
+                "missing-action", "foreign", "parent-action", "window-action", "readonly-doc", "editable-doc", "document-action", "modal", "sheet" })
                 PassiveTarget(type, change);
+        RoutinePoint(ControlType.StatusBar, "anonymous");
+        RoutinePoint(ControlType.Group, "gap");
         SharedEditor();
         foreach (var change in new[] { "draw", "rectangle", "group", "image", "custom", "canvas", "picker",
             "grouped-picker", "open-picker", "lone-picker", "focusable-mount", "named-mount", "small-mount",

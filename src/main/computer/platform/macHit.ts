@@ -54,20 +54,25 @@ export const MAC_HIT = `
   const summary = node => {
     const role = scalar(node,'AXRole');
     if (!role) throw 'ambiguous';
-    const name = scalar(node,'AXTitle') || scalar(node,'AXDescription') || '';
+    const name = scalar(node,'AXTitle') || scalar(node,'AXDescription') ||
+      (role === 'AXStaticText' && scalar(node,'AXValue')) || '';
     return { type:role.replace(/^AX/,''), name:String(name).slice(0,120) };
   };
+  // These roles can expose a custom drawing surface or a container's
+  // background. A button with no reported actions is still a button.
+  const surface = ['Group','Image','Custom','Unknown','StaticText','WebArea','Document',
+    'Toolbar','SplitGroup','ScrollArea','TabGroup','LayoutArea','Canvas','Pane'];
   const actionsOf = node => {
     checkBudget();
     const names = Ref(), error = $.AXUIElementCopyActionNames(node,names);
     // Passive AX nodes can explicitly report kAXErrorActionUnsupported.
-    if (error === -25206 && ['AXGroup','AXImage','AXCustom','AXRow','AXStaticText','AXWebArea','AXToolbar',
-        'AXSplitGroup','AXScrollArea','AXTabGroup'].includes(scalar(node,'AXRole'))) return [];
+    if (error === -25206 && [...surface,'Row'].includes(scalar(node,'AXRole').replace(/^AX/,''))) return [];
     if (error) failure(error);
     return ObjC.deepUnwrap(names[0]).map(a => a.replace(/^AX/, '')).sort();
   };
-  const identity = node => {
+  const identity = (node,optional = false) => {
     const id = scalar(node,'AXIdentifier');
+    if (optional && (id == null || (typeof id === 'string' && !id.trim()))) return undefined;
     if (typeof id !== 'string' || !id.trim()) throw 'missing_identity';
     return id;
   };
@@ -79,34 +84,40 @@ export const MAC_HIT = `
   // A group can label a smaller radio or checkbox. An unnamed image can
   // expose a canvas through one inert static-text child. Keep the outer
   // bounds for hit testing, even when the choice itself is much smaller.
-  const labelled = (node,control,children,inspect,x,y) => {
+  // For an ordinary gap, each child must be away from the point. Keep its
+  // evidence and reference so a moved or replaced child invalidates the hit.
+  const resolveChildren = (node,control,children,inspect,x,y) => {
     if (children.count > 64 || (control.actions.length &&
         !(control.type === 'Image' && control.actions.length === 1 && control.actions[0] === 'Press'))) throw 'ambiguous';
     if (control.type === 'Image' && (control.name || children.count !== 1)) throw 'ambiguous';
-    let target = null, hasClips = false;
+    let target = null, gap = false, onText = false;
     for (let i = 0; i < children.count; i++) {
       const child = children.objectAtIndex(i), item = inspect(child,node);
-      if (!encloses(control,item)) throw 'ambiguous';
+      if (!encloses(control,item) || dialog('AX'+item.type)) throw 'ambiguous';
       if (item.type === 'StaticText' && !item.actions.length) {
         const descendants = read(child,'AXChildren');
         if (descendants && descendants.count) throw 'ambiguous';
         if (control.type === 'Image') {
-          control.name = item.name || String(scalar(child,'AXValue') || '').slice(0,120);
+          control.name = item.name;
           if (!canvas.test(control.name)) throw 'ambiguous';
           control.type = 'Canvas';
           return node;
         }
+        if (contains(item,x,y)) onText = true;
         continue;
       }
-      // A work surface can expose inert clip thumbnails away from the hit.
-      if (control.type === 'Group' && ['Image','Group'].includes(item.type) && !item.actions.length &&
-          !contains(item,x,y) && !scalar(child,'AXFocused')) {
-        const descendants = read(child,'AXChildren');
-        if (descendants ? descendants.count !== 0 : item.type === 'Group') throw 'ambiguous';
-        hasClips = true;
+      if (!['RadioButton','CheckBox'].includes(item.type)) {
+        if (target || control.type === 'Image' || contains(item,x,y) || scalar(child,'AXFocused') ||
+            (item.name && (control.name === item.name || control.name.startsWith(item.name + ' — '))))
+          throw 'ambiguous';
+        if (surface.includes(item.type)) {
+          const descendants = read(child,'AXChildren');
+          if (item.actions.length || (descendants && descendants.count)) throw 'ambiguous';
+        }
+        gap = true;
         continue;
       }
-      if (target || hasClips || control.type !== 'Group' || !['RadioButton','CheckBox'].includes(item.type) ||
+      if (target || gap || control.type !== 'Group' || !control.nativeId ||
           !item.name || control.name.length >= 120 ||
           (item.name !== control.name && !control.name.startsWith(item.name + ' — ')) ||
           !item.enabled || item.actions.length !== 1 || item.actions[0] !== 'Press')
@@ -116,9 +127,8 @@ export const MAC_HIT = `
       control.nativeId = identity(child);
       control.actions = item.actions;
     }
-    if (!target && control.type === 'Group' && control.name) return node;
-    if (!target) throw 'ambiguous';
-    return target;
+    if (!target && onText) throw 'ambiguous';
+    return target || node;
   };
   const inlinePalette = (row,node,x,y,inspect,control,modal,strip) => {
     const r = rect(row), children = read(row,'AXChildren');
@@ -158,9 +168,13 @@ export const MAC_HIT = `
   // Event delegation can expose AXPress on the group directly under a
   // document. Only the full-size group inside it may take focus.
   // AXFocused alone only tells us about current focus.
-  const requireNonfocusable = node => {
+  const requireNonfocusable = (node,allowAbsent = false) => {
+    checkBudget();
     const focusable = Ref();
     const error = $.AXUIElementIsAttributeSettable(node,'AXFocused',focusable);
+    // Static surfaces can lack AXFocused entirely. A pressable document
+    // wrapper still needs an explicit negative answer.
+    if (allowAbsent && error === -25205) return;
     if (error) failure(error);
     if (focusable[0] !== false && focusable[0] !== 0) throw 'unsafe_ancestor';
   };
@@ -211,18 +225,28 @@ export const MAC_HIT = `
     };
     const r = rect(node);
     if (!contains(r,x,y)) throw 'stale_hit';
-    const control = Object.assign(summary(node),r,{
-      nativeId:identity(node),modal:false,enabled:scalar(node,'AXEnabled') === true,actions:actionsOf(node),ancestors
+    const hit = summary(node), hitActions = actionsOf(node);
+    const passive = surface.includes(hit.type) && !hitActions.length;
+    const control = Object.assign(hit,r,{
+      nativeId:identity(node,passive),modal:false,enabled:scalar(node,'AXEnabled') === true,actions:hitActions,ancestors
     });
     const path = [];
     let current = node, target = node, special = false, strip = null, mount = -1;
-    if (['Image','Group','Custom'].includes(control.type)) {
+    if (surface.includes(control.type)) {
       const children = read(node,'AXChildren');
+      if (children && (!Number.isSafeInteger(children.count) || children.count < 0)) throw 'provider_failed';
       if (children && children.count) {
-        if (control.type === 'Custom') throw 'ambiguous';
         evidence.push([control.nativeId,control.type,control.name]);
-        target = labelled(node,control,children,inspect,x,y);
+        target = resolveChildren(node,control,children,inspect,x,y);
         special = true;
+      }
+      if (passive && target === node) {
+        // A separate label can activate a control outside the label's bounds.
+        const labelled = read(node,'AXServesAsTitleForUIElements');
+        if ((labelled && labelled.count !== 0) || !control.enabled || scalar(node,'AXFocused') ||
+            scalar(node,'AXExpanded') != null || scalar(node,'AXSelected') != null)
+          throw 'ambiguous';
+        control.pointOnly = true;
       }
     }
     while (!$.CFEqual(current,owner)) {
@@ -250,15 +274,13 @@ export const MAC_HIT = `
           if (['Group','Custom','Image','Row'].includes(item.type)) actions = actionsOf(current);
           if (actions && actions.length) {
             // A passive point must be a leaf, independently of the wrapper.
-            const leaf = !special && ['Group','Image','Custom'].includes(control.type) &&
-              !control.actions.length && !scalar(node,'AXFocused') && scalar(node,'AXExpanded') == null;
+            const leaf = !special && control.pointOnly && ['Group','Image','Custom'].includes(control.type);
             const direct = ['Button','ToggleButton','Tab','RadioButton','CheckBox'].includes(control.type) &&
               control.actions.length === 1 && control.actions[0] === 'Press';
             if (!leaf && !direct && !(special && control.type === 'Canvas')) throw 'unsafe_ancestor';
             if (mount !== -1 || item.type !== 'Group' || item.name || actions.length !== 1 || actions[0] !== 'Press' ||
                 !path.length || path[path.length-1].type !== 'Group')
               throw 'unsafe_ancestor';
-            if (leaf) requireNonfocusable(node);
             mount = path.length;
             special = true;
           }
@@ -275,14 +297,19 @@ export const MAC_HIT = `
       current = read(current,'AXParent');
       if (!current) throw 'unsafe_ancestor';
     }
-    if (special) {
+    if (control.pointOnly) requireNonfocusable(node,mount === -1);
+    if (special || control.pointOnly) {
       for (let i = 0; i < path.length; i++) {
         const parent = path[i];
-        if (!['Group','Toolbar','InlinePalette','Document','SplitGroup','ScrollArea','TabGroup'].includes(parent.type))
+        const passiveParent = control.pointOnly && ['Custom','LayoutArea','Pane','Row'].includes(parent.type);
+        if (!passiveParent && !['Group','Toolbar','InlinePalette','Document','SplitGroup','ScrollArea','TabGroup'].includes(parent.type))
+          throw 'unsafe_ancestor';
+        if (control.pointOnly && (scalar(parent.node,'AXExpanded') != null ||
+            scalar(parent.node,'AXSelected') != null || (parent.type === 'Row' && scalar(parent.node,'AXFocused'))))
           throw 'unsafe_ancestor';
         const actions = parent.actions || actionsOf(parent.node);
         if (i !== mount && actions.length) throw 'unsafe_ancestor';
-        if (mount !== -1 && i <= mount+1) {
+        if (control.pointOnly || (mount !== -1 && i <= mount+1)) {
           const process = Ref(), win = read(parent.node,'AXWindow');
           if ($.AXUIElementGetPid(parent.node,process) || process[0] !== window.pid ||
               !win || !$.CFEqual(win,owner)) throw 'unsafe_ancestor';
@@ -306,7 +333,9 @@ export const MAC_HIT = `
       if (v.kCGWindowOwnerPID === ownerPid && v.kCGWindowLayer !== 0) return false;
       return v.kCGWindowAlpha !== 0 && x >= b.X && y >= b.Y && x < b.X+b.Width && y < b.Y+b.Height;
     });
-    if (!top || top.kCGWindowOwnerPID !== window.pid || !top.kCGWindowNumber) throw 'target_changed';
+    const number = attr(win,'AXWindowNumber');
+    if (!top || top.kCGWindowOwnerPID !== window.pid || !top.kCGWindowNumber ||
+        (number != null && number !== top.kCGWindowNumber)) throw 'target_changed';
     const bounds = top.kCGWindowBounds;
     if (bounds.X !== winRect.x || bounds.Y !== winRect.y || bounds.Width !== winRect.width || bounds.Height !== winRect.height)
       throw 'target_changed';
@@ -359,7 +388,7 @@ export const MAC_HIT_CLICK = `
   try {
     const before = resolve(x,y);
     if (before.reason) throw before.reason;
-    if (before.special && (button !== 0 || flags || count !== 1)) throw 'ambiguous';
+    if (before.special && !before.control.pointOnly && (button !== 0 || flags || count !== 1)) throw 'ambiguous';
     if (held() || !before.control.enabled || signature !== before.signature) throw 'target_changed';
     post(5,0);
     moved = true;

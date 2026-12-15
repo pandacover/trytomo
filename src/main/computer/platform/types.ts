@@ -142,6 +142,9 @@ export interface DesktopTarget extends ScreenRect {
   panel?: string
   /** The native resolver verified a passive document-sized event wrapper. */
   documentMount?: boolean
+  /** An owned, non-activating point. The adapter binds hitId to its window, position and
+   * native geometry and rechecks those before each press. No named control is required. */
+  pointOnly?: boolean
   selectedTool?: string
   /** Explicit false means the adapter checked sibling sheets as well as ancestors. */
   modal?: boolean

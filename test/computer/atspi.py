@@ -234,6 +234,7 @@ for kind in ['radio-button', 'check-box']:
     choice = Node(hit, kind, 'Blade', 25, 15, ['click'])
     targets.append(lookup())
     assert targets[-1]['nativeId'] == native(choice) and targets[-1]['width'] == 60
+    assert 'pointOnly' not in targets[-1]
     choice.bounds.x += 1
     assert lookup()['hitId'] != targets[-1]['hitId']
     Node(hit, kind, 'Blade', 45, 15, ['click'])
@@ -243,6 +244,7 @@ for kind, expected in [('image', 'Image'), ('panel', 'Group'), ('drawing-area', 
     hit = Node(doc, kind)
     surface = lookup()
     assert surface['type'] == expected and surface['name'] == '' and surface['actions'] == []
+    assert surface['pointOnly'] is True
     hit.actions = ['click']
     refuse('ambiguous')
     hit.actions = []
@@ -251,6 +253,67 @@ for kind, expected in [('image', 'Image'), ('panel', 'Group'), ('drawing-area', 
     hit.states.remove(S.EDITABLE)
     Node(hit, 'button', 'Submit', actions=['click'])
     refuse('ambiguous')
+
+# An unnamed surface can own the gap between controls. Rechecking after
+# hover binds the raw AT-SPI role, window, point, path and nearby controls.
+for kind in ['unknown', 'panel', 'scroll-pane', 'tool-bar', 'document-frame', 'label']:
+    hit = Node(doc, kind)
+    Node(hit, 'button', 'Open', 0, 12, ['click'])
+    right = Node(hit, 'button', 'Send', 13, 30, ['press'])
+    gap = lookup()
+    assert gap == lookup() and gap['pointOnly'] and gap['actions'] == []
+    assert gap['enabled'] and not gap['modal'] and gap['nativeId'] == native(hit)
+    assert resolve(win, 12, 13)['hitId'] != gap['hitId']
+    for node, attr, value in [(right.bounds, 'x', 14), (right, 'path', '/changed'), (right, 'actions', []),
+                              (hit, 'kind', 'unfamiliar'), (doc, 'path', '/other'), (win, 'path', '/replacement')]:
+        old = getattr(node, attr)
+        setattr(node, attr, value)
+        assert lookup()['hitId'] != gap['hitId']
+        setattr(node, attr, old)
+    right.bounds.x = 12
+    refuse('ambiguous')
+    right.bounds.x = 13
+    right.bounds.width = 0
+    refuse('ambiguous')
+    right.bounds.width = 30
+    right.states.add(S.STALE)
+    refuse('stale_hit')
+    right.states.remove(S.STALE)
+    hit.actions = ['press']
+    refuse('ambiguous')
+    hit.actions = []
+    hit.get_value_iface = lambda: hit
+    refuse('ambiguous')
+    doc.children.remove(hit)
+
+hit = Node(doc, 'unknown')
+for state in (S.FOCUSABLE, S.FOCUSED, S.EDITABLE, S.EXPANDED, S.COLLAPSED):
+    hit.states.add(state)
+    refuse('ambiguous')
+    hit.states.remove(state)
+for node in (hit, doc):
+    for state in (S.MODAL, S.SELECTABLE, S.CHECKABLE, S.PRESSED):
+        node.states.add(state)
+        refuse('unsafe_ancestor')
+        node.states.remove(state)
+    node.states.remove(S.SENSITIVE)
+    refuse('unsafe_ancestor')
+    node.states.add(S.SENSITIVE)
+for kind in ['switch', 'check-menu-item', 'title-bar', 'invalid']:
+    hit.kind = kind
+    refuse('ambiguous')
+hit.kind = ''
+refuse('provider_failed')
+hit.kind = 'unknown'
+req['window']['bounds']['width'] = 12
+refuse('target_changed')
+req['window']['bounds']['width'] = 500
+win.get_accessible_at_point = lambda *_: None
+refuse('ambiguous')
+changed = iter([hit, Node(doc, 'button', 'Submit', actions=['click'])])
+win.get_accessible_at_point = lambda *_: next(changed)
+refuse('target_changed')
+del win.get_accessible_at_point
 
 for parent in [Node(doc, 'link'), Node(doc, 'panel', actions=['press']), Node(doc, 'dialog')]:
     hit = Node(parent, 'image')
@@ -262,6 +325,7 @@ targets.append(lookup())
 hit.actions = ['click']
 canvas = lookup()
 assert canvas['type'] == 'Canvas' and canvas['actions'] == ['invoke']
+assert 'pointOnly' not in canvas
 assert canvas['hitId'] != targets[-1]['hitId']
 for actions_seen in [['click', 'press'], ['click', 'toggle'], ['expand']]:
     hit.actions = actions_seen

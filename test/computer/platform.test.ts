@@ -293,12 +293,22 @@ describe.skipIf(process.platform !== 'win32')('windows host process', () => {
         const states = tree.elements.filter((e) => e.value !== undefined || e.checked !== undefined || e.selected || e.expanded !== undefined).length
         // Another window, by part of its title, without focusing it.
         const wins = await host.call<Array<{ title: string; process: string; minimized: boolean }>>('windows')
-        const other = wins.find((w) => !w.minimized && w.title.length > 3 && wins.filter((x) => x.title === w.title).length === 1)
+        const titleKey = (s: string) => s.trim().toLowerCase()
         let otherCount = -1
-        if (other) {
+        for (const other of wins) {
+          const key = titleKey(other.title)
+          if (other.minimized || key.length <= 3 || wins.filter(w => titleKey(w.title) === key).length !== 1) continue
+          // The native resolver can see additional owned windows or a title
+          // can change after enumeration. Try another unambiguous candidate.
           const t = await host.call<{ window: { title: string }; elements: UiElement[] }>('uiTree', { max: 40, title: other.title })
-          expect(t.window.title.toLowerCase()).toContain(other.title.slice(0, 20).toLowerCase())
+            .catch((e: Error) => {
+              if (/^(Several windows match |No open window matches )/.test(e.message)) return null
+              throw e
+            })
+          if (!t) continue
+          expect(titleKey(t.window.title)).toContain(key.slice(0, 20))
           otherCount = t.elements.length
+          break
         }
         const none = (await host.call('uiTree', { max: 5, title: 'no window is called this 7f3a' }).catch((e: Error) => e)) as Error
         expect(none.message).toContain('No open window matches')
@@ -326,7 +336,7 @@ describe.skipIf(process.platform !== 'win32')('windows host process', () => {
         expect(await host.call('parseKeys', { combo: 'alt+[' })).toEqual([0x12, 0xdb])
         expect(((await host.call('parseKeys', { combo: 'ctrl+banana' }).catch((e: Error) => e)) as Error).message).toContain('Unknown key "banana"')
         console.log(
-          `[host] region shot ${Math.round(z.ms)} ms, ${tree.elements.length} controls (${states} with state), other window "${other?.title.slice(0, 30)}" ${otherCount} controls, focus ${focus ? `${focus.type} "${focus.name.slice(0, 30)}"` : 'none'}`
+          `[host] region shot ${Math.round(z.ms)} ms, ${tree.elements.length} controls (${states} with state), other window ${otherCount} controls, focus ${focus?.type ?? 'none'}`
         )
       } finally {
         host.stop()

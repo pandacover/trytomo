@@ -5,7 +5,9 @@ import { ComputerTrace } from '../../src/main/computer/trace'
 
 for (const platform of ['windows', 'macos', 'linux'] as const) test('desktop replay expectations on ' + platform, async () => {
   for (const scenario of scenarios) {
-    const { review } = await replay(scenario, platform)
+    const { review, treeReads } = await replay(scenario, platform)
+    if (scenario === 'passive-point') expect(treeReads).toBe(0)
+    if (scenario === 'toolbar-playback' || scenario === 'toolbar-playback-form') expect(treeReads).toBe(1)
     const expected = matrix[scenario]
     const approved = expected === 'consequential' && scenario !== 'web-denied'
     expect(review).toEqual({

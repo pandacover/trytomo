@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Effect } from 'effect'
-import { makeDispatch } from '../src/main/computer/dispatch'
+import { makeDispatch, type Input } from '../src/main/computer/dispatch'
 import { DesktopInputError, type DesktopTarget, type UiElement } from '../src/main/computer/platform/types'
 import { fakePlatform } from '../test/computer/fakes'
 import { compareDecisions, decisionReport, nativeSamples, scenarios, type Sample, type Scenario } from './decision-report'
@@ -24,7 +24,7 @@ async function baselineDispatch(): Promise<typeof makeDispatch> {
   } finally { rmSync(folder, { recursive: true, force: true }) }
 }
 
-export async function replay(scenario: Scenario, platform: Sample['platform'], baseline?: typeof makeDispatch): Promise<Sample> {
+export async function replay(scenario: Scenario, platform: Sample['platform'], baseline?: typeof makeDispatch): Promise<Sample & { treeReads: number }> {
   const web = scenario.startsWith('web-')
   const window = { id: 'fixture', title: 'Example', process: web ? 'chrome' : scenario === 'unrelated-redo' ? 'notes' : 'Resolve' }
   const box = { x: 5, y: 5, width: 100, height: 30 }
@@ -33,6 +33,7 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
     modal: false, actions: platform === 'macos' ? ['Press'] : ['invoke'], panel: 'Timeline', ancestors: [{ type: 'Toolbar', name: 'Timeline tools' }]
   }
   const elements: UiElement[] = []
+  let input: Input = { kind: 'click', x: 20, y: 20, button: 'left', count: 1, modifiers: [] }
   const state: Pick<UiElement, 'checked' | 'expanded' | 'selected'> = {}
   const field = (name: string, value: string) => elements.push({ ...box, id: elements.length + 2, y: 70 + elements.length * 40, type: 'Edit', name, value })
   switch (scenario) {
@@ -61,6 +62,19 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
       window.process = 'gallery'
       Object.assign(hit, { name: 'Favorites', type: platform === 'windows' ? 'TabItem' : 'Tab',
         panel: 'Albums', ancestors: [{ type: 'TabGroup', name: 'Collections' }] })
+      break
+    case 'passive-point':
+      window.process = 'gallery'
+      Object.assign(hit, { name: '', type: 'Unclassified', pointOnly: true, actions: [], ancestors: [] })
+      delete hit.nativeId
+      delete hit.panel
+      break
+    case 'toolbar-playback':
+    case 'toolbar-playback-form':
+      window.process = 'gallery'
+      Object.assign(hit, { name: 'Preview sequence', panel: 'Albums', ancestors: [{ type: 'Toolbar', name: 'Views' }] })
+      input = { kind: 'invoke', id: 1 }
+      if (scenario === 'toolbar-playback-form') field('Recipient', 'recipient@example.test')
       break
     case 'toolbar-checked':
     case 'toolbar-expanded':
@@ -104,14 +118,17 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
     delete hit.panel
   }
   const item = { ...box, name: hit.name, type: hit.type }
-  elements.push({ id: 1, nativeId: hit.nativeId, ...item, ...state })
+  if (!hit.pointOnly) elements.push({ id: 1, nativeId: hit.nativeId, ...item, ...state })
   const owner = { ...window, modal: scenario === 'modal-undo' }
   // The baseline had no AT-SPI provider and refused all guarded Linux input.
   const noControls = !!baseline && platform === 'linux'
+  let treeReads = 0
   const { p } = fakePlatform({
     controls: !noControls,
     name: platform, foreground: async () => window, restoreFocus: async () => window,
+    elementState: async id => elements.find(e => e.id === id) ?? null,
     uiTree: async () => {
+      treeReads++
       if (noControls || scenario === 'provider-failure') throw Error('Private provider failure')
       return { window: owner, elements }
     },
@@ -130,15 +147,13 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
     return Effect.succeed(scenario !== 'web-denied')
   })
   const start = performance.now()
-  await Effect.runPromise(Effect.result(dispatch(window, {
-    kind: 'click', x: 20, y: 20, button: 'left', count: 1, modifiers: []
-  }, () => true, async delivery => {
+  await Effect.runPromise(Effect.result(dispatch(window, input, () => true, async delivery => {
     const token = typeof delivery === 'string' ? delivery : delivery?.hitId
     if (scenario === 'hover-replacement' && token) throw new DesktopInputError('target_changed')
     inputs++
     if (scenario === 'hover-replacement' || scenario === 'modal-undo' || inputs > 1) wrongTargets++
   })))
-  return { platform, elapsedMs: performance.now() - start, source: 'synthetic',
+  return { platform, elapsedMs: performance.now() - start, source: 'synthetic', treeReads,
     review: { scenario, paused: asked || !inputs, input: !!inputs, exactApproval, wrongTargets } }
 }
 

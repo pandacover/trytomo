@@ -19,7 +19,7 @@ const action = commands(
 )
 const submission = commands(
   'sendmail|sendnow|resend|reply|forward message|check out|make payment|place bid|register|log out|login|' +
-  'logout|change password|clear all|move to bin'
+  'logout|change password|clear all|move to bin|deploy|start streaming|go live|merge pull request'
 )
 const english = new RegExp(String.raw`\b(?:${action}|${submission})\b`, 'i')
 const translated = commands(

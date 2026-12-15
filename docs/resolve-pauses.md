@@ -40,15 +40,19 @@ Run `bun test test/computer/resolveReplay.test.ts`. The test feeds synthetic Win
 
 ## Toolbar verification
 
-Run `bun test test/computer/panelControls.test.ts test/computer/routine.test.ts`. A verified tab or toggle button with compatible actions needs no tree scan. The same applies to an unfamiliar button that exposes only select, toggle or expand actions.
+Run `bun test test/computer/panelControls.test.ts test/computer/routine.test.ts test/computer/flexiblePoints.test.ts`. A verified tab or toggle button with compatible actions needs no tree scan. The same applies to an unfamiliar button that exposes only select, toggle or expand actions.
 
-An unfamiliar toolbar button with a generic press or invoke action needs one inspection. The dispatcher must find exactly one enabled control with the same native ID, role, name and bounds. That control must report `checked`, `selected` or `expanded`. A value of `false` identifies an inactive control. A missing value supplies no evidence. The Media Pool replay uses `checked` on Windows, `selected` on macOS and `expanded` on Linux.
+An unfamiliar toolbar button with a generic press or invoke action needs one inspection. The dispatcher must find exactly one enabled control with the same native ID, role, name and bounds. By default that control must report `checked`, `selected` or `expanded`. A value of `false` identifies an inactive control. A missing value supplies no evidence. The Media Pool replay uses `checked` on Windows, `selected` on macOS and `expanded` on Linux.
+
+A matched playback button such as Preview sequence can work without toggle state. The dispatcher uses the native control label and checks the surrounding controls. A field other than Search, Filter or Find, or an enabled consequential action such as Send, rules out this exception.
 
 The tests cover clicks, invocation by retained element ID and Space on a focused button. They check that the dispatcher passes the inspected controls to the adapter for verification before input. A stale or duplicate match, an unknown action or a sensitive form prevents routine activation.
 
 ## Platform fixtures
 
-On Windows, also run `bun test test/computer/windowsClick.test.ts`. The [Windows fixture](windows-click-test.md) passes the production resolver’s hits and simulated tree to the dispatcher. A slider needs range support and explicit evidence that its DataItem or ListItem wrapper is passive. Selectable, invokable and unknown rows stop before input. An empty action list can establish that a surface is passive. A missing list leaves its actions unknown.
+On all three platforms, a direct hit on an enabled, nonmodal surface with an explicitly empty action list can support a routine click without a tree scan. The adapter can mark a verified passive point `pointOnly` even when the surface lacks a name or native control ID. This also supports modified, right and repeated clicks. The adapter rechecks the hit token against the window, coordinates and geometry before each press. A failed lookup or missing action list cannot establish a passive point.
+
+On Windows, also run `bun test test/computer/windowsClick.test.ts`. The [Windows fixture](windows-click-test.md) passes the production resolver’s hits and simulated tree to the dispatcher. A slider needs range support and explicit evidence that its DataItem or ListItem wrapper is passive. Selectable, invokable and unknown rows stop before input.
 
 Run `bun test test/computer/macos.test.ts test/computer/desktopDecision.test.ts` to check direct Inspector hits in a simulated window with 650 controls. Changing status text leaves the target valid. A sibling sheet appearing during hover prevents the press. Both cases avoid a window-wide scan.
 

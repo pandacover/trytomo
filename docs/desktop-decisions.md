@@ -6,7 +6,7 @@ Run `bun scripts/bench-decisions.ts --runs 20` in a checkout containing commit `
 
 The replay uses pretend accessibility providers and intercepts all input. Both dispatchers receive the same scenes. The baseline gets the previous adapter capabilities, including a flat Mac tree and a Windows identity token only for special hits. On Linux the historical adapter exposed no controls, so the baseline refuses every guarded click before inspection. Zero missed approvals in that baseline reflects zero input. The candidate gets a direct point hit with supporting ancestry and a token for the simulated hover check. This isolates the policy decision and the adapter contract. Native provider speed, real hit accuracy and the cause of reported Resolve pauses remain unmeasured.
 
-A native hit identifies the control at a point. The dispatcher can use one extra read-only inspection (up to 750 ms) to check context. For example, it checks for sensitive fields before deciding whether to click Shuffle photos or Go in the scenes below. Zero inspections means no such extra lookup. The timer still covers simulated hit testing, approval callbacks and delivery or refusal.
+A native hit identifies a control or a verified passive point. The dispatcher can use one extra read-only inspection (up to 750 ms) to check context. For example, it checks for sensitive fields before deciding whether to click Shuffle photos or Go in the scenes below. Zero inspections means no such extra lookup. The timer still covers simulated hit testing, approval callbacks and delivery or refusal.
 
 The expected outcomes below are fixed independently of the dispatcher for all three platforms. Review the expectations before changing the fixtures.
 
@@ -17,6 +17,9 @@ The expected outcomes below are fixed independently of the dispatcher for all th
 | localized-undo, slider-in-row | One click on Deshacer in an editor toolbar or the Zoom slider within a row |
 | gallery-shuffle | One click on Shuffle photos after checking the gallery for sensitive fields |
 | gallery-tab | One click on Favorites, identified by its native Tab or TabItem role |
+| passive-point | One click on a verified `pointOnly` hit without a name, native control ID or tree inspection |
+| toolbar-playback | Invoke Preview sequence once by element ID after one inspection |
+| toolbar-playback-form | No input when the same inspection finds a Recipient field |
 | toolbar-checked, toolbar-expanded, toolbar-selected | One click on Light table when that same button reports `checked: false`, `expanded: true` or `selected: false`, respectively |
 | toolbar-unresolved | No input on Light table when only the neighboring Grid button reports state |
 | web-unknown-submit | No input on Go beside Recipient and Amount |
@@ -25,7 +28,7 @@ The expected outcomes below are fixed independently of the dispatcher for all th
 | web-send, overwrite | Submit once after explicit approval of the exact message and parties or replacement content and file |
 | web-denied | No input when the user denies Send |
 
-The replay covers 20 cases. With `--runs 20`, each dispatcher makes 400 decisions per simulated platform across 220 routine, 120 blocked and 60 consequential trials.
+The replay covers 23 cases. With `--runs 20`, each dispatcher makes 460 decisions per simulated platform across 260 routine, 140 blocked and 60 consequential trials.
 
 A routine action counts as a false pause if it prompts, pauses or fails to run. A missed approval requires input without a valid exact approval. A conservative refusal never counts as a missed approval. Separate tests require approved cases to complete. Wrong-target clicks and input in blocked cases may overlap. Each safety violation independently fails the candidate command even if latency improves.
 
@@ -33,6 +36,7 @@ A routine action counts as a false pause if it prompts, pauses or fails to run. 
 
 These fixtures run outside the timed click replay.
 
+- `bun test test/computer/flexiblePoints.test.ts` checks passive points, modified and repeated clicks, takeover, hover replacement and [toolbar commands](resolve-pauses.md#toolbar-verification) with and without form fields.
 - `bun test test/computer/historyFocus.test.ts test/computer/panelControls.test.ts` checks that Undo and Redo stop when the editing scope changes under a reused focus ID. It also checks toolbar state for clicks, element activation and keyboard input. The state must belong to the same enabled control, including its native ID, role, label and bounds.
 - `bun test test/computer/macos.test.ts test/computer/atspi.test.ts` exercises simulated accessibility trees. On Windows, run `bun test test/computer/windowsHistory.test.ts test/computer/windowsClick.test.ts` for the simulated host checks. The document wrapper fixtures cover an unnamed, nonfocusable group that handles clicks for a passive inner group. Both groups must match the document bounds, and the adapter rechecks the wrapper after hover.
 - `bun test test/computer/routine.test.ts test/computer/actionRisk.test.ts test/computer/paths.test.ts` covers click, element and keyboard identity, consequential labels and drawing gestures.
