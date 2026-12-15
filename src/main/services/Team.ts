@@ -702,7 +702,16 @@ export class Team extends Context.Service<
             return { messageId: turn.messageId, jobId: null, threadId: chatSession.id }
           }
           if (!input.jobId) {
-            const { job } = sync((d) => d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id }))
+            const job = sync((d) => d.transaction(() => {
+              const { job } = d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id })
+              // A recurring schedule takes the current composer choices each time it creates a job.
+              if (bot.isPrimary && from.id === bot.id) {
+                const composer = d.primarySession()
+                const worker = d.workerThread(job.id, bot.id, true)!
+                d.updateSession(worker.id, { model: composer.model ?? bot.model, effort: composer.effort })
+              }
+              return job
+            }))
             post(job, from, input.text, { kind: 'task', to: bot.id, state: null })
             const thread = yield* deliver(job, from, bot, input.text, { kind: 'task' })
             if (!thread) return yield* fail("The new job's thread couldn't be opened.")

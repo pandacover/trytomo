@@ -4,7 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
-import { browserLogInput } from '../browserActivity'
+import { toolLogInput } from '../browserActivity'
 import { BUILTINS } from './builtins'
 import { desktopAction, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
@@ -431,7 +431,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     }
   }
 
-  const levels = modelEfforts(model, o.supportedEfforts)
+  let levels = modelEfforts(model, o.supportedEfforts)
   const reasoning = (quick = false) => {
     const effort = supportedEffort(levels, quick || o.thinking?.type === 'disabled' ? 'none' : o.effort ?? 'medium')
     return effort ? { reasoning: { effort }, include: ['reasoning.encrypted_content'] } : {}
@@ -616,7 +616,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
             hook_event_name: 'PostToolUseFailure',
             session_id: sessionId,
             tool_name: def.name,
-            tool_input: browserLogInput(def.name, input),
+            tool_input: toolLogInput(def.name, input),
             tool_use_id: call.call_id,
             error,
             is_interrupt: interrupt
@@ -627,7 +627,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       hook_event_name: 'PostToolUse',
       session_id: sessionId,
       tool_name: def.name,
-      tool_input: browserLogInput(def.name, input),
+      tool_input: toolLogInput(def.name, input),
       tool_use_id: call.call_id,
       tool_response: response
     })
@@ -683,9 +683,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     id: string
   }
 
-  const mainReasoning = reasoning()
   let onModelRequest = o.onModelRequest
   const modelCall = async (): Promise<CallResult> => {
+    const mainReasoning = reasoning()
     const tools = toolsNow()
     const byApiName = new Map(tools.map((t) => [apiName(t.name), t]))
     const body: Record<string, unknown> = {
@@ -832,7 +832,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const input = parseArgs(i.arguments)
         // The provider's items become both the journal and the next request.
         // Retain the original arguments only on the in-memory dispatch plan.
-        const logged = browserLogInput(name, input)
+        const logged = toolLogInput(name, input)
         if (logged !== input) i.arguments = JSON.stringify(logged)
         return {
           call_id: String(i.call_id),
@@ -912,7 +912,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       addUsage(usage, call.usage)
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
       if (call.text) content.push({ type: 'text', text: call.text })
-      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: browserLogInput(c.name, c.input) })
+      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: toolLogInput(c.name, c.input) })
       for (const c of call.calls) seenCalls.add(c.call_id)
       const a = record('assistant', call.items)
       await writer?.flush()
@@ -964,6 +964,17 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const main = async () => {
     try {
       if (setupError) throw setupError
+      if (o.loadEfforts && !step.signal.aborted) {
+        // The catalog request is shared. Stop this worker without cancelling another worker's lookup.
+        const stopped = Promise.withResolvers<undefined>()
+        const stopWaiting = () => stopped.resolve(undefined)
+        step.signal.addEventListener('abort', stopWaiting, { once: true })
+        try {
+          levels = modelEfforts(model, await Promise.race([o.loadEfforts(), stopped.promise]))
+        } finally {
+          step.signal.removeEventListener('abort', stopWaiting)
+        }
+      }
       out.push({
         type: 'system',
         subtype: 'init',

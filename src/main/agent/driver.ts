@@ -369,14 +369,21 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     ...(deps.trackProcess ? { trackProcess: deps.trackProcess } : {})
   })
 
-  // Keep only public capability metadata. Fetching the picker must never block a reply.
-  let catalog: ChatModel[] = []
+  // Keep only public capability metadata. Cold workers may start before a picker has ever opened.
+  let catalog: ChatModel[] | null = null
+  let loading: Promise<ChatModel[] | null> | undefined
   let revision = 0
-  const models = async (auth: Auth) => {
-    const request = ++revision
-    const result = await fetchCatalog(base(auth))
-    if (revision === request && result) catalog = result
-    return result
+  const models = (auth: Auth) => {
+    if (loading) return loading
+    const request = revision
+    loading = fetchCatalog(base(auth)).then((result) => {
+      if (revision === request) {
+        loading = undefined
+        if (result) catalog = result
+      }
+      return result
+    })
+    return loading
   }
   const sessionFiles = (id: string) => {
     const file = sessionFile(deps.sessionsDir, id)
@@ -476,7 +483,11 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         model: req.model,
         effort: req.effort,
         onModelRequest: hooks.modelRequest,
-        supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
+        supportedEfforts: catalog?.find((m) => m.id === req.model)?.efforts,
+        loadEfforts: hooks.modelRequest && !catalog ? async () => {
+          await models(req.auth)
+          return catalog?.find((m) => m.id === req.model)?.efforts
+        } : undefined,
         computerTrace: timing?.trace,
         // Rendered on every request rather than kept from the first: a chat's instructions and
         // tools can change between turns.
@@ -644,7 +655,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         persistSession: false,
         maxTurns: 1,
         effort: 'low',
-        supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
+        supportedEfforts: catalog?.find((m) => m.id === req.model)?.efforts,
         thinking: { type: 'disabled' },
         abortController: abort
       }
@@ -672,7 +683,8 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
   return {
     resetModels: () => {
       revision++
-      catalog = []
+      catalog = null
+      loading = undefined
     },
     models,
     reply,

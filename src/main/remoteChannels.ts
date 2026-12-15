@@ -34,7 +34,10 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'sessions:create': { echo: (a, v) => [...viewed(a, v), { type: 'jobs' }] },
   'sessions:get': ok,
   'sessions:rename': { echo: (a) => [...idArg(a, null), { type: 'jobs' }] },
-  'sessions:update': { echo: idArg },
+  // Explicit effort on a primary chat also updates its bot default. This command returns no session.
+  'sessions:update': { echo: (args) => str((args[1] as { effort?: unknown } | null)?.effort)
+    ? [...idArg(args, null), { type: 'bots' }]
+    : idArg(args, null) },
   'sessions:remove': { echo: (a) => [...idArg(a, null), { type: 'jobs' }] },
   'sessions:exportLog': atComputer('Export the log on the computer: it saves a file there.'),
   'sessions:fork': { echo: (a, v) => [...viewed(a, v), { type: 'jobs' }] },

@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { Layer, ManagedRuntime } from 'effect'
 import { Agent } from '../src/main/agent/driver'
 import { query } from '../src/main/agent/runtime'
+import { streamResponse } from '../src/main/agent/runtime/client'
 import { Chat } from '../src/main/services/Chat'
 import { Team } from '../src/main/services/Team'
 import { workerAdjustment, workerSummary } from '../src/renderer/src/lib/workerSettings'
@@ -46,7 +47,6 @@ const setup = async (bot: 'yourself' | 'Scout', explicit: Effort | null, dir = t
   runtimes.push(runtime)
   const t = teamActions(runtime.runPromise, app.fake.calls)
   const agent = await runtime.runPromise(Agent)
-  await agent.models({ kind: 'login' })
   const team = await runtime.runPromise(Team)
   const existing = await t.d((d) => d.listJobs()[0])
   if (!existing) {
@@ -87,6 +87,54 @@ test('self-handoff copies a deliberate choice, resolves unsupported levels, and 
 test('automatic self-handoff explains the computer adjustment', async () => {
   const t = await setup('yourself', null)
   expect(await t.check(primaryModel, 'low', 'gpt-6.2-sol · Low effort')).toContain('Auto reduced High to Low')
+})
+
+test('startup drains a queued worker with provider capabilities before any model picker opens', async () => {
+  const t = await setup('Scout', 'low')
+  await t.d((d) => {
+    const thread = d.getSession(t.threadId)!
+    d.updateSession(thread.id, { model: 'fixed', effort: 'high' })
+    d.insertMessage({
+      sessionId: thread.id, parentId: d.activeLeaf(thread), role: 'user', content: 'Check again', status: 'complete',
+      authorBotId: 'tomo', post: { kind: 'message', to: thread.botId, state: null }
+    })
+  })
+  await t.runtime.dispose()
+  const next = await setup('Scout', 'low', t.dir)
+  expect(await next.runtime.runPromise(Team.use((team) => team.resume))).toBe(1)
+  await next.until(next.idle)
+  expect(next.requests).toHaveLength(1)
+  expect(await next.check('fixed', null, 'fixed · No effort parameter')).toContain('no selectable reasoning')
+})
+
+test('a scheduled self-handoff starts with the primary composer settings at wake time', async () => {
+  const t = await setup('yourself', null)
+  await t.d((d) => d.updateSession(d.primarySession().id, { model: primaryModel, effort: 'high' }))
+  const wake = await t.runtime.runPromise(Team.use((team) => team.wake({
+    botId: 'tomo', fromBotId: 'tomo', jobId: null, sessionId: null, text: 'Check the calendar', title: null
+  })))
+  await t.until(t.idle)
+  expect(await t.d((d) => d.getSession(wake.threadId))).toMatchObject({ model: primaryModel, effort: 'high' })
+  expect(t.requests.at(-1)).toMatchObject({ model: primaryModel, reasoning: { effort: 'high' } })
+})
+
+test('stopping during authentication neither dispatches nor records a new worker request', async () => {
+  const controller = new AbortController()
+  const pending = Promise.withResolvers<string>()
+  let recorded = false
+  let sent = false
+  const stream = streamResponse({}, {
+    credentials: { kind: 'chatgpt', token: () => pending.promise },
+    signal: controller.signal,
+    onRequest: () => { recorded = true },
+    fetch: async () => { sent = true; throw new Error('unexpected request') }
+  })
+  const first = stream.next()
+  controller.abort()
+  pending.resolve('test-only')
+  await expect(first).rejects.toMatchObject({ name: 'AbortError' })
+  expect(recorded).toBe(false)
+  expect(sent).toBe(false)
 })
 
 test('a different bot uses its own settings, applies the computer cap before model support, and keeps overrides on restart', async () => {

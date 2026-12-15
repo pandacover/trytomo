@@ -83,6 +83,28 @@ test('a pending file or a previous turn’s file rejects the entire handoff', as
   expect(await t.d((d) => d.activePath(d.primarySession()).at(-1)?.message.content)).toContain('attachment is unavailable')
 })
 
+test('recovery never runs a deleted worker’s pending image task as the primary bot', async () => {
+  const t = setup()
+  const scout = await t.addBot({ name: 'Scout', modules: [] })
+  const file = await t.add('private.png', 'image/png', 'private')
+  const drain = spyOn(await t.runtime.runPromise(Chat), 'drain').mockImplementation(() => Effect.succeed(false))
+  try {
+    await t.delegate([{ bot: 'Scout', task: 'Read this image', attachment_ids: [file] }], [file])
+    await t.until(() => drain.mock.calls.length > 0)
+    await t.until(t.idle)
+  } finally {
+    drain.mockRestore()
+  }
+  const id = await t.d((d) => d.workerThreads()[0]!.id)
+  expect(await t.d((d) => d.deleteBot(scout.id))).toBe(true)
+  await t.runtime.dispose()
+  const next = setup(t.dir)
+  expect(await next.runtime.runPromise(Team.use((team) => team.resume))).toBe(0)
+  expect(await next.d((d) => d.getSession(id)?.botId)).toBeNull()
+  await expect(next.runtime.runPromise(Chat.use((chat) => chat.drain(id)))).rejects.toBeDefined()
+  expect(next.replies()).toHaveLength(0)
+})
+
 for (const missing of [false, true]) {
   test(`a worker resumed after commit ${missing ? 'reports a missing file without its local path' : 'gets the original attachment exactly once'}`, async () => {
     const t = setup()

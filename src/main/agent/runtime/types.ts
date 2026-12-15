@@ -187,6 +187,8 @@ export interface Options {
   model?: string
   effort?: Effort
   supportedEfforts?: readonly Effort[]
+  /** Resolve a cold worker's capabilities before serializing its first request. */
+  loadEfforts?: () => Promise<readonly Effort[] | undefined>
   /** First main request only, excluding auxiliary searches and tool-loop repeats. */
   onModelRequest?: (model: string, effort: Effort | null) => void
   /** Disabled: no reasoning at all, where the model allows it (one-off asks). */

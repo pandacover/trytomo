@@ -203,6 +203,7 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
     let token = ''
     try {
       token = await bearer(o.credentials)
+      if (request.signal.aborted) throw abortError()
       o.onRequest?.()
       const res = await f(url, {
         method: 'POST',

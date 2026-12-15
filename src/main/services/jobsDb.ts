@@ -554,7 +554,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       all<{ id: string }>(
         `select distinct m.session_id as id from messages m left join messages c on c.id = m.active_child_id
           where m.role = 'user' and (c.id is null or c.role = 'user' or c.post_kind is not null)
-            and m.session_id not in (select id from sessions where kind = 'group')`
+            and m.session_id not in (select id from sessions where kind = 'group' or (kind = 'worker' and bot_id is null))`
       ).map((r) => r.id),
     /** Posts are delivered in order. The latest bot turn is the recovery cursor. */
     lastBotTurnSeq: (sessionId: string): number =>
@@ -628,8 +628,11 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     },
     /** The bot a thread belongs to; threads from before bots count as the primary's. */
     botOf: (sessionId: string): Bot => {
-      const row = one<{ bot_id: string | null }>('select bot_id from sessions where id = ?', sessionId)
-      return (row?.bot_id ? getBot(row.bot_id) : undefined) ?? primaryBot()
+      const row = one<{ bot_id: string | null; kind: string }>('select bot_id, kind from sessions where id = ?', sessionId)
+      const bot = row?.bot_id ? getBot(row.bot_id) : undefined
+      // Deleted workers retain readable history, but their tasks cannot acquire the primary's permissions.
+      if (!bot && row?.kind === 'worker') throw new Error('The bot assigned to this worker thread was deleted.')
+      return bot ?? primaryBot()
     },
     // A direct conversation has a bot but no job. Its history stays independent of delegated work.
     botChat: (botId: string) => transaction(() => {
