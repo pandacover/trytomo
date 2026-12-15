@@ -154,12 +154,14 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     return (out ? JSON.parse(out) : null) as T
   }
 
+  let stopPath: (() => void) | undefined
   let generation = 0
   const checkpoint = (gen: number) => {
     if (gen !== generation) throw Object.assign(new Error('Cancelled'), { name: 'Cancelled' })
   }
   const cancel = () => {
     generation++
+    stopPath?.()
     for (const p of typing) p.kill('SIGKILL')
   }
 
@@ -363,6 +365,65 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       for (let i = 1; i <= Math.min(3, Math.max(1, count)); i++) evs.push([down, x, y, i], [up, x, y, i])
       // The modifiers ride on the mouse events' flags, so no key is ever left held.
       await mouse(evs, btn, mouseFlags(modifiers))
+    },
+    pointerPath: async (points, _target, signal) => {
+      const gen = generation
+      if (!prepared?.bounds) throw new Error('Unknown window bounds')
+      // A killed osascript cannot run its finally clause. Signal cancellation by
+      // removing an empty private directory and let the script release in place.
+      const dir = await mkdtemp(join(tmpdir(), 'tomo-stroke-'))
+      const stop = () => void rm(dir, { recursive: true, force: true }).catch(() => undefined)
+      stopPath = stop
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        checkpoint(gen)
+        signal.throwIfAborted()
+        await jxa(`
+          ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+          ${targetCheck(true)}
+          const points = ${JSON.stringify(points)};
+          const cursor = () => $.CGEventGetLocation($.CGEventCreate(null));
+          const post = (type, pt) => $.CGEventPost(0, $.CGEventCreateMouseEvent(null, type, $.CGPointMake(pt.x, pt.y), 0));
+          let number = null;
+          const check = (pt, last) => {
+            const top = visibleWindows().find(w => {
+              const b = w.kCGWindowBounds;
+              if (w.kCGWindowOwnerPID === ${opts.ownerPid} && w.kCGWindowLayer !== 0) return false;
+              return w.kCGWindowAlpha !== 0 && pt.x >= b.X && pt.y >= b.Y && pt.x < b.X+b.Width && pt.y < b.Y+b.Height;
+            });
+            const b = top && top.kCGWindowBounds, r = expected.bounds;
+            if (!top || top.kCGWindowOwnerPID !== expected.pid ||
+                $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== expected.pid ||
+                (number != null && top.kCGWindowNumber !== number) ||
+                b.X !== r.x || b.Y !== r.y || b.Width !== r.width || b.Height !== r.height)
+              throw new Error('The window moved or another window covers the path');
+            number = top.kCGWindowNumber;
+            const pos = cursor();
+            if (last && Math.hypot(pos.x-last.x,pos.y-last.y)>3) throw new Error('Pointer takeover');
+            if (!$.NSFileManager.defaultManager.fileExistsAtPath(${JSON.stringify(dir)})) throw new Error('Cancelled');
+          };
+          checkTarget();
+          check(points[0], null);
+          post(5, points[0]);
+          delay(0.03);
+          check(points[0], points[0]);
+          if ($.CGEventSourceButtonState(0, 0)) throw new Error('Pointer takeover');
+          try {
+            post(1, points[0]);
+            const start = Date.now();
+            for (let i = 1; i < points.length; i++) {
+              const wait = points[i].ms - (Date.now() - start);
+              if (wait > 0) delay(wait / 1000);
+              check(points[i], points[i-1]);
+              post(6, points[i]);
+            }
+          } finally { post(2, cursor()); }
+          return null;`)
+      } finally {
+        stopPath = undefined
+        signal.removeEventListener('abort', stop)
+        await rm(dir, { recursive: true, force: true })
+      }
     },
     drag: async (x1, y1, x2, y2) => {
       const evs: Array<[number, number, number]> = [

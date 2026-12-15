@@ -1,3 +1,4 @@
+import { samplePath } from '../../src/main/computer/paths'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
@@ -203,6 +204,27 @@ describe('linux parsers', () => {
     p.dispose()
   })
 
+  for (const cause of ['abort', 'failure', 'takeover']) {
+    test('a pointer path releases after ' + cause + ' without sending more moves', async () => {
+      const stop = new AbortController()
+      const events: string[] = []
+      const platform = makeLinuxPlatform({ ownerPid: 1, run: async (cmd, args) => {
+        const held = events.includes('mousedown')
+        if (cmd === 'xdotool' && args[0] !== 'getmouselocation') events.push(args[0]!)
+        if (args[0] === 'mousedown' && cause === 'abort') stop.abort()
+        if (held && cause === 'failure' && args[0] === 'mousemove') throw new Error('device lost')
+        const out = cmd === 'xprop' ? '0x1' : cmd === 'xwininfo'
+          ? 'Absolute upper-left X: 0\nAbsolute upper-left Y: 0\nWidth: 200\nHeight: 200'
+          : 'X=10\nY=' + (held && cause === 'takeover' ? 90 : 10) + '\nWINDOW=1'
+        return { out: Buffer.from(out), err: '', code: 0, timedOut: false }
+      } })
+      const win = { id: '0x1', title: '', process: '', bounds: { x: 0, y: 0, width: 200, height: 200 } }
+      const path = samplePath([{ x: 10, y: 10 }, { x: 40, y: 40 }], 80)
+      await expect(platform.pointerPath!(path, win, stop.signal)).rejects.toThrow()
+      expect(events).toEqual(['mousemove', 'mousedown', ...(cause === 'failure' ? ['mousemove'] : []), 'mouseup'])
+    })
+  }
+
   test('unavailable controls direct users to screenshots', async () => {
     const p = makeLinuxPlatform({ ownerPid: 1 })
     expect(p.controls).toBe(false)
@@ -343,6 +365,15 @@ describe.skipIf(!live)('linux platform on a live display', () => {
     expect(s.imageWidth).toBe(Math.min(800, w!))
     expect(Math.abs(s.imageHeight - Math.round((h! * s.imageWidth) / w!))).toBeLessThanOrEqual(1)
     expect(Buffer.from(s.data, 'base64').subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]))
+  })
+
+  test('a continuous curved path finishes at its requested endpoint', async () => {
+    const plat = p()
+    await plat.focusWindow('cu-test-a')
+    const win = await plat.restoreFocus()
+    const path = samplePath([{ x: 120, y: 100 }, { x: 165, y: 145 }, { x: 210, y: 100 }], 240)
+    await plat.pointerPath!(path, win, new AbortController().signal)
+    expect(await plat.cursor()).toEqual({ x: 210, y: 100 })
   })
 
   test('click moves the mouse; type and keys reach the focused app', async () => {

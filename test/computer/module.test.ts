@@ -393,7 +393,7 @@ describe('waits on the human', () => {
 describe('policy', () => {
   test('Show-me mode refuses mouse and keyboard tools but allows looking and teaching', async () => {
     const { h, r } = await startReply('teach')
-    for (const name of ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'move_mouse', 'open', 'focus_window']) {
+    for (const name of ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window']) {
       const res = (await r.tool(name, {})) as { denied?: string }
       expect(res.denied).toContain('The user wants to learn this')
     }
@@ -612,7 +612,7 @@ describe('tools', () => {
     const { r } = await startReply()
     const { tools } = await r.client.listTools()
     expect(tools.map((t) => t.name).sort()).toEqual(
-      ['ask_approval', 'clear_highlight', 'click', 'drag', 'find_files', 'focus_window', 'list_windows', 'look_at_screen', 'move_mouse', 'open', 'press_keys', 'remember', 'reveal_file', 'scroll', 'teach_step', 'type_text', 'ui_elements', 'wait'].sort()
+      ['ask_approval', 'clear_highlight', 'click', 'drag', 'find_files', 'focus_window', 'list_windows', 'look_at_screen', 'move_mouse', 'open', 'pointer_path', 'press_keys', 'remember', 'reveal_file', 'scroll', 'teach_step', 'type_text', 'ui_elements', 'wait'].sort()
     )
     for (const t of tools) expect(String(t._meta?.['tomo/searchHint'] ?? '').length).toBeGreaterThan(5)
     expect(tools.find((t) => t.name === 'press_keys')?.description).toContain('Modifiers: ctrl, shift, alt, win')

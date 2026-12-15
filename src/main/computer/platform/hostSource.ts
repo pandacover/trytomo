@@ -284,6 +284,7 @@ public static class ChatV2Host
             case "move": return Move(Int(p, "x"), Int(p, "y"));
             case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"));
             case "focused": return Focused();
+            case "pointerPath": return PointerPath(p["points"] as object[]);
             case "drag": return Drag(Int(p, "x1"), Int(p, "y1"), Int(p, "x2"), Int(p, "y2"));
             case "scroll": return Scroll(Int(p, "x"), Int(p, "y"), Int(p, "dy", 0), Int(p, "dx", 0));
             case "type": TypeText(Str(p, "text")); return true;
@@ -722,6 +723,51 @@ public static class ChatV2Host
             for (int i = held.Count - 1; i >= 0; i--) Send(Key(held[i], 0, KEYEVENTF_KEYUP | (held[i] == 0x5B ? KEYEVENTF_EXTENDEDKEY : 0)));
         }
         return Pt(x, y);
+    }
+
+    // Keep the press and its release in one serial request. A cancel invalidates
+    // queued requests, so a separate "release" could itself be dropped.
+    static object PointerPath(object[] points)
+    {
+        if (points == null || points.Length < 2 || points.Length > 192 || inputWindow == IntPtr.Zero || !haveBounds)
+            throw new Exception("No prepared path or window");
+        var clock = new Stopwatch();
+        bool held = false;
+        POINT last = new POINT();
+        try
+        {
+            foreach (var item in points)
+            {
+                var point = (Dictionary<string, object>)item;
+                int ms = Int(point, "ms");
+                if (ms < 0 || ms > 2000) throw new Exception("Invalid path duration");
+                int wait = ms - (int)clock.ElapsedMilliseconds;
+                if (wait > 0) System.Threading.Thread.Sleep(Math.Min(wait, 16));
+                CheckTarget(true);
+                POINT pos;
+                if (held && (!GetCursorPos(out pos) || Math.Abs(pos.X - last.X) > 3 || Math.Abs(pos.Y - last.Y) > 3))
+                    throw new Exception("Pointer takeover");
+                var next = new POINT { X = Int(point, "x"), Y = Int(point, "y") };
+                if (GetAncestor(WindowFromPoint(next), 2) != inputWindow)
+                    throw new Exception("Another window covers the path");
+                if (!SetCursorPos(next.X, next.Y)) throw new Exception("Could not move to path");
+                last = next;
+                if (!held)
+                {
+                    System.Threading.Thread.Sleep(30);
+                    CheckTarget(true);
+                    if (GetAncestor(WindowFromPoint(next), 2) != inputWindow)
+                        throw new Exception("Another window covers the path");
+                    if (!GetCursorPos(out pos) || !pos.Equals(next) || (GetAsyncKeyState(1) & 0x8000) != 0)
+                        throw new Exception("Pointer takeover");
+                    held = true;
+                    Send(Mouse(MOUSEEVENTF_LEFTDOWN, 0));
+                    clock.Start();
+                }
+            }
+        }
+        finally { if (held) Send(Mouse(MOUSEEVENTF_LEFTUP, 0)); }
+        return true;
     }
 
     static object Drag(int x1, int y1, int x2, int y2)

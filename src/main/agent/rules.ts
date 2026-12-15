@@ -23,7 +23,7 @@ const mcp = (server: string, names: readonly string[], rule: RuleId) => names.ma
 /** Every tool a tool set brings, by its full name, and the rule it falls under. Bash is decided by its command. */
 const TOOL_RULES: ReadonlyMap<string, RuleId> = new Map<string, RuleId>([
   ...mcp('computer', ['look_at_screen', 'ui_elements', 'list_windows', 'wait', 'teach_step', 'clear_highlight'], 'computer.look'),
-  ...mcp('computer', ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'move_mouse', 'open', 'focus_window'], 'computer.act'),
+  ...mcp('computer', ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'], 'computer.act'),
   ...mcp('computer', ['ask_approval'], 'computer.irreversible'),
   ...mcp('computer', ['find_files', 'reveal_file'], 'files.read'),
   ...mcp('computer', ['remember'], 'memory.save'),
@@ -128,6 +128,15 @@ const computerDetail = (tool: string, a: Record<string, unknown>, target: Comput
         const amount = Number(a.amount)
         const direction = a.horizontal ? (amount < 0 ? 'left' : 'right') : (amount < 0 ? 'up' : 'down')
         return `Scroll ${direction} ${Math.abs(amount)} · ${at}`
+      }
+      case 'pointer_path': {
+        const paths = Array.isArray(a.paths) ? a.paths : []
+        const strokes = paths.map(p => {
+          const pts = Array.isArray(p?.points) ? p.points : []
+          const first = pts[0], last = pts.at(-1)
+          return `${point(first?.x, first?.y)} → ${point(last?.x, last?.y)} (${pts.length} points, ${p?.duration_ms} ms)`
+        })
+        return `Draw ${strokes.join(', ')}${a.surface ? ` · surface ${a.surface}, tool ${a.tool}` : ''}`
       }
       case 'drag': return `Drag ${point(a.from_x, a.from_y)} → ${point(a.to_x, a.to_y)}`
       case 'open': return `Open ${a.target}`

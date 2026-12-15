@@ -1,3 +1,4 @@
+import { containsPath, sameControl, samplePath, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
 import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
 
@@ -171,6 +172,63 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     })
   }))
 
+  const pointerPath = (input: PathInput, cancelled: AbortSignal): Act<void> => Effect.gen(function* () {
+    const { paths, surface, tool } = input
+    const frame = yield* needShot
+    if (!p.pointerPath || !frame.window.id || !frame.window.bounds || !mayInspect())
+      return yield* new ControlError({ message: 'A continuous path needs screen access and a known window frame. Take a fresh look or use an individual drag.' })
+    if (paths.reduce((n, a) => n + a.points.length, 0) > 128 || paths.reduce((n, a) => n + a.duration_ms, 0) > 4000)
+      return yield* new ControlError({ message: 'A path group is limited to 128 points and 4000 ms.' })
+    const guarded = paths.length > 1 || surface != null || tool != null
+    if (guarded && (!surface || !tool || surface === tool || !p.elementState))
+      return yield* new ControlError({ message: 'Cannot verify the surface and selected tool. Use one stroke at a time.' })
+
+    // Validate the entire group before moving the mouse, even the last point.
+    const strokes = []
+    for (const { points, duration_ms } of paths) {
+      const mapped = yield* Effect.forEach(points, ({ x, y }) => toScreen(x, y))
+      const samples = samplePath(mapped, duration_ms)
+      if (!samples.length || !containsPath(frame.window.bounds, samples))
+        return yield* new ControlError({ message: 'Each path must move inside the active window.' })
+      strokes.push(samples)
+    }
+    const signal = AbortSignal.any([cancelled, gate.signal, AbortSignal.timeout(6500)])
+    let prior: { area: UiElement; brush: UiElement } | undefined
+    for (const [i, samples] of strokes.entries()) {
+      // Never restore a different window over a popup that opened between strokes.
+      const win = !i ? yield* preflight : yield* lift(() => p.actualForeground?.() ?? p.foreground())
+      yield* checkFrame(win)
+      if (!win.bounds || win.blocked || !mayInspect() || frame !== shot || signal.aborted)
+        return yield* new ControlError({ message: 'The window, permission or time limit changed. Check for partial strokes.' })
+      if (guarded) {
+        const area = yield* lift(() => p.elementState!(surface!))
+        const brush = yield* lift(() => p.elementState!(tool!))
+        if (!area || !brush || area.id !== surface || brush.id !== tool || area.disabled || brush.disabled ||
+            !/^(document|canvas|textarea|image)$/i.test(area.type) || !(brush.checked === true || brush.selected === true) ||
+            (prior && (!sameControl(prior.area, area) || !sameControl(prior.brush, brush))) ||
+            !strokes.every(stroke => containsPath(area, stroke)))
+          return yield* new ControlError({ message: 'Could not confirm the drawing surface, tool or bounds. Check for partial strokes and use one stroke at a time.' })
+        prior = { area, brush }
+      }
+      yield* pointer
+      if (!mayInspect() || signal.aborted || frame !== shot)
+        return yield* new ControlError({ message: 'The pointer path was interrupted. Check for partial strokes.' })
+      // A racing Stop must wait for the native release before ownership can change.
+      yield* lift(() => p.pointerPath!(samples, win, signal)).pipe(
+        Effect.uninterruptible,
+        Effect.catch((e): Act<void> => {
+          if (/pointer takeover/i.test(e.message)) {
+            paused = true
+            return Effect.fail(new UserTookOver())
+          }
+          return Effect.fail(new ControlError({ message: e.message + ' Check for partial strokes before continuing.' }))
+        })
+      )
+      leftAt = samples.at(-1)!
+    }
+    // A partial stroke can change the surface too. Do not reuse this frame.
+  }).pipe(Effect.ensuring(Effect.sync(() => { shot = null })))
+
   return {
     bind: (act: () => boolean, inspect: () => boolean) => {
       verified = null
@@ -253,6 +311,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     click: (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): Act<void> =>
       act(() => (modifiers.length ? p.click(x, y, button, count, modifiers) : p.click(x, y, button, count)), { x, y }),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
+    pointerPath,
     drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => act(() => p.drag(x1, y1, x2, y2), { x: x2, y: y2 }),
     scroll: (x: number, y: number, dy: number, dx: number): Act<void> => act(() => p.scroll(x, y, dy, dx), { x, y }),
     type: (text: string, submit = false, target?: string): Act<'typed' | 'already set'> =>

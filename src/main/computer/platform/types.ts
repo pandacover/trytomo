@@ -115,6 +115,13 @@ export interface PointHit {
   control: (ScreenRect & { type: string; name: string }) | null
 }
 
+export interface PathSample {
+  x: number
+  y: number
+  /** Milliseconds since button down. */
+  ms: number
+}
+
 export interface Platform {
   readonly name: 'windows' | 'macos' | 'linux'
   /** False where controls can't be read (Linux): ui_elements isn't offered there. Absent means true. */
@@ -136,6 +143,8 @@ export interface Platform {
   /** `count` 1-3 (double, triple click); `modifiers` are held down for the clicks and always released. */
   click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>): Promise<void>
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>
+  /** One continuous press. Adapter checks the live window and cursor, releasing before settlement even on interruption. */
+  pointerPath?(points: readonly PathSample[], target: WindowInfo, signal: AbortSignal): Promise<void>
   scroll(x: number, y: number, dy: number, dx: number): Promise<void>
   readonly typeChunkSize?: number
   /** If true, the native helper checks this target inside every typing chunk. */

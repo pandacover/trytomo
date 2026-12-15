@@ -545,6 +545,68 @@ export const makeLinuxPlatform = (opts: {
     return info(w)
   }
 
+  // xdotool's location reports the reparenting window manager's frame id.
+  // Use xwininfo for the client bounds (getwindowgeometry double counts decorations).
+  const client = async (id: string) => {
+    const raw = await run('xwininfo', ['-id', id, '-stats', '-children'], { timeoutMs: 600 })
+    const x = Number(/Absolute upper-left X:\s+(-?\d+)/.exec(raw)?.[1])
+    const y = Number(/Absolute upper-left Y:\s+(-?\d+)/.exec(raw)?.[1])
+    const width = Number(/Width:\s+(\d+)/.exec(raw)?.[1])
+    const height = Number(/Height:\s+(\d+)/.exec(raw)?.[1])
+    const parent = Number(/Parent window id: (0x[0-9a-f]+)/i.exec(raw)?.[1])
+    if (!Number.isFinite(x + y + width + height)) throw new Error('Unknown window bounds')
+    const root = Number(/Root window id: (0x[0-9a-f]+)/i.exec(raw)?.[1])
+    return { bounds: { x, y, width, height }, parent: parent === root ? null : parent }
+  }
+  const framed = async (window: WindowInfo): Promise<WindowInfo> => {
+    const geometry = window.id && await client(window.id).catch((e: Error) => {
+      if (e.name === 'Cancelled') throw e
+      return null
+    })
+    return geometry ? { ...window, bounds: geometry.bounds } : window
+  }
+
+  const pointerPath: NonNullable<Platform['pointerPath']> = async (points, window, signal) => {
+    const gen = cancelGen
+    const checkpoint = () => {
+      if (gen !== cancelGen || signal.aborted) throw cancelledError()
+    }
+    const check = async (at: { x: number; y: number }) => {
+      checkpoint()
+      const [id, current, raw] = await Promise.all([
+        activeId(), client(window.id!), act(['getmouselocation', '--shell'], { timeoutMs: 600 })
+      ])
+      checkpoint()
+      const over = Number(/^WINDOW=(\d+)/m.exec(raw)?.[1])
+      const now = parseMouse(raw)
+      if (Math.hypot(now.x - at.x, now.y - at.y) > 3) throw new Error('Pointer takeover')
+      if (window.id !== id || (over !== Number(id) && over !== current.parent) ||
+          JSON.stringify(current.bounds) !== JSON.stringify(window.bounds))
+        throw new Error('The window moved or another window covers the path')
+    }
+    const first = points[0]!
+    checkpoint()
+    await act(moveTo(first.x, first.y), { killable: true })
+    await check(first)
+    checkpoint()
+    dragging = true
+    try {
+      await act(['mousedown', '1'], { timeoutMs: 600 })
+      const start = performance.now()
+      for (let i = 1; i < points.length; i++) {
+        const next = points[i]!
+        const wait = next.ms - (performance.now() - start)
+        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
+        await check(points[i - 1]!)
+        checkpoint()
+        await act(['mousemove', String(next.x), String(next.y)], { timeoutMs: 600 })
+      }
+    } finally {
+      dragging = false
+      await act(['mouseup', '1'])
+    }
+  }
+
   // ---------------------------------------------------------------- screenshot
 
   const screenSize = async () => {
@@ -624,7 +686,7 @@ export const makeLinuxPlatform = (opts: {
       else await rememberedOrBelow()
       return w && !own(w) ? info(w) : info(remembered)
     },
-    restoreFocus: async () => info(await bringBack()),
+    restoreFocus: async () => framed(await info(await bringBack())),
     foreground: target,
     actualForeground: async () => info(await active()),
     windows: async () => {
@@ -657,7 +719,7 @@ export const makeLinuxPlatform = (opts: {
         imageWidth,
         imageHeight,
         screen: o.region ? { ...o.region } : { x: 0, y: 0, ...screen },
-        window: await target()
+        window: await framed(await target())
       }
     },
     cursor: async () => parseMouse(await run('xdotool', ['getmouselocation', '--shell'])),
@@ -671,6 +733,7 @@ export const makeLinuxPlatform = (opts: {
         throw e
       }
     },
+    pointerPath,
     drag: async (x1, y1, x2, y2) => {
       const args = [...moveTo(x1, y1), 'mousedown', '1']
       for (let s = 1; s <= 12; s++) {

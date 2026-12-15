@@ -303,6 +303,16 @@ export const makeWindowsPlatform = (opts: {
     pressed: () => call<{ x: number; y: number } | null>('pressed'),
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
     click: async (x, y, button, count, modifiers = []) => void (await call('click', { x, y, button, count, ...(modifiers.length ? { mods: modifiers.join(',') } : {}) })),
+    pointerPath: async (points, _target, signal) => {
+      signal.throwIfAborted()
+      const stop = () => void host?.call('cancel').catch(() => undefined)
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        await call('pointerPath', { points })
+      } finally {
+        signal.removeEventListener('abort', stop)
+      }
+    },
     drag: async (x1, y1, x2, y2) => void (await call('drag', { x1, y1, x2, y2 })),
     scroll: async (x, y, dy, dx) => void (await call('scroll', { x, y, dy, dx })),
     type: async (text) => void (await call('type', { text })),

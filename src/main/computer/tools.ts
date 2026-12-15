@@ -2,6 +2,7 @@ import { createSdkMcpServer, tool } from '../agent/runtime'
 import { Cause, Effect } from 'effect'
 import { z } from 'zod'
 import { expectation, ready, verify, type Expectation } from './verification'
+import { pathInput } from './paths'
 import { compareCrops } from './visual'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
@@ -40,7 +41,7 @@ export interface ToolDeps {
 
 export const SERVER = 'computer'
 const SAFE = ['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'reveal_file', 'wait', 'teach_step', 'clear_highlight', 'ask_approval', 'remember'] as const
-const ACT = ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'move_mouse', 'open', 'focus_window'] as const
+const ACT = ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'] as const
 
 export const SAFE_TOOLS = new Set<string>(SAFE.map((n) => `mcp__${SERVER}__${n}`))
 export const ACT_TOOLS = new Set<string>(ACT.map((n) => `mcp__${SERVER}__${n}`))
@@ -628,6 +629,20 @@ const allToolDefs = (d: ToolDeps) => {
           { acting: true, feedback: a }
         ),
       { searchHint: 'scroll down up mouse wheel page desktop app' }
+    ),
+
+    tool(
+      'pointer_path',
+      'Draw a continuous left-button path in the latest full screenshot. Give 2–64 points per stroke and 80–2000 ms. Use one stroke unless ui_elements identifies the document and selected tool. Maximum 4 strokes, 128 points and 4000 ms total. Ends the batch. Inspect the result before continuing.',
+      pathInput,
+      (a) => run(
+        'pointer_path', 'Draw', a.paths.length === 1 ? 'One stroke' : `${a.paths.length} strokes`,
+        d.control.pointerPath(a, AbortSignal.any([d.signal, d.inputSignal()])).pipe(
+          Effect.as(text('Pointer path finished. Check the result before continuing.'))
+        ),
+        { acting: true, feedback: {} }
+      ).then(r => ({ ...r, _meta: { ...r._meta, 'tomo/replan': true } })),
+      { searchHint: 'draw freehand stroke curved selection continuous mouse pointer drag path canvas' }
     ),
 
     tool(
