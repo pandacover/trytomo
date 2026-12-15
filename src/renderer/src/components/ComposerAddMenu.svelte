@@ -43,8 +43,9 @@
       id: 'record',
       icon: 'record',
       title: app.group ? 'Record a task' : 'Record a skill',
-      disabled: !!app.group && (!!app.recording || app.draftingSkill),
-      note: app.group && app.recording ? 'A recording is already in progress' : app.recording && !app.recordingHere ? 'Stops the recording in the other chat' : "Save a task's steps for bots to reuse",
+      disabled: app.draftingSkill || app.recordingHere || (!!app.group && !!app.recording),
+      note: app.recordingHere || (app.group && app.recording) ? 'A recording is already in progress'
+        : app.recording ? 'Stops the recording in the other chat' : 'From bot replies and actions in this chat',
       run: () => app.startRecording()
     },
     ...(app.group ? [

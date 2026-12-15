@@ -1,7 +1,7 @@
 // After bun run build: node test/skills/smoke.mjs <playwright-core dir>
 import { smoke } from '../smoke-kit.mjs'
 
-const kit = smoke({ script: 'test/skills/smoke.mjs', name: 'tomo-skills' })
+const kit = smoke({ script: 'test/skills/smoke.mjs', name: 'tomo-skills', query: 'test/skills/recording-query.ts' })
 const { app, page } = await kit.launch()
 const list = () => page.evaluate(() => window.api.skills.list())
 try {
@@ -68,6 +68,23 @@ try {
   await kit.until(async () => (await list()).length === 2, 'guide can coexist with the original export copy')
   const handbook = (await list()).find((skill) => skill.templateId === 'davinci-resolve.guide')
   kit.ok(handbook?.steps.includes('Keep my look') && handbook.steps.includes('## Deliver'), 'preserves custom and unedited chapters together')
+  await page.keyboard.press('Escape')
+  await page.locator('[data-add-menu] > button').click()
+  await page.locator('[data-add=record]').click()
+  const finish = page.locator('[data-recording-save]')
+  kit.ok(await finish.isDisabled(), 'an idle recording cannot open an empty review')
+  const composer = page.locator('.composer textarea')
+  await composer.fill('How do I find a meeting room?')
+  await composer.press('Enter')
+  await page.locator('[data-recording]').getByText('Save when the reply finishes.').waitFor()
+  kit.ok(await finish.isDisabled(), 'saving waits for a completed reply')
+  await kit.until(() => finish.isEnabled(), 'a text reply with no tool calls can be recorded')
+  await finish.click()
+  await steps.waitFor()
+  const expected = '1. Check the room capacity.'
+  kit.ok((await steps.inputValue()) === expected, 'the review shows the steps from the completed reply')
+  await save.click()
+  await kit.until(async () => (await list()).some((s) => s.sourceSessionId && s.steps === expected), 'the reviewed steps persist')
 } finally {
   await app.close()
 }

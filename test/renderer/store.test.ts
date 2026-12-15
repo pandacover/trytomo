@@ -35,6 +35,11 @@ const storeModule = '../../src/renderer/src/lib/store.svelte'
 let app: Store
 
 interface Store {
+  recording: { sessionId: string | null; fromMessageId: string | null } | null
+  recordingProgress: { ready: boolean; busy: boolean; replies: number; actions: number }
+  skillDraft: { steps: string } | null
+  startRecording(): void
+  finishRecording(): Promise<void>
   toasts: { kind: string; text: string }[]
   sessions: ListedSession[]
   jobs: Job[]
@@ -170,6 +175,8 @@ beforeEach(() => {
   handlers.clear()
   calls.length = 0
   app.toasts = []
+  app.recording = null
+  app.skillDraft = null
   app.bots = [bot()]
   app.sessions = [thread('a'), thread('b'), thread('c')]
   app.jobs = [job('a'), job('b'), job('c')]
@@ -186,6 +193,49 @@ beforeEach(() => {
 })
 
 const errors = () => app.toasts.filter((t) => t.kind === 'error').map((t) => t.text)
+
+describe('recording a chat skill', () => {
+  test('empty and incomplete recordings stay open until a reply finishes', async () => {
+    app.startRecording()
+    const initial = viewOf('a').path.map((n) => n.message)
+    const question = message('u2', 'user')
+    const reply = message('r2', 'assistant')
+    for (const next of [[], [question], [question, { ...reply, status: 'streaming' as const }], [question, { ...reply, status: 'stopped' as const }]]) {
+      app.setView(viewOf('a', [...initial, ...next]))
+      expect(app.recordingProgress.ready).toBe(false)
+      await app.finishRecording()
+      expect(app.recording).not.toBeNull()
+    }
+    expect(calls).not.toContain('skills.draft')
+    app.setView(viewOf('a', [...initial, question, reply]))
+    expect(app.recordingProgress).toMatchObject({ ready: true, replies: 1, actions: 0 })
+    handlers.set('skills.draft', async () => ({ steps: '\u200b' }))
+    await app.finishRecording()
+    expect(app.skillDraft).toBeNull()
+    expect(app.recording).not.toBeNull()
+    handlers.set('skills.draft', async () => ({ steps: 'Open the calendar.' }))
+    await app.finishRecording()
+    expect(app.skillDraft?.steps).toBe('Open the calendar.')
+    expect(app.recording).toBeNull()
+  })
+
+  test('starting mid-reply includes its request and keeps the original boundary on retry', async () => {
+    const path = [...viewOf('a').path.map((n) => n.message), message('u2', 'user')]
+    app.setView(viewOf('a', [...path, message('r2', 'assistant', { status: 'streaming' })]))
+    app.startRecording()
+    expect(app.recording?.fromMessageId).toBe('r1')
+    expect(app.recordingProgress.busy).toBe(true)
+    app.setView(viewOf('a', [...path, message('r2', 'assistant')]))
+    app.startRecording()
+    expect(app.recording?.fromMessageId).toBe('r1')
+    handlers.set('skills.draft', fails('Drafting failed'))
+    await app.finishRecording()
+    expect(app.recordingProgress.ready).toBe(true)
+    expect(app.recording?.fromMessageId).toBe('r1')
+    app.setView(viewOf('a', [message('other', 'assistant')]))
+    expect(app.recordingProgress.ready).toBe(false)
+  })
+})
 
 describe('renaming', () => {
   test('the new title shows on the thread, its job and the open chat before the call ends', async () => {

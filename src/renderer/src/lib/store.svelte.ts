@@ -9,7 +9,7 @@ import type { UpdateState } from '@shared/types'
 import type { Connection } from '@shared/sync'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
-import type { Skill, SkillDraft } from '@shared/skills'
+import { hasSkillText, type Skill, type SkillDraft } from '@shared/skills'
 import type { Ask, AskAnswer, SecretInfo } from '@shared/asks'
 import { settleable } from '@shared/settle'
 import type {
@@ -816,25 +816,24 @@ class AppState {
     if (list) this.skills = list
   }
 
-  get recordedActions() {
+  recordingProgress = $derived.by(() => {
     const r = this.recording
-    const path = this.view?.path
-    if (!r || !path || !this.recordingHere) return 0
-    if (this.group) {
-      // Like the skill draft, count completed contributions in this topic, including plain text.
-      const start = Math.max(this.groupTopic, r.fromMessageId ? (this.sent.get(r.fromMessageId)?.index ?? -1) : -1)
-      let replies = 0
-      for (let i = start + 1; i < path.length; i++) {
+    const path = this.view?.path ?? []
+    const at = r?.fromMessageId ? path.findIndex((n) => n.message.id === r.fromMessageId) : -1
+    const missing = !!r?.fromMessageId && at < 0
+    let replies = 0
+    let actions = 0
+    if (r && this.recordingHere && !missing) {
+      for (let i = Math.max(this.groupTopic, at) + 1; i < path.length; i++) {
         const m = path[i]!.message
-        if (m.role === 'assistant' && m.status === 'complete' && /\S/.test(m.content)) replies++
+        if (m.role !== 'assistant' || m.post || m.status !== 'complete' || !hasSkillText(m.content)) continue
+        replies++
+        actions += m.content.match(/^::step /gm)?.length ?? 0
       }
-      return replies
     }
-    const at = r.fromMessageId ? path.findIndex((n) => n.message.id === r.fromMessageId) : -1
-    let n = 0
-    for (const node of path.slice(at + 1)) if (node.message.role === 'assistant') n += node.message.content.match(/^::step /gm)?.length ?? 0
-    return n
-  }
+    const busy = this.streaming || this.pending.length > 0
+    return { replies, actions, missing, busy, ready: replies > 0 && !busy }
+  })
 
   get recordingHere() {
     const r = this.recording
@@ -842,8 +841,21 @@ class AppState {
   }
 
   startRecording() {
+    if (this.draftingSkill || this.recordingHere) return
     const view = this.view
-    this.recording = { sessionId: view?.session.id ?? null, fromMessageId: view?.path.at(-1)?.message.id ?? null, startedAt: Date.now() }
+    const path = view?.path ?? []
+    // A reply in progress keeps its message ID when it finishes. Anchor
+    // before the request so both the request and that reply are recorded.
+    const active = path.findLastIndex((n) => n.message.status === 'streaming')
+    const run = view?.session.group?.run
+    let start = path.length
+    if (run?.status === 'running') {
+      const source = path.findIndex((n) => n.message.id === run.sourceId)
+      if (source >= 0) start = source
+    } else if (active >= 0) {
+      start = path[active - 1]?.message.role === 'user' ? active - 1 : active
+    }
+    this.recording = { sessionId: view?.session.id ?? null, fromMessageId: path[start - 1]?.message.id ?? null, startedAt: Date.now() }
   }
 
   cancelRecording() {
@@ -852,13 +864,13 @@ class AppState {
 
   async finishRecording() {
     const r = this.recording
-    if (!r || this.draftingSkill) return
-    const sessionId = r.sessionId ?? this.view?.session.id ?? null
-    if (!sessionId) return this.toast('Nothing recorded yet: ask for the task, let it run, then save.')
+    if (!r?.sessionId || !this.recordingHere || this.draftingSkill || !this.recordingProgress.ready) return
+    const sessionId = r.sessionId
     this.draftingSkill = true
     try {
       const draft = await this.attempt(() => api.skills.draft({ sessionId, fromMessageId: r.fromMessageId }))
-      if (!draft) return
+      if (!draft || this.recording !== r) return
+      if (!hasSkillText(draft.steps)) return this.toast('The draft had no steps. Your recording is still here. Try again after a completed reply.')
       this.recording = null
       this.skillDraft = draft
     } finally {

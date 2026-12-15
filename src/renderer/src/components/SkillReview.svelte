@@ -1,7 +1,7 @@
 <script lang="ts">
   // Templates, recordings and manual edits stay local to the form until Save.
   import { untrack } from 'svelte'
-  import { existingTemplate, skillStepsLimit, SKILL_NAME_CHARS, SKILL_WHEN_CHARS, type SkillDraft } from '@shared/skills'
+  import { existingTemplate, hasSkillText, skillStepsLimit, SKILL_NAME_CHARS, SKILL_WHEN_CHARS, type SkillDraft } from '@shared/skills'
   import { RESOLVE_GUIDE_ID, joinResolveGuide, resolvePages, splitResolveGuide } from '@shared/resolveGuide'
   import { isTouch } from '@/lib/device'
   import { app } from '@/lib/store.svelte'
@@ -36,7 +36,7 @@
   const selected = $derived(choices.find((choice) => choice.id === target))
 
   const conflict = $derived(existingTemplate(app.skills, { ...draft, ...scope }))
-  const canSave = $derived(!!selected && !conflict && !!name.trim() && !!steps.trim() && steps.length <= maxSteps && !saving)
+  const canSave = $derived(!!selected && !conflict && hasSkillText(name) && hasSkillText(steps) && steps.length <= maxSteps && !saving)
   const close = () => (app.skillDraft = null)
 
   const save = async () => {

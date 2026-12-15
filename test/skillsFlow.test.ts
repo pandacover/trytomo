@@ -56,6 +56,46 @@ const setup = () => {
   return { run, d, fake, handOff }
 }
 
+test('an idle recording, a request alone and a partial reply cannot produce a skill', async () => {
+  const t = setup()
+  const session = await t.d((d) => d.createSession({ title: 'Skill', model: null, systemPrompt: null, forkedFromSessionId: null }))
+  const add = (role: 'user' | 'assistant', content: string, status: 'complete' | 'streaming' = 'complete') =>
+    t.d((d) => d.insertMessage({ sessionId: session.id, parentId: d.activeLeaf(session), role, content, status }))
+  const previous = await add('assistant', 'Unrelated earlier task')
+  const draft = (fromMessageId = previous.id) => t.run(Skills.use((s) => s.draft({ sessionId: session.id, fromMessageId })))
+  await expect(draft()).rejects.toThrow(/nothing recorded/i)
+  await add('user', 'Find a meeting room')
+  await expect(draft()).rejects.toThrow(/completed reply/i)
+  const reply = await add('assistant', 'Open the calendar', 'streaming')
+  await expect(draft()).rejects.toThrow(/still replying/i)
+  expect(t.fake.calls).toHaveLength(0)
+  await t.d((d) => d.setStatus(reply.id, 'complete'))
+  const review = await draft()
+  expect(review.steps).toContain('Open the calendar')
+  const prompt = promptText(t.fake.calls.at(-1)!)
+  expect(prompt).toContain('Find a meeting room')
+  expect(prompt).toContain('Open the calendar')
+  expect(prompt).not.toContain('Unrelated earlier task')
+  await add('user', 'Now check availability')
+  await add('assistant', '', 'streaming')
+  await expect(draft()).rejects.toThrow(/still replying/i)
+  expect(t.fake.calls).toHaveLength(1)
+  expect(await t.run(Skills.use((s) => s.list))).toHaveLength(0)
+})
+
+test('empty, failed and stopped replies do not count as completed work', async () => {
+  const t = setup()
+  const session = await t.d((d) => d.createSession({ title: 'Skill', model: null, systemPrompt: null, forkedFromSessionId: null }))
+  await t.d((d) => {
+    for (const status of ['complete', 'error', 'stopped'] as const) {
+      const question = d.insertMessage({ sessionId: session.id, parentId: d.activeLeaf(session), role: 'user', content: 'Book a room', status: 'complete' })
+      d.insertMessage({ sessionId: session.id, parentId: question.id, role: 'assistant', content: status === 'complete' ? ' ' : 'Partially done', status })
+    }
+  })
+  await expect(t.run(Skills.use((s) => s.draft({ sessionId: session.id, fromMessageId: null })))).rejects.toThrow(/completed reply/i)
+  expect(t.fake.calls).toHaveLength(0)
+})
+
 test('recorded in Tomo’s chat, drafted from the job it handed off, followed by the bot on a similar task', async () => {
   const t = setup()
   await t.run(Team.use((x) => x.createBot({ name: 'Grower' })))

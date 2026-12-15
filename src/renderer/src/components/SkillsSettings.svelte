@@ -21,7 +21,7 @@
       <button class="btn sm:ml-auto max-sm:order-last max-sm:mt-2 max-sm:self-start" onclick={() => app.newSkill()} data-skill-new><Icon name="plus" size={16} />New skill</button>
     </div>
     <p>
-      Bots can follow saved steps on similar tasks. Start from a template, write your own, or choose Record a skill from the composer’s + menu.
+      Start from a template or write your own steps. To turn a bot’s replies and actions into a skill, choose Record a skill from the chat’s + menu.
     </p>
   </header>
   <div class="sec-head"><h4 class="t-heading">DaVinci Resolve</h4></div>
