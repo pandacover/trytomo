@@ -116,7 +116,7 @@ describe('decide', () => {
     const ctx: RunContext = { sessionId: 's', messageId: 'm', jobId: 'j', signal: new AbortController().signal, step: async () => {}, attach: async () => {} }
     const namesOf = (server: unknown) =>
       Object.keys((server as { instance: { _registeredTools: Record<string, unknown> } }).instance._registeredTools)
-    const browser = browserModule({ status: () => Effect.void, release: Effect.void } as unknown as BrowserApi)(ctx)
+    const browser = browserModule({ status: () => Effect.void, release: () => Effect.void } as unknown as BrowserApi)(ctx)
     const notes = noteModule(async () => ({ id: 1, rev: 1, replaced: false }) as never)(ctx)
     const recall = recallModule(async () => [] as never, () => ({ botId: null, jobId: null }))(ctx)
     const tools = [

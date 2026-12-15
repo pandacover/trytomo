@@ -23,6 +23,7 @@ import { readLoginPath } from './agent/mcp'
 import { Attachments } from './services/Attachments'
 import { shrinkImage } from './images'
 import { Browser } from './services/Browser'
+import { BROWSER_PARTITION } from './services/HiddenReads'
 import { Broadcaster, Chat } from './services/Chat'
 import { ChatGpt, makeChatGpt } from './services/ChatGpt'
 import { Agent, type AgentDeps, type QueryFn } from './agent/driver'
@@ -135,8 +136,6 @@ const broadcaster = Broadcaster.of({ send: (event: StreamEvent) => sendAll('chat
 
 const emitBrowser = (event: BrowserEvent) => sendAll('browser:event', event)
 
-/** The built-in browser keeps its own cookies and storage, apart from the app. */
-const BROWSER_PARTITION = 'persist:browser'
 const isWebUrl = (url: string) => /^https?:\/\//i.test(url)
 
 const originOf = (url: string) => {
@@ -151,12 +150,13 @@ const originOf = (url: string) => {
  * A site's service worker outlives its page and keeps the page's renderer process going: one ran
  * on for minutes after the browser had moved to another site, or closed, holding 70 to 130 MB.
  * Unregistering doesn't end a running worker; DevTools can. This stops the built-in browser's
- * workers through `via`'s DevTools: all of them, or all but those of the page now open (`keep`).
+ * workers through `via`'s DevTools, except those for the panel and any reads still in progress.
  * A stopped worker starts again when its site needs it.
  */
-const stopWorkers = async (via: WebContents, keep?: string | null) => {
+const stopWorkers = async (via: WebContents) => {
   const running = Object.entries(session.fromPartition(BROWSER_PARTITION).serviceWorkers.getAllRunning())
-  const ids = running.filter(([, worker]) => keep === undefined || originOf(worker.scope) !== keep).map(([id]) => id)
+  const keep = new Set(webContents.getAllWebContents().filter((wc) => wc.session === via.session).map((wc) => originOf(wc.getURL())))
+  const ids = running.filter(([, worker]) => !keep.has(originOf(worker.scope))).map(([id]) => id)
   if (ids.length === 0) return
   // Browser.ts works the page through the same DevTools session, and leaves it attached too.
   if (!via.debugger.isAttached()) via.debugger.attach('1.3')
@@ -277,7 +277,14 @@ const makeRuntime = () => {
   const chatgpt = makeChatGpt(join(root, 'chatgpt.json'), cipher, { openExternal: (url) => shell.openExternal(url), fetch: (url, init) => net.fetch(url, init) })
   const base = Layer.mergeAll(db, settings, mcp, paths, ChatGpt.layer(chatgpt))
   const speech = Speech.layer({ fetch: (url, init) => net.fetch(url, init), userAgent: `tomo/${app.getVersion()}` }).pipe(Layer.provideMerge(ElevenLabs.layer))
-  const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), speech, Attachments.layerWith(shrinkImage, probeVideo), Browser.layer(emitBrowser, (id) => webContents.fromId(id))).pipe(
+  const browser = Browser.layer(emitBrowser, (id) => webContents.fromId(id), {
+    createReadView: (options) => {
+      const view = new WebContentsView(options)
+      view.webContents.once('destroyed', stopWorkersAfterClose)
+      return view
+    }
+  })
+  const providers = Layer.mergeAll(Agent.layer(agentDeps(root, chatgpt)), speech, Attachments.layerWith(shrinkImage, probeVideo), browser).pipe(
     Layer.provideMerge(base)
   )
   const computer = computerLayer.pipe(Layer.provide(base))
@@ -394,11 +401,13 @@ app.on('web-contents-created', (_event, contents) => {
     contents.on('will-navigate', (event, url) => {
       if (!isWebUrl(url)) event.preventDefault()
     })
-    // Leaving a site ends its service workers; closing the browser, all of them (see stopWorkers).
-    contents.on('did-navigate', (_event, url) => void stopWorkers(contents, originOf(url)).catch(() => undefined))
+    // Stop workers for sites that no panel or background page still uses.
+    contents.on('did-navigate', () => void stopWorkers(contents).catch(() => undefined))
     contents.once('destroyed', stopWorkersAfterClose)
     return
   }
+  // Background reads set their own navigation policy. Never forward their links to the OS.
+  if (contents.session === session.fromPartition(BROWSER_PARTITION)) return
   // Links open in the system browser; nothing navigates the app window away.
   contents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//.test(url)) void shell.openExternal(url)
@@ -421,6 +430,18 @@ app.whenReady().then(async () => {
     app.exit(1)
     return
   }
+  // Sites in the built-in browser get no camera, microphone, location or notifications.
+  const browserSession = session.fromPartition(BROWSER_PARTITION)
+  browserSession.setPermissionRequestHandler((wc, permission, callback) => callback(wc?.getType() === 'webview' && permission === 'clipboard-sanitized-write'))
+  browserSession.on('will-download', (event, _item, wc) => {
+    if (wc?.getType() !== 'webview') event.preventDefault()
+  })
+  browserSession.setPermissionCheckHandler(() => false)
+  // Nor ads and trackers (see @shared/blocklist): an ad-heavy page ran a renderer process for each
+  // ad frame. Only requests to those hosts come here. Opening one as a page still works, so
+  // clicking an ad goes where it leads.
+  browserSession.webRequest.onBeforeRequest({ urls: adUrlPatterns() }, (details, callback) => callback({ cancel: details.resourceType !== 'mainFrame' }))
+
   // MCP servers started from the Dock or Finder need the login shell's PATH (agent/mcp.ts).
   void readLoginPath()
   const rt = makeRuntime()
@@ -452,15 +473,6 @@ app.whenReady().then(async () => {
     callback(permission === 'media' || permission === 'clipboard-sanitized-write')
   })
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media')
-  // Sites in the built-in browser get no camera, microphone, location or notifications.
-  const browserSession = session.fromPartition(BROWSER_PARTITION)
-  browserSession.setPermissionRequestHandler((_wc, permission, callback) => callback(permission === 'clipboard-sanitized-write'))
-  browserSession.setPermissionCheckHandler(() => false)
-  // Nor ads and trackers (see @shared/blocklist): an ad-heavy page ran a renderer process for each
-  // ad frame. Only requests to those hosts come here. Opening one as a page still works, so
-  // clicking an ad goes where it leads.
-  browserSession.webRequest.onBeforeRequest({ urls: adUrlPatterns() }, (details, callback) => callback({ cancel: details.resourceType !== 'mainFrame' }))
-
   const computer = await rt.runPromise(ComputerUse.use(Effect.succeed))
   computer.subscribe((waiting) => {
     if (waiting?.kind === 'approval') raiseForApproval()

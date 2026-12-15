@@ -8,6 +8,7 @@ import { pressedLabel, typedLabel } from './browserActivity'
 import { scrubSecrets, withSecrets } from './secrets'
 
 export const BROWSER_INSTRUCTIONS = `You can operate a real web browser that the user watches in a side panel. Its tools (mcp__browser__*) are deferred: load the ones you need with ToolSearch first, for example "select:mcp__browser__search,mcp__browser__read".
+- Search and read with a URL run in the background. They leave the panel and its refs unchanged. Use navigate to show a page or interact with it.
 - To find something out, use search, then read the best two or three results. Search snippets are not answers: never act on or explain something you only saw in a snippet. Prefer official manuals, wikis and recent guides, check which version or date a page is about (apps and games change their menus), and when sources disagree say so.
 - To operate a page (forms, buttons, sign-ins), start with navigate or snapshot. A snapshot lists interactive elements as [ref] role "name"; act on them by ref. Only the latest observation is current. Pass its observation ID for keys or screenshot coordinates. If the page changed, reassess the new observation before acting.
 - Every action returns a fresh snapshot. Take a screenshot only when you need to see layout, images or visual state.
@@ -65,12 +66,12 @@ const describeResults = (query: string, results: SearchResult[]) =>
     ? `No results for "${query}". Try different words.`
     : [`Results for "${query}":`, ...results.map((r, i) => `${i + 1}. ${r.title}\n   ${r.url}${r.snippet ? `\n   ${r.snippet}` : ''}`), 'Read the most relevant ones with read before relying on them.'].join('\n')
 
-const describeReading = (page: Reading, offset: number) => {
+const describeReading = (page: Reading, offset: number, background: boolean) => {
   const total = page.text.length
   const start = Math.min(offset, total)
   const end = Math.min(total, start + READ_CHARS)
-  const head = [`URL: ${page.url}`, `Title: ${page.title}`, total === 0 ? '(No readable text. It may need a sign-in, or be mostly video or images; take a screenshot, or try another source.)' : `Characters ${start}–${end} of ${total}:`]
-  const tail = end < total ? [`[More below: read with offset ${end} to continue.]`] : []
+  const head = [`URL: ${page.url}`, `Title: ${page.title}`, total === 0 ? '(No readable text. It may need a sign-in, or be mostly video or images. Open it with navigate for a screenshot, or try another source.)' : `Characters ${start}–${end} of ${total}:`]
+  const tail = end < total ? [`[More below: read with ${background ? 'the same url and ' : ''}offset ${end} to continue.]`] : []
   return [...head, page.text.slice(start, end), ...tail].join('\n')
 }
 
@@ -96,10 +97,15 @@ export const browserModule =
   (ctx) => {
     /** Element names from the latest snapshot, by ref, for readable step labels. */
     const refs = new Map<string, string>()
-    let used = false
+    let controlsPanel = false
+    const ended = new AbortController()
+    const signal = AbortSignal.any([ctx.signal, ended.signal])
     const nameOf = (ref: string | undefined) => (ref && refs.get(ref)) || ref || 'the page'
     const by = { sessionId: ctx.sessionId, messageId: ctx.messageId }
-    const status = (label: string) => browser.status(scrubSecrets(label), by)
+    const status = (label: string) => Effect.gen(function* () {
+      yield* browser.status(scrubSecrets(label), by)
+      controlsPanel = true
+    })
     const remember = (snap: PageSnapshot) => {
       refs.clear()
       for (const line of snap.elements.split('\n')) {
@@ -108,9 +114,12 @@ export const browserModule =
       }
     }
 
-    const run = (name: string, work: Effect.Effect<Outcome, { message: string }>, typed?: string) => async () => {
+    const run = (name: string, work: Effect.Effect<Outcome, { message: string }>, typed?: string) => async (extra?: unknown) => {
       const safeError = (text: string) => scrubSecrets(typed ? text.replaceAll(typed, '••••••') : text)
-      used = true
+      // An MCP cancellation can target just one of several reads in this reply.
+      const request = (extra as { signal?: AbortSignal } | undefined)?.signal
+      const call = request ? AbortSignal.any([signal, request]) : signal
+      call.throwIfAborted()
       const outcome = await Effect.runPromise(
         work.pipe(
           Effect.catch((e: { message: string; stale?: boolean; refresh?: boolean }) =>
@@ -131,8 +140,9 @@ export const browserModule =
             })
           )
         ),
-        { signal: ctx.signal }
+        { signal: call }
       )
+      call.throwIfAborted()
       const { label, detail, ...step } = outcome.step
       await ctx.step({ tool: `browser_${name}`, label: scrubSecrets(label), ...step, ...(detail ? { detail: scrubSecrets(detail) } : {}) })
       // A page can echo back a secret typed into it (a field that isn't a password's): never to the model.
@@ -154,27 +164,25 @@ export const browserModule =
         'search',
         'Search the web. Returns the top results (title, URL, snippet); then read the good ones.',
         { query: z.string().describe('What to search for') },
-        (a) =>
+        (a, extra) =>
           run('search', Effect.gen(function* () {
             const query = a.query.trim()
-            yield* status(`Searching “${clip(scrubSecrets(query), 50)}”`)
             const results = yield* browser.search(query)
             return say(describeResults(query, results), { label: `Searched “${clip(scrubSecrets(query), 60)}”`, ok: true, ...(results.length ? {} : { detail: 'No results' }) })
-          }))(),
+          }))(extra),
         { searchHint: 'web search engine: look something up online, find pages, research, news, facts', annotations: { readOnlyHint: true, openWorldHint: true } }
       ),
       tool(
         'read',
-        "Open a page and read its main text (headings, steps, lists, tables), without menus or ads. Leave out url to read the page already open. Long pages come in parts: pass the offset it gives you to read on.",
+        "Read a page in the background and return its main text (headings, steps, lists, tables), without menus or ads. Leave out url to read the page already open. Long pages come in parts: repeat the same url with the offset it gives you to read on.",
         { url: z.string().optional().describe('The page to open; leave out for the page already open'), offset: z.number().int().min(0).optional().describe('Where to start, from the previous part') },
-        (a) =>
+        (a, extra) =>
           run('read', Effect.gen(function* () {
             const url = a.url?.trim() || null
-            yield* status(url ? `Reading ${host(url)}` : 'Reading the page')
+            if (!url) yield* status('Reading the page')
             const page = yield* browser.read(url)
-            refs.clear()
-            return say(describeReading({ ...page, text: scrubSecrets(page.text) }, a.offset ?? 0), { label: `Read ${clip(scrubSecrets(page.title || host(page.url)), 70)}`, ok: true, detail: host(page.url) })
-          }))(),
+            return say(describeReading({ ...page, text: scrubSecrets(page.text) }, a.offset ?? 0, !!url), { label: `Read ${clip(scrubSecrets(page.title || host(page.url)), 70)}`, ok: true, detail: host(page.url) })
+          }))(extra),
         { searchHint: 'read a web page article text, open a link or URL and read it', annotations: { readOnlyHint: true, openWorldHint: true } }
       ),
       tool(
@@ -313,7 +321,8 @@ export const browserModule =
       server: createSdkMcpServer({ name: 'browser', version: '1.0.0', tools }),
       // Hands the browser back to the user, and saves a recording left running.
       end: async () => {
-        if (used) await Effect.runPromise(browser.release)
+        ended.abort()
+        if (controlsPanel) await Effect.runPromise(browser.release(by))
       }
     }
   }

@@ -18,7 +18,7 @@ const fakeBrowser = (reading: Reading, log: string[] = []): BrowserApi =>
       }),
     read: (url: string | null) => Effect.sync(() => (log.push(`read ${url}`), reading)),
     status: () => Effect.void,
-    release: Effect.sync(() => void log.push('release'))
+    release: () => Effect.sync(() => void log.push('release'))
   }) as unknown as BrowserApi
 
 describe('research tools', () => {
@@ -43,8 +43,8 @@ describe('research tools', () => {
     const out = await tools.call('read', { url: 'https://wiki.test/camera' })
     expect(out.step).toMatchObject({ label: 'Read Camera - Game Wiki', detail: 'wiki.test' })
     expect(out.text).toContain(`Characters 0–10000 of ${long.length}:`)
-    expect(out.text).toContain('[More below: read with offset 10000 to continue.]')
-    const next = await tools.call('read', { offset: 10000 })
+    expect(out.text).toContain('[More below: read with the same url and offset 10000 to continue.]')
+    const next = await tools.call('read', { url: 'https://wiki.test/camera', offset: 10000 })
     expect(next.text).toContain(`Characters 10000–${long.length}`)
     expect(next.text).not.toContain('More below')
   })
@@ -54,7 +54,7 @@ describe('research tools', () => {
     expect((await tools.call('read', {})).text).toContain('No readable text')
   })
 
-  test('a failed action is a result the model can recover from, and the reply ending hands the browser back', async () => {
+  test('a failed background read returns an error without taking or releasing the panel', async () => {
     const log: string[] = []
     const browser = { ...fakeBrowser(page(''), log), read: () => Effect.fail({ message: 'net::ERR_NAME_NOT_RESOLVED' }) } as unknown as BrowserApi
     await using tools = await connectTools(browserModule(browser))
@@ -62,6 +62,6 @@ describe('research tools', () => {
     expect(out.text).toBe('Error: net::ERR_NAME_NOT_RESOLVED')
     expect(out.step).toEqual({ tool: 'browser_read', label: 'read failed', ok: false, detail: 'net::ERR_NAME_NOT_RESOLVED' })
     await tools.module.end!()
-    expect(log).toEqual(['release'])
+    expect(log).toEqual([])
   })
 })

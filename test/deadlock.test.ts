@@ -413,7 +413,7 @@ describe('the browser panel', () => {
       isDestroyed: () => false,
       isLoading: () => false,
       isWaitingForResponse: () => false,
-      once: () => {},
+      on: () => {}, once: () => {},
       executeJavaScriptInIsolatedWorld: () => new Promise(() => {}),
       mainFrame: { get framesInSubtree() { return [this] }, executeJavaScript: () => new Promise(() => {}) },
       capturePage: () => new Promise(() => {}),

@@ -1,11 +1,12 @@
 // Type-only: the Electron lookup is injected, so this module loads outside Electron (tests).
 import type { WebContents } from 'electron'
-import { Context, Effect, Layer, Schema } from 'effect'
+import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
 import { normalizeUrl } from '@shared/url'
 import { checkPagePrivacy, FIELD_PRIVACY_JS } from './browserPrivacy'
 import { errorMessage } from '../errors'
 import { sleep, within } from '../bounded'
+import { hiddenReads, type CreateReadView } from './HiddenReads'
 import { comboParts } from '../computer/platform/types'
 import { BEGIN_OBSERVATION_JS, INTERACTIVE, OBSERVE_SHOT_JS, TARGET_WORLD, targetJs, type BrowserPoint, type BrowserTarget, type Check } from './browserTargets'
 
@@ -315,22 +316,22 @@ export interface BrowserApi {
   /** The panel answering a `record` event, or reporting an assistant recording that ended on its own. */
   readonly recordReply: (reply: PanelReply) => Effect.Effect<void>
   /** Route the browser panel and step updates to the reply that controls it. */
-  readonly status: (label: string, by?: BrowserOwner) => Effect.Effect<void>
+  readonly status: (label: string, by: BrowserOwner) => Effect.Effect<void, BrowserError>
   /** Hands the browser back to the user, saving a recording the assistant left running. Safe to call when not in control. */
-  readonly release: Effect.Effect<void>
+  readonly release: (by: BrowserOwner) => Effect.Effect<void>
 }
 
 export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Browser') {
   static readonly layer = (
     emit: Emit,
     fromId: (id: number) => WebContents | undefined,
-    limits: { scriptMs?: number; evaluateMs?: number; commandMs?: number } = {}
+    options: { scriptMs?: number; evaluateMs?: number; commandMs?: number; createReadView?: CreateReadView } = {}
   ) =>
     Layer.sync(Browser, () => {
       // A frozen page may never answer. Bound every script, debugger command and capture.
-      const scriptMs = limits.scriptMs ?? PAGE_SCRIPT_MS
-      const evaluateMs = limits.evaluateMs ?? PAGE_EVALUATE_MS
-      const commandMs = limits.commandMs ?? PAGE_COMMAND_MS
+      const scriptMs = options.scriptMs ?? PAGE_SCRIPT_MS
+      const evaluateMs = options.evaluateMs ?? PAGE_EVALUATE_MS
+      const commandMs = options.commandMs ?? PAGE_COMMAND_MS
       let guest: WebContents | null = null
       let waiting: Array<() => void> = []
       let casting = false
@@ -361,9 +362,14 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       let unclaimed: Recording | null = null
       let answer: ((reply: PanelReply) => void) | null = null
       let owner: BrowserOwner | null = null
+      // A new reply cannot reuse the previous reply's observations of this panel.
 
       const fail = (message: string) => new BrowserError({ message })
-      const attempt = <A>(what: string, f: () => Promise<A>) =>
+      const hidden = hiddenReads(options.createReadView, fail)
+      // Lock an entire action through its resulting snapshot. Panel lifecycle callbacks
+      // (attach, recording replies and screencast) must still be able to answer it.
+      const onPanel = Semaphore.makeUnsafe(1).withPermits(1)
+      const attempt = <A>(what: string, f: (signal: AbortSignal) => Promise<A>) =>
         Effect.tryPromise({ try: f, catch: (cause) => fail(`${what}: ${errorMessage(cause)}`) })
 
       const live = () => (guest && !guest.isDestroyed() ? guest : null)
@@ -373,14 +379,20 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         const wc = live()
         if (wc) return Effect.succeed(wc)
         emit({ type: 'open', sessionId: owner?.sessionId ?? null })
-        return attempt('Opening the browser', () =>
+        return attempt('Opening the browser', (signal) =>
           new Promise<WebContents>((resolve, reject) => {
             const waiter = () => {
               clearTimeout(timer)
+              signal.removeEventListener('abort', remove)
               resolve(live()!)
             }
-            const timer = setTimeout(() => {
+            const remove = () => {
+              clearTimeout(timer)
               waiting = waiting.filter((w) => w !== waiter)
+            }
+            signal.addEventListener('abort', remove, { once: true })
+            const timer = setTimeout(() => {
+              remove()
               reject(new Error('the browser panel did not open'))
             }, 12000)
             waiting.push(waiter)
@@ -398,14 +410,16 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         })
 
       // Use the main frame. WebContents.executeJavaScript can block on slow subframes.
-      const run = <A>(wc: WebContents, js: string, ms = scriptMs) => within(wc.mainFrame.executeJavaScript(js, true) as Promise<A>, ms, 'The page')
+      const run = <A>(wc: WebContents, js: string, ms = scriptMs) => within(wc.mainFrame.executeJavaScript(js, wc === guest) as Promise<A>, ms, 'The page')
       const exec = <A>(wc: WebContents, js: string, ms = scriptMs) => attempt('Page script', () => run<A>(wc, js, ms))
 
-      const textSettled = async (wc: WebContents) => {
+      const textSettled = async (wc: WebContents, signal: AbortSignal) => {
         let last = -1
         const started = Date.now()
         while (Date.now() - started < 4000) {
+          signal.throwIfAborted()
           const size = await run<number>(wc, 'document.body ? document.body.innerText.length : 0').catch(() => 0)
+          signal.throwIfAborted()
           if (size > 200 && size === last) break
           if (!wc.isLoading() && size === last) break
           last = size
@@ -415,38 +429,43 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
       /** Wait for the main document and its text to settle. Ad frames can keep isLoading true indefinitely. */
       const settle = (wc: WebContents, ms = 500) =>
-        attempt('Waiting for the page', async () => {
+        attempt('Waiting for the page', async (signal) => {
           await sleep(ms)
+          signal.throwIfAborted()
           if (!wc.isLoading()) return
           const started = Date.now()
           const parsing = async () => wc.isWaitingForResponse() || (await run<string>(wc, 'document.readyState').catch(() => 'loading')) === 'loading'
-          while (Date.now() - started < 12000 && (await parsing())) await sleep(150)
-          if (wc.isLoading()) await textSettled(wc)
+          while (!signal.aborted && Date.now() - started < 12000 && (await parsing())) await sleep(150)
+          if (wc.isLoading()) await textSettled(wc, signal)
         })
 
       /** The main document can be ready long before the full page load resolves. */
       const loadPage = (wc: WebContents, url: string) =>
-        attempt('Navigation', async () => {
-          let ready: () => void = () => {}
+        attempt('Navigation', async (signal) => {
+          if (!/^https?:\/\//i.test(url)) throw new Error('Expected a web address')
+          let ready!: () => void
           const parsed = new Promise<void>((resolve) => (ready = resolve))
-          wc.once('dom-ready', ready)
-          const loaded = wc.loadURL(url).then(
-            () => undefined,
-            (e: Error) => {
-              // Redirects abort the first load, and so does moving on to the next page.
-              if (!/ERR_ABORTED/.test(e.message)) throw e
-            }
-          )
-          loaded.catch(() => undefined)
-          let giveUp: ReturnType<typeof setTimeout> | undefined
-          try {
-            await Promise.race([parsed, loaded, new Promise((r) => (giveUp = setTimeout(r, 15000)))])
-          } finally {
-            clearTimeout(giveUp)
-            wc.off('dom-ready', ready)
+          const stop = () => {
+            ready()
+            if (!wc.isDestroyed()) wc.stop()
           }
-          await Promise.race([loaded, sleep(0)])
-          await textSettled(wc)
+          wc.once('dom-ready', ready)
+          signal.addEventListener('abort', stop, { once: true })
+          try {
+            const loaded = wc.loadURL(url).catch((e: Error) => {
+              // A redirect can abort loadURL. Wait for the replacement document,
+              // never extract the previous page or an initial about:blank.
+              if (!/ERR_ABORTED/.test(e.message)) throw e
+              return parsed
+            })
+            await within(Promise.race([parsed, loaded]), 15000, 'Navigation', stop)
+            signal.throwIfAborted()
+            await Promise.race([loaded, sleep(0)])
+            await textSettled(wc, signal)
+          } finally {
+            signal.removeEventListener('abort', stop)
+            if (!wc.isDestroyed()) wc.off('dom-ready', ready)
+          }
         })
 
       const isolated = <A>(wc: WebContents, code: string) =>
@@ -625,7 +644,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const wc = yield* ensure
             yield* loadPage(wc, normalizeUrl(url))
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
         history: (direction) =>
           Effect.gen(function* () {
@@ -635,30 +654,22 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             else if (direction === 'reload') wc.reload()
             yield* settle(wc)
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
-        snapshot: Effect.flatMap(ensure, snapshotOf),
+        snapshot: Effect.flatMap(ensure, snapshotOf).pipe(onPanel),
 
         search: (query) =>
-          Effect.gen(function* () {
-            const wc = yield* ensure
-            const load = (url: string) =>
-              Effect.gen(function* () {
-                yield* loadPage(wc, url)
-                return yield* exec<SearchResult[]>(wc, RESULTS_JS)
-              })
+          hidden((wc) => Effect.gen(function* () {
+            const load = (url: string) => loadPage(wc, url).pipe(Effect.andThen(exec<SearchResult[]>(wc, RESULTS_JS)))
             const results = yield* load(searchUrl(query))
             // DuckDuckGo sometimes answers automated traffic with a challenge page instead.
             if (results.length > 0 || process.env.CHAT_V2_SEARCH_URL) return results
             return yield* load(fallbackSearchUrl(query))
-          }),
+          })),
 
-        read: (url) =>
-          Effect.gen(function* () {
-            const wc = yield* ensure
-            if (url) yield* loadPage(wc, normalizeUrl(url))
-            return yield* exec<Reading>(wc, READ_JS)
-          }),
+        read: (url) => url
+          ? hidden((wc) => loadPage(wc, normalizeUrl(url)).pipe(Effect.andThen(exec<Reading>(wc, READ_JS))))
+          : onPanel(Effect.flatMap(ensure, (wc) => exec<Reading>(wc, READ_JS))),
 
         click: (input, guards) =>
           Effect.gen(function* () {
@@ -674,7 +685,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             yield* mouseClick(wc, target, point, 'click', guards)
             yield* settle(wc)
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
         type: (ref, text, submit, guards) =>
           Effect.gen(function* () {
@@ -689,7 +700,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             if (submit) yield* pressKeys(wc, 'Enter', target, guards, point, text)
             yield* settle(wc, submit ? 700 : 150)
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
         press: (keys, observation, guards) =>
           Effect.gen(function* () {
@@ -697,7 +708,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             yield* pressKeys(wc, keys, { observation }, guards)
             yield* settle(wc, 300)
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
         scroll: (dy, guards) =>
           Effect.gen(function* () {
@@ -707,9 +718,9 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards)
             yield* settle(wc, 350)
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
-        screenshot: (rect) => Effect.flatMap(ensure, (wc) => shoot(wc, rect)),
+        screenshot: (rect) => Effect.flatMap(ensure, (wc) => shoot(wc, rect)).pipe(onPanel),
 
         evaluate: (code) =>
           Effect.gen(function* () {
@@ -728,9 +739,9 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const result = response.result.value
             const text = typeof result === 'string' ? result : JSON.stringify(result ?? null)
             return text.length > 8000 ? `${text.slice(0, 8000)}…[truncated]` : text
-          }),
+          }).pipe(onPanel),
 
-        elementAt: (x, y) => Effect.flatMap(ensure, (wc) => exec<ElementInfo | null>(wc, elementAtJs(x, y))),
+        elementAt: (x, y) => Effect.flatMap(ensure, (wc) => exec<ElementInfo | null>(wc, elementAtJs(x, y))).pipe(onPanel),
 
         shown: (on) => Effect.sync(() => void (onShow = on)),
 
@@ -749,28 +760,33 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           unclaimed = null
           yield* askPanel(true)
           agentRecording = true
-        }),
+        }).pipe(onPanel),
 
-        stopRecording,
+        stopRecording: onPanel(stopRecording),
 
         recordReply: (reply) =>
           Effect.sync(() => {
             if (answer) return answer(reply)
-            if (reply.ok && reply.path) {
+            if (agentRecording && reply.ok && reply.path) {
               agentRecording = false
               unclaimed = { path: reply.path, seconds: reply.seconds ?? 0 }
             }
           }),
 
         status: (label, by) =>
-          Effect.sync(() => {
-            if (by && (by.messageId !== owner?.messageId || by.sessionId !== owner.sessionId)) current = null
-            owner = by ?? owner
-            emit({ type: 'control', active: true, label, by: owner })
+          Effect.suspend(() => {
+            // Each module keeps its own owner object, even when a reply is resumed.
+            if (owner && owner !== by) return Effect.fail(fail('Another reply is using the browser panel. Try again when it finishes.'))
+            if (owner !== by) current = null
+            owner = by
+            emit({ type: 'control', active: true, label, by })
+            return Effect.void
           }),
 
         // A recording left running is stopped without waiting: the panel saves it and says where.
-        release: Effect.sync(() => {
+        release: (by) => Effect.sync(() => {
+          if (owner !== by) return
+          unclaimed = null
           if (agentRecording) {
             agentRecording = false
             emit({ type: 'record', on: false })

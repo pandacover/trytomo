@@ -40,7 +40,7 @@ describe('secrets in tool calls', () => {
           return { url: 'https://git.test/login', title: 'Sign in', elements: `[e1] textbox "Token" value="${text}"`, text: `Token: ${text}`, scroll: { y: 0, height: 800, viewport: 800 } }
         }),
       status: () => Effect.void,
-      release: Effect.void
+      release: () => Effect.void
     } as unknown as BrowserApi
     await using tools = await connectTools(browserModule(browser))
     const r = await tools.call('type', { ref: 'e1', text: '{{secret:github-token}}' })

@@ -52,7 +52,7 @@ const fakeBrowser = (log: string[]) =>
       stopRecording: Effect.sync(() => (log.push('record stop'), { path: 'C:\\Videos\\Tomo\\recording-1.webm', seconds: 7 })),
       recordReply: () => Effect.void,
       status: (label) => Effect.sync(() => void log.push(`status ${label}`)),
-      release: Effect.sync(() => void log.push('release'))
+      release: () => Effect.sync(() => void log.push('release'))
     } satisfies BrowserApi)
   )
 
@@ -806,7 +806,7 @@ describe('browser', () => {
     expect(results[0]).toContain('Results for "camera settings"')
     expect(results[2]).toContain('[e1] button "Bought!"')
     expect(results[3]).toBe("Bash isn't available in this chat.")
-    expect(log).toEqual(['status Searching “camera settings”', 'search camera settings', 'status Opened shop.test', 'navigate shop.test', 'status Clicked “Buy now”', 'click e1', 'release'])
+    expect(log).toEqual(['search camera settings', 'status Opened shop.test', 'navigate shop.test', 'status Clicked “Buy now”', 'click e1', 'release'])
 
     const message = (await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message
     expect(message.content).toBe(

@@ -74,7 +74,10 @@ describe('protected browser fields', () => {
     const manual = 'not-in-the-vault'
     const entered = '832540'
     const control = field({ autocomplete: 'one-time-code', 'aria-label': 'Verification code' }, manual)
-    const snapshot = Effect.sync(() => page([control], control.value)(SNAPSHOT_JS) as PageSnapshot)
+    const snapshot = Effect.sync(() => {
+      const snap = page([control], control.value)(SNAPSHOT_JS) as PageSnapshot
+      return { ...snap, elements: snap.elements.replace(/^\[[^\]]+\]/,'[e1]') }
+    })
     const activity: unknown[] = []
     const browser = {
       snapshot,

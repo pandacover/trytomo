@@ -10,7 +10,8 @@ Every wait in the main process falls into one of three groups. A new wait should
 
 - **One SQLite connection per process, short writes.** Transactions use `begin immediate`, so two processes never deadlock upgrading a read lock. `busy_timeout` makes another process's write a short wait, not an error. A failed transaction always rolls back.
 - **One Tomo per profile.** `requestSingleInstanceLock` stops a second app from opening the same database.
-- **No nested locks.** The only semaphores are per-thread (one reply per chat, in `FiberMap`) and the approval queue. Neither is taken while the other is held.
+- **No nested locks.** The per-thread queue (one reply per chat, in `FiberMap`) and the approval queue never wait on each other. Browser actions acquire a single permit after permission checks.
+- **Browser concurrency.** A reply claims the panel until it ends. Competing replies get a busy error. A single permit serializes panel actions through their snapshots. Panel callbacks can still answer an action while it holds the permit. Search and explicit URL reads use a separate two-permit queue, with a fresh unattached view per call in the built-in browser partition. They never acquire the panel. Ending the request or reply interrupts queued work and closes active views.
 - **Claims are atomic.** Continue claims a message inside one database call, so two presses or a press in the gap after a reply ends start it once.
 - **Cleanup is unconditional.** `Effect.ensuring` (not `try/finally` inside `Effect.gen`, which does not run when a yielded effect fails), and a reply's end always tells windows and listeners, even when saving its usage fails.
 - **Listeners can't break the caller.** `notifyAll` calls each one inside its own try.
@@ -23,6 +24,7 @@ Every wait in the main process falls into one of three groups. A new wait should
 | --- | --- |
 | SQLite busy | 3 s |
 | Tool set cleanup at the end of a reply | 10 s |
+| Browser navigation to document readiness | 15 s |
 | Page script / assistant's page code / debugger command or capture | 10 s / 30 s / 10 s |
 | Video worker start / frames | 15 s / 35 s |
 | Pointing capture | 10 s |
