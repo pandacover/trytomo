@@ -167,3 +167,32 @@ test('a platform without exact hit-testing can only execute single paths', async
   expect(await r.tool('pointer_path', { paths: [stroke()] })).not.toHaveProperty('isError')
   expect(sent).toHaveLength(1)
 })
+
+test('drags and unverified paths cannot substitute for a button click', async () => {
+  const win = { ...fakeShot.window, id: '1', bounds: fakeShot.screen }
+  const button = { type: 'Button', name: 'Enviar', x: 0, y: 0, width: 300, height: 150 }
+  let sent = 0, hit = false
+  const h = await harness({
+    screenshot: async () => ({ ...fakeShot, window: win }),
+    restoreFocus: async () => win, foreground: async () => win,
+    pointAt: async () => ({ window: win, control: hit ? button : null }),
+    drag: async () => { sent++ }, pointerPath: async () => { sent++ }
+  })
+  const r = await h.reply()
+  const start = { x: 10, y: 10 }
+  const path = async (points: (typeof start)[]) => {
+    await r.tool('look_at_screen')
+    expect(await r.tool('pointer_path', { paths: [{ points, duration_ms: 200 }] })).toMatchObject({ isError: true })
+  }
+  await r.tool('look_at_screen')
+  for (const to_x of [10, 11]) {
+    expect(await r.tool('drag', { from_x: 10, from_y: 10, to_x, to_y: 10 })).toMatchObject({ isError: true })
+  }
+  await path([start, { x: 11, y: 10 }])
+  await path([start, { x: 40, y: 10 }, start])
+  hit = true
+  await path([start, { x: 60, y: 10 }])
+  await r.tool('look_at_screen')
+  expect(await r.tool('drag', { from_x: 10, from_y: 10, to_x: 60, to_y: 10 })).toMatchObject({ isError: true })
+  expect(sent).toBe(0)
+})

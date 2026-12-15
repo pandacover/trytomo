@@ -1,4 +1,4 @@
-import { containsPath, sameControl, samplePath, selectedTool, type PathInput } from './paths'
+import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
 import { activationKey, makeDispatch, type Approval, type Input } from './dispatch'
@@ -89,6 +89,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   let mayAct = () => true
   let mayInspect = () => true
   let generation = 0
+  let inputCount = 0
   let authorizeInput = makeDispatch(p, () => Effect.succeed(false))
   const interrupt = () => {
     generation++
@@ -98,6 +99,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     const start = generation
     const active = () => generation === start && mayInspect() && mayAct() && !gate.signal.aborted && !held && !paused
     return authorizeInput(window, op, active, () => {
+      inputCount++
       trace?.input(gate.signal.aborted)
       return send()
     }).pipe(Effect.mapError(message => new ControlError({ message })))
@@ -116,6 +118,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     })
 
   const dispatch = <A>(f: () => Promise<A>) => lift(() => {
+    inputCount++
     trace?.input(gate.signal.aborted)
     return f()
   })
@@ -194,7 +197,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     if (typeof target === 'number') return { id: target, live: null, window }
     if (!mayInspect()) return yield* new ControlError({ message: 'Screen access is required for a named target.' })
     const live = yield* target(window)
-    return { id: live.id, live, window }
+    return { id: live.id, live: { ...live }, window }
   })
 
   const needShot = Effect.suspend(() =>
@@ -209,6 +212,22 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       y: s.screen.y + Math.min(s.screen.height - 1, Math.round(y * s.screen.height / s.imageHeight))
     })
   }))
+
+  // Native buttons can fire on release anywhere inside their bounds. Refuse
+  // gestures that start over an activation control, even for a long drag.
+  const checkPress = (w: WindowInfo, x: number, y: number) => Effect.gen(function* () {
+    if (p.controls === false) return
+    if (!mayInspect()) return yield* new ControlError({ message: 'Screen access required to check the gesture.' })
+    const activator = (el: { type: string }) => /^(button|splitbutton|menuitem|link|hyperlink|popupbutton|menubutton|togglebutton|checkbox|radiobutton)$/i.test(el.type)
+    if (p.pointAt) {
+      const hit = yield* lift(() => p.pointAt!(x, y))
+      if (hit && sameWindow(w, hit.window) && (!hit.control || !activator(hit.control))) return
+    } else {
+      const t = yield* lift(() => p.uiTree(400))
+      if (!t.truncated && sameWindow(w, t.window) && !t.elements.some(e => activator(e) && containsPath(e, [{ x, y }]))) return
+    }
+    return yield* new ControlError({ message: 'Cannot rule out activating a control. Use a verified click for a button.' })
+  })
 
   let pathRelease: Promise<void> | null = null
   type PathProgress = { attempted: number; completed: number }
@@ -228,7 +247,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     for (const { points, duration_ms } of paths) {
       const mapped = yield* Effect.forEach(points, ({ x, y }) => toScreen(x, y))
       const samples = samplePath(mapped, duration_ms)
-      if (!samples.length || !containsPath(frame.window.bounds, samples))
+      if (!samples.length || (!guarded && !movedBeyondClick(samples[0]!, samples.at(-1)!)) || !containsPath(frame.window.bounds, samples))
         return yield* new ControlError({ message: 'Each path must move inside the active window.' })
       strokes.push(samples)
     }
@@ -249,7 +268,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
             !strokes.every(stroke => containsPath(area, stroke)))
           return yield* new ControlError({ message: 'Could not confirm the drawing surface, tool or bounds. Check for partial strokes and use one stroke at a time.' })
         prior = { area, brush }
-      }
+      } else yield* checkPress(win, samples[0]!.x, samples[0]!.y)
       yield* pointer
       if (!mayInspect() || signal.aborted || frame !== shot)
         return yield* new ControlError({ message: 'The pointer path was interrupted. Check for partial strokes.' })
@@ -292,6 +311,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     )
 
   return {
+    inputCount: () => inputCount,
     pathRelease: () => pathRelease,
     releaseTrace: () => { trace = undefined },
     bind: (act: () => boolean, inspect: () => boolean, approve: Approval, timing?: ComputerTrace) => {
@@ -392,7 +412,15 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       ),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
     pointerPath,
-    drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => act(() => p.drag(x1, y1, x2, y2), { x: x2, y: y2 }),
+    drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => Effect.gen(function* () {
+      if (!movedBeyondClick({ x: x1, y: y1 }, { x: x2, y: y2 }))
+        return yield* new ControlError({ message: 'A drag must move at least 8 native pixels. Use a verified click for a button.' })
+      const window = yield* preflight
+      yield* checkPress(window, x1, y1)
+      yield* pointer
+      yield* dispatch(() => p.drag(x1, y1, x2, y2))
+      leave({ x: x2, y: y2 })
+    }),
     scroll: (x: number, y: number, dy: number, dx: number): Act<void> => act(() => p.scroll(x, y, dy, dx), { x, y }),
     type: (text: string, submit = false, target?: string): Act<'typed' | 'already set'> =>
       Effect.gen(function* () {
@@ -459,7 +487,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
           r = current
         } else r = live ?? (yield* lift(() => p.elementRect(id)))
         yield* pointer
-        const how = yield* guarded(window, { kind: 'invoke', id }, () => p.invoke(id))
+        const how = yield* guarded(window, { kind: 'invoke', id, ...(live && { expected: live }) }, () => p.invoke(id, live ?? undefined))
         // Only a fallback click moves the cursor; UI Automation patterns don't.
         if (how === 'clicked') leave(centre(r))
         return how
@@ -475,10 +503,10 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         if (current && !current.valueTruncated && current.value === text && !text.endsWith('…')) return 'already set'
         if (live && live.value !== '')
           return yield* new ControlError({ message: 'The field has other text. Inspect it before replacing anything.' })
-        // macOS clicks before entry. This is our cursor move, not a user takeover.
-        const at = p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
+        // Only legacy macOS entry by id moves the cursor.
+        const at = !live && p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
         if (current || at) yield* pointer
-        const how = yield* guarded(window, { kind: 'entry', id, text }, () => p.setValue(id, text))
+        const how = yield* guarded(window, { kind: 'entry', id, text, ...(live && { expected: live }) }, () => p.setValue(id, text, live ?? undefined))
         if (at) leave(at)
         return how
       }),

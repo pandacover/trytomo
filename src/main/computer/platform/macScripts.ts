@@ -112,5 +112,16 @@ export const MAC_RESOLVE = `
     });
     if (!top || top.kCGWindowOwnerPID !== ref.window.pid) return null;
   }
+  // Named actions stay on the freshly resolved accessibility object. A
+  // coordinate fallback could press another control or replace a new draft.
+  if (named) {
+    const fresh = readControl(el,el.role(),label(el));
+    if (!fresh || fresh.disabled || ['type','name','x','y','width','height','checked','selected','expanded']
+        .some(key => fresh[key] !== named.expected[key])) return null;
+    if (named.text !== undefined) {
+      if (fresh.value !== '' || fresh.valueTruncated) return null;
+      el.value = named.text;
+    } else el.actions.byName('AXPress').perform();
+  }
   return current;
 `

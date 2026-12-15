@@ -47,9 +47,9 @@ const MASK = '••••••'
 /** Values shorter than this aren't scrubbed: a 3-letter PIN would blank every "123" on a page. */
 const MIN_SCRUB = 4
 
-export const scrubSecrets = (text: string) => {
+export const scrubSecrets = (text: string, minimum = MIN_SCRUB) => {
   if (!vault || !text) return text
   let out = text
-  for (const v of vault.values()) if (v.length >= MIN_SCRUB && out.includes(v)) out = out.split(v).join(MASK)
+  for (const v of vault.values()) if (v.length >= minimum && out.includes(v)) out = out.split(v).join(MASK)
   return out
 }

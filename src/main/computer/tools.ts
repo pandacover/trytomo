@@ -18,6 +18,8 @@ type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
 export type Mode = 'do' | 'teach'
 
 export interface ToolDeps {
+  readonly approvalCount: () => number
+  readonly intervention?: (() => AbortSignal) | undefined
   readonly trace?: import('./trace').ComputerTrace
   readonly control: Control
   readonly interaction: Interaction
@@ -72,9 +74,11 @@ export const KEY_NAMES: Record<'windows' | 'macos' | 'linux', string> = {
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s)
 
+// Redact before clipping. A long credential could otherwise survive as a prefix.
+const safeText = (s: string) => scrubSecrets(s, 1)
 const stateOf = (e: UiElement): string => {
   const s: string[] = []
-  if (e.value && e.value !== e.name) s.push(`value="${clip(e.value, 40)}"`)
+  if (e.value && e.value !== e.name) s.push(`value="${clip(safeText(e.value), 40)}"`)
   if (e.checked != null) s.push(e.checked === 'mixed' ? 'mixed' : e.checked ? 'checked' : 'unchecked')
   if (e.selected) s.push('selected')
   if (e.expanded != null) s.push(e.expanded ? 'expanded' : 'collapsed')
@@ -95,7 +99,7 @@ export const formatElements = (
   const hits = words.length ? elements.filter((e) => words.every((w) => e.name.toLowerCase().includes(w))) : elements
   const lines = hits.slice(0, opts.max).map((e) => {
     const r = toImage(e)
-    const name = clip(e.name, 60)
+    const name = clip(safeText(e.name), 60)
     const at = r ? ` ${Math.round(r.x + r.width / 2)},${Math.round(r.y + r.height / 2)}` : ''
     return `${e.id} ${e.type}${name ? ` "${name}"` : ''}${at}${stateOf(e)}`
   })
@@ -104,14 +108,14 @@ export const formatElements = (
 
 export const shotText = (s: Screenshot, pointer: { x: number; y: number } | null, before?: WindowInfo | null): string => {
   const changed = before && (before.title !== s.window.title || before.process !== s.window.process)
-  const was = changed ? `, changed from "${clip(before.title, 60)}" (${before.process})` : ''
+  const was = changed ? `, changed from "${clip(safeText(before.title), 60)}" (${before.process})` : ''
   const blocked = s.window.blocked ? ' — runs as administrator; input to it is blocked' : ''
   const inside = pointer && pointer.x >= 0 && pointer.y >= 0 && pointer.x < s.imageWidth && pointer.y < s.imageHeight
   return `Screenshot ${s.imageWidth}x${s.imageHeight}px. Active window: "${s.window.title}" (${s.window.process})${was}${blocked}.${inside ? ` Pointer at ${pointer.x},${pointer.y}.` : ''}`
 }
 
 export const focusText = (f: FocusedControl | null): string =>
-  f && (f.type || f.name) ? ` Focus: ${f.type || 'control'}${f.name ? ` "${clip(f.name, 50)}"` : ''}${f.value && !f.valueTruncated ? ` value="${clip(scrubSecrets(f.value), 60)}"` : ''}.` : ''
+  f && (f.type || f.name) ? ` Focus: ${f.type || 'control'}${f.name ? ` "${clip(safeText(f.name), 50)}"` : ''}${f.value && !f.valueTruncated ? ` value="${clip(safeText(f.value), 60)}"` : ''}.` : ''
 
 export const zoomText = (z: { shot: Screenshot; area: ScreenRect; scale: number }): string => {
   const k = z.scale
@@ -152,6 +156,10 @@ const allToolDefs = (d: ToolDeps) => {
       return operation.pipe(Effect.ensuring(Effect.sync(end)))
     })
   let told = d.mode()
+  // Pixels cannot be scrubbed reliably. Once a saved secret may be on screen,
+  // allow only structured feedback for the rest of the reply.
+  let sensitiveEntry = false
+  const withheld = 'Screen capture withheld after secret entry. Use control state or ask the user to check.'
   const withModeNote = (r: CallToolResult): CallToolResult => {
     const now = d.mode()
     if (now === told) return r
@@ -190,6 +198,10 @@ const allToolDefs = (d: ToolDeps) => {
     if (name === 'teach_step' && d.mode() !== 'teach') return Promise.resolve(text(DO_MODE, true))
     if (!guarded && d.control.paused()) return Promise.resolve(text('The user has taken over. Wait for their next request.', true))
     if (!d.count(opts.read ? 'read' : 'act')) return Promise.resolve(text(opts.read ? TOO_MANY_READS_TEXT : TOO_MANY_TEXT, true))
+    if (sensitiveEntry && name === 'look_at_screen') return Promise.resolve(text(withheld, true))
+    const approval = d.approvalCount()
+    const inputCount = d.control.inputCount()
+    const outcome = () => inputCount === d.control.inputCount() ? 'Skipped without running. ' : 'Uncertain. '
     const id = Symbol()
     let next = planning
     const update = (phase: ComputerDoing['phase'], label: string, quiet = true) => {
@@ -204,7 +216,7 @@ const allToolDefs = (d: ToolDeps) => {
     const mark = (ok: boolean) => {
       if (opts.quiet || marked) return
       marked = true
-      const shown = opts.detail?.() ?? detail
+      const shown = safeText(opts.detail?.() ?? detail)
       const step: Step = { tool: `computer_${name}`, label, ok, ...(shown ? { detail: shown } : {}) }
       // The user said no: shown neutrally, not as a failure.
       d.step(ok && opts.outcome?.() === 'denied' ? { ...step, label: 'Denied', denied: true } : step)
@@ -223,16 +235,25 @@ const allToolDefs = (d: ToolDeps) => {
       orElse: () => Effect.sync(() => {
         d.control.interrupt()
         d.control.forgetShot()
-        return text('Uncertain. Step deadline reached. Inspect the result before retrying.', true)
+        return text(outcome() + 'Step deadline reached. Inspect the result before retrying.', true)
       })
     })) : observed
     const operation = guarded ? Effect.andThen(d.control.checkInput, withFeedback) : withFeedback
     // MCP may cancel one call while its reply is still alive (e.g. timeout).
     const request = (opts.request as { signal?: AbortSignal } | undefined)?.signal
+    const intervention = guarded ? d.intervention?.() : undefined
+    // Invalidate the native dispatch generation synchronously, even if the
+    // approval result and correction arrive in the same event-loop turn.
+    intervention?.addEventListener('abort', d.control.interrupt, { once: true })
+    const corrected = intervention ? whenAborted(intervention).pipe(Effect.map(() => {
+      d.control.forgetShot()
+      return text(outcome() + 'The user changed the instructions. Replan before continuing.', true)
+    })) : Effect.never
     const switched = guarded ? whenAborted(d.inputSignal()).pipe(Effect.as(text(MODE_SWITCHED.teach, true))) : Effect.never
     return Effect.runPromise(
       operation.pipe(
         Effect.raceFirst(switched),
+        Effect.raceFirst(corrected),
         Effect.raceFirst(request ? Effect.andThen(whenAborted(request), stopped) : Effect.never),
         Effect.map((r) => {
           // An explicit capture can invalidate a successful local check.
@@ -242,7 +263,9 @@ const allToolDefs = (d: ToolDeps) => {
           }
           if (r.isError) next = recovery
           mark(!r.isError)
-          return withModeNote(r)
+          // A successful single-use approval ends the current plan, including
+          // when the action also satisfied a named postcondition.
+          return withModeNote(approval === d.approvalCount() ? r : { ...r, _meta: { 'tomo/replan': true } })
         }),
         Effect.catch((e) =>
           Effect.sync(() => {
@@ -260,7 +283,7 @@ const allToolDefs = (d: ToolDeps) => {
                 true
               )
             }
-            return text((feedback?.expect?.target ? 'Uncertain. ' : '') + (e.message ?? String(e)), true)
+            return text((feedback?.expect?.target ? outcome() : '') + (e.message ?? String(e)), true)
           })
         ),
         Effect.raceFirst(Effect.andThen(d.control.whenStopped, stopped)),
@@ -273,7 +296,13 @@ const allToolDefs = (d: ToolDeps) => {
             return text(`That failed unexpectedly: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300), true)
           })
         ),
+        Effect.map((r): CallToolResult => ({
+          ...r,
+          content: r.content.map(b => b.type === 'text' ? { ...b, text: safeText(b.text) } :
+            b.type === 'image' && sensitiveEntry ? { type: 'text', text: withheld } : b)
+        })),
         Effect.ensuring(Effect.sync(() => {
+          intervention?.removeEventListener('abort', d.control.interrupt)
           active.delete(id)
           show(next)
         }))
@@ -311,7 +340,7 @@ const allToolDefs = (d: ToolDeps) => {
 
   const describe = (id: number) => {
     const n = d.control.elementName(id)
-    return n ? `“${clip(n, 40)}”` : `element ${id}`
+    return n ? `“${clip(safeText(n), 40)}”` : `element ${id}`
   }
   const targetText = (a: { element?: number | undefined; x?: number | undefined; y?: number | undefined }) =>
     a.element != null ? describe(a.element) : `${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`
@@ -333,12 +362,12 @@ const allToolDefs = (d: ToolDeps) => {
     const before = c.lastWindow()
     const initial = o.expect && !o.expect.target && !before ? yield* c.foreground() : before
     const focus = name === 'press_keys' || name === 'click' || name === 'type_text'
-    const secret = name === 'type_text' && hasSecretRef(o.text ?? '')
+    const secret = sensitiveEntry || name === 'type_text' && hasSecretRef(o.text ?? '')
     const auto = o.screenshot == null && !o.expect && !o.inspect
     const watch = auto && focus ? yield* trackChange(c, name, o) : null
     const previous = !watch && focus && c.controls && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
       ? yield* c.focused().pipe(Effect.timeout(100), Effect.orElseSucceed(() => null)) : null
-    const area = auto && before ? localArea(name, o) : undefined
+    const area = !secret && auto && before ? localArea(name, o) : undefined
     const first = o.inspect && !secret ? yield* c.zoom(o.inspect, true) : area
       ? yield* c.zoom(area, true).pipe(Effect.timeout(1100), Effect.orElseSucceed(() => null)) : null
     const r = yield* action
@@ -368,7 +397,7 @@ const allToolDefs = (d: ToolDeps) => {
     }
     // A saved secret could be echoed in an ordinary text field. Text
     // scrubbing cannot remove that value from pixels.
-    if (secret) return { ...text(`${summary()} Screen capture withheld after secret entry.`), _meta: review }
+    if (secret || sensitiveEntry) return { ...text(`${summary()} ${withheld}`), _meta: review }
     if (first && before) {
       const last = yield* timed('verificationMs', changedRegion(c, before, first, d.decodeFrame))
       if (last && allowed()) {
@@ -404,6 +433,8 @@ const allToolDefs = (d: ToolDeps) => {
       return { ...r, _meta: review }
     }
     if (verdict === 'verified' && (s instanceof ControlError || !(yield* c.stillVerified(s.window)))) verdict = 'unknown'
+    if (o.expect?.target && verdict !== 'verified')
+      return { ...text('Uncertain. ' + summary() + ' Inspect the current state before retrying.', true), _meta: review }
     const f = focus && !verdict ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
     const note = scrubSecrets(summary() + f)
     if (s instanceof ControlError) update('recovery', 'Screen unavailable · Replanning')
@@ -438,7 +469,7 @@ const allToolDefs = (d: ToolDeps) => {
     timeout_ms: z.number().int().min(100).max(5000).optional().describe('Deadline for a named step including its check, default 3000 ms')
   }
   const target = liveTarget.optional().describe('Resolve live in the foreground window. Requires expect. No pixels or element id.')
-  const namedDetail = (t: LiveTarget) => scrubSecrets(`${t.process} · ${t.role} “${clip(t.label, 48)}”`)
+  const namedDetail = (t: LiveTarget) => scrubSecrets(`${t.process} · ${t.role} “${clip(safeText(t.label), 48)}”`)
   const invalid = (reason: string) => Promise.resolve(text('Skipped without running. ' + reason, true))
   return [
     tool(
@@ -486,7 +517,8 @@ const allToolDefs = (d: ToolDeps) => {
             const limit = max ?? UI_DEFAULT
             // Read more than is shown, so the note below can say how many there are.
             const t = yield* d.control.uiTree(Math.max(limit, UI_SCAN), other, name?.trim() || undefined)
-            const { lines, total } = formatElements(t.elements, d.control.rectToImage, { filter: name, max: limit })
+            const elements = sensitiveEntry ? t.elements.map(e => ({ ...e, value: undefined })) : t.elements
+            const { lines, total } = formatElements(elements, d.control.rectToImage, { filter: name, max: limit })
             const head = `Window "${t.window.title}" (${t.window.process})${other ? ", which may not be in front: call focus_window before you click in it (centres are where it sits on screen, and other windows may cover it)" : ''}`
             // The host stopped early (time budget or size): what isn't listed may still be there.
             const cut = t.truncated ? 'The list was cut short (time or size limit), so more controls may exist: narrow by name or inspect the screen.' : ''
@@ -670,7 +702,7 @@ const allToolDefs = (d: ToolDeps) => {
           ), { acting: true, request, feedback: o })
         }
         if ((a.expect && 'target' in a.expect) || a.timeout_ms != null) return invalid('Give a live target for a named field.')
-        // {{secret:name}} becomes the saved value only here: the step line and the overlay show the name.
+        // {{secret:name}} becomes the saved value only here: the step line and overlay omit the value.
         const typed = withSecrets(a.text)
         if ('error' in typed) return Promise.resolve(text(typed.error, true))
         const value = typed.text
@@ -679,6 +711,7 @@ const allToolDefs = (d: ToolDeps) => {
           'Type',
           a.element != null ? `element ${a.element}` : 'Focused field',
           Effect.gen(function* () {
+            if (hasSecretRef(a.text)) sensitiveEntry = true
             let how = 'typed'
             // Only an explicit full-value goal on this target makes text
             // entry idempotent. Unqualified repeats can be intentional.

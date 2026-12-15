@@ -25,6 +25,8 @@ export type { Platform } from './platform/types'
 export { computerEffort as effortFor } from '@shared/models'
 
 export interface ModuleOptions {
+  /** A correction invalidates pending input even if the model consumes it in another result. */
+  readonly intervention?: () => AbortSignal
   readonly mode: () => Mode
   readonly setMode?: (mode: Mode) => void
   readonly stop?: () => void
@@ -309,6 +311,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
     })
     let ended = false
+    let approvalCount = 0
     let acts = 0
     let reads = 0
     let tripped = false
@@ -325,6 +328,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       holder = owner
       control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, (title, detail) => {
         if (decide('mcp__computer__ask_approval', {}).verdict === 'block') return Effect.succeed(false)
+        approvalCount++
         // A consequential dispatch always needs the user's own decision.
         return approval(owner, title, detail).pipe(Effect.tap(ok => Effect.sync(() => { if (ok && !ended) setActing(true) })))
       }, trace)
@@ -403,6 +407,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       activity: progress.activity,
       instructions: instructions(p.name),
       server: makeServer({
+        approvalCount: () => approvalCount,
+        intervention: opts.intervention,
         trace,
         control,
         interaction,

@@ -160,3 +160,35 @@ test('a window title in another process cannot steal a named switch', async () =
   expect(out).toMatchObject({ isError: true })
   expect(switches).toBe(0)
 })
+
+for (const change of [{ name: 'Subject' }, { x: 10 }, { width: 10 }, { value: 'existing draft' }, { valueTruncated: true }]) {
+  test('named entry rejects dispatch-time change to ' + Object.keys(change)[0], async () => {
+    let reads = 0, writes = 0
+    const h = await harness({
+      uiTree: async () => ({ window, elements: [field] }),
+      elementState: async () => ++reads === 1 ? field : { ...field, ...change },
+      setValue: async () => { writes++; return 'set' }
+    })
+    const r = await h.reply()
+    const out = await r.tool('type_text', args)
+    expect(out).toMatchObject({ isError: true })
+    expect(reads).toBe(2)
+    expect(writes).toBe(0)
+    expect(JSON.stringify(out)).not.toContain('existing draft')
+  })
+}
+
+test('named click blocks a switch between two benign buttons before dispatch', async () => {
+  let reads = 0, presses = 0
+  const button = { ...field, type: 'Button', name: 'Find' }
+  const h = await harness({
+    uiTree: async () => ({ window, elements: [button] }),
+    elementState: async () => ++reads === 1 ? button : { ...button, name: 'Refresh' },
+    invoke: async () => { presses++; return 'invoked' }
+  })
+  const r = await h.reply()
+  const out = await r.tool('click', { target: { ...target, role: 'Button', label: 'Find' }, expect: { target } })
+  expect(out).toMatchObject({ isError: true })
+  expect(reads).toBe(2)
+  expect(presses).toBe(0)
+})

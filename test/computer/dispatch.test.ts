@@ -238,3 +238,17 @@ describe('desktop submission approval', () => {
     expect(f.h.cu.waiting()).toBeNull()
   })
 })
+
+test('unknown and localized buttons cannot activate via id, key or pixels', async () => {
+  const f = await start()
+  f.state.focus = f.send
+  await f.r.tool('look_at_screen')
+  for (const label of ['Enviar', '送信', 'Custom action', 'Find and Enviar']) {
+    f.send.name = label
+    expect(await f.r.tool('click', click)).toMatchObject({ isError: true })
+    expect(await f.r.tool('press_keys', enter)).toMatchObject({ isError: true })
+    expect(await f.r.tool('click', { x: 10, y: 65 })).toMatchObject({ isError: true })
+  }
+  expect(f.sent).toEqual([])
+  expect(f.h.cu.waiting()).toBeNull()
+})

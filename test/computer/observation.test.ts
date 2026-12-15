@@ -8,7 +8,7 @@ afterEach(disposeAll)
 const ctx = () => ({ sessionId: 's', messageId: 'm', step: async () => {}, attach: async () => {}, signal: new AbortController().signal })
 const images = (r: unknown) => (r as { content: { type: string; data?: string }[] }).content.filter(b => b.type === 'image').map(b => b.data)
 const toggle = { id: 7, name: 'Grid', type: 'CheckBox', x: 10, y: 12, width: 20, height: 20 }
-const select = { x: 300, y: 200, double: true }
+const select = { from_x: 220, from_y: 196, to_x: 380, to_y: 204 }
 const modal = { id: 'dialog', title: 'Confirm', process: fakeShot.window.process }
 
 describe('automatic desktop observations', () => {
@@ -74,6 +74,53 @@ describe('automatic desktop observations', () => {
     } finally { setSecretVault(null) }
   })
 
+  test('subsequent control reads and full or partial captures cannot echo a saved credential', async () => {
+    const secret = 'long-synthetic-credential-'.repeat(4)
+    setSecretVault({ get: () => secret, values: () => [secret], used: () => {} })
+    try {
+      let captures = 0
+      const h = await harness({
+        screenshot: async () => { captures++; return fakeShot },
+        uiTree: async () => ({ window: fakeShot.window, elements: [{ ...toggle, type: 'Edit', name: secret, value: secret }] })
+      })
+      const r = await h.reply()
+      await r.tool('type_text', { text: '{{secret:test}}', screenshot: false })
+      const fields = await r.tool('ui_elements')
+      expect(textOf(fields)).toContain('Edit')
+      expect(textOf(fields)).not.toContain('long-synthetic')
+      for (const result of [
+        await r.tool('press_keys', { combo: 'tab', screenshot: true }),
+        await r.tool('look_at_screen'),
+        await r.tool('look_at_screen', { region: { x: 0, y: 0, width: 100, height: 100 } })
+      ]) {
+        expect(images(result)).toEqual([])
+        expect(textOf(result)).toContain('withheld')
+      }
+      expect(captures).toBe(0)
+    } finally { setSecretVault(null) }
+  })
+
+  test('a same-process dialog after a window switch cannot authorize queued Enter', async () => {
+    const h = await harness({
+      foreground: async () => ({ title: 'Inbox', process: 'mail', id: 'mail' }),
+      focusWindow: async () => ({ ...fakeShot.window, id: 'document' }),
+      actualForeground: async () => modal,
+      screenshot: async () => ({ ...fakeShot, window: modal })
+    })
+    const m = h.cu.module(ctx(), { mode: h.mode })
+    const api = fakeApi(calls([
+      { id: 'switch', name: 'mcp__computer__focus_window', args: { title: 'Notepad', expect: { window: 'notepad' } } },
+      { id: 'next', name: 'mcp__computer__press_keys', args: { combo: 'enter' } }
+    ], true), text('Review'))
+    const results = toolResults(await run('test', opts(api.fetch, {
+      mcpServers: { computer: m.server }, canUseTool: async (n, i, o) => (await m.canUseTool!(n, i, o.signal))!
+    })))
+    expect(textOf(results[0])).toContain('mismatch')
+    expect(results[1]?.skipped).toBe(true)
+    expect(h.calls).not.toContain('keys enter')
+    await m.end!()
+  })
+
   for (const drift of ['unstable', 'identity', 'modal']) test('expands ambiguous control feedback on ' + drift, async () => {
     let reads = 0
     const h = await harness({
@@ -112,6 +159,7 @@ describe('automatic desktop observations', () => {
   for (const permission of ['ask', 'block'] as const) test('no implicit control probes or captures under ' + permission, async () => {
     let reads = 0
     const h = await harness({
+      invoke: async () => { reads++; return 'invoked' },
       elementState: async () => { reads++; return toggle },
       focused: async () => { reads++; return null },
       screenshot: async () => { reads++; return fakeShot }
@@ -123,7 +171,8 @@ describe('automatic desktop observations', () => {
       mcpServers: { computer: m.server }, canUseTool: async (n, i, o) => (await m.canUseTool!(n, i, o.signal))!
     })))
     expect(reads).toBe(0)
-    expect(result[0]?.is_error).toBeFalsy()
+    expect(result[0]?.is_error).toBe(true)
+    expect(h.calls.some(c => c.startsWith('click') || c.startsWith('invoke'))).toBe(false)
     expect(textOf(result[1])).toContain('No input was sent')
     expect(h.calls).not.toContain('keys tab')
     await m.end!()
@@ -134,9 +183,11 @@ describe('protected regions without a control tree', () => {
   const scene = async (fallback?: 'unchanged' | 'moving' | 'decode' | 'late modal') => {
     let crops = 0, reads = 0
     const screen = { ...fakeShot.screen, x: -2048 }
+    let cursor = { x: 0, y: 0 }
     const front = () => fallback === 'late modal' && crops === 3 ? modal : fakeShot.window
     const h = await harness({
       name: 'linux', controls: false, actualForeground: async () => front(),
+      drag: async (_, __, x, y) => { cursor = { x, y } }, cursor: async () => cursor,
       focused: async () => { reads++; return null },
       screenshot: async (_, opts) => {
         expect(h.overlay.protect.at(-1)).toBe(true)
@@ -152,14 +203,14 @@ describe('protected regions without a control tree', () => {
   }
   for (const explicit of [false, true]) test('stable crops preserve the full coordinate frame, explicit=' + explicit, async () => {
     const { h, r, reads } = await scene()
-    const result = await r.tool('click', { ...select, ...(explicit ? { inspect: { x: 188, y: 164, width: 224, height: 72 } } : {}) })
+    const result = await r.tool('drag', { ...select, ...(explicit ? { inspect: { x: 188, y: 164, width: 224, height: 72 } } : {}) })
     expect(images(result)).toEqual(explicit ? ['old', 'new'] : ['new'])
     expect(textOf(result)).toContain('at 2x (448x144px)')
     expect(textOf(result)).toContain('300,200')
     expect(result).toMatchObject({ _meta: { 'tomo/replan': true } })
     expect(h.overlay.protect).toEqual([true, false, true, false, true, false, true, false])
-    await r.tool('click', { x: 400, y: 250, screenshot: false })
-    expect(h.calls.at(-1)).toBe('click -1248,500')
+    await r.tool('move_mouse', { x: 400, y: 250, screenshot: false })
+    expect(h.calls.at(-1)).toBe('move -1248,500')
     expect(reads()).toBe(0)
   })
 

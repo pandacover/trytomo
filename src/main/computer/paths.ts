@@ -25,14 +25,19 @@ export const selectedTool = (brush: UiElement) =>
 
 export const sameControl = (a: UiElement, b: UiElement) =>
   a.id === b.id && a.type === b.type && a.name === b.name && a.x === b.x && a.y === b.y &&
-  a.width === b.width && a.height === b.height && a.checked === b.checked && a.selected === b.selected
+  a.width === b.width && a.height === b.height && a.checked === b.checked && a.selected === b.selected &&
+  a.expanded === b.expanded
+
+// A gesture with barely any displacement can activate the underlying button.
+// Use native pixels after rounding, and reject tiny loops regardless of arc length.
+export const movedBeyondClick = (a: Point, b: Point) => Math.max(Math.abs(b.x - a.x), Math.abs(b.y - a.y)) >= 8
 
 /** Schedule by arc length, retaining every vertex (including sharp corners).
  * Round only in native pixels. Absolute times avoid accumulating host jitter. */
 export const samplePath = (points: readonly Point[], duration: number): PathSample[] => {
   const segments = points.slice(1).map((p, i) => Math.hypot(p.x - points[i]!.x, p.y - points[i]!.y))
   const total = segments.reduce((a, b) => a + b, 0)
-  if (total < 2) return []
+  if (!points.some(point => movedBeyondClick(points[0]!, point))) return []
   const samples = [{ ...points[0]!, ms: 0 }]
   let distance = 0
   segments.forEach((length, i) => {

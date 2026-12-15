@@ -56,7 +56,9 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       position: () => [state.x, 30 * i],
       size: () => [80, 24],
       subrole: () => state.secure ? 'AXSecureTextField' : '',
-      value: () => state.fieldValue,
+      get value() { return () => state.fieldValue },
+      set value(next: string | (() => string)) { state.fieldValue = String(next) },
+      actions: { byName: (name: string) => ({ perform: () => { state.strokes.push(name) } }) },
       enabled: () => true
     })
     const win = (title: string) => ({
@@ -301,6 +303,26 @@ describe('macOS live state and targeting', () => {
     await expect(p.setValue(id, 'other')).rejects.toThrow('stale')
     expect(runs.filter((r) => r.script.includes('CGEventCreateMouseEvent'))).toHaveLength(1)
     expect(state.strokes).toEqual([])
+  })
+
+  test('named actions recheck the live object inside JXA and never fall back to mouse or keyboard', async () => {
+    const { p, state } = mac(notes)
+    const button = (await p.uiTree(10)).elements[0]!
+    state.x++
+    await expect(p.invoke(button.id, button)).rejects.toThrow('stale')
+    state.x--
+    expect(await p.invoke(button.id, button)).toBe('invoked')
+    state.role = 'AXTextField'
+    state.fieldValue = ''
+    const field = (await p.uiTree(10)).elements[0]!
+    state.fieldValue = 'edited'
+    await expect(p.setValue(field.id, 'draft', field)).rejects.toThrow('stale')
+    expect(state.fieldValue).toBe('edited')
+    state.fieldValue = ''
+    expect(await p.setValue(field.id, 'draft', field)).toBe('set')
+    expect(state.fieldValue).toBe('draft')
+    expect(state.events).toEqual([])
+    expect(state.strokes).toEqual(['AXPress'])
   })
 
   test('live values flag clipping and exclude secure fields', async () => {

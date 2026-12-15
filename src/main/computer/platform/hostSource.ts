@@ -296,8 +296,8 @@ public static class ChatV2Host
             case "parseKeys": return ParseCombo(Str(p, "combo")); // diagnostics and tests: the virtual keys, nothing pressed
             case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "firstId", 1), Str(p, "title"), Str(p, "name"));
             case "ownAt": return OwnAt(Int(p, "x"), Int(p, "y")); // diagnostics and tests: nothing is sent
-            case "invoke": return Invoke(Int(p, "id"));
-            case "setValue": return SetValue(Int(p, "id"), Str(p, "text"));
+            case "invoke": return Invoke(Int(p, "id"), Expected(p));
+            case "setValue": return SetValue(Int(p, "id"), Str(p, "text"), Expected(p));
             case "elementState": return ElementState(Int(p, "id"));
             case "elementRect": return ElementRect(Int(p, "id"));
             case "elementAt": return ElementAt(Int(p, "x"), Int(p, "y"));
@@ -1382,6 +1382,30 @@ public static class ChatV2Host
         return res;
     }
 
+    static Dictionary<string, object> Expected(Dictionary<string, object> p)
+    {
+        return p.ContainsKey("expected") ? (Dictionary<string, object>)p["expected"] : null;
+    }
+
+    // A named target could change while its request waits on the serial lane.
+    // Re-read the retained control here, immediately before the UIA operation.
+    static void CheckNamed(int id, Dictionary<string, object> expected, bool entry)
+    {
+        if (expected == null) return;
+        var current = (Dictionary<string, object>)ElementState(id);
+        CheckTarget(true);
+        if (current == null || (bool)current["disabled"]) throw new Exception("The named control is unavailable.");
+        foreach (string key in new [] { "id", "name", "type", "x", "y", "width", "height", "checked", "selected", "expanded" })
+        {
+            object a, b;
+            expected.TryGetValue(key, out a);
+            current.TryGetValue(key, out b);
+            if (!object.Equals(a, b)) throw new Exception("The named control changed.");
+        }
+        if (entry && (!current.ContainsKey("value") || (string)current["value"] != "" || current.ContainsKey("valueTruncated")))
+            throw new Exception("The field is no longer known to be empty.");
+    }
+
     /**
      * Run a UI Automation pattern call and say how it went. For controls read through the
      * accessibility bridge (classic Win32, WinForms) the call returns only when what it started is
@@ -1389,9 +1413,10 @@ public static class ChatV2Host
      * held this lane until the caller's timeout ended the host. So the call runs on its own thread,
      * and after 1.5 s it is left to finish there.
      */
-    static string Pattern(string done, System.Threading.ThreadStart call)
+    static string Pattern(int id, Dictionary<string, object> expected, string done, System.Threading.ThreadStart call)
     {
         CheckTarget();
+        CheckNamed(id, expected, false);
         Exception error = null;
         var t = new System.Threading.Thread(delegate () { try { call(); } catch (Exception e) { error = e; } });
         t.IsBackground = true;
@@ -1401,19 +1426,20 @@ public static class ChatV2Host
         return done;
     }
 
-    static object Invoke(int id)
+    static object Invoke(int id, Dictionary<string, object> expected)
     {
         var el = Element(id, true);
         object pat;
-        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { var p = (InvokePattern)pat; return Pattern("invoked", delegate () { p.Invoke(); }); }
-        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { var p = (TogglePattern)pat; return Pattern("toggled", delegate () { p.Toggle(); }); }
-        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { var p = (SelectionItemPattern)pat; return Pattern("selected", delegate () { p.Select(); }); }
+        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { var p = (InvokePattern)pat; return Pattern(id, expected, "invoked", delegate () { p.Invoke(); }); }
+        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { var p = (TogglePattern)pat; return Pattern(id, expected, "toggled", delegate () { p.Toggle(); }); }
+        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { var p = (SelectionItemPattern)pat; return Pattern(id, expected, "selected", delegate () { p.Select(); }); }
         if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat))
         {
             var ec = (ExpandCollapsePattern)pat;
             bool expand = ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed;
-            return Pattern("expanded/collapsed", delegate () { if (expand) ec.Expand(); else ec.Collapse(); });
+            return Pattern(id, expected, "expanded/collapsed", delegate () { if (expand) ec.Expand(); else ec.Collapse(); });
         }
+        if (expected != null) throw new Exception("No supported native action on this named control.");
         var r = el.Current.BoundingRectangle;
         Click((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2), "left", 1, "");
         return "clicked";
@@ -1424,17 +1450,19 @@ public static class ChatV2Host
      * else by selecting all and typing over it); other controls get it typed at
      * the caret. "set": focus didn't move.
      */
-    static object SetValue(int id, string text)
+    static object SetValue(int id, string text, Dictionary<string, object> expected)
     {
         var el = Element(id, true);
         object pat;
         if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
         {
             CheckTarget();
+            CheckNamed(id, expected, true);
             ((ValuePattern)pat).SetValue(text);
             CheckCancel();
             return "set";
         }
+        if (expected != null) throw new Exception("No supported native value operation on this named control.");
         CheckTarget();
         var window = GetForegroundWindow();
         el.SetFocus();

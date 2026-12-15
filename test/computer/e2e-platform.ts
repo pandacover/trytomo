@@ -57,6 +57,8 @@ export const platform: Platform = {
   elementAt: async () => null,
   pointAt: async (x, y) => {
     log(`pointAt ${x},${y}`)
+    // Scripted navigation at screenshot (100,100) lands on a known control.
+    if (x === 188 && y === 188) return { window: win, control: { x: 160, y: 160, width: 80, height: 40, type: 'Button', name: 'Settings' } }
     const b = saveButton()
     const on = x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
     return { window: { title: 'Untitled - Notepad', process: 'notepad' }, control: on ? { ...b, type: 'Button', name: 'Save' } : null }

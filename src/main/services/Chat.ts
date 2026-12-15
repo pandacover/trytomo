@@ -268,12 +268,12 @@ export class Chat extends Context.Service<
         Effect.runSync(db.use((d) => d.getSession(sessionId)?.computerMode ?? 'do').pipe(Effect.orElseSucceed(() => 'do' as const)))
       const saveMode = (sessionId: string, mode: Mode) =>
         Effect.runSync(db.use((d) => d.updateSession(sessionId, { computerMode: mode })).pipe(Effect.ignore))
-      // A transition to Show me invalidates outstanding browser input even
+      // A transition to Show me invalidates outstanding input even
       // if the user hands control back before a pending card or glide ends.
-      const browserInputs = new Map<string, AbortController>()
-      const revokeBrowser = (messageId: string) => {
-        browserInputs.get(messageId)?.abort()
-        browserInputs.delete(messageId)
+      const pendingInputs = new Map<string, AbortController>()
+      const revokeInput = (messageId: string) => {
+        pendingInputs.get(messageId)?.abort()
+        pendingInputs.delete(messageId)
       }
       /** Tracked by message so Stop and mode changes reach the running computer task. */
       const switchMode = (sessionId: string, messageId: string, mode: Mode, inherited = false) => {
@@ -281,7 +281,7 @@ export class Chat extends Context.Service<
         if (!run || run.sessionId !== sessionId) return false
         if (run.mode === mode) return true
         run.mode = mode
-        if (mode === 'teach') revokeBrowser(messageId)
+        if (mode === 'teach') revokeInput(messageId)
         computer.modeChanged(messageId, mode)
         if (groupStops.has(messageId)) Effect.runSync(db.use((d) => d.setGroupComputerMode(sessionId, mode)).pipe(Effect.ignore))
         else Effect.runSync(db.use((d) => d.transaction(() => {
@@ -303,6 +303,11 @@ export class Chat extends Context.Service<
       const answerers: Array<(sessionId: string, text: string) => boolean> = []
       const toolSets = (session: Session, messageId: string, bot: Bot, withMemory: boolean, task: SkillTask): ToolModuleFactory[] => {
         const gate = gateFor(bot, session, messageId)
+        const intervention = () => {
+          const controller = pendingInputs.get(messageId) ?? new AbortController()
+          pendingInputs.set(messageId, controller)
+          return controller.signal
+        }
         return [
           ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
@@ -310,11 +315,7 @@ export class Chat extends Context.Service<
             gate,
             interrupted: () => stopRequested.has(messageId) ? 'The user stopped this reply.'
               : inbox.get(session.id)?.length ? 'The worker received new instructions.' : null,
-            intervention: () => {
-              const controller = browserInputs.get(messageId) ?? new AbortController()
-              browserInputs.set(messageId, controller)
-              return controller.signal
-            },
+            intervention,
             allowsSubmission: () => {
               const current = Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
               return !!current && ruleValue(current.rules, 'computer.irreversible') !== 'block'
@@ -324,6 +325,7 @@ export class Chat extends Context.Service<
             ? [
                 (ctx: Parameters<ToolModuleFactory>[0]) =>
                   computer.module(ctx, {
+                    intervention,
                     mode: () => computerReplies.get(ctx.messageId)?.mode ?? 'teach',
                     setMode: (mode) => void switchMode(ctx.sessionId, ctx.messageId, mode),
                     stop: () => void Effect.runFork(stop(ctx.messageId)),
@@ -374,7 +376,7 @@ export class Chat extends Context.Service<
         }
       }
       const endActivity = (messageId: string) => {
-        revokeBrowser(messageId)
+        revokeInput(messageId)
         groupStops.delete(messageId)
         computerReplies.delete(messageId)
         if (runningReplies.delete(messageId)) active()
@@ -897,7 +899,7 @@ export class Chat extends Context.Service<
         const steering = busy && session.kind === 'worker'
         if (steering) {
           inbox.set(session.id, [...(inbox.get(session.id) ?? []), turn.userId])
-          for (const reply of runningReplies.values()) if (reply.sessionId === session.id) revokeBrowser(reply.messageId)
+          for (const reply of runningReplies.values()) if (reply.sessionId === session.id) revokeInput(reply.messageId)
         }
         // Held, but the reply may have ended since `busy` was read (its drain saw nothing then): answer it now.
         if (busy && (yield* drain(session.id).pipe(Effect.orElseSucceed(() => false)))) return { messageId: turn.userId, started: true, steering: false }

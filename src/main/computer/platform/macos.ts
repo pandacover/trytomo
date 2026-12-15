@@ -20,7 +20,7 @@ const makeTool = (track?: (p: ChildProcess) => void, typing?: Set<ChildProcess>)
     input, timeoutMs, kill: ['SIGKILL'], graceMs: MAC_KILL_GRACE_MS,
     started: (p) => {
       track?.(p)
-      if (input?.includes('/* text entry */')) typing?.add(p)
+      if (input?.includes('/* text entry */') || input?.includes('/* named action */')) typing?.add(p)
     },
     ended: (p) => typing?.delete(p)
   })
@@ -256,9 +256,11 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     throw new Error(`Couldn't bring "${target.title || target.process}" to the front. Check list_windows.`)
   }
 
-  const live = async (id: number, acting = false): Promise<UiElement> => {
+  const live = async (id: number, acting = false, expected?: UiElement, text?: string): Promise<UiElement> => {
     const { ref } = ids.get(id)
-    const el = await jxa<UiElement | null>(`${MAC_WINDOWS} ${MAC_CONTROLS}
+    if (expected && expected.id !== id) throw new Error('The named control changed.')
+    const el = await jxa<UiElement | null>(`${expected ? '/* named action */' : ''} ${MAC_WINDOWS} ${MAC_CONTROLS}
+      const named = ${JSON.stringify(expected ? { expected, text } : null)};
       const ref = ${JSON.stringify(ref)}, acting = ${acting};
       ${MAC_RESOLVE}`, 5000)
     if (!el) throw new Error(`Element ${id} is stale, disabled or covered. Check ui_elements again.`)
@@ -509,11 +511,19 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       const p = frontProcess();
       return p.unixId() === ${opts.ownerPid} ? null : readFocus(p);`, 5000),
     elementState: (id) => live(id, true),
-    invoke: async (id) => {
+    invoke: async (id, expected) => {
+      if (expected) {
+        await live(id, true, expected)
+        return 'invoked'
+      }
       await clickElement(id, generation)
       return 'clicked'
     },
-    setValue: async (id, text) => {
+    setValue: async (id, text, expected) => {
+      if (expected) {
+        await live(id, true, expected, text)
+        return 'set'
+      }
       const gen = generation
       const el = await clickElement(id, gen)
       const field = MAC_FIELDS.has(el.type)

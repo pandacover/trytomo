@@ -200,7 +200,7 @@ describe('verified sequences', () => {
       focused: async () => ({ ...entry, id: ++reads === 1 ? 'before' : 'after' })
     }, { productionTiming: true })
     const r = await h.reply()
-    const result = await r.tool('press_keys', { combo: 'tab' })
+    const result = await r.tool('press_keys', { combo: 'tab', screenshot: true })
     expect(reads).toBe(4) // baseline, stable pair, screenshot caption
     expect(result).not.toHaveProperty('_meta.tomo/verified')
     expect('content' in result && Array.isArray(result.content) && result.content.some(b => b.type === 'image')).toBe(true)

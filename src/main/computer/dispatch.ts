@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto'
 import { Effect } from 'effect'
+import { sameControl } from './paths'
 import { scrubSecrets } from '../agent/secrets'
 import type { FocusedControl, Platform, PointHit, ScreenRect, UiElement, WindowInfo } from './platform/types'
 
 export type Approval = (title: string, detail: string) => Effect.Effect<boolean>
 export type Input =
-  | { kind: 'invoke'; id: number }
+  | { kind: 'invoke'; id: number; expected?: UiElement }
   | { kind: 'click'; x: number; y: number; button: string; count: number; modifiers: readonly string[] }
   | { kind: 'keys'; combo: string }
-  | { kind: 'entry'; id?: number; text: string }
+  | { kind: 'entry'; id?: number; text: string; expected?: UiElement }
 
 const EXPIRES_MS = 60_000
 const UNVERIFIED = 'Could not verify the action and its destination. Pause and ask the user to do this step. Do not try another input method.'
@@ -26,6 +27,9 @@ const localEntry = (c: FocusedControl | UiElement, w: WindowInfo) => field(c) &&
   (/^(search|find|filter)(\b|$)/i.test(c.name) || (/^(notepad(\.exe)?|textedit)$/i.test(w.process) && /^(document|textarea)$/i.test(c.type)))
 const action = /\b(send|submit|post|publish|share|pay|transfer|buy|purchase|checkout|place order|donate|subscribe|invite|schedule|upload|order|book|delete|remove|erase|empty|trash|overwrite|replace|install|uninstall|reset|grant|allow|confirm|approve|accept|apply|save changes|sign|authorize|proceed|continue|finish|complete|agree|log in|enable|disable|destroy|discard|unsubscribe|yes|ok)\b/i
 const button = (e: { type: string }) => /^(button|splitbutton|menuitem|link|hyperlink)$/i.test(e.type)
+// An unfamiliar label (including a localized submission verb) is not proof
+// of a harmless click. Recognize navigation and editing explicitly.
+const navigation = /^(back|forward|home|refresh|reload|search|find|find next|find previous|filter|compose|new (draft|message|email|tab|window)|zoom (in|out)|show more|show less|expand|collapse|help|settings|preferences|menu|cancel)$/i
 const clean = (name: string) => name.normalize('NFKC').replace(/[&\u200b-\u200f]/g, '').trim()
 const complete = (s: string) => s.trim() && !/(?:…|\.\.\.)$/.test(s) && !/[\u202a-\u202e\u2066-\u2069]/.test(s) && scrubSecrets(s) === s
 
@@ -93,6 +97,9 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean)
   const byId = async (id: number) => {
     const el = await p.elementState?.(id)
     if (!el || el.id !== id || el.disabled) throw Error()
+    if ((op.kind === 'entry' || op.kind === 'invoke') && op.expected) {
+      if (!sameControl(op.expected, el) || (op.kind === 'entry' && (el.value !== '' || el.valueTruncated))) throw Error()
+    }
     return el
   }
   if (op.kind === 'entry') {
@@ -139,7 +146,9 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean)
   if (field(target) && op.kind !== 'keys') return null
   if (!field(target) && !action.test(name)) {
     if (!name || (chord && !/^(enter|return|space)$/.test(chord))) throw Error()
-    if (!button(target) && !/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|tabitem|tab|row|cell|popupbutton|menubutton)$/i.test(target.type)) throw Error()
+    if (button(target)) {
+      if (!navigation.test(name)) throw Error()
+    } else if (!/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|tabitem|tab|row|cell|popupbutton|menubutton)$/i.test(target.type)) throw Error()
     return null
   }
   if (op.kind === 'click' && (!p.pointAt || op.count !== 1 || op.button !== 'left' || op.modifiers.length)) throw Error()
@@ -177,7 +186,10 @@ export const makeDispatch = (p: Platform, approve: Approval, now = Date.now) => 
         if (!active() || p.controls === false) throw Error()
         if (restore && !sameWindow(w, await p.restoreFocus())) throw Error()
         const result = await proposal(p, w, op, restore)
-        if (result && !sameWindow(w, await (p.actualForeground?.() ?? p.foreground()))) throw Error()
+        if (result || ('expected' in op && op.expected)) {
+          const front = await (p.actualForeground?.() ?? p.foreground())
+          if (!sameWindow(w, front) || front.modal) throw Error()
+        }
         return result
       },
       catch: () => restore ? CHANGED : UNVERIFIED

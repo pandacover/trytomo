@@ -169,12 +169,13 @@ export interface Platform {
   readonly otherWindows?: boolean
   /** The control with keyboard focus in the target app, where it's cheap to read (absent: unknown). */
   focused?(): Promise<FocusedControl | null>
-  invoke(id: number): Promise<string>
+  /** For a named action, recheck the resolved control in the native operation. */
+  invoke(id: number, expected?: UiElement): Promise<string>
   /**
    * Put text in an element. A text field's text is replaced: "set" (UI Automation, focus didn't
    * move) or "replaced" (selected all and typed over). Other elements: "typed" at the caret.
    */
-  setValue(id: number, text: string): Promise<string>
+  setValue(id: number, text: string, expectedEmpty?: UiElement): Promise<string>
   /** Refresh one control, keeping the existing id. */
   elementState?(id: number): Promise<UiElement | null>
   elementRect(id: number): Promise<ScreenRect>

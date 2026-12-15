@@ -342,8 +342,8 @@ export const makeWindowsPlatform = (opts: {
       for (const e of r.elements) nextElementId = Math.max(nextElementId, e.id + 1)
       return { window: toWindow(r.window), elements: r.elements, ...(r.truncated ? { truncated: true } : {}) }
     },
-    invoke: (id) => call('invoke', { id }),
-    setValue: (id, text) => call('setValue', { id, text }),
+    invoke: (id, expected) => call('invoke', { id, expected }),
+    setValue: (id, text, expected) => call('setValue', { id, text, expected }),
     elementState: (id) => call<UiElement>('elementState', { id }),
     elementRect: (id) => call<ScreenRect>('elementRect', { id }),
     elementAt: (x, y) => call<ScreenRect | null>('elementAt', { x: Math.round(x), y: Math.round(y) }),
