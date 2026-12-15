@@ -713,8 +713,12 @@ export const makeLinuxPlatform = (opts: {
       }
       const [screen, data] = await Promise.all([screenSize(), capture(maxWidth, o)])
       const { width: imageWidth, height: imageHeight } = jpegSize(data)
+      // ImageMagick captures and compresses in one process. Only base64 is separable.
+      const start = o.onEncode && performance.now()
+      const encoded = data.toString('base64')
+      if (start != null) o.onEncode?.(performance.now() - start)
       return {
-        data: data.toString('base64'),
+        data: encoded,
         mime: 'image/jpeg',
         imageWidth,
         imageHeight,

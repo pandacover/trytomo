@@ -16,6 +16,7 @@ type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
 export type Mode = 'do' | 'teach'
 
 export interface ToolDeps {
+  readonly trace?: import('./trace').ComputerTrace
   readonly control: Control
   readonly interaction: Interaction
   readonly owner: Owner
@@ -42,10 +43,9 @@ export interface ToolDeps {
 
 export const SERVER = 'computer'
 const SAFE = ['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'reveal_file', 'wait', 'teach_step', 'clear_highlight', 'ask_approval', 'remember'] as const
-const ACT = ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'] as const
 
 export const SAFE_TOOLS = new Set<string>(SAFE.map((n) => `mcp__${SERVER}__${n}`))
-export const ACT_TOOLS = new Set<string>(ACT.map((n) => `mcp__${SERVER}__${n}`))
+export { ACT_TOOLS } from '../agent/runtime/batch'
 
 const text = (t: string, isError = false): CallToolResult => ({ content: [{ type: 'text', text: t }], ...(isError ? { isError } : {}) })
 const image = (s: Screenshot) => ({ type: 'image' as const, data: s.data, mimeType: s.mime })
@@ -144,6 +144,12 @@ export const toolDefs = (d: ToolDeps) =>
   allToolDefs(d).filter((t) => d.control.controls || t.name !== 'ui_elements')
 
 const allToolDefs = (d: ToolDeps) => {
+  const { trace } = d
+  const timed = <A, E>(phase: 'executionMs' | 'verificationMs' | 'settleMs', operation: Effect.Effect<A, E>) =>
+    !trace ? operation : Effect.suspend(() => {
+      const end = trace.time(phase)
+      return operation.pipe(Effect.ensuring(Effect.sync(end)))
+    })
   let told = d.mode()
   const withModeNote = (r: CallToolResult): CallToolResult => {
     const now = d.mode()
@@ -180,8 +186,10 @@ const allToolDefs = (d: ToolDeps) => {
     if (name === 'teach_step' && d.mode() !== 'teach') return Promise.resolve(text(DO_MODE, true))
     if (!guarded && d.control.paused()) return Promise.resolve(text('The user has taken over. Wait for their next request.', true))
     if (!d.count(opts.read ? 'read' : 'act')) return Promise.resolve(text(opts.read ? TOO_MANY_READS_TEXT : TOO_MANY_TEXT, true))
-    if (opts.live !== false)
+    if (opts.live !== false) {
+      trace?.activity()
       d.doing(opts.quiet ? { label: opts.live ?? label, quiet: true } : { label, ...(detail ? { detail } : {}), quiet: false })
+    }
     let marked = false
     const mark = (ok: boolean) => {
       if (opts.quiet || marked) return
@@ -196,13 +204,16 @@ const allToolDefs = (d: ToolDeps) => {
       mark(false)
       return text(STOPPED_TEXT, true)
     })
-    const withFeedback = opts.feedback ? observe(name, opts.feedback, eff) : eff
+    const operationBody = name === 'wait' ? timed('settleMs', eff)
+      : guarded || name === 'find_files' || name === 'ui_elements' || name === 'list_windows' ? timed('executionMs', eff) : eff
+    const withFeedback = opts.feedback ? observe(name, opts.feedback, operationBody) : operationBody
     const operation = guarded ? Effect.andThen(d.control.checkInput, withFeedback) : withFeedback
     const switched = guarded ? whenAborted(d.inputSignal()).pipe(Effect.as(text(MODE_SWITCHED.teach, true))) : Effect.never
     return Effect.runPromise(
       operation.pipe(
         Effect.raceFirst(switched),
         Effect.map((r) => {
+          if (trace && !r.isError && r.content.some(b => b.type === 'image')) trace.observation()
           mark(!r.isError)
           return withModeNote(r)
         }),
@@ -306,20 +317,21 @@ const allToolDefs = (d: ToolDeps) => {
     if (o.shouldCapture?.() === false || !allowed()) return { ...r, _meta: review }
     const did = r.content[0]?.type === 'text' ? r.content[0].text : ''
     if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
-    let verdict = o.expect ? yield* verify(c, o.expect, initial) : null
+    let verdict = o.expect ? yield* timed('verificationMs', verify(c, o.expect, initial)) : null
+    if (verdict) trace?.verdict(verdict)
     const summary = () => scrubSecrets(did + (verdict ? ` Local check: ${verdict}.` : ''))
     if (o.screenshot === false && !first && !verdict) return r
     if (verdict === 'verified' && (o.screenshot !== true || secret) && allowed())
       return { ...text(summary()), _meta: { 'tomo/verified': true } }
     if (watch) {
-      const change = yield* stableChange(c, watch)
+      const change = yield* timed('verificationMs', stableChange(c, watch))
       if (change && allowed()) return { ...text(scrubSecrets(`${did} ${change} Review before continuing.`)), _meta: review }
     }
     // A saved secret could be echoed in an ordinary text field. Text
     // scrubbing cannot remove that value from pixels.
     if (secret) return { ...text(`${summary()} Screen capture withheld after secret entry.`), _meta: review }
     if (first && before) {
-      const last = yield* changedRegion(c, before, first, d.decodeFrame)
+      const last = yield* timed('verificationMs', changedRegion(c, before, first, d.decodeFrame))
       if (last && allowed()) {
         const label = o.inspect ? 'Before and after' : 'After'
         return { _meta: review, content: [
@@ -332,11 +344,11 @@ const allToolDefs = (d: ToolDeps) => {
     // protection with the end of a normal settle, including its fast path.
     const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : d.settleMs ?? SETTLE_MS
     const lead = Math.min(settle, d.shield?.leadMs ?? 0)
-    yield* ready(c, previous, settle - lead)
+    yield* timed('settleMs', ready(c, previous, settle - lead))
     if (!allowed()) return { ...r, _meta: review }
     const s = yield* Effect.acquireUseRelease(
       Effect.sync(() => d.shield?.hold() ?? (() => {})),
-      () => Effect.sleep(lead).pipe(
+      () => timed('settleMs', Effect.sleep(lead)).pipe(
         Effect.flatMap(() => allowed() ? c.screenshot() : Effect.fail(new ControlError({ message: 'Screen access changed.' }))),
         Effect.timeout(5000),
         Effect.catch((e) => {
@@ -432,6 +444,7 @@ const allToolDefs = (d: ToolDeps) => {
               const none = name ? `${head}: no control named like "${name}"${t.truncated ? ' among those read' : ''}.` : `${head}: no controls found.`
               return text(cut ? `${none} ${cut}` : none)
             }
+            trace?.observation()
             const more = total > lines.length ? ` (first ${lines.length} of ${total}${t.truncated ? '+' : ''}; pass name to narrow)` : ''
             return text(`${head}${more}:\n${lines.join('\n')}${cut ? `\n${cut}` : ''}`)
           }),
@@ -449,9 +462,10 @@ const allToolDefs = (d: ToolDeps) => {
           'list_windows',
           'List windows',
           '',
-          d.control
-            .windows()
-            .pipe(Effect.map((ws) => text(ws.map((w) => `"${w.title}" — ${w.process}${w.minimized ? ' (minimized)' : ''}`).join('\n') || 'No windows.'))),
+          d.control.windows().pipe(Effect.map((ws) => {
+            if (ws.length) trace?.observation()
+            return text(ws.map((w) => `"${w.title}" — ${w.process}${w.minimized ? ' (minimized)' : ''}`).join('\n') || 'No windows.')
+          })),
           { quiet: true, read: true, live: 'Listing the windows' }
         ),
       { annotations: { readOnlyHint: true }, searchHint: 'open windows apps running programs taskbar switch' }
@@ -483,6 +497,7 @@ const allToolDefs = (d: ToolDeps) => {
               limit: a.limit ?? 25
             })
             if (!hits.length) return text(hits.partial ? `Search incomplete: ${hits.partial} Narrow your search.` : 'No matches in the search index.')
+            trace?.observation()
             return text(
               (hits.partial ? `Search incomplete: ${hits.partial} Narrow your search.\n` : '') + hits.map((h, i) => `${i + 1}. ${h.name} (${h.kind}) — ${h.path}${h.modified ? ` — modified ${h.modified.slice(0, 10)}` : ''}`).join('\n')
             )
@@ -529,6 +544,7 @@ const allToolDefs = (d: ToolDeps) => {
                 const e = a.expect
                 const goal = e?.element === a.element && (e.checked != null || e.expanded != null || e.selected != null) ? e : undefined
                 const how = yield* d.control.invoke(a.element, goal)
+                if (how === 'already set') trace?.skip('alreadySet')
                 did = how === 'already set' ? 'Already in the requested state. No click sent.' : `Done (${how}).`
               } else {
                 const c = centre(yield* d.control.elementRect(a.element))
@@ -599,6 +615,7 @@ const allToolDefs = (d: ToolDeps) => {
               }
               if (window && how !== 'already set') yield* d.control.submitField(a.element, window, goal ? value : undefined)
             } else how = yield* d.control.type(value, a.submit, goal ? a.expect?.focus : undefined)
+            if (how === 'already set') trace?.skip('alreadySet')
             if (how === 'already set') return a.submit
               ? text('The field already has the requested text. Enter was not pressed. Check whether the form was already submitted before continuing.', true)
               : text('The field already has the requested text. No typing needed.')

@@ -1,3 +1,4 @@
+import { liveTrace } from '../computer/trace'
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
@@ -386,22 +387,26 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     const stop = () => abort.abort()
     signal.addEventListener('abort', stop)
     if (signal.aborted) stop()
+    const timing = liveTrace()
     // A new text block after earlier text starts a new paragraph (a step between them already did).
     let wroteText = false
     let endsWithNewline = true
     const text = (delta: string) => {
       if (delta === '' || abort.signal.aborted) return
+      timing?.trace.activity()
       hooks.text(delta)
       wroteText = true
       endsWithNewline = delta.endsWith('\n')
     }
     const ctx: RunContext = {
+      computerTrace: timing?.trace,
       sessionId: req.sessionId,
       messageId: req.messageId,
       jobId: req.jobId ?? null,
       signal: abort.signal,
       step: async (step) => {
         if (abort.signal.aborted) return
+        timing?.trace.activity()
         await hooks.step(step)
         wroteText = false
       },
@@ -467,6 +472,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         model: req.model,
         effort: req.effort,
         supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
+        computerTrace: timing?.trace,
         // Rendered on every request rather than kept from the first: a chat's instructions and
         // tools can change between turns.
         systemPrompt: { type: 'custom', prompt: system },
@@ -584,10 +590,13 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       signal.removeEventListener('abort', stop)
       if (grace) clearTimeout(grace)
       watch?.end()
+      const saving = timing && modules.some(m => m.name === 'computer' && !m.external)
+        ? timing.save(deps.cwd, abort.signal.aborted || !!pausing) : undefined
       abort.abort()
       // A cleanup that stalls (a page that never answers) can't keep the reply from ending: its
       // thread would hold every later message, and Stop couldn't end it either.
       const cleaned = await orAfter(Promise.allSettled(modules.map((m) => m.end?.())), deps.moduleEndMs ?? MODULE_END_MS, 'stalled' as const)
+      if (saving) await saving
       if (cleaned === 'stalled') console.warn(`A tool set's cleanup took over ${deps.moduleEndMs ?? MODULE_END_MS} ms; the reply ended without waiting for it.`)
     }
   }

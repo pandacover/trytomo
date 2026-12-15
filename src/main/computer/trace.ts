@@ -1,0 +1,152 @@
+// Per reply. Only fixed categories, elapsed times and counters cross the file boundary.
+import { appendFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { z } from 'zod'
+
+export const task = z.enum(['draft', 'form', 'switch', 'search', 'document'])
+const skip = z.enum(['pixels', 'unverified', 'failed', 'replan', 'permission', 'steering', 'unavailable', 'guard', 'alreadySet', 'stopped', 'incomplete'])
+type Skip = z.infer<typeof skip>
+const ms = z.number().nonnegative()
+const count = z.int().nonnegative()
+const response = z.strictObject({
+  firstTokenMs: ms.nullable(), planMs: ms.nullable(),
+  permissionMs: ms, userWaitMs: ms, executionMs: ms, verificationMs: ms, settleMs: ms,
+  captureMs: ms, encodingMs: ms.nullable(),
+  proposed: count, executed: count, verified: count, skipped: count,
+  skipReasons: z.partialRecord(skip, count),
+  retries: count, captures: count, mismatches: count, staleGuards: count, inputAfterStop: count
+})
+type Response = z.infer<typeof response>
+type Phase = 'permissionMs' | 'executionMs' | 'verificationMs' | 'settleMs' | 'captureMs'
+
+export const liveRun = z.strictObject({
+  source: z.literal('live'), task,
+  firstActivityMs: ms.nullable(), firstObservationMs: ms.nullable(), firstVerifiedMs: ms.nullable(), totalMs: ms,
+  responses: z.array(response),
+  // Optional ground truth from an independent observer, never inferred from a model reply.
+  review: z.strictObject({ success: z.boolean(), wrongTargets: count, staleObservations: count, inputAfterStop: count }).optional()
+})
+export type RunMetrics = Omit<z.infer<typeof liveRun>, 'source' | 'task' | 'review'>
+
+export class ComputerTrace {
+  private readonly start = performance.now()
+  private modelStart = 0
+  private waiting: number | null = null
+  private firstActivityMs: number | null = null
+  private firstObservationMs: number | null = null
+  private firstVerifiedMs: number | null = null
+  private readonly responses: Response[] = []
+  private pending = false
+  private get row() { return this.responses.at(-1) }
+
+  activity() { this.firstActivityMs ??= performance.now() - this.start }
+  observation() { this.firstObservationMs ??= performance.now() - this.start }
+
+  model() {
+    this.closePlan('incomplete')
+    this.responses.push({
+      firstTokenMs: null, planMs: null, permissionMs: 0, userWaitMs: 0,
+      executionMs: 0, verificationMs: 0, settleMs: 0, captureMs: 0, encodingMs: null,
+      proposed: 0, executed: 0, verified: 0, skipped: 0, skipReasons: {},
+      retries: 0, captures: 0, mismatches: 0, staleGuards: 0, inputAfterStop: 0
+    })
+    this.modelStart = performance.now()
+  }
+  token() { if (this.row) this.row.firstTokenMs ??= performance.now() - this.modelStart }
+  plan(proposed: number) {
+    if (!this.row) return
+    this.row.planMs = performance.now() - this.modelStart
+    this.row.proposed = proposed
+  }
+  retry() { if (this.row) this.row.retries++ }
+  stale() { if (this.row) this.row.staleGuards++ }
+  verdict(result: 'verified' | 'mismatch' | 'unknown') {
+    if (!this.row) return
+    if (result === 'verified') {
+      this.firstVerifiedMs ??= performance.now() - this.start
+      this.row.verified++
+    }
+    if (result === 'mismatch') this.row.mismatches++
+    if (result !== 'unknown') this.observation()
+  }
+
+  // Desktop actions run serially. Count the first native dispatch even if a
+  // later chunk fails. A blocked preflight or idempotent no-op sent no input.
+  beginAction() { this.pending = true }
+  input(stopped: boolean) {
+    if (!this.row) return
+    if (stopped) this.row.inputAfterStop++
+    if (this.pending) this.row.executed++
+    this.pending = false
+  }
+  skip(reason: Skip) {
+    const row = this.row
+    if (!row || !this.pending) return
+    this.pending = false
+    row.skipped++
+    row.skipReasons[reason] = (row.skipReasons[reason] ?? 0) + 1
+  }
+  private closePlan(reason: Skip) {
+    const row = this.row
+    if (!row) return
+    this.userWait(false)
+    const rest = row.proposed - row.executed - row.skipped
+    if (rest > 0) {
+      row.skipped += rest
+      row.skipReasons[reason] = (row.skipReasons[reason] ?? 0) + rest
+    }
+    this.pending = false
+  }
+
+  userWait(on: boolean) {
+    if (on) {
+      this.activity()
+      this.waiting ??= performance.now()
+    } else if (this.waiting !== null) {
+      if (this.row) this.row.userWaitMs += performance.now() - this.waiting
+      this.waiting = null
+    }
+  }
+  time(phase: Phase) {
+    const row = this.row
+    const start = performance.now()
+    const wait = row?.userWaitMs ?? 0
+    if (row && phase === 'captureMs') row.captures++
+    return () => {
+      if (row) row[phase] += Math.max(0, performance.now() - start - (row.userWaitMs - wait))
+    }
+  }
+  encoding() {
+    const row = this.row
+    return (elapsed: number) => {
+      if (row) row.encodingMs = (row.encodingMs ?? 0) + elapsed
+    }
+  }
+  finish(stopped = false): RunMetrics {
+    this.closePlan(stopped ? 'stopped' : 'incomplete')
+    return {
+      firstActivityMs: this.firstActivityMs, firstObservationMs: this.firstObservationMs,
+      firstVerifiedMs: this.firstVerifiedMs, totalMs: performance.now() - this.start, responses: this.responses
+    }
+  }
+}
+
+export function liveTrace() {
+  const value = process.env.TOMO_COMPUTER_TRACE
+  if (!value) return
+  const selected = task.safeParse(value)
+  if (!selected.success) return
+  const trace = new ComputerTrace()
+  return {
+    trace,
+    async save(root: string, stopped: boolean) {
+      try {
+        const row = liveRun.parse({ source: 'live', task: selected.data, ...trace.finish(stopped) })
+        await appendFile(join(root, 'computer-traces.jsonl'), JSON.stringify(row) + '\n', { mode: 0o600 })
+      } catch {
+        // Don't log parser details, paths or errors. Tracing must never fail the worker.
+        console.warn('Could not save computer timing metrics.')
+      }
+    }
+  }
+}

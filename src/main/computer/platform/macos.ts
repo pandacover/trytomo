@@ -349,10 +349,13 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         const { width: px, height: py } = await pngSizeOf(png)
         const k = Math.min(1, maxWidth / px, o.maxHeight && py ? o.maxHeight / py : 1)
         // Made a JPEG once, at its final size: a JPEG shrunk and saved again smears small text.
+        const start = o.onEncode && performance.now()
         await tool('sips', ['-s', 'format', 'jpeg', ...(k < 1 ? ['--resampleWidth', String(Math.max(1, Math.round(px * k)))] : []), png, '--out', jpg])
         const image = await readFile(jpg)
         const { width: imageWidth, height: imageHeight } = jpegSize(image)
-        return { data: image.toString('base64'), mime: 'image/jpeg', imageWidth, imageHeight, screen, window }
+        const data = image.toString('base64')
+        if (start != null) o.onEncode?.(performance.now() - start)
+        return { data, mime: 'image/jpeg', imageWidth, imageHeight, screen, window }
       } finally {
         await rm(dir, { recursive: true, force: true })
       }

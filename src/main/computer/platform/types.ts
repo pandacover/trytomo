@@ -35,6 +35,8 @@ export interface Screenshot {
 }
 
 export interface ShotOptions {
+  /** Optional local timing only. No image or window metadata crosses this callback. */
+  onEncode?: (ms: number) => void
   /** Capture only this rect (input space) instead of the target window's monitor. */
   region?: ScreenRect
   /** Shrink the image to fit this height too (the width always fits `maxWidth`). Never enlarged. */

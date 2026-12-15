@@ -171,6 +171,7 @@ export interface McpServerStatus {
 }
 
 export interface Options {
+  computerTrace?: import('../../computer/trace').ComputerTrace
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */
   baseURL?: string

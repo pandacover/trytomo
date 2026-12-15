@@ -272,7 +272,7 @@ public static class ChatV2Host
             case "actualForeground": return Describe(GetForegroundWindow());
             case "windows": return ListWindows();
             case "focusWindow": return FocusWindow(Str(p, "title"));
-            case "screenshot": return Screenshot(Int(p, "maxWidth", 1280), Int(p, "maxHeight", 0), Int(p, "rx"), Int(p, "ry"), Int(p, "rw"), Int(p, "rh"), Int(p, "hideCursor") == 0);
+            case "screenshot": return Screenshot(Int(p, "maxWidth", 1280), Int(p, "maxHeight", 0), Int(p, "rx"), Int(p, "ry"), Int(p, "rw"), Int(p, "rh"), Int(p, "hideCursor") == 0, Int(p, "timing") == 1);
             case "cursor": { POINT pt; GetCursorPos(out pt); return Pt(pt.X, pt.Y); }
             // The high bit is down now. The low bit could be an earlier click somewhere else.
             case "pressed": {
@@ -579,7 +579,7 @@ public static class ChatV2Host
      * The target window's monitor, or the region rx,ry,rw,rh (physical pixels) when rw and rh are
      * set, shrunk to fit maxWidth (and maxHeight, if set), never enlarged. The pointer can be omitted for region comparisons.
      */
-    static object Screenshot(int maxWidth, int maxHeight, int rx, int ry, int rw, int rh, bool cursor)
+    static object Screenshot(int maxWidth, int maxHeight, int rx, int ry, int rw, int rh, bool cursor, bool timing)
     {
         var target = TargetWindow();
         // No other app window at all: the monitor the app itself is on.
@@ -606,9 +606,11 @@ public static class ChatV2Host
                 ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
                 using (var ms = new MemoryStream())
                 {
+                    var encoding = timing ? Stopwatch.StartNew() : null;
                     outBmp.Save(ms, jpeg, ps);
                     var d = new Dictionary<string, object>();
                     d["data"] = Convert.ToBase64String(ms.ToArray());
+                    if (encoding != null) d["encodingMs"] = encoding.Elapsed.TotalMilliseconds;
                     d["mime"] = "image/jpeg";
                     d["imageWidth"] = ow; d["imageHeight"] = oh;
                     d["screen"] = m;

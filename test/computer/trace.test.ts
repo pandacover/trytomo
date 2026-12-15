@@ -1,0 +1,138 @@
+import { afterEach, expect, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { liveReport, report, summary } from '../../scripts/computer-report'
+import { makeAgent } from '../../src/main/agent/driver'
+import { query } from '../../src/main/agent/runtime'
+import { ComputerTrace, liveRun, liveTrace } from '../../src/main/computer/trace'
+import { calls, fakeApi, httpError, opts, run, text } from '../fakeResponses'
+import { useTempDirs } from '../kit'
+import { disposeAll, fakeShot, harness, sleep } from './fakes'
+
+const { tempDir } = useTempDirs('tomo-trace-')
+const original = process.env.TOMO_COMPUTER_TRACE
+afterEach(async () => {
+  if (original === undefined) delete process.env.TOMO_COMPUTER_TRACE
+  else process.env.TOMO_COMPUTER_TRACE = original
+  await disposeAll()
+})
+
+const secret = 'private-canary'
+const action = (name: string, id: string, args: Record<string, unknown> = {}) =>
+  ({ name: 'mcp__computer__' + name, id: secret + id, args })
+
+test('only fixed, explicitly selected tasks enable local recording', () => {
+  delete process.env.TOMO_COMPUTER_TRACE
+  expect(liveTrace()).toBeUndefined()
+  process.env.TOMO_COMPUTER_TRACE = secret
+  expect(liveTrace()).toBeUndefined()
+})
+
+test('worker through query, approvals, platform input and feedback writes only numeric metrics and categories', async () => {
+  const dir = tempDir()
+  const path = join(dir, 'computer-traces.jsonl')
+  const encoded = Buffer.from(secret).toString('base64')
+  let input = ''
+  const h = await harness({
+    screenshot: async (_, options) => {
+      const start = performance.now()
+      await sleep(2)
+      options?.onEncode?.(performance.now() - start)
+      return { ...fakeShot, data: encoded }
+    },
+    type: async s => { input += s },
+    focused: async () => ({ name: secret, type: 'Edit', value: input })
+  })
+  h.cu.subscribe(w => {
+    if (w?.kind === 'approval') setTimeout(() => void h.run(h.cu.approve(w.id, true)), 35)
+  })
+  const api = fakeApi(
+    text(secret),
+    httpError(503, { code: null, message: secret, type: 'server_error' }, { 'retry-after': '0.001' }),
+    calls([
+      action('look_at_screen', 'a'),
+      { name: 'ToolSearch', id: secret + 'b', args: { query: 'select:mcp__computer__type_text,mcp__computer__click' } }
+    ], true),
+    calls([
+      action('type_text', 'c', { text: secret.repeat(3), expect: { focus: secret, value: secret.repeat(3) } }),
+      action('click', 'd', { x: 13, y: 27 })
+    ], true),
+    text(secret)
+  )
+  const agent = makeAgent({
+    cwd: dir, sessionsDir: join(dir, 'sessions'), clientApp: 'test', chatgptToken: async () => secret,
+    query, fetch: api.fetch, baseURL: 'http://fake.test/v1'
+  })
+  const reply = () => agent.reply({
+    sessionId: secret, messageId: secret, model: 'gpt-6.2-sol', effort: 'medium', instructions: '', profile: '',
+    auth: { kind: 'apiKey', key: secret }, session: { resume: null, id: secret, persist: false, baseCost: 0 },
+    prompt: [{ type: 'text', text: secret }],
+    modules: [ctx => h.cu.module(ctx, {
+      mode: h.mode, decide: name => ({ verdict: name.endsWith('type_text') ? 'ask' : 'allow', title: secret, detail: secret })
+    })]
+  }, { text() {}, step: async () => {}, attach: async () => {}, checkpoint() {} }, new AbortController().signal)
+  delete process.env.TOMO_COMPUTER_TRACE
+  await reply()
+  expect(existsSync(path)).toBe(false)
+  process.env.TOMO_COMPUTER_TRACE = 'draft'
+  await reply()
+  expect(input).toBe(secret.repeat(3))
+  const file = readFileSync(path, 'utf8')
+  expect(file).not.toContain(secret)
+  expect(file).not.toContain(encoded)
+  expect(JSON.stringify(api.requests)).not.toContain('firstActivityMs')
+  const metrics = liveRun.parse(JSON.parse(file))
+  expect(metrics.responses.length).toBe(3)
+  const [look, act] = metrics.responses
+  expect(look).toMatchObject({ proposed: 0, captures: 1, retries: 1 })
+  expect(look!.firstTokenMs).toBeGreaterThan(0)
+  expect(look!.planMs).toBeGreaterThanOrEqual(look!.firstTokenMs!)
+  expect(act).toMatchObject({ proposed: 2, executed: 1, verified: 1, skipped: 1, skipReasons: { pixels: 1 }, captures: 1 })
+  expect(act!.userWaitMs).toBeGreaterThan(25)
+  expect(act!.permissionMs).toBeLessThan(act!.userWaitMs)
+  expect(act!.verificationMs).toBeGreaterThan(0)
+  expect(act!.executionMs).toBeGreaterThan(0)
+  expect(act!.encodingMs).toBeGreaterThan(0)
+  expect(act!.captureMs).toBeGreaterThanOrEqual(act!.encodingMs!)
+  expect(metrics.firstActivityMs).toBeLessThanOrEqual(metrics.firstObservationMs!)
+  expect(liveReport(file)[0]?.metrics).toMatchObject({ reviewed: 0, success: 'n/a', wrongTargets: 'n/a' })
+})
+
+test('denial and a failed preceding action are separate skips, and empty reads are not observations', async () => {
+  const trace = new ComputerTrace()
+  const h = await harness()
+  const mod = h.cu.module({
+    computerTrace: trace, sessionId: 's', messageId: 'm', signal: new AbortController().signal, attach: async () => {}, step: async () => {}
+  }, { mode: h.mode })
+  const api = fakeApi(
+    calls([action('ui_elements', 'a')]), calls([action('press_keys', 'b', { combo: 'tab' }), action('press_keys', 'c', { combo: 'enter' })]), text('Done')
+  )
+  try {
+    await run('test', opts(api.fetch, {
+      computerTrace: trace, mcpServers: { computer: mod.server },
+      canUseTool: async name => name.endsWith('press_keys') ? { behavior: 'deny', message: secret } : { behavior: 'allow' }
+    }))
+    const metrics = trace.finish()
+    expect(metrics.firstObservationMs).toBeNull()
+    expect(metrics.responses[0]!.firstTokenMs).toBeNull()
+    expect(metrics.responses[1]).toMatchObject({ proposed: 2, skipped: 2, executed: 0, skipReasons: { permission: 1, failed: 1 } })
+    expect(metrics.responses[2]!.firstTokenMs).toBeGreaterThan(0)
+  } finally { await mod.end?.() }
+})
+
+test('stop accounts for the rest of a plan and the report never averages away a safety failure', () => {
+  const trace = new ComputerTrace()
+  trace.model()
+  trace.plan(3)
+  trace.beginAction()
+  trace.input(false)
+  trace.input(true)
+  const metrics = trace.finish(true)
+  expect(metrics.responses[0]).toMatchObject({ executed: 1, skipped: 2, skipReasons: { stopped: 2 }, inputAfterStop: 1 })
+  const bad = { ...metrics, review: { success: false, wrongTargets: 1, staleObservations: 2, inputAfterStop: 1 } }
+  expect(report([bad, metrics])).toMatchObject({ reviewed: 1, success: '0/1', wrongTargets: 1, staleObservations: 2, inputAfterStop: 1 })
+  expect(summary([null, 1, 3, 5, 9])).toBe('4.00 / 9.00')
+  expect(summary(Array.from({ length: 20 }, (_, i) => i + 1))).toBe('10.50 / 19.00')
+  expect(() => liveReport(JSON.stringify({ ...bad, task: 'draft', source: 'simulated' }))).toThrow()
+  expect(() => liveReport(JSON.stringify({ ...bad, task: 'draft', source: 'live', title: secret }))).toThrow()
+})

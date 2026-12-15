@@ -296,7 +296,8 @@ export const makeWindowsPlatform = (opts: {
     screenshot: async (maxWidth, o = {}) => {
       const r = o.region
       const region = r ? { rx: Math.round(r.x), ry: Math.round(r.y), rw: Math.max(1, Math.round(r.width)), rh: Math.max(1, Math.round(r.height)) } : {}
-      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow }>('screenshot', { maxWidth, ...(o.cursor === false ? { hideCursor: 1 } : {}), ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...region })
+      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow; encodingMs?: number }>('screenshot', { maxWidth, ...(o.onEncode ? { timing: 1 } : {}), ...(o.cursor === false ? { hideCursor: 1 } : {}), ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...region })
+      if (s.encodingMs != null) o.onEncode?.(s.encodingMs)
       return { ...s, window: toWindow(s.window) }
     },
     cursor: () => call('cursor'),

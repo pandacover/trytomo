@@ -1,5 +1,6 @@
 import { containsPath, sameControl, samplePath, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
+import type { ComputerTrace } from './trace'
 import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string }> {}
@@ -64,6 +65,12 @@ export const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y ===
 type Capture = (signal: AbortSignal, ...args: Parameters<Platform['screenshot']>) => Promise<Screenshot>
 
 export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.screenshot(...args)) => {
+  let trace: ComputerTrace | undefined
+  const takeShot: Capture = (signal, width, options) => {
+    if (!trace) return capture(signal, width, options)
+    const end = trace.time('captureMs')
+    return capture(signal, width, { ...options, onEncode: trace.encoding() }).finally(end)
+  }
   let shot: Pick<Screenshot, 'imageWidth' | 'imageHeight' | 'screen' | 'window'> | null = null
   // Recheck the last verified postcondition after any intervening approval.
   type Recheck = (window: WindowInfo) => Effect.Effect<boolean>
@@ -92,6 +99,11 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       catch: (e) => new ControlError({ message: e instanceof Error ? e.message : String(e) })
     })
 
+  const dispatch = <A>(f: () => Promise<A>) => lift(() => {
+    trace?.input(gate.signal.aborted)
+    return f()
+  })
+
   const checkInput = Effect.gen(function* () {
     yield* checkpoint
     if (!mayAct()) return yield* new ControlError({ message: 'Switched to Show me. Guide the user instead.' })
@@ -118,6 +130,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       (fg.screen && !sameRect(shot.screen, fg.screen)) ||
       (shot.window.bounds && fg.bounds && !sameRect(shot.window.bounds, fg.bounds)))) {
       shot = null
+      trace?.stale()
       return Effect.fail(new ControlError({ message: 'The active window or display changed. Call look_at_screen again before acting.' }))
     }
     return Effect.void
@@ -135,6 +148,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     verified = null
     if (prior && (!mayInspect() || !(yield* prior(fg)))) {
       shot = null
+      trace?.stale()
       return yield* new ControlError({ message: 'The verified target changed. No input was sent. Check the screen again.' })
     }
     yield* checkInput
@@ -155,7 +169,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
 
   const act = <A>(f: () => Promise<A>, cursorAfter?: { x: number; y: number }): Act<A> =>
     preflight.pipe(
-      Effect.andThen(lift(f)),
+      Effect.andThen(dispatch(f)),
       Effect.tap(() => Effect.sync(() => cursorAfter && leave(cursorAfter)))
     )
 
@@ -230,7 +244,9 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
   }).pipe(Effect.ensuring(Effect.sync(() => { shot = null })))
 
   return {
-    bind: (act: () => boolean, inspect: () => boolean) => {
+    releaseTrace: () => { trace = undefined },
+    bind: (act: () => boolean, inspect: () => boolean, timing?: ComputerTrace) => {
+      trace = timing
       verified = null
       mayAct = act
       mayInspect = inspect
@@ -259,7 +275,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     screenshot: (explicit = false): Ctl<Screenshot> =>
       lift((signal) => {
         if (explicit) verified = null
-        return capture(signal, SHOT_WIDTH)
+        return takeShot(signal, SHOT_WIDTH)
       }).pipe(
         Effect.tapError(() => Effect.sync(() => { shot = null })),
         Effect.tap((s) => Effect.sync(() => void (shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window })))
@@ -283,7 +299,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
             Effect.flatMap(checkFrame),
             Effect.andThen(lift((signal) => {
               if (compare && !mayInspect()) throw new Error('Screen access changed.')
-              return capture(signal, ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT, ...(compare ? { cursor: false } : {}) })
+              return takeShot(signal, ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT, ...(compare ? { cursor: false } : {}) })
             })),
             Effect.map((z) => ({ shot: z, area: a, scale: z.imageWidth / a.width }))
           )
@@ -341,11 +357,11 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         for (const [i, part] of parts.entries()) {
           if (i) yield* p.checksTypingTarget ? pointer : confirmEntry(window, field)
           yield* checkInput
-          yield* lift(() => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part))
+          yield* dispatch(() => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part))
         }
         if (submit) {
           yield* confirmEntry(window, field, target ? text : undefined)
-          yield* lift(() => p.keys('enter'))
+          yield* dispatch(() => p.keys('enter'))
         }
         return 'typed' as const
       }),
@@ -355,7 +371,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       if (expected && field && field.name !== expected)
         return yield* new ControlError({ message: 'The intended field does not have focus. Enter was not pressed.' })
       yield* confirmEntry(window, field, expectedText)
-      yield* lift(() => p.keys('enter'))
+      yield* dispatch(() => p.keys('enter'))
     }),
     keys: (combo: string): Act<void> => act(() => p.keys(combo)),
     uiTree: (max: number, window?: string, name?: string): Ctl<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }> =>
@@ -384,7 +400,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
           r = current
         } else r = yield* lift(() => p.elementRect(id))
         yield* pointer
-        const how = yield* lift(() => p.invoke(id))
+        const how = yield* dispatch(() => p.invoke(id))
         // Only a fallback click moves the cursor; UI Automation patterns don't.
         if (how === 'clicked') leave(centre(r))
         return how
@@ -399,7 +415,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         // macOS clicks before entry. This is our cursor move, not a user takeover.
         const at = p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
         if (current || at) yield* pointer
-        const how = yield* lift(() => p.setValue(id, text))
+        const how = yield* dispatch(() => p.setValue(id, text))
         if (at) leave(at)
         return how
       }),
@@ -418,18 +434,18 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     /** The control at a point in screen space, if any (read again while a Show-me step waits). */
     elementAt: (x: number, y: number): Ctl<ScreenRect | null> => lift(() => p.elementAt(x, y)),
     windows: (): Ctl<ReadonlyArray<WindowInfo & { minimized?: boolean }>> => lift(() => p.windows()),
-    focusWindow: (title: string): Act<WindowInfo> => pointer.pipe(Effect.andThen(lift(() => {
+    focusWindow: (title: string): Act<WindowInfo> => pointer.pipe(Effect.andThen(dispatch(() => {
       shot = null
       verified = null
       return p.focusWindow(title)
     }))),
     search: (q: SearchQuery): Ctl<FileHits> => lift(() => p.search(q)),
-    open: (target: string): Act<void> => pointer.pipe(Effect.andThen(lift(() => {
+    open: (target: string): Act<void> => pointer.pipe(Effect.andThen(dispatch(() => {
       shot = null
       verified = null
       return p.open(target)
     }))),
-    reveal: (path: string): Act<void> => pointer.pipe(Effect.andThen(lift(() => {
+    reveal: (path: string): Act<void> => pointer.pipe(Effect.andThen(dispatch(() => {
       shot = null
       verified = null
       return p.reveal(path)

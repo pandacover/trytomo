@@ -279,6 +279,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   const module = (ctx: RunContext, opts: ModuleOptions): ToolModule => {
     if (!control || !p) throw new Error('Computer use needs Windows, macOS, or Linux with an X11 display.')
     const owner: Owner = { sessionId: ctx.sessionId, messageId: ctx.messageId }
+    const trace = ctx.computerTrace
+    const unsubscribe = trace && interaction.subscribe(w => trace.userWait(w?.messageId === owner.messageId && w.sessionId === owner.sessionId))
     owners.set(ctx.messageId, owner)
     const decide = opts.decide ?? defaultDecide
     const canObserve = () => decide('mcp__computer__look_at_screen', {}).verdict === 'allow'
@@ -310,7 +312,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (holder === owner) return null
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
-      control.bind(() => opts.mode() === 'do' && !ended, canObserve)
+      control.bind(() => opts.mode() === 'do' && !ended, canObserve, trace)
       if (!turned) turn()
       else {
         control.resetTakeover()
@@ -366,8 +368,11 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const end = async () => {
       if (ended) return
       ended = true
+      unsubscribe?.()
+      trace?.userWait(false)
       if (holder === owner) {
         if (ctx.signal.aborted && !control.stopped()) control.interrupt()
+        control.releaseTrace()
         holder = null
       }
       owners.delete(ctx.messageId)
@@ -398,6 +403,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       name: SERVER,
       instructions: instructions(p.name),
       server: makeServer({
+        trace,
         control,
         interaction,
         owner,
