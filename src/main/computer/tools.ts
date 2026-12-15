@@ -8,7 +8,7 @@ import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
 import type { Interaction, Owner } from './interaction'
-import { hasSecretRef, scrubSecrets, shownText, withSecrets } from '../agent/secrets'
+import { hasSecretRef, scrubSecrets, withSecrets } from '../agent/secrets'
 import type { FocusedControl, ScreenRect, Screenshot, UiElement, WindowInfo } from './platform/types'
 
 type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
@@ -168,6 +168,7 @@ const allToolDefs = (d: ToolDeps) => {
     eff: ToolEffect,
     opts: {
       acting?: boolean
+      request?: unknown
       feedback?: Feedback
       quiet?: boolean
       read?: boolean
@@ -208,10 +209,13 @@ const allToolDefs = (d: ToolDeps) => {
       : guarded || name === 'find_files' || name === 'ui_elements' || name === 'list_windows' ? timed('executionMs', eff) : eff
     const withFeedback = opts.feedback ? observe(name, opts.feedback, operationBody) : operationBody
     const operation = guarded ? Effect.andThen(d.control.checkInput, withFeedback) : withFeedback
+    // MCP may cancel one call while its reply is still alive (e.g. timeout).
+    const request = (opts.request as { signal?: AbortSignal } | undefined)?.signal
     const switched = guarded ? whenAborted(d.inputSignal()).pipe(Effect.as(text(MODE_SWITCHED.teach, true))) : Effect.never
     return Effect.runPromise(
       operation.pipe(
         Effect.raceFirst(switched),
+        Effect.raceFirst(request ? Effect.andThen(whenAborted(request), stopped) : Effect.never),
         Effect.map((r) => {
           if (trace && !r.isError && r.content.some(b => b.type === 'image')) trace.observation()
           mark(!r.isError)
@@ -528,7 +532,7 @@ const allToolDefs = (d: ToolDeps) => {
         modifiers: z.array(z.enum(['ctrl', 'shift', 'alt', 'cmd'])).optional().describe(d.control.platform === 'macos' ? 'cmd is Command' : 'ctrl, shift or alt'),
         ...feedback
       },
-      (a) => {
+      (a, request) => {
         const mods = [...new Set(a.modifiers ?? [])]
         const kind = a.triple ? 'Triple-click' : a.double ? 'Double-click' : a.button === 'right' ? 'Right-click' : 'Click'
         return run(
@@ -557,7 +561,7 @@ const allToolDefs = (d: ToolDeps) => {
             }
             return text(did)
           }),
-          { acting: true, feedback: a }
+          { acting: true, request, feedback: a }
         )
       },
       { searchHint: 'click press button mouse double-click triple-click right-click ctrl-click shift-click desktop app' }
@@ -589,17 +593,17 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'type_text',
-      "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed.",
+      "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With a live text field id, its text is replaced. Set submit to press Enter afterwards. The tool pauses for approval before a verified submission. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed.",
       { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), ...feedback },
-      (a) => {
-        // {{secret:name}} becomes the saved value only here: the step line and the overlay show the name.
+      (a, request) => {
+        // Neither drafts nor substituted secrets belong in the saved step or live activity.
         const typed = withSecrets(a.text)
         if ('error' in typed) return Promise.resolve(text(typed.error, true))
         const value = typed.text
         return run(
           'type_text',
           'Type',
-          clip(shownText(a.text), 48) + (a.element != null ? ` → ${describe(a.element)}` : ''),
+          a.element != null ? `element ${a.element}` : 'Focused field',
           Effect.gen(function* () {
             let how = 'typed'
             // Only an explicit full-value goal on this target makes text
@@ -622,7 +626,7 @@ const allToolDefs = (d: ToolDeps) => {
             const did = how === 'set' || how === 'replaced' ? "Replaced the field's text" : 'Typed'
             return text(a.submit ? `${did} and pressed Enter.` : `${did}.`)
           }),
-          { acting: true, feedback: a }
+          { acting: true, request, feedback: a }
         )
       },
       { searchHint: 'type text keyboard enter write into field input desktop app' }
@@ -632,13 +636,13 @@ const allToolDefs = (d: ToolDeps) => {
       'press_keys',
       `Press a key or chord in the active app, e.g. "enter", "${mod}+s", "${d.control.platform === 'macos' ? 'cmd+tab' : 'alt+tab'}", "${mod}+/", "${mod}+plus". ${KEY_NAMES[d.control.platform]}`,
       { combo: z.string(), ...feedback },
-      (a) =>
+      (a, request) =>
         run(
           'press_keys',
           'Press',
           a.combo,
           d.control.keys(a.combo).pipe(Effect.as(text('Pressed.'))),
-          { acting: true, feedback: a }
+          { acting: true, request, feedback: a }
         ),
       { searchHint: 'keyboard shortcut hotkey press key chord ctrl alt escape' }
     ),
@@ -829,7 +833,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'ask_approval',
-      'Ask the user to approve an irreversible or outward-facing action right before doing it. Shows Approve / Deny in the chat and blocks until they choose.',
+      'Ask for a separate user decision. This cannot authorize a desktop submission. Verified submissions show their own approval automatically.',
       {
         action: z.string().describe('One plain sentence, e.g. "Delete 3 files from Downloads"'),
         detail: z.string().describe('The exact target: file names, recipient, command')

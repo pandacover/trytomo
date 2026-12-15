@@ -303,7 +303,7 @@ describe('repeating an action with an explicit goal', () => {
   test('button clicks with no matching goal and intentional repeated text still run', async () => {
     let invoked = 0
     const h = await harness({
-      elementState: async () => ({ ...toggle, checked: true }),
+      elementState: async id => id === 10 ? { ...toggle, id, type: 'Button', name: 'Refresh' } : { ...toggle, checked: true },
       invoke: async () => { invoked++; return 'invoked' },
       focused: async () => ({ ...entry, value: 'a' })
     })

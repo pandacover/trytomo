@@ -1,6 +1,7 @@
 import { containsPath, sameControl, samplePath, selectedTool, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
+import { activationKey, makeDispatch, type Approval, type Input } from './dispatch'
 import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string }> {}
@@ -85,7 +86,20 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
   let paused = false
   let mayAct = () => true
   let mayInspect = () => true
-  const interrupt = () => void p.cancel?.().catch(() => undefined)
+  let generation = 0
+  let authorizeInput = makeDispatch(p, () => Effect.succeed(false))
+  const interrupt = () => {
+    generation++
+    void p.cancel?.().catch(() => undefined)
+  }
+  const guarded = <A>(window: WindowInfo, op: Input, send: () => Promise<A>): Act<A> => {
+    const start = generation
+    const active = () => generation === start && mayInspect() && mayAct() && !gate.signal.aborted && !held && !paused
+    return authorizeInput(window, op, active, () => {
+      trace?.input(gate.signal.aborted)
+      return send()
+    }).pipe(Effect.mapError(message => new ControlError({ message })))
+  }
   const names = new Map<number, string>()
   let gate = new AbortController()
 
@@ -270,8 +284,10 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
   return {
     pathRelease: () => pathRelease,
     releaseTrace: () => { trace = undefined },
-    bind: (act: () => boolean, inspect: () => boolean, timing?: ComputerTrace) => {
+    bind: (act: () => boolean, inspect: () => boolean, approve: Approval, timing?: ComputerTrace) => {
       trace = timing
+      generation++
+      authorizeInput = makeDispatch(p, approve)
       verified = null
       mayAct = act
       mayInspect = inspect
@@ -358,7 +374,11 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       }
     },
     click: (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): Act<void> =>
-      act(() => (modifiers.length ? p.click(x, y, button, count, modifiers) : p.click(x, y, button, count)), { x, y }),
+      preflight.pipe(
+        Effect.flatMap(w => guarded(w, { kind: 'click', x, y, button, count, modifiers },
+          () => modifiers.length ? p.click(x, y, button, count, modifiers) : p.click(x, y, button, count))),
+        Effect.tap(() => Effect.sync(() => leave({ x, y })))
+      ),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
     pointerPath,
     drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => act(() => p.drag(x1, y1, x2, y2), { x: x2, y: y2 }),
@@ -382,11 +402,12 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         for (const [i, part] of parts.entries()) {
           if (i) yield* p.checksTypingTarget ? pointer : confirmEntry(window, field)
           yield* checkInput
-          yield* dispatch(() => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part))
+          const send = () => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part)
+          yield* /[\r\n]/.test(part) ? guarded(window, { kind: 'entry', text: part }, send) : dispatch(send)
         }
         if (submit) {
           yield* confirmEntry(window, field, target ? text : undefined)
-          yield* dispatch(() => p.keys('enter'))
+          yield* guarded(window, { kind: 'keys', combo: 'enter' }, () => p.keys('enter'))
         }
         return 'typed' as const
       }),
@@ -396,9 +417,11 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       if (expected && field && field.name !== expected)
         return yield* new ControlError({ message: 'The intended field does not have focus. Enter was not pressed.' })
       yield* confirmEntry(window, field, expectedText)
-      yield* dispatch(() => p.keys('enter'))
+      yield* guarded(window, { kind: 'keys', combo: 'enter' }, () => p.keys('enter'))
     }),
-    keys: (combo: string): Act<void> => act(() => p.keys(combo)),
+    keys: (combo: string): Act<void> => activationKey(combo)
+      ? preflight.pipe(Effect.flatMap(w => guarded(w, { kind: 'keys', combo }, () => p.keys(combo))))
+      : act(() => p.keys(combo)),
     uiTree: (max: number, window?: string, name?: string): Ctl<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }> =>
       lift(() => p.uiTree(max, window || name ? { window, name } : undefined)).pipe(
         Effect.tap((t) =>
@@ -412,7 +435,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     elementName: (id: number): string | undefined => names.get(id),
     invoke: (id: number, goal?: Pick<UiElement, 'checked' | 'selected' | 'expanded'>): Act<string> =>
       Effect.gen(function* () {
-        yield* preflight
+        const window = yield* preflight
         let r: ScreenRect
         if (goal) {
           // A blind second toggle could undo the first. Read the live control
@@ -425,14 +448,14 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
           r = current
         } else r = yield* lift(() => p.elementRect(id))
         yield* pointer
-        const how = yield* dispatch(() => p.invoke(id))
+        const how = yield* guarded(window, { kind: 'invoke', id }, () => p.invoke(id))
         // Only a fallback click moves the cursor; UI Automation patterns don't.
         if (how === 'clicked') leave(centre(r))
         return how
       }),
     setValue: (id: number, text: string, matchValue = false): Act<string> =>
       Effect.gen(function* () {
-        yield* preflight
+        const window = yield* preflight
         const current = matchValue && mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null
         if (matchValue && (!current || current.id !== id || current.disabled))
           return yield* new ControlError({ message: 'Could not confirm the target field. No text was entered.' })
@@ -440,7 +463,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         // macOS clicks before entry. This is our cursor move, not a user takeover.
         const at = p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
         if (current || at) yield* pointer
-        const how = yield* dispatch(() => p.setValue(id, text))
+        const how = yield* guarded(window, { kind: 'entry', id, text }, () => p.setValue(id, text))
         if (at) leave(at)
         return how
       }),
@@ -496,6 +519,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     },
     /** Forget the last screenshot (a new user turn): the screen may have changed since, so coordinates need a fresh look. */
     forgetShot: () => {
+      generation++
       verified = null
       shot = null
     },

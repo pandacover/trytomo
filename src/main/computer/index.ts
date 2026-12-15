@@ -312,7 +312,11 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (holder === owner) return null
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
-      control.bind(() => opts.mode() === 'do' && !ended, canObserve, trace)
+      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, (title, detail) => {
+        if (decide('mcp__computer__ask_approval', {}).verdict === 'block') return Effect.succeed(false)
+        // A consequential dispatch always needs the user's own decision.
+        return approval(owner, title, detail).pipe(Effect.tap(ok => Effect.sync(() => { if (ok && !ended) setActing(true) })))
+      }, trace)
       if (!turned) turn()
       else {
         control.resetTakeover()

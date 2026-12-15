@@ -106,7 +106,7 @@ describe('stopping mid-task', () => {
     await r.tool('scroll', { x: 10, y: 10, amount: -3, horizontal: true })
     expect(h.overlay.last().activity?.text).toBe('Working · Scroll · left 3')
     await r.tool('type_text', { text: 'a fairly long sentence typed into the field, longer than fits' })
-    expect(h.overlay.last().activity?.text).toBe('Working · Type · a fairly long sentence typed into the field, lon…')
+    expect(h.overlay.last().activity?.text).toBe('Working · Type · Focused field')
     await r.mod.end!()
     expect(h.overlay.last().activity).toBeNull()
   })
@@ -953,6 +953,7 @@ describe('acting with feedback', () => {
     let clickedAt = 0
     const h = await harness(
       {
+        focused: async () => null,
         restoreFocus: async () => n === 1 ? { title: 'Inbox', process: 'mail' } : { title: 'New message', process: 'mail' },
         // The first shot covers a 2048-wide monitor, the next ones a 1024-wide one at x 3000.
         screenshot: async () => {

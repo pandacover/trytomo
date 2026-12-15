@@ -58,7 +58,12 @@ export const fakePlatform = (over: Partial<Platform> = {}) => {
       calls.push(`type ${t}`)
     },
     keys: async (k) => void calls.push(`keys ${k}`),
-    uiTree: async () => ({ window: { title: '', process: '' }, elements: [] }),
+    // Ordinary keyboard and pointer input lands in a live, editable search box.
+    focused: async () => ({ type: 'Edit', name: 'Search' }),
+    elementState: async id => ({ id, type: 'Edit', name: 'Search', x: 100, y: 100, width: 40, height: 20 }),
+    uiTree: async () => ({ window: await p.restoreFocus(), elements: [
+      { id: 7, type: 'Edit', name: 'Search', x: -2048, y: 0, width: 6144, height: 2160 }
+    ] }),
     invoke: async () => 'invoked',
     setValue: async (id, t) => {
       calls.push(`set ${id} ${t}`)
