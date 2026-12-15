@@ -235,7 +235,11 @@ const allToolDefs = (d: ToolDeps) => {
         Effect.raceFirst(switched),
         Effect.raceFirst(request ? Effect.andThen(whenAborted(request), stopped) : Effect.never),
         Effect.map((r) => {
-          if (trace && !r.isError && r.content.some(b => b.type === 'image')) trace.observation()
+          // An explicit capture can invalidate a successful local check.
+          if (trace && !r.isError) {
+            if (r._meta?.['tomo/verified']) trace.verdict('verified')
+            else if (r.content.some(b => b.type === 'image')) trace.observation()
+          }
           if (r.isError) next = recovery
           mark(!r.isError)
           return withModeNote(r)
@@ -347,7 +351,7 @@ const allToolDefs = (d: ToolDeps) => {
     if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
     if (o.expect || first || watch) update('verification', o.expect?.value != null || o.expect?.focus ? 'Checking the field' : 'Checking the result')
     let verdict = o.expect ? yield* timed('verificationMs', verify(c, o.expect, o.scope ?? initial, o.expect.target ? o.timeout_ms ?? 3000 : undefined)) : null
-    if (verdict) trace?.verdict(verdict)
+    if (verdict === 'mismatch') trace?.verdict(verdict)
     if (verdict && verdict !== 'verified') update('recovery', verdict === 'mismatch' ? 'Check failed · Replanning' : 'Check inconclusive · Replanning')
     const summary = () => scrubSecrets((o.expect?.target && verdict === 'verified' ? 'Completed. ' : '') + did + (verdict ? ` Local check: ${verdict}.` : ''))
     if (o.expect?.target && verdict !== 'verified')
@@ -357,7 +361,10 @@ const allToolDefs = (d: ToolDeps) => {
       return { ...text(summary()), _meta: { 'tomo/verified': true } }
     if (watch) {
       const change = yield* timed('verificationMs', stableChange(c, watch))
-      if (change && allowed()) return { ...text(scrubSecrets(`${did} ${change} Review before continuing.`)), _meta: review }
+      if (change && allowed()) {
+        trace?.observation()
+        return { ...text(scrubSecrets(`${did} ${change} Review before continuing.`)), _meta: review }
+      }
     }
     // A saved secret could be echoed in an ordinary text field. Text
     // scrubbing cannot remove that value from pixels.

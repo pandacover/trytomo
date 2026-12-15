@@ -111,16 +111,20 @@ export class ComputerTrace {
     const row = this.row
     const start = performance.now()
     const wait = row?.userWaitMs ?? 0
-    if (row && phase === 'captureMs') row.captures++
     return () => {
       if (row) row[phase] += Math.max(0, performance.now() - start - (row.userWaitMs - wait))
     }
   }
-  encoding() {
+  // Count native calls only. Stop can still cancel a shot while the overlay is being hidden.
+  async capture<T>(shoot: (onEncode: (elapsed: number) => void) => Promise<T>): Promise<T> {
     const row = this.row
-    return (elapsed: number) => {
-      if (row) row.encodingMs = (row.encodingMs ?? 0) + elapsed
-    }
+    if (row) row.captures++
+    const end = this.time('captureMs')
+    try {
+      return await shoot(elapsed => {
+        if (row) row.encodingMs = (row.encodingMs ?? 0) + elapsed
+      })
+    } finally { end() }
   }
   finish(stopped = false): RunMetrics {
     this.closePlan(stopped ? 'stopped' : 'incomplete')

@@ -5,9 +5,9 @@ import { liveReport, report, summary } from '../../scripts/computer-report'
 import { makeAgent } from '../../src/main/agent/driver'
 import { query } from '../../src/main/agent/runtime'
 import { ComputerTrace, liveRun, liveTrace } from '../../src/main/computer/trace'
-import { calls, fakeApi, httpError, opts, run, text } from '../fakeResponses'
+import { calls, fakeApi, httpError, opts, run, text, toolResults } from '../fakeResponses'
 import { useTempDirs } from '../kit'
-import { disposeAll, fakeShot, harness, sleep } from './fakes'
+import { disposeAll, fakeShot, harness, sleep, textOf, until } from './fakes'
 
 const { tempDir } = useTempDirs('tomo-trace-')
 const original = process.env.TOMO_COMPUTER_TRACE
@@ -20,6 +20,21 @@ afterEach(async () => {
 const secret = 'private-canary'
 const action = (name: string, id: string, args: Record<string, unknown> = {}) =>
   ({ name: 'mcp__computer__' + name, id: secret + id, args })
+
+async function traceAction(h: Awaited<ReturnType<typeof harness>>, call: ReturnType<typeof action>) {
+  const trace = new ComputerTrace()
+  const mod = h.cu.module({
+    computerTrace: trace, sessionId: 's', messageId: 'm', signal: new AbortController().signal, attach: async () => {}, step: async () => {}
+  }, { mode: h.mode })
+  const api = fakeApi(calls([call]), text('Done'))
+  try {
+    const results = toolResults(await run('test', opts(api.fetch, {
+      computerTrace: trace, mcpServers: { computer: mod.server },
+      canUseTool: async (name, input, options) => (await mod.canUseTool!(name, input, options.signal))!
+    })))
+    return { metrics: trace.finish(), result: textOf(results[0]) }
+  } finally { await mod.end?.() }
+}
 
 test('only fixed, explicitly selected tasks enable local recording', () => {
   delete process.env.TOMO_COMPUTER_TRACE
@@ -87,20 +102,74 @@ test('worker through query, approvals, platform input and feedback writes only n
   expect(look).toMatchObject({ proposed: 0, captures: 1, retries: 1 })
   expect(look!.firstTokenMs).toBeGreaterThan(0)
   expect(look!.planMs).toBeGreaterThanOrEqual(look!.firstTokenMs!)
-  expect(act).toMatchObject({ proposed: 2, executed: 1, verified: 1, skipped: 1, skipReasons: { pixels: 1 }, captures: 1 })
+  expect(look!.encodingMs).toBeGreaterThan(0)
+  expect(look!.captureMs).toBeGreaterThanOrEqual(look!.encodingMs!)
+  expect(act).toMatchObject({ proposed: 2, executed: 1, verified: 1, skipped: 1, skipReasons: { pixels: 1 }, captures: 0, captureMs: 0, encodingMs: null })
   expect(act!.userWaitMs).toBeGreaterThan(25)
   expect(act!.permissionMs).toBeLessThan(act!.userWaitMs)
   expect(act!.verificationMs).toBeGreaterThan(0)
   expect(act!.executionMs).toBeGreaterThan(0)
-  expect(act!.encodingMs).toBeGreaterThan(0)
-  expect(act!.captureMs).toBeGreaterThanOrEqual(act!.encodingMs!)
+  expect(metrics.firstVerifiedMs).toBeGreaterThan(0)
   expect(metrics.firstActivityMs).toBeLessThanOrEqual(metrics.firstObservationMs!)
   expect(liveReport(file)[0]?.metrics).toMatchObject({ reviewed: 0, success: 'n/a', wrongTargets: 'n/a' })
 })
 
+for (const dialog of [false, true]) test('explicit capture counts only a final verified result, dialog=' + dialog, async () => {
+  let front = fakeShot.window
+  const h = await harness({
+    actualForeground: async () => front,
+    focused: async () => ({ type: 'Edit', name: 'City' }),
+    screenshot: async (_, options) => {
+      const start = performance.now()
+      if (dialog) front = { ...front, title: 'Confirm' }
+      await sleep(2)
+      options?.onEncode?.(performance.now() - start)
+      return { ...fakeShot, window: front }
+    }
+  })
+  const { metrics, result } = await traceAction(h, action('press_keys', 'a', {
+    combo: 'tab', expect: { window: 'notepad', focus: 'City' }, screenshot: true
+  }))
+  expect(result).toContain(dialog ? 'Local check: unknown' : 'Local check: verified')
+  const row = metrics.responses[0]!
+  expect(row).toMatchObject({ captures: 1, executed: 1, verified: dialog ? 0 : 1, mismatches: 0 })
+  expect(row.encodingMs).toBeGreaterThan(0)
+  expect(row.captureMs).toBeGreaterThanOrEqual(row.encodingMs!)
+  expect(metrics.firstObservationMs).toBeGreaterThan(0)
+  if (dialog) expect(metrics.firstVerifiedMs).toBeNull()
+  else expect(metrics.firstVerifiedMs).toBeGreaterThan(0)
+})
+
+test('stable control feedback counts as an observation without verification or a capture', async () => {
+  let checked = false
+  const h = await harness({
+    elementState: async id => ({ id, name: 'Grid', type: 'CheckBox', checked, x: 10, y: 12, width: 20, height: 20 }),
+    invoke: async () => { checked = true; return 'invoked' }
+  })
+  const { metrics, result } = await traceAction(h, action('click', 'a', { element: 7 }))
+  expect(result).toContain('checked: false → true')
+  expect(metrics.responses[0]).toMatchObject({ executed: 1, verified: 0, captures: 0, encodingMs: null })
+  expect(metrics.firstObservationMs).toBeGreaterThan(0)
+  expect(metrics.firstVerifiedMs).toBeNull()
+})
+
+test('Stop during overlay protection counts no native capture', async () => {
+  let shots = 0
+  const h = await harness({ screenshot: async () => { shots++; return fakeShot } }, { protectMs: 100 })
+  const reading = traceAction(h, action('look_at_screen', 'a'))
+  await until(() => h.overlay.protect.at(-1) === true)
+  await h.run(h.cu.stop)
+  const { metrics, result } = await reading
+  expect(result).toContain('stopped')
+  await until(() => h.overlay.protect.at(-1) === false)
+  expect(shots).toBe(0)
+  expect(metrics.responses[0]).toMatchObject({ captures: 0, captureMs: 0, encodingMs: null })
+  expect(metrics.firstObservationMs).toBeNull()
+})
+
 test('denial and a failed preceding action are separate skips, and empty reads are not observations', async () => {
   const trace = new ComputerTrace()
-  const h = await harness()
+  const h = await harness({ uiTree: async () => ({ window: fakeShot.window, elements: [] }) })
   const mod = h.cu.module({
     computerTrace: trace, sessionId: 's', messageId: 'm', signal: new AbortController().signal, attach: async () => {}, step: async () => {}
   }, { mode: h.mode })

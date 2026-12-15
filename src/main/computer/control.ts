@@ -2,7 +2,7 @@ import { containsPath, sameControl, samplePath, selectedTool, type PathInput } f
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
 import { activationKey, makeDispatch, type Approval, type Input } from './dispatch'
-import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
+import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string }> {}
 
@@ -64,14 +64,15 @@ export const sameField = (a: FocusedControl, b: FocusedControl) =>
 export const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 
 /** Shared input checks and coordinate mapping for a platform. */
-type Capture = (signal: AbortSignal, ...args: Parameters<Platform['screenshot']>) => Promise<Screenshot>
+type ProtectCapture = (signal: AbortSignal, shoot: () => Promise<Screenshot>) => Promise<Screenshot>
 
-export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.screenshot(...args)) => {
+export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) => shoot()) => {
   let trace: ComputerTrace | undefined
-  const takeShot: Capture = (signal, width, options) => {
-    if (!trace) return capture(signal, width, options)
-    const end = trace.time('captureMs')
-    return capture(signal, width, { ...options, onEncode: trace.encoding() }).finally(end)
+  const takeShot = (signal: AbortSignal, width: number, options?: ShotOptions) => {
+    const timing = trace
+    return protect(signal, () => timing
+      ? timing.capture(onEncode => p.screenshot(width, { ...options, onEncode }))
+      : p.screenshot(width, options))
   }
   let shot: Pick<Screenshot, 'imageWidth' | 'imageHeight' | 'screen' | 'window'> | null = null
   // Recheck the last verified postcondition after any intervening approval.

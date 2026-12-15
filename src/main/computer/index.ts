@@ -109,12 +109,12 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     }
   }
   const p = o.platform
-  const control = p ? makeControl(p, async (signal, ...args) => {
+  const control = p ? makeControl(p, async (signal, shoot) => {
     const letGo = shield()
     try {
       await shielded
       signal.throwIfAborted()
-      return await p.screenshot(...args)
+      return await shoot()
     } finally {
       letGo()
     }
