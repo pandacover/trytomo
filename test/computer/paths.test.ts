@@ -11,13 +11,15 @@ const stroke = (y = 50) => ({
 })
 const group = { surface: 1, tool: 2, paths: [stroke(), stroke(60), stroke(70)] }
 
-const setup = async () => {
+const setup = async (checksPathSurface = true) => {
   const bounds = { x: 0, y: 0, width: 1100, height: 850 }
   const win = { ...fakeShot.window, id: '1', bounds, screen: fakeShot.screen }
   const area: UiElement = { ...bounds, id: 1, name: 'Page', type: 'Document' }
   const brush: UiElement = { ...bounds, id: 2, name: 'Pen', type: 'Button', selected: true }
   const sent: PathSample[][] = []
   let current = win
+  let covered = false
+  let unavailable = false
   let cursor = { x: 0, y: 0 }
   let run: ((signal: AbortSignal) => Promise<void>) | undefined
   const h = await harness({
@@ -25,8 +27,13 @@ const setup = async () => {
     restoreFocus: async () => current,
     actualForeground: async () => current,
     cursor: async () => cursor,
-    elementState: async id => ({ ...(id === 1 ? area : brush) }),
-    pointerPath: async (points, _, signal) => {
+    elementState: async id => {
+      if (unavailable) throw new Error('Control no longer available')
+      return { ...(id === 1 ? area : brush) }
+    },
+    checksPathSurface,
+    pointerPath: async (points, _, signal, guard) => {
+      if (guard && (covered || guard.surface !== area.id || guard.tool !== brush.id)) throw new Error('Surface covered')
       sent.push([...points])
       cursor = points.at(-1)!
       await run?.(signal)
@@ -34,6 +41,7 @@ const setup = async () => {
   })
   const r = await h.reply()
   return { h, r, sent, area, brush, win, setWindow: (v: typeof win) => { current = v },
+    cover: () => { covered = true }, loseTree: () => { unavailable = true },
     hook: (f: typeof run) => { run = f }, move: () => { cursor = { x: 800, y: 800 } } }
 }
 
@@ -78,9 +86,9 @@ test('reject missing frames, unknown groups, invalid bounds and limits before th
   expect(sent).toHaveLength(0)
 })
 
-for (const change of ['popup', 'window moved', 'tool reset', 'surface moved', 'takeover']) {
+for (const change of ['popup', 'window moved', 'tool reset', 'surface moved', 'takeover', 'same-window popup', 'lost control tree']) {
   test('group stops before the second press after ' + change, async () => {
-    const { r, sent, hook, area, brush, win, setWindow, move } = await setup()
+    const { r, sent, hook, area, brush, win, setWindow, move, cover, loseTree } = await setup()
     await r.tool('look_at_screen')
     hook(async () => {
       if (change === 'popup') setWindow({ ...win, id: '2' })
@@ -88,8 +96,13 @@ for (const change of ['popup', 'window moved', 'tool reset', 'surface moved', 't
       if (change === 'tool reset') brush.selected = false
       if (change === 'surface moved') area.y++
       if (change === 'takeover') move()
+      if (change === 'same-window popup') cover()
+      if (change === 'lost control tree') loseTree()
     })
-    expect(await r.tool('pointer_path', group)).toMatchObject({ isError: true })
+    const result = await r.tool('pointer_path', group)
+    expect(result).toMatchObject({ isError: true })
+    expect(textOf(result)).toContain('1 of 3 strokes completed')
+    expect(textOf(result)).toContain('Do not repeat')
     expect(sent).toHaveLength(1)
   })
 }
@@ -108,5 +121,49 @@ test('Stop during a path waits for release and prevents the next press', async (
   r.abort.abort()
   expect(await run).toMatchObject({ isError: true })
   expect(held).toBeFalse()
+  expect(sent).toHaveLength(1)
+})
+
+test('a new reply cannot claim the computer while the aborted reply is releasing a stroke', async () => {
+  const { h, r, hook, sent } = await setup()
+  const release = Promise.withResolvers<void>()
+  const started = Promise.withResolvers<void>()
+  hook(async () => { started.resolve(); await release.promise })
+  await r.tool('look_at_screen')
+  const run = r.tool('pointer_path', group)
+  await started.promise
+  r.abort.abort()
+  const next = await h.reply()
+  try {
+    expect(await next.tool('look_at_screen')).toMatchObject({ denied: expect.stringContaining('in use') })
+  } finally {
+    release.resolve()
+  }
+  await r.mod.end!()
+  expect(await run).toMatchObject({ isError: true })
+  expect(sent).toHaveLength(1)
+  expect(await next.tool('look_at_screen')).not.toHaveProperty('denied')
+  expect(await next.tool('pointer_path', { paths: [stroke()] })).not.toHaveProperty('isError')
+  expect(sent).toHaveLength(2)
+})
+
+test('a selected browser tab or unrelated toolbar item is not a drawing tool', async () => {
+  const { r, brush, sent } = await setup()
+  for (const [type, name] of [['TabItem', 'Pen'], ['Button', 'Home']] as const) {
+    brush.type = type
+    brush.name = name
+    await r.tool('look_at_screen')
+    expect(await r.tool('pointer_path', group)).toMatchObject({ isError: true })
+  }
+  expect(sent).toHaveLength(0)
+})
+
+test('a platform without exact hit-testing can only execute single paths', async () => {
+  const { r, sent } = await setup(false)
+  await r.tool('look_at_screen')
+  expect(await r.tool('pointer_path', group)).toMatchObject({ isError: true })
+  expect(sent).toHaveLength(0)
+  await r.tool('look_at_screen')
+  expect(await r.tool('pointer_path', { paths: [stroke()] })).not.toHaveProperty('isError')
   expect(sent).toHaveLength(1)
 })

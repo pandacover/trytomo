@@ -1,4 +1,4 @@
-import { containsPath, sameControl, samplePath, type PathInput } from './paths'
+import { containsPath, sameControl, samplePath, selectedTool, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
 import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
@@ -186,7 +186,9 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     })
   }))
 
-  const pointerPath = (input: PathInput, cancelled: AbortSignal): Act<void> => Effect.gen(function* () {
+  let pathRelease: Promise<void> | null = null
+  type PathProgress = { attempted: number; completed: number }
+  const drawPath = (input: PathInput, cancelled: AbortSignal, progress: PathProgress): Act<void> => Effect.gen(function* () {
     const { paths, surface, tool } = input
     const frame = yield* needShot
     if (!p.pointerPath || !frame.window.id || !frame.window.bounds || !mayInspect())
@@ -194,7 +196,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     if (paths.reduce((n, a) => n + a.points.length, 0) > 128 || paths.reduce((n, a) => n + a.duration_ms, 0) > 4000)
       return yield* new ControlError({ message: 'A path group is limited to 128 points and 4000 ms.' })
     const guarded = paths.length > 1 || surface != null || tool != null
-    if (guarded && (!surface || !tool || surface === tool || !p.elementState))
+    if (guarded && (!surface || !tool || surface === tool || !p.elementState || !p.checksPathSurface))
       return yield* new ControlError({ message: 'Cannot verify the surface and selected tool. Use one stroke at a time.' })
 
     // Validate the entire group before moving the mouse, even the last point.
@@ -218,7 +220,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         const area = yield* lift(() => p.elementState!(surface!))
         const brush = yield* lift(() => p.elementState!(tool!))
         if (!area || !brush || area.id !== surface || brush.id !== tool || area.disabled || brush.disabled ||
-            !/^(document|canvas|textarea|image)$/i.test(area.type) || !(brush.checked === true || brush.selected === true) ||
+            !/^(document|canvas|textarea|image)$/i.test(area.type) || !selectedTool(brush) ||
             (prior && (!sameControl(prior.area, area) || !sameControl(prior.brush, brush))) ||
             !strokes.every(stroke => containsPath(area, stroke)))
           return yield* new ControlError({ message: 'Could not confirm the drawing surface, tool or bounds. Check for partial strokes and use one stroke at a time.' })
@@ -228,7 +230,10 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       if (!mayInspect() || signal.aborted || frame !== shot)
         return yield* new ControlError({ message: 'The pointer path was interrupted. Check for partial strokes.' })
       // A racing Stop must wait for the native release before ownership can change.
-      yield* lift(() => p.pointerPath!(samples, win, signal)).pipe(
+      yield* dispatch(() => {
+        progress.attempted++
+        return p.pointerPath!(samples, win, signal, guarded ? { surface: surface!, tool: tool! } : undefined)
+      }).pipe(
         Effect.uninterruptible,
         Effect.catch((e): Act<void> => {
           if (/pointer takeover/i.test(e.message)) {
@@ -238,12 +243,32 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
           return Effect.fail(new ControlError({ message: e.message + ' Check for partial strokes before continuing.' }))
         })
       )
+      progress.completed++
       leftAt = samples.at(-1)!
     }
-    // A partial stroke can change the surface too. Do not reuse this frame.
-  }).pipe(Effect.ensuring(Effect.sync(() => { shot = null })))
+  })
+
+  // Reply abort and the Effect race can finish in either order. Retain
+  // ownership through the native release and invalidation of this frame.
+  const pointerPath = (input: PathInput, cancelled: AbortSignal, progress: PathProgress): Act<void> =>
+    Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        if (pathRelease || cancelled.aborted)
+          return Effect.fail(new ControlError({ message: 'A stroke is still releasing or the request was cancelled.' }))
+        const ready = Promise.withResolvers<void>()
+        pathRelease = ready.promise
+        return Effect.succeed(ready.resolve)
+      }),
+      () => drawPath(input, cancelled, progress),
+      release => Effect.sync(() => {
+        shot = null
+        pathRelease = null
+        release()
+      })
+    )
 
   return {
+    pathRelease: () => pathRelease,
     releaseTrace: () => { trace = undefined },
     bind: (act: () => boolean, inspect: () => boolean, timing?: ComputerTrace) => {
       trace = timing

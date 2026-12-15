@@ -7,7 +7,7 @@ export const pathInput = {
     duration_ms: z.number().int().min(80).max(2000)
   })).min(1).max(4),
   surface: z.number().int().positive().optional().describe('Live ui_elements id of the document or canvas. Required for several strokes.'),
-  tool: z.number().int().positive().optional().describe('Live ui_elements id of the selected or checked drawing tool. Required for several strokes.')
+  tool: z.number().int().positive().optional().describe('Live ui_elements id of the selected drawing tool in the toolbar. Required for several strokes.')
 }
 
 export type PathInput = z.infer<z.ZodObject<typeof pathInput>>
@@ -15,6 +15,13 @@ type Point = { x: number; y: number }
 
 export const containsPath = (bounds: ScreenRect, points: readonly Point[]) => points.every(p =>
   p.x >= bounds.x && p.x < bounds.x + bounds.width && p.y >= bounds.y && p.y < bounds.y + bounds.height)
+
+// A selected tab or list item on its own is not evidence of a drawing tool.
+// The native adapter must additionally establish toolbar and surface identity.
+export const selectedTool = (brush: UiElement) =>
+  (brush.checked === true || brush.selected === true) &&
+  /^(button|togglebutton|radiobutton|checkbox)$/i.test(brush.type) &&
+  /\b(pen|pencil|brush|paintbrush|marker|highlighter|eraser|freehand|lasso|draw|airbrush)\b/i.test(brush.name)
 
 export const sameControl = (a: UiElement, b: UiElement) =>
   a.id === b.id && a.type === b.type && a.name === b.name && a.x === b.x && a.y === b.y &&

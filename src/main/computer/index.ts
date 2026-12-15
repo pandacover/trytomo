@@ -365,13 +365,16 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
       return false
     }
-    const end = async () => {
-      if (ended) return
+    let ending: Promise<void> | undefined
+    const end = () => ending ??= finish()
+    const finish = async () => {
       ended = true
       unsubscribe?.()
       trace?.userWait(false)
       if (holder === owner) {
         if (ctx.signal.aborted && !control.stopped()) control.interrupt()
+        const release = control.pathRelease()
+        if (release) await release
         control.releaseTrace()
         holder = null
       }

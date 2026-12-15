@@ -664,15 +664,24 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'pointer_path',
-      'Draw a continuous left-button path in the latest full screenshot. Give 2–64 points per stroke and 80–2000 ms. Use one stroke unless ui_elements identifies the document and selected tool. Maximum 4 strokes, 128 points and 4000 ms total. Ends the batch. Inspect the result before continuing.',
+      'Draw a continuous left-button path in the latest full screenshot. Give 2–64 points per stroke and 80–2000 ms. Use one stroke unless Windows ui_elements identifies the drawing surface and selected toolbar tool. Maximum 4 strokes, 128 points and 4000 ms total. Ends the batch. Inspect the result before continuing.',
       pathInput,
-      (a) => run(
-        'pointer_path', 'Draw', a.paths.length === 1 ? 'One stroke' : `${a.paths.length} strokes`,
-        d.control.pointerPath(a, AbortSignal.any([d.signal, d.inputSignal()])).pipe(
-          Effect.as(text('Pointer path finished. Check the result before continuing.'))
-        ),
-        { acting: true, feedback: {} }
-      ).then(r => ({ ...r, _meta: { ...r._meta, 'tomo/replan': true } })),
+      async (a) => {
+        const progress = { attempted: 0, completed: 0 }
+        const count = a.paths.length
+        const r = await run(
+          'pointer_path', 'Draw', count === 1 ? 'One stroke' : `${count} strokes`,
+          d.control.pointerPath(a, AbortSignal.any([d.signal, d.inputSignal()]), progress).pipe(
+            Effect.as(text('Pointer path finished. Check the result before continuing.'))
+          ),
+          { acting: true, feedback: {}, detail: () => `${progress.completed} of ${count} strokes completed` }
+        )
+        if (r.isError && progress.attempted) {
+          const partial = progress.attempted > progress.completed ? ' The last attempted stroke may be partial.' : ''
+          r.content.push({ type: 'text', text: `${progress.completed} of ${count} strokes completed, ${progress.attempted} attempted.${partial} Inspect the surface before continuing. Do not repeat the group.` })
+        }
+        return { ...r, _meta: { ...r._meta, 'tomo/replan': true } }
+      },
       { searchHint: 'draw freehand stroke curved selection continuous mouse pointer drag path canvas' }
     ),
 
