@@ -627,7 +627,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       signal.removeEventListener('abort', stop)
       if (grace) clearTimeout(grace)
       watch?.end()
-      const saving = timing && modules.some(m => m.name === 'computer' && !m.external)
+      const saving = timing && modules.some(m => !m.external && (m.name === 'computer' || m.name === 'browser'))
         ? timing.save(deps.cwd, abort.signal.aborted || !!pausing) : undefined
       abort.abort()
       // A cleanup that stalls (a page that never answers) can't keep the reply from ending: its

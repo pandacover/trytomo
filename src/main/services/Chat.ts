@@ -261,7 +261,14 @@ export class Chat extends Context.Service<
             return { ...decision, verdict: 'block', reason: 'In Show me mode, guide the user instead of operating the page for them.' }
           return decision
         },
-        ask: (ctx, title, detail, signal, rule) => Effect.runPromise(computer.ask({ sessionId: ctx.sessionId, messageId: ctx.messageId }, title, detail, rule), { signal })
+        ask: (ctx, title, detail, signal, rule) => {
+          // The desktop module already times visible cards for mixed workers.
+          // A browser-only worker can use the same queue without that module.
+          const trace = !computerOn(session, bot) && ctx.computerTrace
+          const off = trace && computer.subscribe(w => trace.userWait(w?.sessionId === ctx.sessionId && w.messageId === ctx.messageId))
+          const answer = Effect.runPromise(computer.ask({ sessionId: ctx.sessionId, messageId: ctx.messageId }, title, detail, rule), { signal })
+          return trace && off ? answer.finally(() => { off(); trace.userWait(false) }) : answer
+        }
       })
       /** What the chat's last message was read as (do it, or show me how); a follow-up like "next" keeps it. */
       const lastMode = (sessionId: string): Mode =>

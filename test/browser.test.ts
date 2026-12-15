@@ -79,16 +79,29 @@ describe('the browser service', () => {
       activeElement: field as object, hit: field as object,
       body: { querySelectorAll: () => [field], innerText: '' },
       documentElement: { scrollHeight: css.height },
-      querySelector: (_selector: string): object | null => null, querySelectorAll: () => [field],
+      querySelector: (_selector: string): object | null => null,
+      querySelectorAll: (selector: string): object[] => selector.startsWith('[')
+        ? [document.querySelector(selector)].filter((el): el is object => !!el) : [field],
       getElementsByTagName: () => [field], elementFromPoint: () => document.hit
     }
     field.ownerDocument = document
+    const pending: object[] = []
+    let deliver: (records: object[]) => void
+    const mutate = (target: object, immediate = true, removedNodes: object[] = []) => {
+      pending.push({ target, removedNodes })
+      if (immediate) deliver(pending.splice(0))
+    }
     const world = createContext({
       crypto, document, location: { href: 'https://example.com/' },
       innerWidth: css.width, innerHeight: css.height, scrollX: 0, scrollY: 0, devicePixelRatio: scale, visualViewport: null,
       getComputedStyle: () => ({ opacity: '1' }),
       addEventListener() {}, removeEventListener() {},
-      MutationObserver: class { observe() {} disconnect() {} takeRecords() { return [] } }
+      MutationObserver: class {
+        constructor(callback: typeof deliver) { deliver = callback }
+        observe() {}
+        disconnect() { pending.length = 0 }
+        takeRecords() { return pending.splice(0) }
+      }
     })
     let navigate = () => {}
     const wc = {
@@ -114,7 +127,7 @@ describe('the browser service', () => {
         sendCommand: async (method: string, params: Record<string, unknown> = {}) => void commands.push({ method, params })
       }
     } as unknown as import('electron').WebContents
-    return { wc, commands, resized, privacy, document, world, field, navigate: () => navigate(), frame: (data: string) => onMessage(null, 'Page.screencastFrame', { data, sessionId: 1 }) }
+    return { wc, commands, resized, privacy, document, world, field, mutate, navigate: () => navigate(), frame: (data: string) => onMessage(null, 'Page.screencastFrame', { data, sessionId: 1 }) }
   }
 
   const browserOn = async (wc: import('electron').WebContents) => {
@@ -228,6 +241,55 @@ describe('the browser service', () => {
     expect(p.commands).toEqual([])
   })
 
+  test('sibling clock updates allow a live ref but invalidate screenshot coordinates', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const clock = { parentNode: p.document.body, textContent: '12:00' }
+    const shot = await rt.runPromise(b.screenshot())
+    clock.textContent = '12:01'
+    p.mutate(clock, false)
+    expect((await rt.runPromise(Effect.flip(b.click({ x: 20, y: 30, observation: shot.observation })))).stale).toBe(true)
+    expect(p.commands).toEqual([])
+
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    clock.textContent = '12:02'
+    p.mutate(clock)
+    await rt.runPromise(b.click({ ref }, { authorize: async () => {
+      clock.textContent = '12:03'
+      p.mutate(clock, false)
+      return true
+    } }))
+    expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
+  })
+
+  for (const change of ['covered', 'replaced', 'reinserted', 'form', 'account', 'label']) test('a clock tick cannot hide a changed target: ' + change, async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const account = { getAttribute: () => 'Alice' }
+    const form = { querySelectorAll: () => [p.field], querySelector: () => null }
+    p.document.querySelector = selector => selector === '[data-account]' ? account : null
+    const label = { innerText: 'Recipient' }
+    Object.assign(p.field, { form, parentNode: form, labels: [label] })
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    p.mutate({ parentNode: p.document.body })
+    const result = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async () => {
+      if (change === 'covered') p.document.hit = { tagName: 'DIALOG' }
+      if (change === 'replaced') {
+        p.document.hit = { ...p.field }
+        p.field.isConnected = false
+      }
+      if (change === 'reinserted') p.mutate(p.document.body, false, [form])
+      if (change === 'form') p.mutate({ parentNode: form })
+      if (change === 'account') p.mutate({ parentNode: account })
+      if (change === 'label') label.innerText = 'Subject'
+      return true
+    } })))
+    expect(result.stale).toBe(true)
+    expect(p.commands).toEqual([])
+  })
+
   test('a covered or replaced field, changed form content and lost focus block dispatch', async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
@@ -254,7 +316,8 @@ describe('the browser service', () => {
     const { rt, b } = await browserOn(p.wc)
     await rt.runPromise(b.shown(false))
     let account = 'Alice'
-    p.document.querySelector = selector => selector === '[data-account]' ? { getAttribute: (key: string) => key === 'data-account' ? account : null } : null
+    const active = { getAttribute: (key: string) => key === 'data-account' ? account : null }
+    p.document.querySelector = selector => selector === '[data-account]' ? active : null
     p.field.formAction = 'https://example.com/save'
     p.field.hasAttribute = () => true
     for (const change of [() => { account = 'Bob' }, () => { p.field.formAction = 'https://example.com/publish' }]) {

@@ -22,10 +22,16 @@ export interface BrowserProposal {
   text?: string
   submit?: boolean
   submits?: boolean
+  /** Only set for the live, focused editor. */
+  editable?: boolean
+  /** null means a send was recognized but its details could not be established. */
+  send?: { account: string; recipient: string; content: string } | null
   keys?: string
 }
 
 export interface BrowserGuards {
+  /** Chromium is receiving an input event, past the permission and target checks. */
+  onDispatch?: () => void
   beforeInput?: () => string | null
   canObserve?: () => boolean
   authorize?: (proposal: BrowserProposal, signal: AbortSignal) => Promise<boolean>
@@ -295,8 +301,8 @@ type Emit = (event: BrowserEvent) => void
 
 export interface BrowserApi {
   readonly attach: (webContentsId: number) => Effect.Effect<void, BrowserError>
-  readonly navigate: (url: string) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly history: (direction: 'back' | 'forward' | 'reload') => Effect.Effect<PageSnapshot, BrowserError>
+  readonly navigate: (url: string, onDispatch?: () => void) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly history: (direction: 'back' | 'forward' | 'reload', onDispatch?: () => void) => Effect.Effect<PageSnapshot, BrowserError>
   readonly snapshot: Effect.Effect<PageSnapshot, BrowserError>
   readonly search: (query: string) => Effect.Effect<SearchResult[], BrowserError>
   readonly read: (url: string | null) => Effect.Effect<Reading, BrowserError>
@@ -406,6 +412,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           if (blocked) throw new Error(blocked)
           if (live() !== wc || (observation && current?.observation !== observation)) throw new Error('Browser tab changed.')
           if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
+          // A hover can force a fresh target check that prevents the click.
+          if (!('type' in params && params.type === 'mouseMoved')) guards?.onDispatch?.()
           return (await within(wc.debugger.sendCommand(method, params), method === 'Runtime.evaluate' ? evaluateMs : commandMs, 'The page')) as unknown
         })
 
@@ -414,7 +422,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const exec = <A>(wc: WebContents, js: string, ms = scriptMs) => attempt('Page script', () => run<A>(wc, js, ms))
 
       /** The main document can be ready long before the full page load resolves. */
-      const loadPage = (wc: WebContents, url: string) =>
+      const loadPage = (wc: WebContents, url: string, onDispatch?: () => void) =>
         attempt('Navigation', async (signal) => {
           if (!/^https?:\/\//i.test(url)) throw new Error('Expected a web address')
           let ready!: () => void
@@ -433,6 +441,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           wc.once('dom-ready', ready)
           signal.addEventListener('abort', stop, { once: true })
           try {
+            onDispatch?.()
             const loaded = wc.loadURL(url).catch((e: Error) => {
               // A redirect can abort loadURL. Wait for the replacement document,
               // never extract the previous page or an initial about:blank.
@@ -466,7 +475,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       }
 
       const stale = (refresh = false) => new BrowserError({ refresh, message: 'The observed browser target changed or is unavailable. Check the current state before continuing.', stale: true })
-      type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits'> & { protected?: boolean }
+      type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits' | 'editable' | 'send'> & { protected?: boolean }
       const resolve = (wc: WebContents, target: BrowserTarget, check: Check, point?: BrowserPoint, expectedText?: string) =>
         Effect.gen(function* () {
           if (!current || live() !== wc || target.observation !== current.observation) return yield* Effect.fail(stale())
@@ -481,12 +490,14 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           const blocked = guards?.beforeInput?.()
           if (blocked) return yield* Effect.fail(fail(blocked))
           if (!guards?.authorize) return
-          const { url, label, role, context, submits } = point
+          const { url, label, role, context, submits, editable, send } = point
           const allowed = yield* Effect.tryPromise({
-            try: (signal) => guards.authorize!({ ...action, text: point.protected ? undefined : action.text, url, label, role, context, submits }, signal),
+            try: (signal) => guards.authorize!({ ...action, text: point.protected ? undefined : action.text, url, label, role, context, submits, editable, send }, signal),
             catch: () => fail('Could not verify browser authorization.')
           })
-          if (!allowed) return yield* Effect.fail(fail('The browser action was not authorized.'))
+          if (!allowed) return yield* Effect.fail(fail(send === null
+            ? 'Cannot verify the sender, recipient and message. Pause for the user to complete this send manually.'
+            : 'The browser action was not authorized.'))
         })
 
       // The renderer animates independently. Never hold input for a CSS transition.
@@ -624,20 +635,27 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             return Effect.void
           }),
 
-        navigate: (url) =>
+        navigate: (url, onDispatch) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            yield* loadPage(wc, normalizeUrl(url))
+            yield* loadPage(wc, normalizeUrl(url), onDispatch)
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
 
-        history: (direction) =>
+        history: (direction, onDispatch) =>
           Effect.gen(function* () {
             const wc = yield* ensure
             const settle = yield* watchPage(wc, { kind: 'navigation' })
-            if (direction === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
-            else if (direction === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
-            else if (direction === 'reload') wc.reload()
+            if (direction === 'back' && wc.navigationHistory.canGoBack()) {
+              onDispatch?.()
+              wc.navigationHistory.goBack()
+            } else if (direction === 'forward' && wc.navigationHistory.canGoForward()) {
+              onDispatch?.()
+              wc.navigationHistory.goForward()
+            } else if (direction === 'reload') {
+              onDispatch?.()
+              wc.reload()
+            }
             yield* settle
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
@@ -678,7 +696,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           Effect.gen(function* () {
             const wc = yield* ensure
             const target = { ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(ref)?.[1] }
-            const point = yield* resolve(wc, target, 'type')
+            const point = yield* resolve(wc, target, 'type', undefined, submit ? text : undefined)
             yield* authorize(guards, point, { action: 'type', text, submit })
             const settle = yield* watchPage(wc, submit ? { kind: 'navigation' } : { kind: 'type', ref, length: text.length }, submit ? 700 : 150)
             yield* mouseClick(wc, target, point, 'type', guards)

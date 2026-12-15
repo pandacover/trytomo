@@ -17,6 +17,8 @@ const independentRead = ({ name, input, def }: PlannedCall) =>
 const ACT = ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'] as const
 export const ACT_TOOLS = new Set<string>(ACT.map(n => desktop + n))
 export const desktopAction = (call: PlannedCall) => ACT_TOOLS.has(call.name) || call.name === desktop + 'reveal_file'
+const browserInputs = new Set(['navigate', 'history', 'click', 'type', 'press', 'scroll'].map(name => browser + name))
+export const browserAction = (call: PlannedCall) => browserInputs.has(call.name)
 const observation = new Set(['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'wait'])
 
 const liveStep = ({ name, input }: PlannedCall) =>

@@ -8,12 +8,18 @@ const skip = z.enum(['pixels', 'unverified', 'failed', 'replan', 'permission', '
 type Skip = z.infer<typeof skip>
 const ms = z.number().nonnegative()
 const count = z.int().nonnegative()
+const actions = z.strictObject({
+  proposed: count, executed: count, verified: count, skipped: count,
+  skipReasons: z.partialRecord(skip, count)
+})
+export type ActionCounts = z.infer<typeof actions>
+const emptyActions = () => ({ proposed: 0, executed: 0, verified: 0, skipped: 0, skipReasons: {} })
 const response = z.strictObject({
   firstTokenMs: ms.nullable(), planMs: ms.nullable(),
   permissionMs: ms, userWaitMs: ms, executionMs: ms, verificationMs: ms, settleMs: ms,
   captureMs: ms, encodingMs: ms.nullable(),
-  proposed: count, executed: count, verified: count, skipped: count,
-  skipReasons: z.partialRecord(skip, count),
+  // Existing files store desktop counters directly on the response.
+  ...actions.shape, browser: actions.default(emptyActions),
   retries: count, captures: count, mismatches: count, staleGuards: count, inputAfterStop: count
 })
 type Response = z.infer<typeof response>
@@ -36,7 +42,7 @@ export class ComputerTrace {
   private firstObservationMs: number | null = null
   private firstVerifiedMs: number | null = null
   private readonly responses: Response[] = []
-  private pending = false
+  private pending: 'desktop' | 'browser' | null = null
   private get row() { return this.responses.at(-1) }
 
   activity() { this.firstActivityMs ??= performance.now() - this.start }
@@ -47,16 +53,17 @@ export class ComputerTrace {
     this.responses.push({
       firstTokenMs: null, planMs: null, permissionMs: 0, userWaitMs: 0,
       executionMs: 0, verificationMs: 0, settleMs: 0, captureMs: 0, encodingMs: null,
-      proposed: 0, executed: 0, verified: 0, skipped: 0, skipReasons: {},
+      ...emptyActions(), browser: emptyActions(),
       retries: 0, captures: 0, mismatches: 0, staleGuards: 0, inputAfterStop: 0
     })
     this.modelStart = performance.now()
   }
   token() { if (this.row) this.row.firstTokenMs ??= performance.now() - this.modelStart }
-  plan(proposed: number) {
+  plan(proposed: number, browser = 0) {
     if (!this.row) return
     this.row.planMs = performance.now() - this.modelStart
     this.row.proposed = proposed
+    this.row.browser.proposed = browser
   }
   retry() { if (this.row) this.row.retries++ }
   stale() { if (this.row) this.row.staleGuards++ }
@@ -70,32 +77,38 @@ export class ComputerTrace {
     if (result !== 'unknown') this.observation()
   }
 
-  // Desktop actions run serially. Count the first native dispatch even if a
-  // later chunk fails. A blocked preflight or idempotent no-op sent no input.
-  beginAction() { this.pending = true }
-  input(stopped: boolean) {
-    if (!this.row) return
-    if (stopped) this.row.inputAfterStop++
-    if (this.pending) this.row.executed++
-    this.pending = false
+  // Inputs run serially. Multiple native calls or Chromium events can belong
+  // to one action. A blocked preflight or idempotent no-op sent no input.
+  beginAction(kind: 'desktop' | 'browser' = 'desktop') { this.pending = kind }
+  input(stopped: boolean, kind: 'desktop' | 'browser' = 'desktop') {
+    const row = this.row
+    if (!row) return
+    if (stopped) row.inputAfterStop++
+    if (this.pending !== kind) return
+    const counters = kind === 'browser' ? row.browser : row
+    counters.executed++
+    this.pending = null
   }
   skip(reason: Skip) {
     const row = this.row
     if (!row || !this.pending) return
-    this.pending = false
-    row.skipped++
-    row.skipReasons[reason] = (row.skipReasons[reason] ?? 0) + 1
+    const counters = this.pending === 'browser' ? row.browser : row
+    this.pending = null
+    counters.skipped++
+    counters.skipReasons[reason] = (counters.skipReasons[reason] ?? 0) + 1
   }
   private closePlan(reason: Skip) {
     const row = this.row
     if (!row) return
     this.userWait(false)
-    const rest = row.proposed - row.executed - row.skipped
-    if (rest > 0) {
-      row.skipped += rest
-      row.skipReasons[reason] = (row.skipReasons[reason] ?? 0) + rest
+    for (const counters of [row, row.browser]) {
+      const rest = counters.proposed - counters.executed - counters.skipped
+      if (rest > 0) {
+        counters.skipped += rest
+        counters.skipReasons[reason] = (counters.skipReasons[reason] ?? 0) + rest
+      }
     }
-    this.pending = false
+    this.pending = null
   }
 
   userWait(on: boolean) {

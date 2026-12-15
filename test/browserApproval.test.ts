@@ -5,7 +5,9 @@ import type { Verdict } from '../src/shared/rules'
 import { connectTools } from './toolKit'
 import type { BrowserApi, BrowserGuards, BrowserProposal } from '../src/main/services/Browser'
 
+const draft = { account: 'Work', recipient: 'alex@test.invalid', content: 'Project update' }
 const send: BrowserProposal = {
+  send: draft,
   action: 'click', label: 'Send', role: 'button', url: 'https://mail.test/draft?token=sensitive', submits: true,
   context: 'Account: Work · To: alex@test.invalid · Subject: Draft · Amount: 12'
 }
@@ -26,9 +28,48 @@ test('a browser approval shows the real destination and covers only one dispatch
   expect(cards[0]).not.toContain('sensitive')
   expect(cards[0]).toContain('Click “Send”')
   expect(cards[0]).toContain(send.context)
-  for (const [from, to] of [['Work', 'Home'], ['alex', 'pat'], ['12', '24']] as const)
-    expect(await approve({ ...send, context: send.context.replace(from, to) }, signal)).toBe(true)
+  expect(cards[0]).toContain(draft.content)
+  for (const changes of [{ account: 'Home' }, { recipient: 'pat@test.invalid' }, { content: 'Revised draft' }])
+    expect(await approve({ ...send, send: { ...draft, ...changes } }, signal)).toBe(true)
   expect(cards).toHaveLength(4)
+})
+
+test('a known endpoint and button label alone cannot authorize a send', async () => {
+  let prompts = 0
+  const approve = browserAuthorization(async () => { prompts++; return true })
+  for (const evidence of [null, undefined, ...Object.keys(draft).map(key => ({ ...draft, [key]: ' ' }))]) {
+    expect(await approve({ ...send, context: 'Submit: Send · Destination: https://mail.test/send', send: evidence }, signal)).toBe(false)
+  }
+  expect(prompts).toBe(0)
+})
+
+test('reviewing two Next buttons does not consume a submission or permit retry by keyboard', async () => {
+  for (const decision of [true, false]) {
+    let prompts = 0
+    const approve = browserAuthorization(async () => ++prompts <= 2 || decision)
+    const next: BrowserProposal = { action: 'click', role: 'button', label: 'Next', context: '', url: send.url }
+    expect(await approve(next, signal)).toBe(true)
+    expect(await approve(next, signal)).toBe(true)
+    expect(await approve(send, signal)).toBe(decision)
+    expect(await approve({ ...enter, context: 'Re-rendered form' }, signal)).toBe(false)
+    expect(prompts).toBe(3)
+  }
+})
+
+test('a non-submitting Compose and selection inside a verified editor need no extra card', async () => {
+  let prompts = 0
+  const approve = browserAuthorization(async () => { prompts++; return true })
+  const compose: BrowserProposal = { action: 'click', role: 'button', label: 'Compose', submits: false, context: '', url: send.url }
+  const select: BrowserProposal = { ...enter, send: undefined, keys: 'Ctrl+A', editable: true }
+  expect(await approve(compose, signal)).toBe(true)
+  expect(await approve(select, signal)).toBe(true)
+  expect(await approve({ ...select, keys: 'Meta+A' }, signal)).toBe(true)
+  expect(prompts).toBe(0)
+  expect(await approve(enter, signal)).toBe(true)
+  expect(prompts).toBe(1)
+  expect(await approve({ ...select, editable: false }, signal)).toBe(true)
+  expect(await approve({ ...compose, submits: true, context: 'Submit: Compose' }, signal)).toBe(true)
+  expect(prompts).toBe(3)
 })
 
 test('typing a draft does not submit, but type-and-submit, Enter and send all require approval', async () => {
@@ -57,7 +98,7 @@ test('a late answer, Stop or incomplete destination cannot release a send', asyn
 
 const fixture = async (ttlMs?: number) => {
   const state = {
-    canSubmit: true, act: 'allow' as Verdict, read: 'allow' as Verdict, interrupted: null as string | null,
+    clickProposal: send, canSubmit: true, act: 'allow' as Verdict, read: 'allow' as Verdict, interrupted: null as string | null,
     intervention: new AbortController(), prompts: 0, dispatched: 0, approved: false,
     afterCard: async () => {}
   }
@@ -75,7 +116,7 @@ const fixture = async (ttlMs?: number) => {
   const api = {
     status: () => Effect.void,
     release: () => Effect.void,
-    click: (_: unknown, guards?: BrowserGuards) => attempt(guards, send),
+    click: (_: unknown, guards?: BrowserGuards) => attempt(guards, state.clickProposal),
     scroll: (_: number, guards?: BrowserGuards) => attempt(guards),
     press: (_: string, __: string, guards?: BrowserGuards) => attempt(guards, enter)
   } as unknown as BrowserApi
@@ -140,4 +181,13 @@ test('allowed browser actions do not grant a page read', async () => {
     expect(result.text).toContain('separate authorized observation')
     expect(t.state.dispatched).toBe(1)
   }
+})
+
+test('an explicit browser Ask rule still requires one decision for Compose', async () => {
+  await using t = await fixture()
+  t.state.act = 'ask'
+  t.state.clickProposal = { action: 'click', label: 'Compose', role: 'button', submits: false, context: '', url: send.url }
+  await t.call('click', { ref: 'e1' })
+  expect(t.state.prompts).toBe(1)
+  expect(t.state.dispatched).toBe(1)
 })

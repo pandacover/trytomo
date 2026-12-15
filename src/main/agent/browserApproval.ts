@@ -1,20 +1,22 @@
 import { createHash } from 'node:crypto'
 import { parseKeys, type BrowserApi, type BrowserGuards, type BrowserProposal } from '../services/Browser'
+import { SEND_LABEL } from '../services/browserTargets'
 import { scrubSecrets } from './secrets'
 import { browserModule } from './browser'
 import type { ToolModuleFactory } from './module'
 import { ruled, type Gate } from './rules'
 
 const consequence = /\b(send|submit|publish|post|share|invite|delete|remove|erase|pay|buy|purchase|checkout|place order|confirm|transfer|install|authorize|grant|subscribe|unsubscribe|change password|save changes|sign (?:in|out)|log (?:in|out))\b/i
-const activation = (keys: string) => {
-  const { key, modifiers } = parseKeys(keys)
-  return key === 'Enter' || key === ' ' || key === 'Delete' || (modifiers & ~8) !== 0
-}
 
 /** A role alone cannot tell whether a button submits, especially on JS applications. */
 export const needsBrowserConfirmation = (p: BrowserProposal) => {
   if (p.action === 'type') return !!p.submit
-  if (p.action === 'press') return activation(p.keys ?? '')
+  if (p.action === 'press') {
+    const { key, modifiers } = parseKeys(p.keys ?? '')
+    if (p.editable && key === 'a' && (modifiers === 2 || modifiers === 4)) return false
+    return key === 'Enter' || key === ' ' || key === 'Delete' || (modifiers & ~8) !== 0
+  }
+  if (p.submits === false && p.role === 'button' && /^(compose|new (?:draft|message|email))$/i.test(p.label.trim())) return false
   return p.submits || consequence.test(p.label) ||
     !/^(?:a|link|input|textbox|textarea|select|option|combobox|tab|radio|checkbox|summary)$/i.test(p.role)
 }
@@ -35,15 +37,31 @@ export const browserAuthorization = (confirm: Confirm, ttlMs = 90_000) => {
     if (!URL.canParse(p.url) || !p.label.trim() || p.label.length >= 240 || p.context.length >= 2000) return false
     const page = new URL(p.url)
     if (page.protocol !== 'https:' && page.protocol !== 'http:') return false
-    const submission = p.submit || p.submits || consequence.test(p.label) || (p.keys && activation(p.keys))
+    const sending = p.send !== undefined || SEND_LABEL.test(p.label)
+    const submission = sending || p.submit || p.submits || consequence.test(p.label) ||
+      (p.action === 'press' && parseKeys(p.keys ?? '').key === 'Enter' && p.role !== 'button')
     if (submission && !p.context.trim() && !/^(?:a|link)$/i.test(p.role)) return false
-    const key = createHash('sha256').update(JSON.stringify([p.url, p.context, submission ? 'submit' : [p.label, p.keys]])).digest('hex')
-    if (attempted.has(key)) return false
-    attempted.add(key)
+    if (sending) {
+      if (!p.send) return false
+      const { account, recipient, content } = p.send
+      if ([account, recipient, content].some(v => !v?.trim() || v.length > 2000 || scrubSecrets(v, 1) !== v)) return false
+    }
+    // A reviewed navigation button may recur on the next step of a wizard.
+    // Reserve only effects, using the same identity for all send gestures.
+    if (submission) {
+      const effect = p.send
+        ? ['send', page.origin, p.send.account, p.send.recipient, p.send.content]
+        : ['submit', p.url, p.context]
+      const key = createHash('sha256').update(JSON.stringify(effect)).digest('hex')
+      if (attempted.has(key)) return false
+      attempted.add(key)
+    }
     const action = p.action === 'click' ? 'Click' : p.action === 'press' ? `Press ${p.keys} on` : 'Fill and submit'
     const detail = scrubSecrets([
       page.origin + page.pathname,
       `${action} “${p.label}” (${p.role})`,
+      p.send && `From ${JSON.stringify(p.send.account)} to ${JSON.stringify(p.send.recipient)}`,
+      p.send && `Message ${JSON.stringify(p.send.content)}`,
       p.context,
       p.action === 'type' ? `New value: ${p.text ?? '[protected]'}` : ''
     ].filter(Boolean).join('\n'))

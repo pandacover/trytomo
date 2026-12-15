@@ -3,6 +3,7 @@ import { FIELD_PRIVACY_JS } from './browserPrivacy'
 // Run these scripts in a dedicated isolated world. The page shares the DOM, but cannot
 // read or replace the object holding the actual nodes or forge refs with DOM attributes.
 export const TARGET_WORLD = 1009
+export const SEND_LABEL = /\bsend\b/i
 
 export const INTERACTIVE = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick]'
 
@@ -19,22 +20,51 @@ export const BEGIN_OBSERVATION_JS = `
   }
   const identity = el => JSON.stringify([el.getAttribute('role'), el.getAttribute('aria-label'),
     el.getAttribute('name'), el.getAttribute('type'), el.href, el.formAction, el.form?.action,
+    el.getAttribute('aria-labelledby')?.split(/\\s+/).map(id => document.getElementById(id)?.innerText),
+    el.labels?.[0]?.innerText, el.title, el.placeholder,
     el.isContentEditable ? null : el.innerText?.slice(0, 300)])
-  const remember = el => ({ el, rect: rect(el), identity: identity(el) })
+  const formOf = el => el.form || el.closest?.('form')
+  const remember = el => ({ el, rect: rect(el), identity: identity(el), form: formOf(el) })
   const refs = new Map()
   const focus = document.activeElement && remember(document.activeElement)
-  let changed = false
-  const invalidate = () => { changed = true }
-  const mutations = new MutationObserver(invalidate)
+  const accounts = () => {
+    const explicit = document.querySelectorAll('[data-account]')
+    return explicit.length ? explicit : document.querySelectorAll('[aria-label*=account i],[aria-label*=profile i]')
+  }
+  const observedAccounts = Array.from(accounts())
+  // Pixels depend on the whole layout. A ref still identifies the same node
+  // when an unrelated part of the page changes, such as a clock ticking.
+  let invalid = false, changed = false
+  const invalidate = () => { invalid = true }
+  const touched = new WeakSet(), removed = new WeakSet()
+  const noteChanges = records => {
+    for (const change of records) {
+      changed = true
+      for (let node = change.target; node && !touched.has(node); node = node.parentNode) touched.add(node)
+      // A form-associated control can be outside the form's subtree.
+      if (change.target.form) touched.add(change.target.form)
+      for (const node of change.removedNodes) removed.add(node)
+    }
+  }
+  const mutations = new MutationObserver(noteChanges)
   mutations.observe(document, { subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['href','role','type','name','aria-label','disabled','aria-disabled','hidden','inert','open','aria-modal','data-account','formaction','action','class','style'] })
+    attributeFilter: ['href','role','type','name','aria-label','aria-labelledby','disabled','aria-disabled','hidden','inert','open','aria-modal','data-account','form','formaction','action','class','style'] })
   addEventListener('pagehide', invalidate)
   addEventListener('resize', invalidate)
   const state = globalThis[Symbol.for('tomo.observation')] = {
-    observation, refs, remember, rect, identity, focus, position, scroll: position(),
-    valid: () => {
-      if (mutations.takeRecords().length) invalidate()
-      return !changed && viewport() === frame
+    observation, refs, remember, rect, identity, focus, accounts, position, scroll: position(),
+    valid: record => {
+      noteChanges(mutations.takeRecords())
+      if (invalid || viewport() !== frame) return false
+      if (!changed) return true
+      if (!record) return false
+      const current = accounts()
+      if (current.length !== observedAccounts.length ||
+          observedAccounts.some((el, i) => el !== current[i] || touched.has(el))) return false
+      const { el, form } = record
+      if (touched.has(el) || touched.has(form) || form !== formOf(el)) return false
+      for (let node = el; node; node = node.parentNode) if (removed.has(node)) return false
+      return true
     },
     stop: () => {
       mutations.disconnect()
@@ -86,9 +116,10 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const point = ${JSON.stringify(point ?? null)}
   const expectedText = ${JSON.stringify(expectedText ?? null)}
   const s = globalThis[Symbol.for('tomo.observation')]
-  if (!s || !s.valid() || s.observation !== observation || s.position() !== s.scroll) return null
+  if (!s || s.observation !== observation || s.position() !== s.scroll) return null
   const keyboard = check === 'press' || check === 'enter'
   let record = keyboard ? s.focus : s.refs.get(ref)
+  if (!s.valid(record)) return null
   if (!keyboard && !ref && s.sameLayout && Number.isFinite(x) && Number.isFinite(y)) {
     const under = document.elementFromPoint(x, y)
     if (!under || !s.sameLayout()) return null
@@ -102,7 +133,8 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
       s.rect(el) !== record.rect || el.closest('iframe,frame,[inert],[aria-disabled=true],:disabled') ||
       !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return null
   const editing = !keyboard && check !== 'click'
-  if (editing && (el.readOnly || !(el.isContentEditable || el.matches('textarea,input:not([type]),input:is([type=text],[type=search],[type=email],[type=tel],[type=url],[type=password],[type=number])')))) return null
+  const editor = !el.readOnly && (el.isContentEditable || el.matches('textarea,input:not([type]),input:is([type=text],[type=search],[type=email],[type=tel],[type=url],[type=password],[type=number])'))
+  if (editing && !editor) return null
   const focused = keyboard || check === 'select' || check === 'insert' || check === 'submit'
   if (focused && document.activeElement !== el) return null
   const pageKey = keyboard && el === document.body && !el.isContentEditable
@@ -134,7 +166,8 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const submits = !!form && submitControl(subject)
   const submitter = submits ? subject : form && (editing || check === 'enter') ? related.find(submitControl) : null
   if (submitter?.disabled && (check === 'enter' || check === 'submit')) return null
-  const account = document.querySelector('[data-account]') || document.querySelector('[aria-label*=account i],[aria-label*=profile i]')
+  const accounts = s.accounts()
+  const account = accounts.length === 1 ? accounts[0] : null
   const accountName = account && [account.getAttribute('data-account'), name(account)].filter(Boolean).join(' · ')
   const destination = subject.href || (subject.hasAttribute('formaction') && subject.formAction) ||
     (submitter?.hasAttribute('formaction') && submitter.formAction) || form?.action
@@ -142,6 +175,28 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const role = subject.matches('input:is([type=button],[type=submit],[type=reset],[type=image])') ? 'button' :
     subject.getAttribute('role') || subject.tagName.toLowerCase()
   const redact = fields.clean
+  // Derive the proposal from distinct live fields, never by parsing page text
+  // or treating a form endpoint as the recipient. Keep protected data local.
+  const sends = ${SEND_LABEL}
+  const sendButton = (editing || check === 'enter') && [...scope.querySelectorAll('button,[role=button],input[type=submit],input[type=button]')]
+    .some(button => sends.test(name(button)))
+  const isSend = sends.test(label) || (submitter && sends.test(name(submitter))) || sendButton
+  const draftField = pattern => {
+    const matches = related.filter(f => f.type !== 'hidden' && !submitControl(f) && pattern.test(name(f).trim().replace(/:$/, '')))
+    if (matches.length !== 1) return null
+    const field = matches[0]
+    if (protectedField(field) || !field.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})) return null
+    return field
+  }
+  const from = draftField(/^(?:from|sender|sending account)$/i)
+  const to = draftField(/^(?:to|recipient|recipients|send to)$/i)
+  const message = draftField(/^(?:message|body|content|message body|email body|compose message)$/i)
+  const proposed = f => f === el && editing && expectedText !== null ? expectedText : value(f)
+  const sender = from ? proposed(from) : account && !protectedField(account) &&
+    (account.getAttribute('data-account')?.trim() || name(account).replace(/^(?:account|profile)[: ]*/i, '').trim())
+  const send = isSend && sender && to && message
+    ? { account: sender, recipient: proposed(to), content: proposed(message) } : null
+  const complete = send && Object.values(send).every(v => typeof v === 'string' && v.trim() && redact(v) === v)
   const summary = [
     accountName && 'Account: ' + accountName,
     submitter && 'Submit: ' + name(submitter),
@@ -152,7 +207,8 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   ].filter(Boolean).join(' · ')
   // Keep the complete comparison inside this world. A field being filled is the only
   // allowed change, and only after the actual insert has happened.
-  const seal = JSON.stringify([label, role, submits, accountName, destination, form?.action, subject.href,
+  const seal = JSON.stringify([label, role, submits, !!isSend, !!editor, accountName, destination, form?.action, subject.href,
+    from && name(from), to && name(to), message && name(message),
     subject.formAction, submitter?.formAction, submitter && name(submitter), related.map(field =>
       [name(field), field === el && editing ? null : value(field), field.checked])])
   if (!point) {
@@ -167,5 +223,7 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   }
   if (point) return p
   return { ...p, url: redact(location.href), label: redact(label).slice(0, 240), role,
-    context: redact(summary).slice(0, 2000), submits, protected: protectedField(subject) }
+    context: redact(summary).slice(0, 2000), submits, protected: protectedField(subject),
+    editable: keyboard && !!editor && subject === el,
+    ...(isSend ? { send: complete ? send : null } : {}) }
 })()`

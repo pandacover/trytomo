@@ -6,7 +6,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
 import { toolLogInput } from '../browserActivity'
 import { BUILTINS } from './builtins'
-import { desktopAction, desktopBatch, type PlannedCall } from './batch'
+import { browserAction, desktopAction, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
@@ -845,7 +845,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (i.type === 'message')
         for (const p of (i.content as Array<{ type: string; text?: string }>) ?? []) if (p.type === 'output_text') text += (text ? '\n\n' : '') + (p.text ?? '')
     cost += costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
-    trace?.plan(calls.filter(desktopAction).length)
+    trace?.plan(calls.filter(desktopAction).length, calls.filter(browserAction).length)
     return { items: kept, text, calls, usage, incomplete, id }
   }
 
@@ -937,8 +937,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         let stopped = false
         for (const c of call.calls) {
           const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)
-          const action = trace && desktopAction(c) ? trace : undefined
-          action?.beginAction()
+          const browser = browserAction(c)
+          const action = browser || desktopAction(c) ? trace : undefined
+          action?.beginAction(browser ? 'browser' : 'desktop')
           if (skip && batch) action?.skip(stopped ? 'stopped' : batch.reason)
           else if (!c.def) action?.skip('unavailable')
           const outcome = save(await callTool(c, skip, batch?.deadline))

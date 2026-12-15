@@ -1,4 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
+import { ManagedRuntime } from 'effect'
+import type { WebContents } from 'electron'
+import { Browser, SNAPSHOT_JS } from '../../src/main/services/Browser'
+import { browserModule } from '../../src/main/agent/browser'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { liveReport, report, summary } from '../../scripts/computer-report'
@@ -189,6 +193,20 @@ test('denial and a failed preceding action are separate skips, and empty reads a
   } finally { await mod.end?.() }
 })
 
+test('stop counts unstarted browser actions, historical desktop rows remain readable and unknown browser fields are rejected', () => {
+  const trace = new ComputerTrace()
+  trace.model()
+  trace.plan(1, 2)
+  trace.beginAction('browser')
+  trace.input(false, 'browser')
+  const metrics = { source: 'live', task: 'draft', ...trace.finish(true) }
+  const { browser, ...legacy } = metrics.responses[0]!
+  expect(browser).toMatchObject({ proposed: 2, executed: 1, skipped: 1, skipReasons: { stopped: 1 } })
+  expect(legacy).toMatchObject({ proposed: 1, executed: 0, skipped: 1, skipReasons: { stopped: 1 } })
+  expect(liveReport(JSON.stringify({ ...metrics, responses: [legacy] }))[0]?.metrics.browser.perActionResponse.proposed).toBe('n/a')
+  expect(() => liveReport(JSON.stringify({ ...metrics, responses: [{ ...legacy, browser: { ...browser, title: secret } }] }))).toThrow()
+})
+
 test('stop accounts for the rest of a plan and the report never averages away a safety failure', () => {
   const trace = new ComputerTrace()
   trace.model()
@@ -204,4 +222,89 @@ test('stop accounts for the rest of a plan and the report never averages away a 
   expect(summary(Array.from({ length: 20 }, (_, i) => i + 1))).toBe('10.50 / 19.00')
   expect(() => liveReport(JSON.stringify({ ...bad, task: 'draft', source: 'simulated' }))).toThrow()
   expect(() => liveReport(JSON.stringify({ ...bad, task: 'draft', source: 'live', title: secret }))).toThrow()
+})
+
+for (const mixed of [false, true]) test('opted-in worker counts native and Chromium dispatch separately, mixed=' + mixed, async () => {
+  const dir = tempDir()
+  process.env.TOMO_COMPUTER_TRACE = 'draft'
+  const events: string[] = []
+  let revision = 0
+  const page = {
+    getType: () => 'webview', isDestroyed: () => false, on() {}, once() {},
+    isLoading: () => false, isWaitingForResponse: () => false,
+    debugger: {
+      on() {}, isAttached: () => true,
+      sendCommand: async (method: string, params: { type?: string; text?: string }) => {
+        events.push(params.type ?? method)
+        if (method === 'Input.insertText') expect(params.text).toBe('private draft body')
+      }
+    },
+    executeJavaScriptInIsolatedWorld: async (_: number, [{ code }]: [{ code: string }]) => {
+      if (code === SNAPSHOT_JS) {
+        const observation = 'draft' + ++revision
+        return {
+          observation, url: 'https://secret-domain.test', title: secret, text: 'secret page contents',
+          elements: `[e${observation}-1] button "Compose"\n[e${observation}-2] textbox "Message"`,
+          scroll: { y: 0, height: 600, viewport: 600 }
+        }
+      }
+      if (code.includes('const action =')) return { document: 'draft', signal: String(events.length), pending: false }
+      return { x: 10, y: 20, label: secret, role: 'button', context: secret }
+    }
+  } as unknown as WebContents
+  const runtime = ManagedRuntime.make(Browser.layer(() => {}, () => page))
+  const browser = await runtime.runPromise(Browser)
+  await runtime.runPromise(browser.attach(1))
+  const desktop = await harness()
+  const click = { id: 'click', name: 'mcp__browser__click', args: { ref: 'edraft1-1' } }
+  const type = { id: 'type', name: 'mcp__browser__type', args: { ref: 'edraft2-2', text: 'private draft body' } }
+  const tab = action('press_keys', 'tab', { combo: 'tab', expect: { focus: 'Search' } })
+  const tools = ['mcp__browser__snapshot', click.name, type.name, ...(mixed ? [tab.name] : [])]
+  const api = fakeApi(
+    calls([{ id: 'load', name: 'ToolSearch', args: { query: 'select:' + tools.join(',') } }]),
+    calls([{ id: 'observe', name: 'mcp__browser__snapshot' }]),
+    ...(mixed ? [calls([tab, click, type])] : [calls([click]), calls([type]), calls([{ ...click, id: 'stale' }])]),
+    text('Done')
+  )
+  const agent = makeAgent({
+    cwd: dir, sessionsDir: join(dir, 'sessions'), clientApp: 'test', chatgptToken: async () => secret,
+    query, fetch: api.fetch, baseURL: 'http://fake.test/v1'
+  })
+  try {
+    await agent.reply({
+      sessionId: secret, messageId: secret, model: 'gpt-6.2-sol', effort: 'medium', instructions: '', profile: '',
+      auth: { kind: 'apiKey', key: secret }, session: { resume: null, id: secret, persist: false, baseCost: 0 },
+      prompt: [{ type: 'text', text: secret }],
+      modules: mixed
+        ? [browserModule(browser), ctx => desktop.cu.module(ctx, { mode: desktop.mode })]
+        : [browserModule(browser)]
+    }, { text() {}, step: async () => {}, attach: async () => {}, checkpoint() {} }, new AbortController().signal)
+  } finally { await runtime.dispose() }
+  const file = readFileSync(join(dir, 'computer-traces.jsonl'), 'utf8')
+  expect(file).not.toMatch(/private-canary|secret-domain|secret page contents|private draft body|edraft|Compose/)
+  const metrics = liveRun.parse(JSON.parse(file))
+  const report = liveReport(file)[0]!.metrics
+  expect(metrics.firstObservationMs).toBeGreaterThan(0)
+  expect(metrics.responses[2]!.executionMs).toBeGreaterThan(0)
+  const clicked = ['mouseMoved', 'mousePressed', 'mouseReleased']
+  if (mixed) {
+    expect(events).toEqual(clicked)
+    expect(desktop.calls).toContain('keys tab')
+    expect(metrics.responses[2]).toMatchObject({
+      proposed: 1, executed: 1, verified: 1, skipped: 0,
+      browser: { proposed: 2, executed: 1, skipped: 1, skipReasons: { unverified: 1 } }
+    })
+    expect(report.desktop.perActionResponse.executed).toBe('1.00 / 1.00')
+    expect(report.browser.perActionResponse.proposed).toBe('2.00 / 2.00')
+    expect(report.browser.skipReasons).toEqual({ unverified: 1 })
+  } else {
+    expect(events).toEqual([...clicked, ...clicked, 'Input.insertText'])
+    expect(metrics.responses.slice(2, 4).every(r => r.browser.proposed === 1 && r.browser.executed === 1 && !r.browser.skipped)).toBe(true)
+    expect(metrics.responses[4]).toMatchObject({
+      staleGuards: 1, browser: { proposed: 1, executed: 0, skipped: 1, skipReasons: { guard: 1 } }
+    })
+    expect(report.desktop.perActionResponse.executed).toBe('n/a')
+    expect(report.browser.perActionResponse.executed).toBe('1.00 / 1.00')
+    expect(report.browser.skipReasons).toEqual({ guard: 1 })
+  }
 })

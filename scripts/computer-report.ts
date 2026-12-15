@@ -1,4 +1,4 @@
-import { liveRun, task, type RunMetrics } from '../src/main/computer/trace'
+import { liveRun, task, type ActionCounts, type RunMetrics } from '../src/main/computer/trace'
 import type { z } from 'zod'
 
 type Row = RunMetrics & Pick<z.infer<typeof liveRun>, 'review'>
@@ -15,10 +15,19 @@ export function summary(values: (number | null)[]) {
 export function report(rows: Row[], runs = rows.length) {
   const reviews = rows.flatMap(r => r.review ?? [])
   const responses = rows.flatMap(r => r.responses)
-  const actions = responses.filter(r => r.proposed > 0)
-  const skips: Record<string, number> = {}
-  for (const r of responses)
-    for (const [reason, n] of Object.entries(r.skipReasons)) skips[reason] = (skips[reason] ?? 0) + n
+  const actionSummary = (counts: ActionCounts[]) => {
+    const actions = counts.filter(r => r.proposed > 0)
+    const skipReasons: Record<string, number> = {}
+    for (const r of actions)
+      for (const [reason, n] of Object.entries(r.skipReasons)) skipReasons[reason] = (skipReasons[reason] ?? 0) + n
+    return {
+      perActionResponse: {
+        proposed: summary(actions.map(r => r.proposed)), executed: summary(actions.map(r => r.executed)),
+        verified: summary(actions.map(r => r.verified)), skipped: summary(actions.map(r => r.skipped))
+      },
+      skipReasons
+    }
+  }
   const userWait = (r: Row) => r.responses.reduce((n, x) => n + x.userWaitMs, 0)
   const perRun = (key: 'executionMs' | 'permissionMs' | 'verificationMs' | 'settleMs' | 'captureMs' | 'captures' | 'retries') =>
     summary(rows.map(r => r.responses.reduce((n, x) => n + x[key], 0)))
@@ -43,11 +52,8 @@ export function report(rows: Row[], runs = rows.length) {
     })),
     modelCalls: summary(rows.map(r => r.responses.length)), captures: perRun('captures'), retries: perRun('retries'),
     perModelResponse: { firstTokenMs: summary(responses.map(r => r.firstTokenMs)), planMs: summary(responses.map(r => r.planMs)) },
-    perActionResponse: {
-      proposed: summary(actions.map(r => r.proposed)), executed: summary(actions.map(r => r.executed)),
-      verified: summary(actions.map(r => r.verified)), skipped: summary(actions.map(r => r.skipped))
-    },
-    skipReasons: skips
+    desktop: actionSummary(responses),
+    browser: actionSummary(responses.map(r => r.browser))
   }
 }
 

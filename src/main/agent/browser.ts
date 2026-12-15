@@ -97,17 +97,24 @@ export const browserModule =
   (ctx) => {
     /** Element names from the latest snapshot, by ref, for readable step labels. */
     const refs = new Map<string, string>()
-    const inputGuards = (tool: string) => guards.forInput?.(tool) ?? guards
+    const trace = ctx.computerTrace
     let controlsPanel = false
     const ended = new AbortController()
     const signal = AbortSignal.any([ctx.signal, ended.signal])
+    const onDispatch = trace && (() => trace.input(signal.aborted, 'browser'))
+    const inputGuards = (tool: string) => {
+      const current = guards.forInput?.(tool) ?? guards
+      return onDispatch ? { ...current, onDispatch } : current
+    }
     const nameOf = (ref: string | undefined) => (ref && refs.get(ref)) || ref || 'the page'
     const by = { sessionId: ctx.sessionId, messageId: ctx.messageId }
     const status = (label: string) => Effect.gen(function* () {
       yield* browser.status(scrubSecrets(label), by)
+      trace?.activity()
       controlsPanel = true
     })
     const remember = (snap: PageSnapshot) => {
+      if (snap.elements || snap.text || snap.title) trace?.observation()
       refs.clear()
       for (const line of snap.elements.split('\n')) {
         const m = /^\[(e[a-z0-9]+(?:-\d+)?)\] (\S+) "([^"]*)"/.exec(line)
@@ -121,10 +128,12 @@ export const browserModule =
       const request = (extra as { signal?: AbortSignal } | undefined)?.signal
       const call = request ? AbortSignal.any([signal, request]) : signal
       call.throwIfAborted()
+      const end = trace?.time('executionMs')
       const outcome = await Effect.runPromise(
         work.pipe(
           Effect.catch((e: { message: string; stale?: boolean; refresh?: boolean }) =>
             Effect.gen(function* () {
+              if (e.stale) trace?.stale()
               const message = safeError(e.message)
               let evidence = ''
               if (e.stale && e.refresh !== false && guards.canObserve?.() !== false && !guards.beforeInput?.()) {
@@ -142,7 +151,7 @@ export const browserModule =
           )
         ),
         { signal: call }
-      )
+      ).finally(end)
       call.throwIfAborted()
       const { label, detail, ...step } = outcome.step
       await ctx.step({ tool: `browser_${name}`, label: scrubSecrets(label), ...step, ...(detail ? { detail: scrubSecrets(detail) } : {}) })
@@ -173,6 +182,7 @@ export const browserModule =
           run('search', Effect.gen(function* () {
             const query = a.query.trim()
             const results = yield* browser.search(query)
+            if (results.length) trace?.observation()
             return say(describeResults(query, results), { label: `Searched “${clip(scrubSecrets(query), 60)}”`, ok: true, ...(results.length ? {} : { detail: 'No results' }) })
           }))(extra),
         { searchHint: 'web search engine: look something up online, find pages, research, news, facts', annotations: { readOnlyHint: true, openWorldHint: true } }
@@ -186,6 +196,7 @@ export const browserModule =
             const url = a.url?.trim() || null
             if (!url) yield* status('Reading the page')
             const page = yield* browser.read(url)
+            if (page.text) trace?.observation()
             return say(describeReading({ ...page, text: scrubSecrets(page.text) }, a.offset ?? 0, !!url), { label: `Read ${clip(scrubSecrets(page.title || host(page.url)), 70)}`, ok: true, detail: host(page.url) })
           }))(extra),
         { searchHint: 'read a web page article text, open a link or URL and read it', annotations: { readOnlyHint: true, openWorldHint: true } }
@@ -194,7 +205,7 @@ export const browserModule =
         'navigate',
         'Open a URL (or a search query) in the browser and list what is on the page.',
         { url: z.string().describe('A URL, or words to search for') },
-        (a) => run('navigate', withSnap(`Opened ${host(a.url)}`, browser.navigate(a.url), 4000))(),
+        (a) => run('navigate', withSnap(`Opened ${host(a.url)}`, browser.navigate(a.url, onDispatch), 4000))(),
         { searchHint: 'open a website, go to a URL, visit a page in the browser', annotations: { openWorldHint: true } }
       ),
       tool(
@@ -245,7 +256,7 @@ export const browserModule =
         'history',
         'Go back, go forward, or reload the page.',
         { action: z.enum(['back', 'forward', 'reload']) },
-        (a) => run('history', withSnap(a.action === 'reload' ? 'Reloaded the page' : `Went ${a.action}`, browser.history(a.action)))(),
+        (a) => run('history', withSnap(a.action === 'reload' ? 'Reloaded the page' : `Went ${a.action}`, browser.history(a.action, onDispatch)))(),
         { searchHint: 'browser back button, forward, reload or refresh the page' }
       ),
       tool(
@@ -256,6 +267,7 @@ export const browserModule =
           run('screenshot', Effect.gen(function* () {
             yield* status(a.save ? 'Taking a screenshot' : 'Looking at the page')
             const shot = yield* browser.screenshot()
+            trace?.observation()
             const image = { type: 'image' as const, data: shot.dataUrl.replace(/^data:[^,]*,/, ''), mimeType: 'image/jpeg' }
             const token = { type: 'text' as const, text: `Observation: ${shot.observation} (required for clicks by x and y)` }
             if (!a.save) return { content: [token, image], step: { label: 'Looked at the page', ok: true } }

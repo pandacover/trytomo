@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ManagedRuntime } from 'effect'
+import { browserAuthorization } from '../../src/main/agent/browserApproval'
 import { Browser } from '../../src/main/services/Browser'
 
 if (!process.versions.electron) {
@@ -87,6 +88,52 @@ if (!process.versions.electron) {
         await assert.rejects(run(effect), err => err.stale === true)
         assert.deepEqual(await js('events'), allowed)
       }
+
+      // Exercise the real form extractor and approval policy on a local page.
+      // Supply the fixture's synthetic HTTPS origin at the policy boundary.
+      const cards = []
+      const authorize = browserAuthorization(async (_, detail) => { cards.push(detail); return true })
+      const guarded = { authorize: (p, signal) => authorize({ ...p, url: 'https://mail.test/draft' }, signal) }
+      await reset()
+      await js(`form.action = 'https://mail.test/send'
+        form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Hello</textarea>')
+        recipient.remove()`)
+      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, guarded)))
+      assert.deepEqual(await js('events'), [])
+      assert.deepEqual(cards, [])
+
+      await reset()
+      await js(`draft.innerText = 'Compose'
+        form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Hello</textarea>')
+        document.body.insertAdjacentHTML('beforeend', '<output id="clock">12:00</output>')`)
+      const composing = await run(b.snapshot)
+      await js("clock.innerText = '12:01'")
+      await run(b.click({ ref: ref(composing, 'Compose') }, guarded))
+      await js('subject.focus()')
+      await run(b.press('Ctrl+A', (await run(b.snapshot)).observation, guarded))
+      assert.deepEqual(cards, [])
+      await run(b.press('Ctrl+Enter', (await run(b.snapshot)).observation, guarded))
+      assert.equal(cards.length, 1)
+      assert.match(cards[0], /Hello/)
+      assert.match(cards[0], /one@example.test/)
+      assert.match(cards[0], /alice/)
+      const prior = await js('events')
+      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, guarded)))
+      assert.deepEqual(await js('events'), prior)
+      assert.equal(cards.length, 1)
+
+      // A valid draft must still match after the user decides. Changing a
+      // textarea's value does not fire a DOM mutation record.
+      await reset()
+      await js(`form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Original</textarea>')`)
+      const changeBody = browserAuthorization(async (_, detail) => {
+        assert.match(detail, /Original/)
+        await js("form.querySelector('textarea').value = 'Different'")
+        return true
+      })
+      await stale(b.click({ ref: ref(await run(b.snapshot), 'Send') }, {
+        authorize: (p, signal) => changeBody({ ...p, url: 'https://mail.test/draft' }, signal)
+      }))
 
       const start = await reset()
       assert.equal(await run(b.evaluate('return document.title')), 'Draft')
