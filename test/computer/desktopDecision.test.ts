@@ -72,7 +72,46 @@ const button: DesktopTarget = {
   x: 5, y: 5, width: 30, height: 30, name: 'Inspector', type: 'Button', nativeId: 'private-id',
   hitId: 'private-hit', enabled: true, ancestors: [{type: 'ToolBar', name: 'Tools'}], actions: ['invoke']
 }
-const pen: UiElement = { id: 1, type: 'RadioButton', name: 'Brush', selected: true, x: 65, y: 15, width: 20, height: 20 }
+const pen: UiElement = { id: 1, nativeId: 'brush', type: 'RadioButton', name: 'Brush', selected: true, x: 65, y: 15, width: 20, height: 20 }
+for (const name of ['windows', 'macos'] as const) {
+  test(name + ' direct Inspector checks ignore unrelated status text without scanning 650 controls', async () => {
+    for (const sheet of [false, true]) {
+      const trace = new ComputerTrace()
+      trace.model()
+      const control = { ...button, panel: 'Timeline tools', modal: false }
+      const status = { ...pen, type: 'StaticText', name: 'Rendering 10%' }
+      let scans = 0, presses = 0
+      const {p} = fakePlatform({
+        ...base, name,
+        pointAt: async () => ({ window, control }),
+        uiTree: async limit => {
+          scans++
+          return { window, elements: Array(650).fill(status).slice(0,limit), truncated: true }
+        },
+        click: async (_x, _y, _b, _n, _m, id, form, evidence) => {
+          expect(id).toBe(control.hitId)
+          expect(form).toBeUndefined()
+          expect(evidence).toBeUndefined()
+          status.name = 'Rendering 20%'
+          if (sheet) throw new DesktopInputError('unsafe_ancestor')
+          presses++
+        }
+      })
+      const c = makeControl(p)
+      c.bind(() => true, () => true, () => Effect.succeed(false), trace)
+      const result = await run(Effect.result(c.click(10, 10, 'left', 1)))
+      expect(result._tag).toBe(sheet ? 'Failure' : 'Success')
+      expect(status.name).toBe('Rendering 20%')
+      expect(scans).toBe(0)
+      expect(presses).toBe(sheet ? 0 : 1)
+      const decisions = trace.finish().responses[0]!.decisions!
+      expect(decisions).toHaveLength(1)
+      expect(decisions[0]).toMatchObject({ platform: name, inspections: 0, reason: sheet ? 'unsafe_ancestor' : 'routine' })
+      expect(decisions[0]!.elapsedMs).toBeGreaterThanOrEqual(0)
+    }
+  })
+}
+
 for (const mode of ['recover', 'ambiguous', 'replaced', 'timeout', 'stopped', 'denied', 'modal', 'user']) {
   test('bounded read-only inspection and decision trace, ' + mode, async () => {
     const trace = new ComputerTrace()
@@ -89,11 +128,12 @@ for (const mode of ['recover', 'ambiguous', 'replaced', 'timeout', 'stopped', 'd
         if (mode === 'timeout') await new Promise(() => {})
         if (mode === 'stopped') c.cancel()
         if (mode === 'user') cursor += 100
-        return { window: {...window, modal: mode === 'modal'}, elements: mode === 'ambiguous' ? [] : [pen] }
+        return { window: {...window, modal: mode === 'modal'}, elements: mode === 'ambiguous' ? [] : [pen, { ...pen, id: 2, nativeId: 'panel', type: 'Group', name: 'Timeline' }] }
       },
-      click: async (_,__,___,____,_____,id,form) => {
+      click: async (_,__,___,____,_____,id,form,evidence) => {
         expect(id).toBe(button.hitId)
-        expect(form).toEqual([pen])
+        expect(form).toBeUndefined()
+        expect(evidence).toEqual([pen])
         presses++
       }
     })

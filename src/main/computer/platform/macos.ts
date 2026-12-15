@@ -221,7 +221,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
 
   const guardedClick = async (hitId: string, x: number, y: number, button: number, down: number, up: number,
-    count: number, flags: number, expectedForm?: readonly UiElement[]) => {
+    count: number, flags: number, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[]) => {
     const signature = signatures.get(hitId)
     signatures.delete(hitId)
     if (!signature || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isInteger(count) || count < 1 || count > 3)
@@ -235,8 +235,8 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     try {
       await withStroke(stop.signal, async (marker, cancelled) => {
         const failure = await jxa<{reason?: LookupReason; moved?: {x: number; y: number}} | null>(`
-          const {ownerPid,x,y,button,down,up,count,flags,signature,form,marker,cancelled,deadline} =
-            ${JSON.stringify({ownerPid: opts.ownerPid, x,y,button,down,up,count,flags,signature,form,marker,cancelled,deadline})};
+          const {ownerPid,x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline} =
+            ${JSON.stringify({ownerPid: opts.ownerPid, x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline})};
           ${MAC_WINDOWS} ${MAC_HIT} ${form ? MAC_CONTROLS + MAC_TREE : ''}
           ${MAC_HIT_CLICK}`, timeout + 250)
         checkpoint(gen)
@@ -444,10 +444,10 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     cursor: () => jxa(`ObjC.import('CoreGraphics'); const p = $.CGEventGetLocation($.CGEventCreate(null)); return { x: p.x, y: p.y };`),
     move: async (x, y) => void (await mouse([[5, x, y]])),
     pointAt,
-    click: async (x, y, button, count, modifiers = [], hitId, expectedForm) => {
+    click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence) => {
       const [down, up, btn] = button === 'right' ? [3, 4, 1] : button === 'middle' ? [25, 26, 2] : [1, 2, 0]
-      if (hitId) return guardedClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm)
-      if (expectedForm) throw new DesktopInputError('missing_identity')
+      if (hitId) return guardedClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence)
+      if (expectedForm || editorEvidence) throw new DesktopInputError('missing_identity')
       const evs: Array<[number, number, number, number?]> = [[5, x, y]]
       for (let i = 1; i <= Math.min(3, Math.max(1, count)); i++) evs.push([down, x, y, i], [up, x, y, i])
       // The modifiers ride on the mouse events' flags, so no key is ever left held.
@@ -565,7 +565,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
           ${MAC_CONTROLS} ${MAC_TREE}
           const ownerPid = ${opts.ownerPid}, deadline = ${Date.now() + timeout}, cancelled = null;
           ${MAC_HIT}
-          const proof = ${JSON.stringify({ signature, form, point: check.point, focus: check.focusId })};
+          const proof = ${JSON.stringify({ signature, form, editorEvidence: check.editorEvidence, point: check.point, focus: check.focusId })};
           try {
             checkTarget();
             const front = frontProcess(), win = front.windows[0];
@@ -577,6 +577,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
                   JSON.stringify(tree.elements.map(({ref,...item}) => item)) !== JSON.stringify(proof.form))
                 return 'target_changed';
             }
+            checkEditor(proof.editorEvidence);
             if (proof.point && resolve(proof.point.x,proof.point.y).signature !== proof.signature) return 'target_changed';
             const focus = readFocus(front, false);
             if (!focus || focus.id !== proof.focus || win.sheets().length) return 'target_changed';

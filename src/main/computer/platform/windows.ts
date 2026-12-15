@@ -308,9 +308,9 @@ export const makeWindowsPlatform = (opts: {
     cursor: () => call('cursor'),
     pressed: () => call<{ x: number; y: number } | null>('pressed'),
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
-    click: async (x, y, button, count, modifiers = [], hitId, expectedForm) => {
+    click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence) => {
       const result = await call<{ reason?: LookupReason; moved?: { x: number; y: number } } | null>('click', {
-        x, y, button, count, hitId, expectedForm, ...(modifiers.length ? { mods: modifiers.join(',') } : {})
+        x, y, button, count, hitId, expectedForm, editorEvidence, ...(modifiers.length ? { mods: modifiers.join(',') } : {})
       })
       if (result?.reason) throw new DesktopInputError(result.reason, result.moved)
     },

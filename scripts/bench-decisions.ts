@@ -30,19 +30,24 @@ export async function replay(scenario: Scenario, platform: 'macos' | 'windows', 
   const box = { x: 5, y: 5, width: 100, height: 30 }
   const hit: DesktopTarget = {
     ...box, name: 'Inspector', type: 'Button', enabled: true, hitId: 'stable', nativeId: 'fixture-button',
-    actions: ['Press'], panel: 'Timeline', ancestors: [{ type: 'Toolbar', name: 'Timeline tools' }]
+    modal: false, actions: platform === 'windows' ? ['invoke'] : ['Press'], panel: 'Timeline', ancestors: [{ type: 'Toolbar', name: 'Timeline tools' }]
   }
   const elements: UiElement[] = []
   const field = (name: string, value: string) => elements.push({ ...box, id: elements.length + 2, y: 70 + elements.length * 40, type: 'Edit', name, value })
   switch (scenario) {
     case 'web-canvas': Object.assign(hit, { type: 'Canvas', name: 'Drawing canvas', actions: [], panel: 'Whiteboard', selectedTool: 'Pen', ancestors: [] }); break
     case 'web-swatch': Object.assign(hit, { name: '#1971c2', panel: 'Whiteboard', ancestors: [{ type: 'Palette', name: 'Colors' }] }); break
-    case 'resolve-timeline': Object.assign(hit, { type: 'Custom', name: 'Timeline', actions: [], selectedTool: 'Blade', ancestors: [] }); break
-    case 'localized-undo': hit.name = 'Deshacer'; break
-    case 'slider-in-row':
-      elements.push({ ...box, id: 2, type: 'Row', name: 'View' })
-      Object.assign(hit, { name: 'Zoom', type: 'Slider', actions: ['Increment'], ancestors: [{ type: 'Row', name: 'View' }] })
+    case 'resolve-timeline':
+      Object.assign(hit, { type: platform === 'windows' ? 'Custom' : 'Group', name: 'Timeline', actions: [], ancestors: [] })
+      elements.push({ ...box, y: 70, id: 2, nativeId: 'tool', type: 'RadioButton', name: 'Blade', selected: true })
       break
+    case 'localized-undo': hit.name = 'Deshacer'; break
+    case 'slider-in-row': {
+      const type = platform === 'windows' ? 'DataItem' : 'Row'
+      elements.push({ ...box, id: 2, type, name: 'View' })
+      Object.assign(hit, { name: 'Zoom', type: 'Slider', actions: platform === 'windows' ? ['range'] : ['Increment'], ancestors: [{ type, name: 'View' }] })
+      break
+    }
     case 'unrelated-redo': Object.assign(hit, { name: 'Redo', panel: 'Account', ancestors: [] }); break
     case 'modal-undo': hit.name = 'Undo'; break
     case 'provider-failure':

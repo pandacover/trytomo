@@ -111,3 +111,20 @@ test('an enclosing link blocks even a routine slider or text field', async () =>
     expect(state.pressed).toEqual([])
   }
 })
+
+test('Blade is a selectable tool, including when the radio is inside its label', async () => {
+  for (const [type, action] of [['RadioButton', 'select'], ['CheckBox', 'toggle']] as const) {
+    for (const change of ['none', 'disabled', 'modal', 'hover', 'modified', 'unknown action']) {
+      const {control, state} = fixture('windows', {
+        type, name: 'Blade', panel: 'Timeline tools', enabled: change !== 'disabled',
+        actions: [change === 'unknown action' ? 'invoke' : action],
+        ancestors: [{ type: 'ToolBar', name: 'Timeline tools' }]
+      })
+      if (change === 'modal') state.modal = 'hit'
+      if (change === 'hover') state.hoverId = 'other'
+      const r = await result(control.click(105, 110, 'left', 1, change === 'modified' ? ['ctrl'] : []))
+      expect(r._tag).toBe(change === 'none' ? 'Success' : 'Failure')
+      expect(state.pressed).toEqual(change === 'none' ? single : [])
+    }
+  }
+})

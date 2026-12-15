@@ -18,7 +18,9 @@ public static class ClickFixture
     static AutomationElement root, hit, radio;
     static string fault;
     static int nextId, downs, ups, scans;
-    static Action hover;
+    static Action hover, afterPair;
+    static Data selected;
+    static object ElementState(int id) { return selected; }
     static void FailAt(string stage)
     {
         if (fault == stage) throw new InvalidOperationException(Private);
@@ -53,6 +55,11 @@ public static class ClickFixture
             if (fault == "stale") throw new ElementNotAvailableException(Private);
             return hit;
         }
+        public AutomationElement FindFirst(TreeScope scope, Condition cond)
+        {
+            Require(scope == TreeScope.Children && this == root, "unexpected subtree search");
+            return fault == "sheet" ? root : null;
+        }
         public List<AutomationElement> FindAll(TreeScope scope, Condition cond)
         {
             FailAt("children");
@@ -64,6 +71,13 @@ public static class ClickFixture
             IsValuePatternAvailableProperty = new object();
         public object GetCurrentPropertyValue(object property, bool ignoreDefault = false)
         {
+            if (property == IsRangeValuePatternAvailableProperty) return ControlType == ControlType.Slider;
+            if (ControlType == ControlType.ListItem || ControlType == ControlType.DataItem)
+            {
+                if (property == IsInvokePatternAvailableProperty && fault == "unknown") return null;
+                if (property == IsSelectionItemPatternAvailableProperty && fault == "selectable") return true;
+                if (property == IsInvokePatternAvailableProperty && fault == "actionable") return true;
+            }
             if (property == IsInvokePatternAvailableProperty) return ControlType == ControlType.Button;
             return property == IsSelectionItemPatternAvailableProperty && ControlType == ControlType.RadioButton;
         }
@@ -86,7 +100,7 @@ public static class ClickFixture
     struct POINT { public int X, Y; }
     struct RECT { public int Left, Top, Right, Bottom; }
     static POINT cursor;
-    static void CheckTarget(bool pointer) { CheckCancel(); }
+    static void CheckTarget(bool pointer) { CheckCancel(); FailAt("foreground"); }
     static void CheckCancel() { if (fault == "cancel") throw new OperationCanceledException(); }
     static bool GetCursorPos(out POINT p) { p = cursor; return true; }
     static bool SetCursorPos(int x, int y)
@@ -101,7 +115,7 @@ public static class ClickFixture
     const uint MOUSEEVENTF_LEFTDOWN = 2, MOUSEEVENTF_LEFTUP = 4, MOUSEEVENTF_RIGHTDOWN = 8,
         MOUSEEVENTF_RIGHTUP = 16, MOUSEEVENTF_MIDDLEDOWN = 32, MOUSEEVENTF_MIDDLEUP = 64;
     static bool MatchesForm(object[] expectedForm) { return true; }
-    static short GetAsyncKeyState(int key) { return 0; }
+    static short GetAsyncKeyState(int key) { return fault == "physical" ? (short)-1 : (short)0; }
     struct INPUT { public uint flags; }
     static INPUT Key(ushort vk, ushort scan, uint flags) { throw new Exception("unexpected key"); }
     static INPUT Mouse(uint flags, uint data) { return new INPUT { flags = flags }; }
@@ -117,6 +131,7 @@ public static class ClickFixture
     {
         if (fault == "partial") { Send(events[0]); return 1; }
         Send(events);
+        if (afterPair != null) afterPair();
         return n;
     }
 
@@ -146,7 +161,7 @@ public static class ClickFixture
 
     static void Reset(bool canvas = false, int depth = 0, ControlType wrapper = null)
     {
-        downs = ups = scans = 0; fault = null; hover = null;
+        downs = ups = scans = 0; fault = null; hover = afterPair = null;
         var bounds = new Rect(0, 0, 900, 600);
         root = new AutomationElement(ControlType.Window, "", bounds) { NativeWindowHandle = 1 };
         var parent = new AutomationElement(ControlType.Document, "", bounds, root);
@@ -222,6 +237,72 @@ public static class ClickFixture
         Require(downs == 1 && Str(changed, "reason") == "target_changed", "pressed after editor panel changed");
     }
 
+    // Export the actual resolver evidence for replay through the TypeScript
+    // dispatcher. The tree contains only the controls exposed by UiTree.
+    static void Replay(string scenario, ControlType rowType = null, string mode = null)
+    {
+        Reset();
+        var panel = new AutomationElement(ControlType.Pane, "Timeline", root.BoundingRectangle, root);
+        var bar = new AutomationElement(ControlType.ToolBar, "Timeline tools", root.BoundingRectangle, panel);
+        var tree = new List<object>();
+        fault = mode;
+        if (rowType != null)
+        {
+            var row = new AutomationElement(rowType, "Transform", root.BoundingRectangle, panel);
+            hit = new AutomationElement(ControlType.Slider, "Zoom", hit.BoundingRectangle, row);
+        }
+        else if (scenario == "blade")
+        {
+            hit = new AutomationElement(ControlType.Group, "Blade", hit.BoundingRectangle, bar);
+            radio = new AutomationElement(ControlType.RadioButton, "Blade", radio.BoundingRectangle, hit);
+        }
+        else
+        {
+            hit = new AutomationElement(ControlType.Custom, "Timeline", hit.BoundingRectangle, panel);
+            if (scenario == "selected")
+            {
+                selected = new Data { {"id", 7}, {"nativeId", "7"}, {"name", "Selection"}, {"type", "RadioButton"},
+                    {"x", 8}, {"y", 20}, {"width", 16}, {"height", 16}, {"selected", true}, {"disabled", false} };
+                tree.Add(selected);
+            }
+        }
+        var lookup = (Data)PointAt(102, 102, 1500, true);
+        var control = lookup["control"] as Data;
+        bool safe = mode == null;
+        if (safe)
+        {
+            Require(control != null && !control.ContainsKey("selectedTool"), "unexpected " + scenario + " evidence");
+            if (scenario == "selected")
+            {
+                var proof = new object[] { new Data(selected) };
+                Click(102, 102, "left", 1, "", Str(control,"hitId"), null, proof);
+                hover = () => selected["selected"] = false;
+                var changed = (Data)Click(102, 102, "left", 1, "", Str(control,"hitId"), null, proof);
+                Require(downs == 1 && Str(changed,"reason") == "target_changed", "lost selected tool after hover");
+                selected["selected"] = true;
+            }
+        }
+        else Require(control == null && Str(lookup,"reason") == "unsafe_ancestor", scenario + " unsafe row");
+        Console.WriteLine(NewJson().Serialize(new Data { {"scenario", scenario}, {"hit", lookup}, {"elements", tree} }));
+    }
+
+    static void RepeatClick(string change)
+    {
+        Reset();
+        hit = new AutomationElement(ControlType.ListItem, "Item", hit.BoundingRectangle, root);
+        var control = (Data)((Data)PointAt(102, 102, 1500, true))["control"];
+        afterPair = () => {
+            if (change == "replacement") hit = new AutomationElement(ControlType.Button, "Other", hit.BoundingRectangle, root);
+            if (change == "pointer") cursor.X++;
+            fault = change;
+        };
+        bool uncertain = false;
+        try { Click(102, 102, "left", 2, "", Str(control, "hitId")); }
+        catch (Exception e) { uncertain = e.Message.Contains("Uncertain"); }
+        Require(downs == (change == "stable" ? 2 : 1) && ups == downs, "double-click " + change + " sent " + downs + " presses");
+        Require(uncertain == (change != "stable"), "wrong partial delivery outcome");
+    }
+
     public static void Test()
     {
         Reset();
@@ -269,6 +350,17 @@ public static class ClickFixture
         Reset();
         try { Exercise("cancelled hover", false, () => fault = "cancel"); throw new Exception("hover cancellation suppressed"); }
         catch (OperationCanceledException) { Require(downs == 0, "pressed after cancellation"); }
+        foreach (var change in new[] { "stable", "replacement", "foreground", "pointer", "physical", "property" })
+            RepeatClick(change);
+        Reset(); Exercise("sibling modal during hover", false, () => fault = "sheet", "unsafe_ancestor");
+        Replay("data", ControlType.DataItem);
+        Replay("list", ControlType.ListItem);
+        Replay("actionable", ControlType.DataItem, "actionable");
+        Replay("selectable", ControlType.ListItem, "selectable");
+        Replay("unknown", ControlType.DataItem, "unknown");
+        Replay("selected");
+        Replay("missing");
+        Replay("blade");
         EditorTarget(ControlType.Button);
         EditorTarget(ControlType.Button, true);
         EditorTarget(ControlType.Custom);

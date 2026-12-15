@@ -14,7 +14,7 @@ const box = { x: 400, y: 250, width: 100, height: 40 }
 function replay(platform: 'windows' | 'macos', changes: Partial<DesktopTarget> = {}) {
   const control: DesktopTarget = {
     ...box, name: 'Inspector', type: 'Button', hitId: 'hit-1', nativeId: 'n1', enabled: true,
-    actions: [platform === 'windows' ? 'invoke' : 'Press'], panel: 'Timeline', selectedTool: 'Selection',
+    actions: [platform === 'windows' ? 'invoke' : 'Press'], panel: 'Timeline', modal: false,
     ancestors: [{ type: platform === 'windows' ? 'ToolBar' : 'Toolbar', name: 'Timeline tools' }], ...changes
   }
   const fields: UiElement[] = [
@@ -22,13 +22,18 @@ function replay(platform: 'windows' | 'macos', changes: Partial<DesktopTarget> =
     { ...box, id: 2, y: 100, type: 'Edit', name: 'Target file', value: 'A.mov' },
     { ...box, id: 3, y: 160, type: 'Edit', name: 'New content', value: 'synthetic blue frame' }
   ]
+  if (control.name === 'Timeline') fields.splice(0, fields.length, {
+    ...box, id: 7, nativeId: 'tool', y: 100, type: 'RadioButton', name: 'Selection', selected: true
+  })
   const state = { hovered: control.hitId, presses: 0, cards: [] as string[], approve: () => false }
   const decisions: Decision[] = []
   const { p } = fakePlatform({
     name: platform, foreground: async () => window, restoreFocus: async () => window,
     pointAt: async () => ({ window, control }),
     uiTree: async () => ({ window, elements: structuredClone(fields) }),
-    click: async (_x, _y, _button, _count, _modifiers, id, form) => {
+    click: async (_x, _y, _button, _count, _modifiers, id, form, evidence) => {
+      if (control.name === 'Timeline' && !evidence?.some(e => e.selected && e.nativeId === 'tool'))
+        throw new DesktopInputError('target_changed')
       if (!id || id !== state.hovered || (control.name === 'Overwrite' && JSON.stringify(form) !== JSON.stringify(fields)))
         throw new DesktopInputError('target_changed')
       state.presses++
@@ -39,8 +44,8 @@ function replay(platform: 'windows' | 'macos', changes: Partial<DesktopTarget> =
     return state.approve()
   }), Date.now, d => decisions.push(d))
   const run = async () => {
-    await Effect.runPromise(Effect.result(dispatch(window, click, () => true, ({ hitId, expectedForm }) =>
-      p.click(click.x, click.y, 'left', 1, undefined, hitId, expectedForm))))
+    await Effect.runPromise(Effect.result(dispatch(window, click, () => true, ({ hitId, expectedForm, editorEvidence }) =>
+      p.click(click.x, click.y, 'left', 1, undefined, hitId, expectedForm, editorEvidence))))
     return decisions.at(-1)!
   }
   return { fields, run, state, decisions }
@@ -50,12 +55,23 @@ for (const os of ['windows', 'macos'] as const) {
   test(os + ' synthetic Resolve routine edits press once without a handoff', async () => {
     for (const patch of [{}, { name: 'Inspecteur', panel: 'Chronologie' },
       { name: 'Timeline', type: os === 'windows' ? 'Custom' : 'Group', actions: [], ancestors: [] },
-      { name: 'Zoom', type: 'Slider', ancestors: [{ name: 'Timeline', type: 'Row' }] }]) {
+      { name: 'Zoom', type: 'Slider', actions: os === 'windows' ? ['range'] : ['Increment', 'Decrement'],
+        ancestors: [{ name: 'Transform', type: os === 'windows' ? 'DataItem' : 'Row' }] }]) {
       const { run, state } = replay(os, patch)
       expect(await run()).toMatchObject({ platform: os, reason: 'routine', outcome: 'allowed' })
       expect(state.presses).toBe(1)
       expect(state.cards).toEqual([])
     }
+  })
+
+  test(os + ' custom timeline requires a selected tool in the observation', async () => {
+    const f = replay(os, {name: 'Timeline', type: os === 'windows' ? 'Custom' : 'Group', actions: [], ancestors: []})
+    f.fields[0]!.selected = false
+    expect(await f.run()).toMatchObject({reason: 'ambiguous', inspections: 1})
+    expect(f.state.presses).toBe(0)
+    f.fields[0]!.selected = true
+    expect(await f.run()).toMatchObject({reason: 'routine', inspections: 1})
+    expect(f.state.presses).toBe(1)
   })
 
   test(os + ' synthetic Resolve overlay, modal and hover replacement stop before input', async () => {

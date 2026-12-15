@@ -323,3 +323,30 @@ describe('desktop drawing clicks', () => {
     expect(sent).toEqual([])
   })
 })
+
+describe('approval evidence is specific to the action', () => {
+  for (const [verb, names, allowed] of [
+    ['Transfer', ['Account', 'Target file', 'Amount'], false],
+    ['Send', ['Account', 'File path', 'Message'], false],
+    ['Send', ['Account', 'To', 'Amount'], false],
+    ['Send', ['Account', 'To', 'Replacement content'], false],
+    ['Overwrite', ['Target file', 'Comment'], false],
+    ['Overwrite', ['To', 'New content'], false],
+    ['Transfer', ['Account', 'Payee', 'Amount'], true],
+    ['Send', ['Account', 'Recipient', 'Message'], true],
+    ['Overwrite', ['Target path', 'Replacement content'], true]
+  ] as const) test(verb + ' with ' + names.join(', '), async () => {
+    const f = compose()
+    f.send.name = verb
+    f.fields.splice(0, 3, ...names.map((name, i) => ({ ...f.account, id: i + 1, name, value: 'value-' + i })))
+    const {p} = fakePlatform(f.platform)
+    const cards: string[] = []
+    const dispatch = makeDispatch(p, (_, detail) => Effect.sync(() => { cards.push(detail); return true }))
+    const result = await Effect.runPromise(Effect.result(dispatch(f.window, { kind: 'invoke', id: 4 }, () => true,
+      ({hitId, expectedForm}) => p.click(55, 130, 'left', 1, undefined, hitId, expectedForm))))
+    expect(cards).toHaveLength(allowed ? 1 : 0)
+    expect(f.sent).toEqual(allowed ? ['guarded click 4'] : [])
+    expect(result._tag).toBe(allowed ? 'Success' : 'Failure')
+    if (allowed) names.forEach((name, i) => expect(cards[0]).toContain(name + '  "value-' + i + '"'))
+  })
+})

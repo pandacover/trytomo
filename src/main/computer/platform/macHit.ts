@@ -102,7 +102,7 @@ export const MAC_HIT = `
     if (actionError && actionError !== -25206) failure(actionError);
     const actions = actionError ? [] : ObjC.deepUnwrap(names[0]).map(a => a.replace(/^AX/, '')).sort();
     const control = Object.assign(summary(node),r,{
-      nativeId,enabled:scalar(node,'AXEnabled') === true,actions,ancestors,panel,selectedTool
+      nativeId,modal:false,enabled:scalar(node,'AXEnabled') === true,actions,ancestors,panel,selectedTool
     });
     const top = visibleWindows().find(v => {
       const b = v.kCGWindowBounds;
@@ -123,6 +123,23 @@ export const MAC_HIT = `
         $.AXUIElementCopyElementAtPosition(system,x,y,last) || !$.CFEqual(last[0],node)) throw 'target_changed';
     checkBudget();
     return {window,control,signature,node,owner};
+  };
+  // An inspection may have relied on a selected tool or editor surface.
+  // Re-hit those exact controls without enumerating unrelated status text.
+  const checkEditor = items => {
+    if (!items) return;
+    const until = Date.now() + 750;
+    for (const item of items) {
+      const hit = resolve(item.x + item.width / 2, item.y + item.height / 2);
+      const t = hit.control;
+      if (!t || !t.enabled || !item.nativeId ||
+          ['nativeId','type','name','x','y','width','height'].some(key => t[key] !== item[key])) throw 'target_changed';
+      if (item.checked || item.selected) {
+        const v = scalar(hit.node,'AXValue');
+        if (v !== true && v !== 1 && scalar(hit.node,'AXSelected') !== true) throw 'target_changed';
+      }
+      if (Date.now() >= until) throw 'budget_exhausted';
+    }
   };
   const reasonOf = error => ['budget_exhausted','provider_failed','stale_hit','unsafe_ancestor',
     'target_changed','ambiguous','missing_identity'].includes(error) ? error : 'provider_failed';
@@ -156,6 +173,7 @@ export const MAC_HIT_CLICK = `
         if (tree.truncated || tree.modal || JSON.stringify(tree.elements.map(({ref,...item}) => item)) !== form)
           throw 'target_changed';
       }
+      checkEditor(editorEvidence);
       const now = resolve(x,y);
       if (now.reason) throw now.reason;
       if (!$.CFEqual(now.node,before.node) || !$.CFEqual(now.owner,before.owner) ||

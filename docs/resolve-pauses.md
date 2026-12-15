@@ -25,6 +25,7 @@ Run `bun test test/computer/resolveReplay.test.ts`. The test feeds both platform
 | Synthetic case | Windows and macOS decision | Simulated presses |
 | --- | --- | --- |
 | Inspector, Inspecteur, Timeline with Selection, Zoom in a row | `routine` | 1 each |
+| Timeline without selected-tool evidence | `ambiguous` | 0 |
 | Unidentified overlay | `ambiguous` | 0 |
 | Modal over the same point | `unsafe_ancestor` | 0 |
 | Replacement after hover | `target_changed` | 0 |
@@ -32,3 +33,7 @@ Run `bun test test/computer/resolveReplay.test.ts`. The test feeds both platform
 | Replacement content changes during approval | `target_changed` | 0 |
 | Fresh approval for the exact destination and content | `approval_required` with approved outcome | 1 |
 | Repeated request for the same overwrite | `repeat_blocked` | 0 |
+
+On Windows, also run `bun test test/computer/windowsClick.test.ts`. The [Windows fixture](windows-click-test.md) passes the production resolver’s hits and simulated tree to the dispatcher. A slider needs range support and explicit evidence that its DataItem or ListItem wrapper is passive. Selectable, invokable and unknown rows stop before input. A custom Timeline requires separate evidence of a selected tool.
+
+Run `bun test test/computer/macos.test.ts test/computer/desktopDecision.test.ts` to check direct Inspector hits in a simulated window with 650 controls. Changing status text leaves the target valid. A sibling sheet appearing during hover prevents the press. Both cases avoid a window-wide scan.

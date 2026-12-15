@@ -31,7 +31,7 @@ const mac = (front: { name: string; pid: number; title: string }) => {
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = {
     hitRole: 'AXSlider', hitName: 'Zoom', hitId: 'zoom-control', hitCost: 0, hitError: 0,
-    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, swapped: false, afterHover: () => {},
+    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, selectedTool: true, swapped: false, afterHover: () => {},
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
     held: false, failRelease: false, events: [] as number[], offset: 0, cursorX: 10,
     covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0
@@ -106,10 +106,17 @@ const mac = (front: { name: string; pid: number; title: string }) => {
     // walk, budget, hover, cancellation marker and press logic intact.
     const axWindow = {AXPosition: {x: 0, y: 0}, AXSize: {width: 1200, height: 700}}
     const panel = {AXRole: 'AXGroup', AXTitle: 'Inspector', AXParent: axWindow}
-    const row = {AXRole: 'AXRow', AXTitle: 'Transform', AXParent: panel}
+    const row = state.hitRole === 'AXButton'
+      ? {AXRole: 'AXToolbar', AXTitle: 'Timeline tools', AXParent: panel}
+      : {AXRole: 'AXRow', AXTitle: 'Transform', AXParent: panel}
     const hit = {
       AXRole: state.hitRole, AXTitle: state.hitName, AXEnabled: true, AXWindow: axWindow, AXIdentifier: state.hitId,
       AXPosition: {x: 0, y: 0}, AXSize: {width: 100, height: 20}, AXParent: row
+    }
+    const tool = {
+      AXRole: 'AXRadioButton', AXTitle: 'Selection', AXEnabled: true, AXWindow: axWindow, AXIdentifier: 'tool',
+      AXPosition: {x: 120, y: 0}, AXSize: {width: 20, height: 20}, AXParent: row,
+      get AXValue() { return state.selectedTool ? 1 : 0 }
     }
     type Out = {0?: unknown}
     const $ = {
@@ -118,7 +125,7 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       AXUIElementCopyElementAtPosition: (_: unknown, _x: number, _y: number, out: Out) => {
         clock += state.hitCost
         state.hitMs += state.hitCost
-        out[0] = state.swapped ? {...hit} : hit
+        out[0] = _x === 130 ? tool : state.swapped ? {...hit} : hit
         return state.hitError
       },
       AXUIElementCopyAttributeValue: (el: Record<string, unknown>, key: string, out: Out) => {
@@ -126,7 +133,7 @@ const mac = (front: { name: string; pid: number; title: string }) => {
         out[0] = el[key]
         return 0
       },
-      AXUIElementCopyActionNames: (_: unknown, out: Out) => { out[0] = ['AXIncrement','AXDecrement']; return 0 },
+      AXUIElementCopyActionNames: (_: unknown, out: Out) => { out[0] = state.hitRole === 'AXButton' ? ['AXPress'] : ['AXIncrement','AXDecrement']; return 0 },
       AXUIElementGetPid: (_: unknown, out: Out) => { out[0] = 77; return 0 },
       NSMutableData: { dataWithLength: (length: number) => ({mutableBytes: new Uint8Array(length)}) },
       AXValueGetValue: (value: Record<string, number>, _type: number, out: Uint8Array) => {
@@ -200,6 +207,39 @@ describe('macOS native point lookup', () => {
     }
     state.hitId = ''
     expect(await p.pointAt!(10,10,500,'click')).toMatchObject({control:null, reason:'missing_identity'})
+  })
+  for (const sheet of [false, true]) {
+    test('Inspector in a busy window only stops for a sheet, sheet=' + sheet, async () => {
+      const {p, state} = mac(notes)
+      state.ui.count = 650
+      state.hitRole = 'AXButton'
+      state.hitName = 'Inspector'
+      state.afterHover = () => {
+        state.fieldValue = 'Updated status'
+        state.sheet = sheet
+      }
+      const c = makeControl(p)
+      const result = await Effect.runPromise(Effect.result(c.click(10, 10, 'left', 1)))
+      expect(result._tag).toBe(sheet ? 'Failure' : 'Success')
+      expect(state.events).toEqual(sheet ? [5] : [5,1,2])
+      expect(state.enumerated).toBe(0)
+    })
+  }
+  test('hover rechecks the selected tool by AX identity without scanning the window', async () => {
+    for (const selected of [true, false]) {
+      const {p, state} = mac(notes)
+      state.hitRole = 'AXGroup'
+      state.hitName = 'Timeline'
+      const hit = await p.pointAt!(10,10,500,'click')
+      state.afterHover = () => { state.selectedTool = selected }
+      const evidence = [{id: 7, type: 'RadioButton', name: 'Selection', nativeId: 'tool',
+        selected: true, x: 120, y: 0, width: 20, height: 20}]
+      const send = p.click(10,10,'left',1,[],hit!.control!.hitId,undefined,evidence)
+      if (selected) await send
+      else await expect(send).rejects.toThrow('target_changed')
+      expect(state.events).toEqual(selected ? [5,1,2] : [5])
+      expect(state.enumerated).toBe(0)
+    }
   })
   for (const change of ['sheet','foreground','covered','swapped','stop']) {
     test('blocks Undo when hover changes ' + change, async () => {

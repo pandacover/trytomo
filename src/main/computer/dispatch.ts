@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Effect } from 'effect'
 import { sameControl } from './paths'
 import { scrubSecrets } from '../agent/secrets'
-import { editorCommand, editorTarget, historyShortcut, type Decision, type DecisionReason } from './decision'
+import { editorCommand, editorEvidence, editorTarget, historyShortcut, type Decision, type DecisionReason } from './decision'
 import { DesktopInputError, lookupReasons, type DesktopTarget, type FocusedControl, type KeyCheck, type Platform, type ScreenRect, type UiElement, type WindowInfo } from './platform/types'
 
 export type Approval = (title: string, detail: string) => Effect.Effect<boolean>
@@ -55,9 +55,11 @@ export const activationKey = (combo: string) => {
 
 const labels = {
   account: /^(from|sender|account|from account|sending account|pay from|signed in as)$/i,
-  destination: /^(to|recipient(s)?|send to|payee|pay to|to account|destination|merchant|audience|channel|file path|target file|target path)$/i,
+  destination: /^(to|recipient(s)?|send to|payee|pay to|to account|destination|merchant|audience|channel)$/i,
+  file: /^(file path|target file|target path)$/i,
   amount: /^(amount|total|payment amount|transfer amount|order total)$/i,
-  body: /^(message|body|message body|email body|content|post|comment|compose message|new content|replacement content)$/i,
+  body: /^(message|body|message body|email body|content|post|comment|compose message)$/i,
+  replacement: /^(new content|replacement content)$/i,
   extra: /^(subject|cc|bcc|attachments?|currency|fee|memo|note|reference|description|date|time|item|quantity)$/i
 }
 
@@ -86,17 +88,15 @@ const form = (elements: readonly UiElement[], submit: UiElement) => {
     fields.push(name + '  ' + JSON.stringify(value))
   }
   const verb = clean(submit.name)
-  if (!values.has('destination')) throw Error()
   if (/^(delete|overwrite|replace)( file)?$/i.test(verb)) {
-    // Do not infer a file from the active document title or a generic "OK".
-    if (!fields.some(f => /^(file path|target file|target path)  /i.test(f)) ||
-        (!/^delete/i.test(verb) && !values.has('body'))) throw Error()
-  } else if (!values.has('account')) throw Error()
-  else if (/\b(pay|transfer|buy|purchase|checkout|order|donate)\b/i.test(verb)) {
-    if (!values.has('amount')) throw Error()
-  } else if (/\b(send|post|publish|share|submit)\b/i.test(verb)) {
-    if (!values.has('body') && !values.has('amount')) throw Error()
-  } else throw Error()
+    if (!values.has('file') || values.has('destination') || values.has('body') || values.has('amount')) throw Error()
+    if (!/^delete/i.test(verb) && !values.has('replacement')) throw Error()
+  } else {
+    if (!values.has('account') || !values.has('destination') || values.has('file') || values.has('replacement')) throw Error()
+    const payment = /\b(pay|transfer|buy|purchase|checkout|order|donate)\b/i.test(verb)
+    const message = /\b(send|post|publish|share|submit)\b/i.test(verb)
+    if (payment === message || !values.has(payment ? 'amount' : 'body')) throw Error()
+  }
   return { fields, effect: digest([verb, [...values].sort()]) }
 }
 
@@ -124,7 +124,7 @@ export class DispatchFailure extends Error {
 }
 const reject = (reason: DecisionReason): never => { throw new DispatchFailure(reason) }
 type ApprovalRequest = { title: string; detail: string; effect: string; exact: string }
-export type Delivery = { keyCheck?: KeyCheck; hitId?: string; point?: { x: number; y: number }; expectedForm?: readonly UiElement[] }
+export type Delivery = { keyCheck?: KeyCheck; hitId?: string; point?: { x: number; y: number }; expectedForm?: readonly UiElement[]; editorEvidence?: readonly UiElement[] }
 type Proposal = Delivery & { approval?: ApprovalRequest }
 
 const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
@@ -201,7 +201,9 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
   const name = clean(target.name)
   if ('disabled' in target && target.disabled) reject('stale_hit')
   const single = op.kind !== 'click' || (op.button === 'left' && op.count === 1 && !op.modifiers.length)
-  const editing = editorCommand.test(name)
+  const choice = /^(radiobutton|checkbox)$/i.test(target.type)
+  const editing = choice ? /^(blade|trim|cuchilla|recortar)(?:\s+—.*)?$/i.test(name) : editorCommand.test(name)
+  if (choice && !editing && editorCommand.test(name)) reject('ambiguous')
   const custom = /^(canvas|custom|image|group)$/i.test(target.type)
   if (chord && historyShortcut.test(chord)) {
     const redo = chord.endsWith('+y') || chord.includes('shift+')
@@ -216,6 +218,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
       t = target as DesktopTarget
     } else {
       // Resolve an editor control by its retained identity, never its label alone.
+      if (!('x' in target)) inspect()
       const candidates = 'x' in target ? [target] : (await controls()).filter(e => e.nativeId && e.nativeId === target.id)
       const el = candidates.length === 1 ? candidates[0] : null
       if (!el || !el.nativeId || el.name !== target.name || el.type !== target.type) return reject('missing_identity')
@@ -228,20 +231,21 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     if (!t.hitId || !w.id) return reject('missing_identity')
     if (t.type === 'Canvas' && /^drawing canvas$/i.test(name)) return { ...delivery, hitId: t.hitId }
     const needsEvidence = !editorTarget(w, t)
-    // Sheets can be siblings of the toolbar. A history or palette shortcut
-    // also requires a complete modal check, including on the hover pass.
-    if (needsEvidence || editing) {
-      if (needsEvidence) inspect()
-      const context = await controls()
+    // A native hit with a sibling-modal check is sufficient on its own.
+    // An older provider may only report a sheet in the accessibility tree.
+    if (needsEvidence || t.modal !== false) {
+      if (!inspected) inspect()
+      const tree = await controls()
+      const context = needsEvidence ? editorEvidence(w, t, tree) : []
       if (!editorTarget(w, t, context)) reject('ambiguous')
-      delivery.expectedForm = context
-      const live = await hitAt(at.x, at.y, needsEvidence ? INSPECTION_MS : undefined)
+      if (context.length) delivery.editorEvidence = context
+      const live = await hitAt(at.x, at.y, INSPECTION_MS)
       if (live.hitId !== t.hitId || !editorTarget(w, live, context)) reject('target_changed')
     }
     if (op.kind === 'keys') {
       const focus = await p.focused?.()
       if (!focus?.id || focus.id !== t.nativeId || focus.type !== t.type || focus.name !== t.name) return reject('target_changed')
-      delivery.keyCheck = { focusId: focus.id, point: at, hitId: t.hitId, expectedForm: delivery.expectedForm }
+      delivery.keyCheck = { focusId: focus.id, point: at, hitId: t.hitId, editorEvidence: delivery.editorEvidence }
     }
     return { ...delivery, hitId: t.hitId }
   }
@@ -251,7 +255,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     if (button(target)) {
       if (!navigation.test(name)) reject('ambiguous')
     } else if (!/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|tabitem|tab|row|cell|popupbutton|menubutton)$/i.test(target.type)) reject('ambiguous')
-    if (delivery.hitId && /^(checkbox|radiobutton)$/i.test(target.type) && (!w.id || !complete(name) || !single)) reject('ambiguous')
+    if (delivery.hitId && choice && (!w.id || !complete(name) || !single)) reject('ambiguous')
     return delivery
   }
   if (!single || !complete(name) || name.length >= 120 || !w.id || !w.process || !w.title) return reject('approval_required')
@@ -264,7 +268,8 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
   if (!submit || matches.length !== 1 || !complete(submit.name) || submit.name.length >= 120) return reject('approval_required')
   if (field(target)) {
     const fields = elements.filter(e => e.name === target.name && e.type === target.type)
-    if (!labels.body.test(name.replace(/:$/, '')) && !labels.amount.test(name.replace(/:$/, ''))) reject('approval_required')
+    const focusLabel = name.replace(/:$/, '')
+    if (![labels.body, labels.amount, labels.replacement].some(role => role.test(focusLabel))) reject('approval_required')
     if (fields.length !== 1 || !('value' in target) || target.valueTruncated || target.value == null || fields[0]!.value !== target.value) reject('approval_required')
   }
   if (op.kind === 'click' && !delivery.hitId) reject('missing_identity')

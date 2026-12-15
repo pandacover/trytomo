@@ -136,6 +136,7 @@ export interface DesktopTarget extends ScreenRect {
   actions?: readonly string[]
   panel?: string
   selectedTool?: string
+  /** Explicit false means the adapter checked sibling sheets as well as ancestors. */
   modal?: boolean
 }
 
@@ -149,6 +150,7 @@ export interface PointHit {
 export interface KeyCheck {
   focusId: string
   expectedForm?: readonly UiElement[]
+  editorEvidence?: readonly UiElement[]
   point?: { x: number; y: number }
   hitId?: string
 }
@@ -182,7 +184,7 @@ export interface Platform {
    * Hold modifiers for 1–3 clicks and always release them. When hitId is provided,
    * recheck the exact native hit after hover and before button down.
    */
-  click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>, hitId?: string, expectedForm?: readonly UiElement[]): Promise<void>
+  click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>, hitId?: string, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[]): Promise<void>
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>
   /** The native adapter checks the exact surface hit and selected toolbar item immediately before each grouped press. */
   readonly checksPathSurface?: boolean

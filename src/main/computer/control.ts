@@ -431,7 +431,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     click: (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): Act<void> =>
       preflight.pipe(
         Effect.flatMap(w => guarded(w, { kind: 'click', x, y, button, count, modifiers },
-          ({ hitId, expectedForm }) => p.click(x, y, button, count, modifiers.length ? modifiers : undefined, hitId, expectedForm))),
+          ({ hitId, expectedForm, editorEvidence }) => p.click(x, y, button, count, modifiers.length ? modifiers : undefined, hitId, expectedForm, editorEvidence))),
         Effect.tap(() => Effect.sync(() => leave({ x, y })))
       ),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
@@ -511,9 +511,9 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
           r = current
         } else r = live ?? (yield* lift(() => p.elementRect(id)))
         yield* pointer
-        const how = yield* guarded(window, { kind: 'invoke', id, ...(live && { expected: live }) }, async ({ point, hitId, expectedForm }) => {
+        const how = yield* guarded(window, { kind: 'invoke', id, ...(live && { expected: live }) }, async ({ point, hitId, expectedForm, editorEvidence }) => {
           if (!point) return p.invoke(id, live ?? undefined)
-          await p.click(point.x, point.y, 'left', 1, undefined, hitId, expectedForm)
+          await p.click(point.x, point.y, 'left', 1, undefined, hitId, expectedForm, editorEvidence)
           return 'clicked'
         })
         // Only a fallback click moves the cursor; UI Automation patterns don't.

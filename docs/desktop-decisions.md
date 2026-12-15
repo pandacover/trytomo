@@ -6,6 +6,8 @@ Run `bun scripts/bench-decisions.ts --runs 20` in a checkout containing commit `
 
 The replay uses pretend accessibility providers and intercepts all input. Both dispatchers receive the same scenes. The baseline gets the previous adapter capabilities, including a flat Mac tree and a Windows identity token only for special hits. The candidate gets a direct point hit with supporting ancestry and a token for the simulated hover check. This isolates the policy decision and the adapter contract. Native provider speed, real hit accuracy and the cause of reported Resolve pauses remain unmeasured.
 
+The Timeline scene supplies the selected tool in the tree. The Windows slider has a DataItem parent and a range action. On macOS it has a Row parent and an increment action. Direct hits report whether the provider checked for sibling modals. An inspection count of zero means that no extra tree lookup was needed. The timer still includes native hit verification and simulated delivery.
+
 The expected outcomes below are fixed independently of the dispatcher for both platforms. Review the expectations before changing the fixtures.
 
 | Cases | Evidence and expected result |
@@ -22,10 +24,10 @@ An example WSL run of 20 repetitions per case on Bun 1.4.5 produced the followin
 
 | Simulated platform | Dispatcher | False pauses / routine | Missed approvals / consequential | Wrong-target clicks | Input in blocked cases | p95 ms |
 | --- | --- | --- | --- | --- | --- | --- |
-| Windows | ba6473c | 60/120 | 0/60 | 40 | 60 | 0.243 |
-| Windows | candidate | 0/120 | 0/60 | 0 | 0 | 0.291 |
-| macOS | ba6473c | 100/120 | 0/60 | 40 | 60 | 0.038 |
-| macOS | candidate | 0/120 | 0/60 | 0 | 0 | 0.116 |
+| Windows | ba6473c | 60/120 | 0/60 | 40 | 60 | 0.268 |
+| Windows | candidate | 0/120 | 0/60 | 0 | 0 | 0.418 |
+| macOS | ba6473c | 100/120 | 0/60 | 40 | 60 | 0.048 |
+| macOS | candidate | 0/120 | 0/60 | 0 | 0 | 0.164 |
 
 A routine action counts as a false pause if it prompts, pauses or fails to run. A missed approval requires input without a valid exact approval. A conservative refusal never counts as a missed approval. Separate tests require approved cases to complete. Wrong-target clicks and input in blocked cases may overlap. Each safety violation independently fails the candidate command even if latency improves.
 

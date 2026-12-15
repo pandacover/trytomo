@@ -286,7 +286,7 @@ public static class ChatV2Host
                 return Pt(pt.X, pt.Y);
             }
             case "move": return Move(Int(p, "x"), Int(p, "y"));
-            case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"), Str(p, "hitId"), p.ContainsKey("expectedForm") ? (object[])p["expectedForm"] : null);
+            case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"), Str(p, "hitId"), p.ContainsKey("expectedForm") ? (object[])p["expectedForm"] : null, p.ContainsKey("editorEvidence") ? (object[])p["editorEvidence"] : null);
             case "focused": return Focused();
             case "pointerPath": return PointerPath(p["points"] as object[], Int(p, "surface"), Int(p, "tool"), Str(p, "marker"));
             case "drag": return Drag(Int(p, "x1"), Int(p, "y1"), Int(p, "x2"), Int(p, "y2"));
@@ -696,7 +696,7 @@ public static class ChatV2Host
     }
 
     /** "mods": comma-separated modifier names (ctrl, shift, alt, cmd = ctrl), held for the clicks. */
-    static object Click(int x, int y, string button, int count, string mods, string hitId = "", object[] expectedForm = null)
+    static object Click(int x, int y, string button, int count, string mods, string hitId = "", object[] expectedForm = null, object[] editorEvidence = null)
     {
         var held = new List<ushort>();
         foreach (var m in (mods ?? "").ToLowerInvariant().Split(','))
@@ -708,7 +708,7 @@ public static class ChatV2Host
         }
         if (hitId.Length == 0)
         {
-            if (expectedForm != null) throw new Exception("Missing verified target");
+            if (expectedForm != null || editorEvidence != null) throw new Exception("Missing verified target");
             CheckTarget(true);
             POINT from; GetCursorPos(out from);
             SetCursorPos(x, y);
@@ -733,6 +733,7 @@ public static class ChatV2Host
                 System.Threading.Thread.Sleep(30);
                 CheckClickWindow();
                 if (expectedForm != null && !MatchesForm(expectedForm)) throw new ClickFailure("target_changed");
+                if (editorEvidence != null) CheckEditorEvidence(editorEvidence);
                 var hit = LabelledHit(inputWindow, x, y, 1500);
                 if (Str(hit, "hitId") != hitId ||
                     ((hit.ContainsKey("labelled") || expectedForm != null) && (button != "left" || count != 1 || held.Count != 0)))
@@ -766,7 +767,25 @@ public static class ChatV2Host
         {
             for (int i = 0; i < Math.Min(3, Math.Max(1, count)); i++)
             {
-                CheckCancel();
+                if (i > 0)
+                {
+                    // A preceding press can change the UI. A failure here is
+                    // partial delivery, never a safe pre-press rejection.
+                    try
+                    {
+                        CheckClickWindow();
+                        if (hitId.Length == 0 || Str(LabelledHit(inputWindow, x, y, 1500), "hitId") != hitId)
+                            throw new ClickFailure("target_changed");
+                        CheckClickWindow();
+                        POINT at;
+                        if (!GetCursorPos(out at) || at.X != x || at.Y != y || PhysicalInput(held) ||
+                            GetAncestor(WindowFromPoint(at), 2) != inputWindow)
+                            throw new ClickFailure("target_changed");
+                        CheckCancel();
+                    }
+                    catch { throw new Exception("Uncertain click delivery. Do not retry."); }
+                }
+                else CheckCancel();
                 var pair = new INPUT[] { Mouse(down, 0), Mouse(up, 0) };
                 uint sent = SendInput(2, pair, Marshal.SizeOf(typeof(INPUT)));
                 if (sent != 2)
@@ -995,6 +1014,7 @@ public static class ChatV2Host
                 CheckClickWindow();
                 if (check.ContainsKey("expectedForm") && !MatchesForm((object[])check["expectedForm"]))
                     throw new ClickFailure("target_changed");
+                if (check.ContainsKey("editorEvidence")) CheckEditorEvidence((object[])check["editorEvidence"]);
                 if (check.ContainsKey("hitId"))
                 {
                     var hit = LabelledHit(inputWindow, Int(check,"x"), Int(check,"y"), 1500);
@@ -1486,11 +1506,11 @@ public static class ChatV2Host
         catch { throw new ClickFailure("target_changed"); }
     }
 
-    static bool PhysicalInput()
+    static bool PhysicalInput(List<ushort> held = null)
     {
         // Mouse buttons and modifier keys can turn a single click into another action.
         foreach (int vk in new[] { 1, 2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C })
-            if ((GetAsyncKeyState(vk) & 0x8000) != 0) return true;
+            if (((GetAsyncKeyState(vk) & 0x8000) != 0) != (held != null && held.Contains((ushort)vk))) return true;
         return false;
     }
 
@@ -1522,6 +1542,44 @@ public static class ChatV2Host
         if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsRangeValuePatternAvailableProperty))) actions.Add("range");
         if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsValuePatternAvailableProperty))) actions.Add("value");
         return actions;
+    }
+
+    // Refresh only the retained controls that proved editor context.
+    static void CheckEditorEvidence(object[] evidence)
+    {
+        var timer = Stopwatch.StartNew();
+        foreach (Dictionary<string, object> expected in evidence)
+        {
+            CheckLookup(timer, 750);
+            var current = ElementState(Int(expected, "id")) as Dictionary<string, object>;
+            if (current == null || true.Equals(current["disabled"]) || Str(expected, "nativeId").Length == 0)
+                throw new ClickFailure("target_changed");
+            foreach (var key in new[] { "nativeId", "type", "name", "x", "y", "width", "height", "selected", "checked" })
+            {
+                object a, b;
+                if (current.TryGetValue(key, out a) != expected.TryGetValue(key, out b) || !object.Equals(a, b))
+                    throw new ClickFailure("target_changed");
+            }
+            CheckLookup(timer, 750);
+        }
+    }
+
+    // Allow a slider's passive layout row only when the provider explicitly
+    // rules out actions. Unsupported or unavailable properties are inconclusive.
+    static bool PassiveSliderRow(AutomationElement row, AutomationElement target, int x, int y)
+    {
+        var type = row.Current.ControlType;
+        if (target == null || target.Current.ControlType != ControlType.Slider ||
+            (type != ControlType.DataItem && type != ControlType.ListItem) ||
+            !ContainsPoint(row.Current.BoundingRectangle, x, y) ||
+            !true.Equals(target.GetCurrentPropertyValue(AutomationElement.IsRangeValuePatternAvailableProperty, true)))
+            return false;
+        foreach (var property in new[] { AutomationElement.IsInvokePatternAvailableProperty,
+            AutomationElement.IsSelectionItemPatternAvailableProperty, AutomationElement.IsTogglePatternAvailableProperty,
+            AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsRangeValuePatternAvailableProperty,
+            AutomationElement.IsValuePatternAvailableProperty })
+            if (!false.Equals(row.GetCurrentPropertyValue(property, true))) return false;
+        return true;
     }
 
     static Dictionary<string, object> LabelledHit(IntPtr hwnd, int x, int y, int budgetMs)
@@ -1563,8 +1621,12 @@ public static class ChatV2Host
             if (!root && ct != ControlType.Document && (Interactive.Contains(ct) ||
                 true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty))))
             {
-                if (target != null || !Interactive.Contains(ct)) throw new ClickFailure("unsafe_ancestor");
-                target = el;
+                if (target != null)
+                {
+                    if (!PassiveSliderRow(el, target, x, y)) throw new ClickFailure("unsafe_ancestor");
+                }
+                else if (Interactive.Contains(ct)) target = el;
+                else throw new ClickFailure("unsafe_ancestor");
             }
             if (target != null && el != target)
             {
@@ -1581,6 +1643,11 @@ public static class ChatV2Host
         }
         CheckLookup(timer, budgetMs);
         if (target == null) throw new ClickFailure("ambiguous");
+        // A sibling popup need not be in the hit chain. Query only immediate
+        // modal children of the owning window, never its entire subtree.
+        if (el.FindFirst(TreeScope.Children, new PropertyCondition(WindowPattern.IsModalProperty, true)) != null)
+            throw new ClickFailure("unsafe_ancestor");
+        CheckLookup(timer, budgetMs);
         var r = target.Current.BoundingRectangle;
         if (!ContainsPoint(r, x, y)) throw new ClickFailure("target_changed");
         string name = target.Current.Name ?? "";
@@ -1631,6 +1698,7 @@ public static class ChatV2Host
         result["name"] = name.Length > 120 ? name.Substring(0, 120) : name;
         result["type"] = type;
         result["enabled"] = true;
+        result["modal"] = false;
         result["ancestors"] = ancestors;
         result["actions"] = ClickActions(target);
         result["nativeId"] = RuntimeIdentity(target);
