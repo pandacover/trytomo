@@ -119,6 +119,13 @@
     ready = true
   })
 
+  // Each status response schedules the next check. A native stop ends polling.
+  $effect(() => {
+    if (app.demonstration?.phase !== 'recording' || app.demonstrationBusy) return
+    const timer = setTimeout(() => void app.demonstrate('status'), 750)
+    return () => clearTimeout(timer)
+  })
+
   const onkeydown = (e: KeyboardEvent) => {
     if (!modKey(e) || app.groupEditor || app.skillDraft) return
     const key = e.key.toLowerCase()

@@ -115,3 +115,13 @@ export const matchSkills = <S extends Pick<Skill, 'name' | 'when' | 'templateId'
     .slice(0, limit)
     .map((m) => m.s)
 }
+
+/** Only the desktop window can request a demonstration. Live updates contain counts, never control text. */
+export type DemonstrationAction = 'start' | 'status' | 'review' | 'discard'
+export interface DemonstrationStatus {
+  phase: 'idle' | 'recording' | 'stopped'
+  count: number
+  skipped: number
+  notice?: string
+  draft?: SkillDraft
+}

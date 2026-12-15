@@ -40,7 +40,12 @@
       <button class="btn solid sm" data-recording-save disabled={!progress.ready} use:tip={hint} onclick={() => void app.finishRecording()}>Save skill</button>
     </span>
     {#if !progress.ready}
-      <span class="guidance">{hint}</span>
+      <span class="guidance">
+        {hint}
+        {#if app.canDemonstrate}
+          <button class="font-medium text-blue-fg hover:underline" data-recording-demonstrate onclick={() => void app.demonstrate('start')}>Demonstrate a skill instead</button>
+        {/if}
+      </span>
     {/if}
   {/if}
 </div>

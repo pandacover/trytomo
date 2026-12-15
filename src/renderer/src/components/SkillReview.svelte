@@ -3,6 +3,7 @@
   import { untrack } from 'svelte'
   import { existingTemplate, hasSkillText, skillStepsLimit, SKILL_NAME_CHARS, SKILL_WHEN_CHARS, type SkillDraft } from '@shared/skills'
   import { RESOLVE_GUIDE_ID, joinResolveGuide, resolvePages, splitResolveGuide } from '@shared/resolveGuide'
+  import { confirmAction, confirmer } from '@/lib/confirm.svelte'
   import { isTouch } from '@/lib/device'
   import { app } from '@/lib/store.svelte'
   import BotAvatar from './BotAvatar.svelte'
@@ -37,7 +38,14 @@
 
   const conflict = $derived(existingTemplate(app.skills, { ...draft, ...scope }))
   const canSave = $derived(!!selected && !conflict && hasSkillText(name) && hasSkillText(steps) && steps.length <= maxSteps && !saving)
-  const close = () => (app.skillDraft = null)
+  const close = async () => {
+    if (saving || confirmer.open) return
+    if (app.reviewingDemonstration && !await confirmAction({
+      title: 'Discard this demonstration?', body: 'The captured steps and your edits will be lost.',
+      cancel: 'Keep editing', confirm: 'Discard', danger: true
+    })) return
+    if (app.skillDraft === start) app.closeSkillReview()
+  }
 
   const save = async () => {
     if (!canSave) return
@@ -59,7 +67,7 @@
   // Capture, before Settings' own Escape closes it too.
   $effect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || botPickerOpen) return
+      if (e.key !== 'Escape' || e.defaultPrevented || botPickerOpen || confirmer.open) return
       e.preventDefault()
       e.stopImmediatePropagation()
       close()
@@ -73,13 +81,15 @@
 
 <Modal z={80} width={624} top="phone" card="glass-strong rounded-2xl p-6 max-sm:p-4" onclose={close} role="dialog" aria-labelledby="skill-review-title" data-skill-review>
     <h2 id="skill-review-title" class="t-title">
-      {draft.id ? 'Edit skill' : draft.templateId ? 'Review template' : draft.sourceSessionId ? 'Save as a skill' : 'New skill'}
+      {draft.id ? 'Edit skill' : draft.templateId ? 'Review template' : app.reviewingDemonstration ? 'Review demonstration' : draft.sourceSessionId ? 'Save as a skill' : 'New skill'}
     </h2>
     <p class="mt-1 text-body text-fg-3">
       {#if isGuide}
         One skill for all seven pages. Put shared preferences in General and customize each page below. Save once for the whole guide.
       {:else if draft.templateId}
         For local review exports in DaVinci Resolve. Customize your copy and choose who can use it. Try it on a test project first.
+      {:else if app.reviewingDemonstration}
+        Tomo captured only clicks and labels. Check the steps, remove private details and add any missing field names, typing or gestures.
       {:else if draft.sourceSessionId && !draft.id}
         {start.groupId ? 'Drafted from group activity.' : 'Drafted from what you recorded.'} Check the steps before saving.
       {:else}

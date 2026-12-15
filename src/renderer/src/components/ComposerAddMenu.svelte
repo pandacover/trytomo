@@ -35,6 +35,7 @@
             note: app.pointing ? 'Pointing now: nothing is added' : 'On your screen, for Tomo to see',
             kbd: shortcut('P'),
             checked: app.pointing,
+            disabled: app.demonstrating,
             run: togglePoint
           }
         ]
@@ -43,11 +44,22 @@
       id: 'record',
       icon: 'record',
       title: app.group ? 'Record a task' : 'Record a skill',
-      disabled: app.draftingSkill || app.recordingHere || (!!app.group && !!app.recording),
-      note: app.recordingHere || (app.group && app.recording) ? 'A recording is already in progress'
+      disabled: app.demonstrating || app.draftingSkill || app.recordingHere || (!!app.group && !!app.recording),
+      note: app.demonstrating ? 'Finish your demonstration first'
+        : app.recordingHere || (app.group && app.recording) ? 'A recording is already in progress'
         : app.recording ? 'Stops the recording in the other chat' : 'From bot replies and actions in this chat',
       run: () => app.startRecording()
     },
+    ...(window.api.remote.here ? [] : [{
+      id: 'demonstrate',
+      icon: 'pointer' as const,
+      title: 'Demonstrate a skill',
+      note: app.demonstrating ? 'Finish your demonstration first'
+        : app.pointing ? 'Finish pointing first'
+        : !app.canDemonstrate ? 'Finish the chat recording first' : 'From your clicks in other apps',
+      disabled: !app.canDemonstrate,
+      run: () => void app.demonstrate('start')
+    }]),
     ...(app.group ? [
       { id: 'learn', icon: 'sparkle' as const, title: 'Learn a skill', note: 'From the last completed discussion',
         disabled: !app.canLearnGroup, run: () => void app.learnGroup() },
@@ -65,7 +77,7 @@
   })
 
   const onWindowKey = (e: KeyboardEvent) => {
-    if (!point || !modKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'p' || app.settingsOpen || app.groupEditor || app.skillDraft || app.findOpen) return
+    if (!point || app.demonstrating || !modKey(e) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'p' || app.settingsOpen || app.groupEditor || app.skillDraft || app.findOpen) return
     e.preventDefault()
     if (!e.repeat) togglePoint()
   }

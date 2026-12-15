@@ -4,6 +4,7 @@ import { turnEvent } from '../../src/main/turnEvent'
 import { thread, job } from './fixtures'
 import type { Bot, Job, ListedSession, Message, PathNode, SessionView } from '../../src/shared/types'
 import type { McpServerView } from '../../src/shared/mcp'
+import type { DemonstrationAction, DemonstrationStatus } from '../../src/shared/skills'
 
 type Handler = (...args: any[]) => unknown
 /** What each call of the fake main process does, by 'namespace.method'; anything else resolves to undefined. */
@@ -18,6 +19,7 @@ const fakeApi = new Proxy(
         {
           get: (_, fn) => {
             const name = `${String(ns)}.${String(fn)}`
+            if (name === 'remote.here') return handlers.get(name)?.() ?? false
             return (...args: unknown[]) => {
               calls.push(name)
               const h = handlers.get(name)
@@ -37,9 +39,15 @@ let app: Store
 interface Store {
   recording: { sessionId: string | null; fromMessageId: string | null } | null
   recordingProgress: { ready: boolean; busy: boolean; replies: number; actions: number }
-  skillDraft: { steps: string } | null
+  skillDraft: { steps: string; groupId?: string } | null
   startRecording(): void
   finishRecording(): Promise<void>
+  demonstration: DemonstrationStatus | null
+  demonstrating: boolean
+  canDemonstrate: boolean
+  reviewingDemonstration: boolean
+  demonstrate(action: DemonstrationAction): Promise<void>
+  closeSkillReview(): void
   toasts: { kind: string; text: string }[]
   sessions: ListedSession[]
   jobs: Job[]
@@ -177,6 +185,8 @@ beforeEach(() => {
   app.toasts = []
   app.recording = null
   app.skillDraft = null
+  app.demonstration = null
+  app.reviewingDemonstration = false
   app.bots = [bot()]
   app.sessions = [thread('a'), thread('b'), thread('c')]
   app.jobs = [job('a'), job('b'), job('c')]
@@ -234,6 +244,116 @@ describe('recording a chat skill', () => {
     expect(app.recording?.fromMessageId).toBe('r1')
     app.setView(viewOf('a', [message('other', 'assistant')]))
     expect(app.recordingProgress.ready).toBe(false)
+  })
+})
+
+describe('recording a desktop demonstration', () => {
+  const idle: DemonstrationStatus = { phase: 'idle', count: 0, skipped: 0 }
+  const recording: DemonstrationStatus = { ...idle, phase: 'recording' }
+
+  test('cancelling consent keeps the chat recording and allows another attempt', async () => {
+    app.startRecording()
+    const chat = app.recording
+    const consent = Promise.withResolvers<DemonstrationStatus>()
+    handlers.set('skills.demonstrate', () => consent.promise)
+    const starting = app.demonstrate('start')
+    expect(app.canDemonstrate).toBe(false)
+    await app.demonstrate('start')
+    expect(calls.filter((name) => name === 'skills.demonstrate')).toHaveLength(1)
+    consent.resolve(idle)
+    await starting
+    expect(app.demonstrating).toBe(false)
+    expect(app.recording).toBe(chat)
+    expect(app.canDemonstrate).toBe(true)
+    handlers.set('skills.demonstrate', async () => recording)
+    await app.demonstrate('start')
+    expect(app.recording).toBeNull()
+    expect(app.demonstration).toEqual(recording)
+    app.startRecording()
+    expect(app.recording).toBeNull()
+  })
+
+  test('a chat recording with a completed reply cannot be replaced by a demonstration', async () => {
+    app.startRecording()
+    app.setView(viewOf('a', [message('r1', 'assistant'), message('u2', 'user'), message('r2', 'assistant')]))
+    expect(app.canDemonstrate).toBe(false)
+    await app.demonstrate('start')
+    expect(calls).not.toContain('skills.demonstrate')
+    expect(app.recordingProgress.ready).toBe(true)
+  })
+
+  test.each(['recording', 'stopped'] as const)('review from %s works across chats without saving a skill', async (phase) => {
+    const actions: DemonstrationAction[] = []
+    const status: DemonstrationStatus = { phase, count: 1, skipped: 2 }
+    const draft = { name: 'Calendar', when: 'Check dates', steps: 'Click Today.', botId: null, sourceSessionId: null }
+    handlers.set('skills.demonstrate', async (action: DemonstrationAction) => {
+      actions.push(action)
+      if (action === 'start') return recording
+      if (action === 'status') return status
+      return { ...idle, draft }
+    })
+    await app.demonstrate('start')
+    await app.demonstrate('review')
+    expect(actions).toEqual(['start'])
+    app.setView(viewOf('b'))
+    await app.demonstrate('status')
+    expect(app.demonstration).toEqual(status)
+    expect(app.skillDraft).toBeNull()
+    if (phase === 'stopped') await app.demonstrate('status')
+    await app.demonstrate('review')
+    expect(actions).toEqual(['start', 'status', 'review'])
+    expect(app.demonstrating).toBe(false)
+    expect(app.reviewingDemonstration).toBe(true)
+    expect(app.skillDraft).toEqual(draft)
+    expect(app.canDemonstrate).toBe(false)
+    app.closeSkillReview()
+    expect(app.reviewingDemonstration).toBe(false)
+    expect(app.skillDraft).toBeNull()
+    expect(app.canDemonstrate).toBe(true)
+    expect(calls).not.toContain('skills.save')
+    expect(calls).not.toContain('skills.draft')
+  })
+
+  test('a demonstration keeps the originating group even when reviewed in another chat', async () => {
+    const group = viewOf('team')
+    group.session.group = { archived: false, run: null, mode: 'direct', memberIds: ['tomo', 'other'],
+      leadId: 'tomo', maxReplies: 5, timeoutSeconds: 60, maxCost: null }
+    app.setView(group)
+    const draft = { name: 'Calendar', when: 'Check dates', steps: 'Click Today.', botId: null, sourceSessionId: null }
+    handlers.set('skills.demonstrate', async (action: DemonstrationAction) =>
+      action === 'start' ? { ...recording, count: 1 } : { ...idle, draft })
+    await app.demonstrate('start')
+    app.setView(viewOf('b'))
+    await app.demonstrate('review')
+    expect(app.skillDraft).toEqual({ ...draft, groupId: 'team' })
+  })
+
+  test('discard wins over a slow status poll', async () => {
+    const slow = Promise.withResolvers<DemonstrationStatus>()
+    const actions: DemonstrationAction[] = []
+    handlers.set('skills.demonstrate', async (action: DemonstrationAction) => {
+      actions.push(action)
+      if (action === 'start') return recording
+      if (action === 'status') return slow.promise
+      return idle
+    })
+    await app.demonstrate('start')
+    const poll = app.demonstrate('status')
+    await app.demonstrate('discard')
+    expect(actions).toEqual(['start', 'status', 'discard'])
+    expect(app.demonstration).toBeNull()
+    slow.resolve({ ...recording, count: 1 })
+    await poll
+    expect(app.demonstrating).toBe(false)
+    expect(app.skillDraft).toBeNull()
+  })
+
+  test('a remote client cannot request a desktop demonstration', async () => {
+    handlers.set('remote.here', () => true)
+    expect(app.canDemonstrate).toBe(false)
+    await app.demonstrate('start')
+    expect(calls).not.toContain('skills.demonstrate')
+    expect(app.demonstrating).toBe(false)
   })
 })
 

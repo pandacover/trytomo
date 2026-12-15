@@ -53,6 +53,14 @@ Under **Settings → Skills → DaVinci Resolve**, choose **Review template** ne
 
 Try “Show me how to match these shots in DaVinci Resolve” or “In Resolve, sync the interview, cut a short version and make a subtitled preview.” For hands-on guidance or actions, enable [computer use](#computer-use). These are experimental instructions. Use a test project and check the result. [Skill notes](docs/prebuilt-skills.md) cover matching, limitations and testing.
 
+### Demonstrate a skill
+
+In the desktop app, choose **+ → Demonstrate a skill** and confirm **Start recording**. Wait for the floating indicator to say **Recording clicks**, then left-click through the task in another app. Choose **Stop** on the floating indicator, then **Review steps** in Tomo, or choose **Stop and review** directly in chat. **Record a skill** (**Record a task** in groups) uses bot replies and actions in the chat instead.
+
+Tomo turns app names and control labels into editable instructions. It skips clicks it can’t identify and excludes keystrokes, field values and screenshots. Labels can still contain private information. Avoid sensitive tasks and remove private details during review. Fill in field names, typing, gestures and any missed steps. Name the skill, describe when to use it, choose who can use it and select **Save skill** or **Discard**.
+
+The draft stays in memory on this computer until you save or discard it. Recording stops after 10 minutes, 80 steps or the skill’s text limit, whichever comes first. See [desktop requirements](src/main/computer/README.md#skill-demonstrations).
+
 ## Computer use
 
 Open **Settings › Bots**, choose Tomo or a worker, and enable **Computer**. The **+** menu in the composer shows what the current bot can use and links to these settings. Review the bot’s rules for seeing the screen, acting, running commands and changing files. You can allow, require approval or block individual capabilities. A worker uses its own permissions. Answer requests in chat. When a bot delegates work, the result comes back as a report.

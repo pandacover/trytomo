@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { query } from './agent/runtime'
 import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, safeStorage, session, shell, webContents, dialog } from 'electron'
@@ -8,6 +9,7 @@ import { Cause, Effect, Layer, ManagedRuntime } from 'effect'
 import { adUrlPatterns } from '@shared/blocklist'
 import type { BrowserEvent, SettingsPatch, StreamEvent } from '@shared/types'
 import { type MainServices, makeInvoke, pinWindow, registerIpc, setRemoteAccess } from './ipc'
+import { desktopDemonstrations } from './recording/desktop'
 import { killAllChildren, runningChildren, stopAllChildren, trackChild } from './children'
 import { setAppMenu } from './menu'
 import { artifactPage, handleProtocols, registerSchemes } from './protocols'
@@ -84,6 +86,7 @@ const cipher: SecretCipher = {
 }
 
 // Suppress window traffic during shutdown so interrupted replies cannot call disposed services.
+let demonstrations: ReturnType<typeof desktopDemonstrations> | undefined
 let quitting = false
 const isQuitting = () => quitting
 
@@ -101,6 +104,7 @@ const beginQuit = (why: string) => {
   quitStarted = performance.now()
   quitLog(`${why}, ${runningChildren()} child processes`)
   for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.hide()
+  demonstrations?.dispose()
   stopAllChildren()
 }
 
@@ -367,6 +371,7 @@ const createWindow = async () => {
       backgroundThrottling: !headless
     }
   })
+  demonstrations?.attach(win.webContents)
   // Every <webview> gets locked-down preferences regardless of what the renderer asked for.
   win.webContents.on('will-attach-webview', (event, prefs, params) => {
     delete prefs.preload
@@ -500,7 +505,8 @@ app.whenReady().then(async () => {
     if (result.ok) for (const e of echoes(channel, args, result.value)) sendAll('chat:event', e, origin)
     return result
   }
-  registerIpc(telling(DESK))
+  demonstrations = desktopDemonstrations(computer, new URL(process.env.ELECTRON_RENDERER_URL || pathToFileURL(join(__dirname, '../renderer/index.html')).href))
+  registerIpc(telling(DESK), demonstrations.invoke)
   handleProtocols(rt, isQuitting)
   remote = makeRemote({
     invoke: (channel, args, client) => {

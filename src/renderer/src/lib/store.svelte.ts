@@ -9,7 +9,7 @@ import type { UpdateState } from '@shared/types'
 import type { Connection } from '@shared/sync'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
-import { hasSkillText, type Skill, type SkillDraft } from '@shared/skills'
+import { hasSkillText, type DemonstrationAction, type DemonstrationStatus, type Skill, type SkillDraft } from '@shared/skills'
 import type { Ask, AskAnswer, SecretInfo } from '@shared/asks'
 import { settleable } from '@shared/settle'
 import type {
@@ -188,6 +188,12 @@ class AppState {
   secrets = $state<SecretInfo[]>([])
   /** Device-local recording. A null session binds on first send, a null message records from the start. */
   recording = $state<{ sessionId: string | null; fromMessageId: string | null; startedAt: number } | null>(null)
+  /** A desktop demonstration belongs to this window, independently of the open chat. */
+  demonstration = $state<DemonstrationStatus | null>(null)
+  private demonstrationGroup?: string
+  demonstrationBusy = $state(false)
+  demonstrating = $derived(!!this.demonstration || this.demonstrationBusy)
+  reviewingDemonstration = $state(false)
   draftingSkill = $state(false)
   skillDraft = $state<SkillDraft | null>(null)
   isPrimary = $derived(this.view?.session.kind === 'primary')
@@ -840,8 +846,48 @@ class AppState {
     return !!r && (r.sessionId === null ? this.view === null : r.sessionId === this.view?.session.id)
   }
 
+  get canDemonstrate() {
+    if (api.remote.here || this.demonstrating || this.draftingSkill || this.skillDraft || this.pointing) return false
+    if (!this.recording) return true
+    const progress = this.recordingProgress
+    return this.recordingHere && !progress.replies && !progress.missing && !progress.busy
+  }
+
+  async demonstrate(action: DemonstrationAction) {
+    if (api.remote.here || this.demonstrationBusy) return
+    const current = this.demonstration
+    if (action === 'status') {
+      if (current?.phase !== 'recording') return
+      // A slow poll must never bring a discarded or reviewed recording back.
+      const status = await api.skills.demonstrate(action).catch(() => ({ ...current, notice: 'Couldn’t check recording status. Retrying…' }))
+      if (this.demonstration === current && !this.demonstrationBusy) this.demonstration = status.phase === 'idle' ? null : status
+      return
+    }
+    if (action === 'start' ? !this.canDemonstrate : !current) return
+    if (action === 'review' && (!current?.count || this.skillDraft || this.draftingSkill)) return
+    const groupId = this.group ? this.view?.session.id : undefined
+    this.demonstrationBusy = true
+    try {
+      const result = await this.attempt(() => api.skills.demonstrate(action))
+      if (!result) return
+      this.demonstration = result.phase === 'idle' ? null : result
+      // Keep an empty chat recording if native consent or setup was cancelled.
+      if (action === 'start' && this.demonstration) {
+        this.demonstrationGroup = groupId
+        this.recording = null
+      }
+      if (action === 'review') {
+        if (!result.draft || !hasSkillText(result.draft.steps)) return this.toast('No clicks were captured to review.')
+        this.reviewingDemonstration = true
+        this.skillDraft = this.demonstrationGroup ? { ...result.draft, groupId: this.demonstrationGroup } : result.draft
+      }
+    } finally {
+      this.demonstrationBusy = false
+    }
+  }
+
   startRecording() {
-    if (this.draftingSkill || this.recordingHere) return
+    if (this.demonstrating || this.draftingSkill || this.recordingHere) return
     const view = this.view
     const path = view?.path ?? []
     // A reply in progress keeps its message ID when it finishes. Anchor
@@ -864,7 +910,7 @@ class AppState {
 
   async finishRecording() {
     const r = this.recording
-    if (!r?.sessionId || !this.recordingHere || this.draftingSkill || !this.recordingProgress.ready) return
+    if (!r?.sessionId || !this.recordingHere || this.demonstrating || this.draftingSkill || !this.recordingProgress.ready) return
     const sessionId = r.sessionId
     this.draftingSkill = true
     try {
@@ -878,7 +924,7 @@ class AppState {
     }
   }
 
-  canLearnGroup = $derived(this.group?.run?.status === 'complete' && !this.draftingSkill && !this.groupReadOnly && !this.streaming)
+  canLearnGroup = $derived(this.group?.run?.status === 'complete' && !this.demonstrating && !this.draftingSkill && !this.groupReadOnly && !this.streaming)
 
   async learnGroup(updateId?: string) {
     const sessionId = this.view?.session.id
@@ -900,10 +946,15 @@ class AppState {
     this.skillDraft = { id: s.id, templateId: s.templateId, name: s.name, when: s.when, steps: s.steps, botId: s.botId, groupId: s.groupId, sourceSessionId: s.sourceSessionId }
   }
 
+  closeSkillReview() {
+    this.skillDraft = null
+    this.reviewingDemonstration = false
+  }
+
   async saveSkill(draft: SkillDraft) {
     const saved = await this.attempt(() => api.skills.save(draft))
     if (!saved) return false
-    this.skillDraft = null
+    this.closeSkillReview()
     this.toast(draft.id ? 'Skill updated' : `Saved the skill “${saved.name}”`, 'info')
     await this.loadSkills()
     return true
@@ -1055,6 +1106,7 @@ class AppState {
     const view = await this.attempt(() => api.groups.archive(id, archived))
     if (!view) return
     this.groupEditor = null
+    if (archived && this.recording?.sessionId === id) this.cancelRecording()
     if (!archived) {
       if (this.narrow) this.sidebarOpen = false
       this.setView(view)
@@ -1446,6 +1498,7 @@ class AppState {
       () => api.sessions.remove(id)
     )
     if (!done.ok) return void (await this.refreshSessions())
+    if (this.recording?.sessionId === id) this.cancelRecording()
     this.discardDraft(id)
     await this.refreshSessions()
     if (this.view?.session.id === id) await this.openPrimary()

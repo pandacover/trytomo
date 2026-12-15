@@ -74,6 +74,7 @@ describe('what a paired device may call', () => {
   const handlers = [
     ...source.matchAll(/^ {2}'([a-zA-Z]+:[a-zA-Z]+)':/gm),
     ...source.matchAll(/^handlers\['([a-zA-Z]+:[a-zA-Z]+)'\]/gm),
+    ...source.matchAll(/ipcMain\.handle\('([a-zA-Z]+:[a-zA-Z]+)'/g),
     ...point.matchAll(/ipcMain\.handle\('([a-zA-Z]+:[a-zA-Z]+)'/g)
   ].map((m) => m[1]!)
   it('covers all forwarded calls and requires a remote policy for every handler', () => {
@@ -82,7 +83,7 @@ describe('what a paired device may call', () => {
     expect(calls.filter((c) => !handlers.includes(c))).toEqual([])
   })
   it('refuses what only works at the computer, and anything it does not know', () => {
-    for (const c of ['browser:attach', 'sessions:exportLog', 'computer:point', 'settings:openConfigFile', 'updates:install', 'remote:newCode', 'chatgpt:signIn', 'mcp:openFile', 'made:up'])
+    for (const c of ['skills:demonstrate', 'browser:attach', 'sessions:exportLog', 'computer:point', 'settings:openConfigFile', 'updates:install', 'remote:newCode', 'chatgpt:signIn', 'mcp:openFile', 'made:up'])
       expect(refusal(c)).toBeString()
     for (const c of ['chat:send', 'jobs:send', 'sessions:get', 'computer:approve', 'asks:answer']) expect(refusal(c)).toBeUndefined()
   })

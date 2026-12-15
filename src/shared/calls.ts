@@ -14,7 +14,7 @@ export const CALLS: { [N in keyof Api]: Record<Calls<Api[N]>, true> } = {
   groups: { memory: true, changeMemory: true, create: true, update: true, archive: true, newTopic: true, send: true, continue: true, retry: true, stop: true },
   bots: { list: true, chat: true, reportArtifacts: true, update: true, create: true, remove: true, setPrimary: true, stopApproving: true, approve: true, presence: true },
   jobs: { list: true, primary: true, send: true, newTopic: true, setStatus: true, detail: true, stopApproving: true, approve: true, remove: true, settle: true },
-  skills: { list: true, draft: true, save: true, remove: true },
+  skills: { list: true, demonstrate: true, draft: true, save: true, remove: true },
   asks: { list: true, answer: true, secrets: true, removeSecret: true },
   schedules: { list: true, cancel: true },
   memory: { get: true, add: true, edit: true, purge: true, versions: true, clear: true, restore: true, reconcile: true },

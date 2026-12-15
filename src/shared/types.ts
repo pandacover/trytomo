@@ -671,6 +671,7 @@ export interface Api {
   }
   skills: {
     list(): Promise<Skill[]>
+    demonstrate(action: import('./skills').DemonstrationAction): Promise<import('./skills').DemonstrationStatus>
     /** A draft from what came after `fromMessageId` in the chat (null: all of it); nothing is saved. */
     draft(input: { sessionId: string; fromMessageId: string | null; note?: string | null; latestRun?: boolean; updateId?: string }): Promise<SkillDraft>
     save(draft: SkillDraft): Promise<Skill>

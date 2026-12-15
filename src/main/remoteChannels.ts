@@ -80,6 +80,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'schedules:cancel': { echo: () => [{ type: 'schedules' }] },
 
   'skills:list': ok,
+  'skills:demonstrate': atComputer('Record a demonstration in the desktop app.'),
   'skills:draft': ok,
   'skills:save': { echo: () => [{ type: 'skills' }] },
   'skills:remove': { echo: () => [{ type: 'skills' }] },

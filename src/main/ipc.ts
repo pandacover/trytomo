@@ -582,6 +582,11 @@ export const makeInvoke =
           .catch((e: unknown) => (quitting() ? unanswered : Promise.reject(e)))
   }
 
-export const registerIpc = (invoke: Invoke) => {
+export const registerIpc = (invoke: Invoke, demonstrate: ReturnType<typeof import('./recording/desktop').desktopDemonstrations>['invoke']) => {
+  // Keep recorder consent and captured steps out of the shared remote invocation path.
+  ipcMain.handle('skills:demonstrate', async (event, action) => {
+    try { return { ok: true, value: await demonstrate(event, action) } }
+    catch (e) { return { ok: false, error: { tag: 'InvalidInput', message: errorMessage(e) } } }
+  })
   for (const channel of Object.keys(handlers)) ipcMain.handle(channel, (_event, ...args: unknown[]) => invoke(channel, args))
 }

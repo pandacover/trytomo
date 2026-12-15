@@ -26,7 +26,7 @@
     <button class="btn" data-group-learn disabled={!app.canLearnGroup} onclick={() => app.learnGroup()}>
       <Icon name="sparkle" size={16} />From last discussion
     </button>
-    <button class="btn" data-group-record disabled={!!app.recording || app.draftingSkill || app.groupReadOnly} onclick={record}>
+    <button class="btn" data-group-record disabled={!!app.recording || app.demonstrating || app.draftingSkill || app.groupReadOnly} onclick={record}>
       <Icon name="record" size={16} />{app.recordingHere ? 'Recording' : 'Record a task'}
     </button>
     <button class="btn" data-group-skill-new disabled={app.groupReadOnly || app.draftingSkill}

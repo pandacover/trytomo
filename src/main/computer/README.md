@@ -59,6 +59,18 @@ ComputerUse.layer({
 - **Point** (`point.ts`, `pointing.ts`, the overlay's `PointLayer.svelte`): the user marks a spot, a control or a box on screen for their next message, from the composer's Point button (shown while computer use is on in the chat), Ctrl+P (Cmd+P), or Point in the notch. The overlay covers the display under the pointer (and follows it to another display, except mid-drag) and takes every click; Esc, a right-click or Cancel ends it. Started from the chat, the chat windows are minimised meanwhile and come back after. On Windows, hovering highlights the control behind the Point overlay using a separate read-only hit test. The finished mark becomes two attachments: a PNG of the area around it with the mark drawn in (captured with `desktopCapturer` after the overlay hides), and `point-<time>.md`, which gives the mark in the pixels of a look_at_screen screenshot of that display (`frameFor`: the monitor scaled to 1024 px wide on Windows, the marked display on macOS, the whole X screen on Linux), the control and window under it, and screen coordinates. Removing either chip removes both. On macOS and Linux the note has no control or window because teaching uses pixels there; Linux needs `CHAT_V2_LINUX_OVERLAY=1` for Point at all. While Point is on, a running computer reply's input stops as a takeover (it would land on Point's layer; a typing run stops at its next chunk), and presses don't count as a click inside a Show-me spotlight, nor for 400 ms after (the click that finished the mark).
 - On Windows and macOS Tomo requests content protection 80 ms before capture and releases it after the last concurrent capture. Tomo can still appear in a user’s screen share.
 
+## Skill demonstrations
+
+**+ → Demonstrate a skill** starts a local recorder after confirmation in the focused desktop window. Finish any computer task or Point session first. Paired devices cannot start or review a demonstration. **Record a skill** and **Record a task** use chat activity instead.
+
+- Windows uses Windows PowerShell and UI Automation.
+- On macOS, allow Tomo under **System Settings → Privacy & Security → Accessibility**.
+- Linux requires X11, XInput 2.1, Python 3, PyGObject and AT-SPI. On Debian or Ubuntu, add `libxi6` to the packages listed above. Wayland and XWayland are unsupported.
+
+The [native helpers](../recording/) identify controls under left clicks. Coordinates stay in the helper. The recorder excludes screenshots, keystrokes and field values. [Step formatting](../recording/steps.ts) skips unsupported controls and suspect labels, substitutes `[field name]` for editable fields and builds instructions locally without a model call. Labels can still reveal private details. Review them and add missing typing or gestures before saving.
+
+The owning window gets counts and status during capture. **Stop** ends capture and keeps the steps in memory for review. The recorder also stops at 10 minutes, 80 steps or the skill text limit. **Discard** or reloading the owning window clears the recording.
+
 ## Design
 
 Everything computer use draws, in the chat and on the overlay, is one family. Its tokens and shared pieces are in `src/renderer/src/computer/computer.css`, which both the chat (`app.css`) and the overlay page (`computer/main.ts`) load.
