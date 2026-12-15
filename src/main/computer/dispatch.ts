@@ -30,6 +30,7 @@ const button = (e: { type: string }) => /^(button|splitbutton|menuitem|link|hype
 // An unfamiliar label (including a localized submission verb) is not proof
 // of a harmless click. Recognize navigation and editing explicitly.
 const navigation = /^(back|forward|home|refresh|reload|search|find|find next|find previous|filter|compose|new (draft|message|email|tab|window)|zoom (in|out)|show more|show less|expand|collapse|help|settings|preferences|menu|cancel)$/i
+const editing = /^(undo|redo|stroke|background|transparent|#[\da-f]{6}|more tools)$/i
 const clean = (name: string) => name.normalize('NFKC').replace(/[&\u200b-\u200f]/g, '').trim()
 const complete = (s: string) => s.trim() && !/(?:…|\.\.\.)$/.test(s) && !/[\u202a-\u202e\u2066-\u2069]/.test(s) && scrubSecrets(s) === s
 
@@ -130,7 +131,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean)
     gesture = 'Click element ' + op.id
   } else {
     if (p.pointAt) {
-      const hit = await p.pointAt(op.x, op.y)
+      const hit = await p.pointAt(op.x, op.y, undefined, 'click')
       if (!hit || !sameWindow(w, hit.window)) throw Error()
       target = hit.control
     } else {
@@ -143,11 +144,20 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean)
 
   const name = clean(target.name)
   if ('disabled' in target && target.disabled) throw Error()
+  // A label or drawing surface is a larger hit area than the small controls
+  // used for pointing. Bind this one click to the native hit, even after hover.
+  if ('hitId' in target && target.hitId) {
+    if (op.kind !== 'click' || op.count !== 1 || op.button !== 'left' || op.modifiers.length || w.modal || !w.id) throw Error()
+    const canvas = target.type === 'Canvas' && /^drawing canvas$/i.test(name)
+    const choice = /^(RadioButton|CheckBox)$/.test(target.type) && complete(name) && !action.test(name)
+    if (!canvas && !choice) throw Error()
+    return { hitId: target.hitId }
+  }
   if (field(target) && op.kind !== 'keys') return null
   if (!field(target) && !action.test(name)) {
     if (!name || (chord && !/^(enter|return|space)$/.test(chord))) throw Error()
     if (button(target)) {
-      if (!navigation.test(name)) throw Error()
+      if (!navigation.test(name) && !(target.type === 'Button' && editing.test(name))) throw Error()
     } else if (!/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|tabitem|tab|row|cell|popupbutton|menubutton)$/i.test(target.type)) throw Error()
     return null
   }
@@ -180,7 +190,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean)
 export const makeDispatch = (p: Platform, approve: Approval, now = Date.now) => {
   const attempted = new Set<string>()
   let uncertain = false
-  return <A>(w: WindowInfo, op: Input, active: () => boolean, send: () => Promise<A>) => Effect.gen(function* () {
+  return <A>(w: WindowInfo, op: Input, active: () => boolean, send: (hitId?: string) => Promise<A>) => Effect.gen(function* () {
     const read = (restore: boolean) => Effect.tryPromise({
       try: async () => {
         if (!active() || p.controls === false) throw Error()
@@ -194,7 +204,8 @@ export const makeDispatch = (p: Platform, approve: Approval, now = Date.now) => 
       },
       catch: () => restore ? CHANGED : UNVERIFIED
     })
-    const before = yield* read(false)
+    const result = yield* read(false)
+    const before = result?.hitId != null ? null : result
     const deadline = now() + EXPIRES_MS
     if (before) {
       if (uncertain || attempted.has(before.effect)) return yield* Effect.fail(REPEAT)
@@ -214,9 +225,9 @@ export const makeDispatch = (p: Platform, approve: Approval, now = Date.now) => 
           if (uncertain) throw Error(REPEAT)
           uncertain = true
         }
-        const result = await send()
+        const sent = await send(result?.hitId)
         if (before) uncertain = false
-        return result
+        return sent
       },
       catch: (e) => before ? REPEAT : e instanceof Error ? e.message : UNVERIFIED
     })

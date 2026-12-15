@@ -95,13 +95,13 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     generation++
     void p.cancel?.().catch(() => undefined)
   }
-  const guarded = <A>(window: WindowInfo, op: Input, send: () => Promise<A>): Act<A> => {
+  const guarded = <A>(window: WindowInfo, op: Input, send: (hitId?: string) => Promise<A>): Act<A> => {
     const start = generation
     const active = () => generation === start && mayInspect() && mayAct() && !gate.signal.aborted && !held && !paused
-    return authorizeInput(window, op, active, () => {
+    return authorizeInput(window, op, active, hitId => {
       inputCount++
       trace?.input(gate.signal.aborted)
-      return send()
+      return send(hitId)
     }).pipe(Effect.mapError(message => new ControlError({ message })))
   }
   const names = new Map<number, string>()
@@ -407,7 +407,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     click: (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): Act<void> =>
       preflight.pipe(
         Effect.flatMap(w => guarded(w, { kind: 'click', x, y, button, count, modifiers },
-          () => modifiers.length ? p.click(x, y, button, count, modifiers) : p.click(x, y, button, count))),
+          hitId => p.click(x, y, button, count, modifiers.length ? modifiers : undefined, hitId))),
         Effect.tap(() => Effect.sync(() => leave({ x, y })))
       ),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),

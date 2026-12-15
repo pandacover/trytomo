@@ -308,7 +308,7 @@ export const makeWindowsPlatform = (opts: {
     cursor: () => call('cursor'),
     pressed: () => call<{ x: number; y: number } | null>('pressed'),
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
-    click: async (x, y, button, count, modifiers = []) => void (await call('click', { x, y, button, count, ...(modifiers.length ? { mods: modifiers.join(',') } : {}) })),
+    click: async (x, y, button, count, modifiers = [], hitId) => void (await call('click', { x, y, button, count, hitId, ...(modifiers.length ? { mods: modifiers.join(',') } : {}) })),
     checksPathSurface: true,
     pointerPath: async (points, _target, signal, guard) => {
       signal.throwIfAborted()
@@ -347,8 +347,8 @@ export const makeWindowsPlatform = (opts: {
     elementState: (id) => call<UiElement>('elementState', { id }),
     elementRect: (id) => call<ScreenRect>('elementRect', { id }),
     elementAt: (x, y) => call<ScreenRect | null>('elementAt', { x: Math.round(x), y: Math.round(y) }),
-    pointAt: async (x, y, budgetMs = 1500) => {
-      const r = await call<{ window: HostWindow; control: PointHit['control'] } | null>('pointAt', { x: Math.round(x), y: Math.round(y), budgetMs: Math.round(budgetMs) })
+    pointAt: async (x, y, budgetMs = 1500, purpose) => {
+      const r = await call<{ window: HostWindow; control: PointHit['control'] } | null>('pointAt', { x: Math.round(x), y: Math.round(y), budgetMs: Math.round(budgetMs), purpose })
       return r && { window: toWindow(r.window), control: r.control }
     },
     search: async (q) => {

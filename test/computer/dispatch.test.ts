@@ -252,3 +252,60 @@ test('unknown and localized buttons cannot activate via id, key or pixels', asyn
   expect(f.sent).toEqual([])
   expect(f.h.cu.waiting()).toBeNull()
 })
+
+describe('desktop drawing clicks', () => {
+  const window = { process: 'chrome', title: 'Whiteboard', id: 'editor' }
+  const rectangle = { type: 'RadioButton', name: 'Rectangle — R or 2', x: 729, y: 95, width: 36, height: 36, hitId: 'label' }
+  const canvas = { type: 'Canvas', name: 'Drawing canvas', x: 208, y: 75, width: 1318, height: 732, hitId: 'surface' }
+  const swatch = { type: 'Button', name: '#1971c2', x: 314, y: 188, width: 22, height: 22 }
+  const setup = async () => {
+    let current = { x: 0, y: 0 }
+    const state = { front: window, hit: { ...rectangle } as typeof swatch & { hitId?: string } }
+    const sent: unknown[] = []
+    const h = await harness({
+      restoreFocus: async () => window,
+      foreground: async () => state.front,
+      screenshot: async () => ({ ...fakeShot, window }),
+      cursor: async () => current,
+      pointAt: async (_x, _y, _budget, purpose) => purpose === 'click' ? { window, control: state.hit } : null,
+      click: async (x, y, _button, _count, _mods, hitId) => {
+        current = { x, y }
+        sent.push([x, y, hitId])
+      }
+    })
+    const r = await h.reply()
+    await r.tool('look_at_screen')
+    const click = (x: number, y: number, extra = {}) => r.tool('click', { x, y, screenshot: false, ...extra })
+    return { h, r, state, sent, click }
+  }
+
+  test('binds the outer tool label and canvas to distinct native hits, then picks a color', async () => {
+    const { h, state, sent, click } = await setup()
+    // The icon centre is outside the 13px radio input at x=734.
+    expect(await click(375, 56)).not.toHaveProperty('isError')
+    state.hit = canvas
+    expect(await click(400, 200)).not.toHaveProperty('isError')
+    state.hit = swatch
+    expect(await click(162, 99)).not.toHaveProperty('isError')
+    expect(sent).toEqual([[750, 112, 'label'], [800, 400, 'surface'], [324, 198, undefined]])
+    expect(h.cu.waiting()).toBeNull()
+  })
+
+  test('rejects ambiguous surfaces, changed focus, dangerous labels and compound clicks', async () => {
+    const { state, sent, click } = await setup()
+    for (const hit of [
+      { ...canvas, hitId: undefined }, { ...canvas, type: 'Image' }, { ...canvas, name: 'Send' },
+      { ...rectangle, name: 'Delete' }, { ...rectangle, type: 'Button' }, { ...rectangle, x: 751 },
+      { ...swatch, x: 740, y: 100, name: '#1971c2 Enviar' }
+    ]) {
+      state.hit = hit
+      expect(await click(375, 56)).toMatchObject({ isError: true })
+    }
+    state.hit = canvas
+    for (const extra of [{ double: true }, { button: 'right' }, { modifiers: ['ctrl'] }])
+      expect(await click(400, 200, extra)).toMatchObject({ isError: true })
+    state.front = { ...window, title: 'New tab' }
+    expect(await click(400, 200)).toMatchObject({ isError: true })
+    expect(sent).toEqual([])
+  })
+})

@@ -113,10 +113,10 @@ export const fileHit = (path: string, folder: boolean, modified: string | null, 
 /** The parts of a key combo split on "+", where "+" alone and a trailing "++" press the plus key. */
 export const comboParts = (s: string): string[] => (s === '+' ? ['+'] : s.endsWith('++') ? [...s.slice(0, -2).split('+'), '+'] : s.split('+'))
 
-/** What is under a point the user marked: the app window, and the control there if there is one. */
+/** The window and optional control at a screen point. A click-only hitId stays inside the dispatcher and native adapter. */
 export interface PointHit {
   window: WindowInfo
-  control: (ScreenRect & { type: string; name: string }) | null
+  control: (ScreenRect & { type: string; name: string; hitId?: string }) | null
 }
 
 export interface PathSample {
@@ -144,8 +144,11 @@ export interface Platform {
   /** Sample the primary button and pointer together. Never infer a past click from a later position. */
   pressed?(): Promise<{ x: number; y: number } | null>
   move(x: number, y: number): Promise<void>
-  /** `count` 1-3 (double, triple click); `modifiers` are held down for the clicks and always released. */
-  click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>): Promise<void>
+  /**
+   * Hold modifiers for 1–3 clicks and always release them. When hitId is provided,
+   * recheck the exact native hit after hover and before button down.
+   */
+  click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>, hitId?: string): Promise<void>
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>
   /** The native adapter checks the exact surface hit and selected toolbar item immediately before each grouped press. */
   readonly checksPathSurface?: boolean
@@ -184,9 +187,10 @@ export interface Platform {
   /**
    * For the user's Point: the app window and control under a point (input space), looking past
    * Tomo's own windows, since the Point overlay covers the screen then. A fallback search
-   * stops after about `budgetMs`. Absent where controls can't be read (macOS, Linux).
+   * stops after about `budgetMs`. With purpose 'click', also check for a labelled
+   * target that needs a native recheck. Absent on macOS and Linux.
    */
-  pointAt?(x: number, y: number, budgetMs?: number): Promise<PointHit | null>
+  pointAt?(x: number, y: number, budgetMs?: number, purpose?: 'click'): Promise<PointHit | null>
   search(q: SearchQuery): Promise<FileHits>
   open(target: string): Promise<void>
   reveal(path: string): Promise<void>

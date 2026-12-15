@@ -286,7 +286,7 @@ public static class ChatV2Host
                 return Pt(pt.X, pt.Y);
             }
             case "move": return Move(Int(p, "x"), Int(p, "y"));
-            case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"));
+            case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"), Str(p, "hitId"));
             case "focused": return Focused();
             case "pointerPath": return PointerPath(p["points"] as object[], Int(p, "surface"), Int(p, "tool"), Str(p, "marker"));
             case "drag": return Drag(Int(p, "x1"), Int(p, "y1"), Int(p, "x2"), Int(p, "y2"));
@@ -301,7 +301,7 @@ public static class ChatV2Host
             case "elementState": return ElementState(Int(p, "id"));
             case "elementRect": return ElementRect(Int(p, "id"));
             case "elementAt": return ElementAt(Int(p, "x"), Int(p, "y"));
-            case "pointAt": return PointAt(Int(p, "x"), Int(p, "y"), Int(p, "budgetMs", 1500));
+            case "pointAt": return PointAt(Int(p, "x"), Int(p, "y"), Int(p, "budgetMs", 1500), Str(p, "purpose") == "click");
             case "sql": return Sql(Str(p, "query"));
             case "open":
                 {
@@ -696,7 +696,7 @@ public static class ChatV2Host
     }
 
     /** "mods": comma-separated modifier names (ctrl, shift, alt, cmd = ctrl), held for the clicks. */
-    static object Click(int x, int y, string button, int count, string mods)
+    static object Click(int x, int y, string button, int count, string mods, string hitId = "")
     {
         CheckTarget(true);
         var held = new List<ushort>();
@@ -709,8 +709,19 @@ public static class ChatV2Host
         }
         POINT from; GetCursorPos(out from);
         SetCursorPos(x, y);
+        // Chromium can answer FromPoint from its previous hit while refreshing
+        // accessibility data. Request a fresh hit during the hover delay.
+        if (hitId.Length > 0) AutomationElement.FromPoint(new System.Windows.Point(x, y));
         System.Threading.Thread.Sleep(30);
         RefuseOwnAt(x, y, from);
+        if (hitId.Length > 0)
+        {
+            var hit = LabelledHit(inputWindow, x, y);
+            POINT at;
+            if (hit == null || Str(hit, "hitId") != hitId || button != "left" || count != 1 || held.Count != 0 ||
+                !GetCursorPos(out at) || at.X != x || at.Y != y || GetAncestor(WindowFromPoint(at), 2) != inputWindow)
+                throw new Exception("The control under the pointer changed. Nothing was clicked. Check the screen again.");
+        }
         CheckTarget(true);
         uint down = MOUSEEVENTF_LEFTDOWN, up = MOUSEEVENTF_LEFTUP;
         if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
@@ -1223,7 +1234,7 @@ public static class ChatV2Host
         ControlType ct;
         try { ct = el.Cached.ControlType; r = el.Cached.BoundingRectangle; } catch { return false; }
         if (!Interactive.Contains(ct) || ct == ControlType.Document || ct == ControlType.MenuBar) return false;
-        if (r.IsEmpty || r.Width < 4 || r.Height < 4 || !r.Contains(x, y)) return false;
+        if (r.IsEmpty || r.Width < 4 || r.Height < 4 || !r.Contains(x, y) || x >= r.Right || y >= r.Bottom) return false;
         return r.Width * r.Height <= limit;
     }
 
@@ -1255,7 +1266,7 @@ public static class ChatV2Host
      * with its name and type in the element's cache. A fallback search of the window stops
      * after about "budgetMs".
      */
-    static bool SnapIn(IntPtr hwnd, int x, int y, int budgetMs, out AutomationElement found, out System.Windows.Rect rect)
+    static bool SnapIn(IntPtr hwnd, int x, int y, int budgetMs, out AutomationElement found, out System.Windows.Rect rect, bool forClick = false)
     {
         found = null;
         rect = System.Windows.Rect.Empty;
@@ -1313,12 +1324,13 @@ public static class ChatV2Host
             double bestArea = double.MaxValue;
             AutomationElement root = under;
             if (root == null) root = AutomationElement.FromHandle(hwnd);
-            FindInBranches(root, snapCondition, cr, budgetMs, delegate (AutomationElement el)
+            bool incomplete = FindInBranches(root, snapCondition, cr, budgetMs, delegate (AutomationElement el)
             {
                 System.Windows.Rect er;
                 if (Snappable(el, x, y, limit, out er) && er.Width * er.Height < bestArea) { best = er; bestEl = el; bestArea = er.Width * er.Height; }
                 return true;
             });
+            if (forClick && incomplete) throw new Exception("Incomplete control search");
             if (best.IsEmpty) return false;
             found = bestEl;
             rect = best;
@@ -1341,13 +1353,73 @@ public static class ChatV2Host
         return h;
     }
 
+    // Chromium exposes a radio's clickable label as a group around a much
+    // smaller input, and a drawing canvas as an image with fallback text.
+    // Only trust a direct hit, never infer a surface from a missing control.
+    static Dictionary<string, object> LabelledHit(IntPtr hwnd, int x, int y)
+    {
+        if (hwnd == IntPtr.Zero || GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2) != hwnd) return null;
+        uint pid; GetWindowThreadProcessId(hwnd, out pid);
+        var hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+        if (hit == null || hit.Current.ProcessId != (int)pid || !hit.Current.IsEnabled || hit.Current.IsOffscreen) return null;
+        var r = hit.Current.BoundingRectangle;
+        if (r.IsEmpty || !r.Contains(x, y) || x >= r.Right || y >= r.Bottom) return null;
+        var kind = hit.Current.ControlType;
+        if (kind != ControlType.Group && kind != ControlType.Image) return null;
+
+        // An image inside a link or a button is part of that action. Frameworks
+        // can expose Invoke on the entire app root, so check it on the hit only.
+        if (true.Equals(hit.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty))) return null;
+        var parent = hit;
+        for (int depth = 0; ; depth++)
+        {
+            if (parent == null || depth >= 16) return null;
+            var ct = parent.Current.ControlType;
+            if (ct == ControlType.Document || ct == ControlType.Window) break;
+            if (Interactive.Contains(ct)) return null;
+            parent = TreeWalker.ControlViewWalker.GetParent(parent);
+        }
+
+        var children = hit.FindAll(TreeScope.Children, Condition.TrueCondition);
+        string type, name = hit.Current.Name ?? "";
+        var target = hit;
+        if (kind == ControlType.Image)
+        {
+            if (name.Length != 0 || children.Count != 1 || children[0].Current.ControlType != ControlType.Text) return null;
+            name = children[0].Current.Name ?? "";
+            if (!name.Equals("Drawing canvas", StringComparison.OrdinalIgnoreCase)) return null;
+            type = "Canvas";
+        }
+        else
+        {
+            AutomationElement choice = null;
+            foreach (AutomationElement child in children)
+            {
+                var ct = child.Current.ControlType;
+                if (ct == ControlType.Text) continue;
+                if (choice != null || (ct != ControlType.RadioButton && ct != ControlType.CheckBox)) return null;
+                choice = child;
+            }
+            if (choice == null || !choice.Current.IsEnabled || choice.Current.IsOffscreen || !r.Contains(choice.Current.BoundingRectangle)) return null;
+            var label = choice.Current.Name ?? "";
+            if (label.Length == 0 || name.Length >= 120 || (name != label && !name.StartsWith(label + " — ", StringComparison.Ordinal))) return null;
+            target = choice;
+            type = choice.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
+        }
+        var result = Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height);
+        result["name"] = name;
+        result["type"] = type;
+        result["hitId"] = string.Join(".", hit.GetRuntimeId()) + "/" + string.Join(".", target.GetRuntimeId()) + "/" + r + "/" + type + "/" + name;
+        return result;
+    }
+
     /**
      * For the user's Point: the app window under a screen point, and the control there if
      * there is a sensible one. Unlike ElementAt it looks past the app's own windows, since the
      * Point overlay covers the screen and takes the mouse while the user points. Null when no
      * window is there.
      */
-    static object PointAt(int x, int y, int budgetMs)
+    static object PointAt(int x, int y, int budgetMs, bool forClick)
     {
         IntPtr hwnd = IntPtr.Zero;
         EnumWindows(delegate (IntPtr h, IntPtr l)
@@ -1368,7 +1440,7 @@ public static class ChatV2Host
         res["window"] = Describe(hwnd);
         AutomationElement el;
         System.Windows.Rect r;
-        if (SnapIn(hwnd, x, y, budgetMs, out el, out r))
+        if (SnapIn(hwnd, x, y, budgetMs, out el, out r, forClick))
         {
             var c = Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height);
             string type = "", name = "";
@@ -1378,7 +1450,7 @@ public static class ChatV2Host
             c["name"] = name.Length > 120 ? name.Substring(0, 120) : name;
             res["control"] = c;
         }
-        else res["control"] = null;
+        else res["control"] = forClick ? LabelledHit(hwnd, x, y) : null;
         return res;
     }
 
