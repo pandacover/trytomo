@@ -24,6 +24,7 @@ import { skillsHint } from '../agent/skills'
 import { matchSkills, type SkillTask } from '@shared/skills'
 import { jobNotesBlock, noteModule } from '../agent/notes'
 import { HISTORY_NOTE, STEER_NOTE, type NameOf, type TurnPlan, continueNote, fromBotText, namesOf, plannable, planTurn, topicStart, transcriptText } from '../agent/history'
+import { makePromptSuggestions } from './promptSuggestions'
 import { makeRollover } from './chatRollover'
 import type { ToolModuleFactory } from '../agent/module'
 import { type Gate, decide as decideAccess, ruled } from '../agent/rules'
@@ -167,6 +168,7 @@ export interface RunningReply {
 export class Chat extends Context.Service<
   Chat,
   {
+    readonly suggestions: Effect.Success<ReturnType<typeof makePromptSuggestions>>
     readonly view: (sessionId: string) => Effect.Effect<SessionView, ChatError>
     readonly send: (input: SendInput) => Effect.Effect<SessionView, ChatError>
     /** `send`, for a caller that shows the chat some other way: the whole chat is not read for it. */
@@ -226,6 +228,7 @@ export class Chat extends Context.Service<
       const browser = yield* Browser
       const computer = yield* ComputerUse
       const meter = Option.getOrNull(yield* Effect.serviceOption(AccountUsage))
+      const suggestions = yield* makePromptSuggestions(db, settingsStore, broadcaster.send, meter)
 
       const unsubscribe = computer.subscribe((waiting) => broadcaster.send({ type: 'computer', waiting }))
       yield* Effect.addFinalizer(() => Effect.sync(unsubscribe))
@@ -556,10 +559,12 @@ export class Chat extends Context.Service<
         let limit: LimitSignal | null = null
         let paused: string | null = null
         let pausedMidText = false
+        let suggest: Effect.Effect<void> | undefined
 
         return Effect.gen(function* () {
           // Running again (continued by hand, or retried): a pause it was in is over.
           meter?.clearPause(assistant.id)
+          const predict = yield* suggestions.begin(assistant.sessionId)
           const settings = yield* settingsStore.get
           const session = yield* db.require('Session', (d) => d.getSession(assistant.sessionId))
           const bot = yield* db.use((d) => d.botOf(session.id))
@@ -659,7 +664,12 @@ export class Chat extends Context.Service<
           const preferred = bot.effort ?? settings.effort
           const requested = session.effort ?? (usesComputer ? lowerEffort(preferred, effortFor(runOn)) : preferred)
           const loweredFrom = !session.effort && requested !== preferred ? preferred : null
+          // A manual Continue can finish the same user turn after a pause.
+          const source = partial === null ? user : current
           const hooks: ReplyHooks = {
+            promptSample: settings.promptSuggestionsEnabled && session.kind !== 'worker' && source?.role === 'user' && !source.authorBotId
+              ? sample => { suggest = predict(assistant.id, source.content, sample) }
+              : undefined,
             modelRequest: session.kind === 'worker' ? (model, effort) => {
               Effect.runSync(db.use((d) => d.recordWorkerRun(session.id, { model, effort, requested, loweredFrom })).pipe(
                 Effect.tap(() => Effect.sync(() => broadcaster.send({ type: 'jobs' }))),
@@ -749,7 +759,11 @@ export class Chat extends Context.Service<
               // Paused: kept as a stop keeps it, with why, for Continue.
               // Paused at a tool call, its text had ended; only repeated text is cut off mid-line.
               if (Exit.isSuccess(exit) && paused) return yield* end('paused', paused, partial && pausedMidText)
-              if (Exit.isSuccess(exit)) return yield* end('complete', null, false)
+              if (Exit.isSuccess(exit)) {
+                yield* end('complete', null, false)
+                if (suggest) yield* suggest
+                return
+              }
               if (Cause.hasInterruptsOnly(exit.cause)) return yield* end(stopped ? 'stopped' : 'interrupted', null, partial)
               if (meter && shouldPause(limit)) {
                 meter.pause({ sessionId: assistant.sessionId, messageId: assistant.id, signal: limit })
@@ -1104,6 +1118,7 @@ export class Chat extends Context.Service<
       meter?.onResume((p) => Effect.runPromise(continueReply({ sessionId: p.sessionId, assistantId: p.messageId }).pipe(Effect.asVoid)))
 
       return Chat.of({
+        suggestions,
         view,
         send,
         add: (input) => Effect.asVoid(add(input)),

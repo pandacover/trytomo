@@ -30,9 +30,15 @@ export const FIELD_PRIVACY_JS = String.raw`
     const remember = value => {
       if (!value) return
       value = String(value)
-      values.add(value)
-      if (value.trim()) values.add(value.trim())
-      values.add(encodeURIComponent(value.toWellFormed()))
+      // The page reader collapses horizontal whitespace before redaction.
+      const trimmed = value.trim()
+      for (const variant of new Set([value, trimmed, trimmed.replace(/[ \t\u00a0]+/g, ' ')])) {
+        if (!variant) continue
+        values.add(variant)
+        values.add(encodeURIComponent(variant.toWellFormed()))
+        // Form serialization uses "+" for spaces and escapes additional punctuation.
+        values.add(new URLSearchParams([['', variant]]).toString().slice(1))
+      }
     }
     const scan = root => {
       for (const el of root.querySelectorAll(controls)) {

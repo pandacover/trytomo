@@ -1,4 +1,6 @@
+import { makeElementIds } from './elementIds'
 // Experimental macOS adapter. Coordinates are points. Tomo needs Accessibility and Screen Recording permissions.
+import { createHash } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
 import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -6,8 +8,9 @@ import { join } from 'node:path'
 import { jpegSize } from './linux'
 import { runProcess } from './proc'
 import { withStroke } from './stroke'
-import { MAC_WINDOWS, MAC_CONTROLS, MAC_RESOLVE } from './macScripts'
-import { type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
+import { MAC_WINDOWS, MAC_CONTROLS, MAC_HISTORY, MAC_RESOLVE, MAC_TREE } from './macScripts'
+import { MAC_HIT, MAC_HIT_CLICK } from './macHit'
+import { DesktopInputError, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
 /** A command that runs longer than this is killed and fails (an Accessibility call can hang on a busy app). */
 export const MAC_TIMEOUT_MS = 20_000
@@ -20,7 +23,7 @@ const makeTool = (track?: (p: ChildProcess) => void, typing?: Set<ChildProcess>)
     input, timeoutMs, kill: ['SIGKILL'], graceMs: MAC_KILL_GRACE_MS,
     started: (p) => {
       track?.(p)
-      if (input?.includes('/* text entry */') || input?.includes('/* named action */')) typing?.add(p)
+      if (input?.includes('/* text entry */') || input?.includes('/* named action */') || input?.includes('/* read AX */')) typing?.add(p)
     },
     ended: (p) => typing?.delete(p)
   })
@@ -34,32 +37,7 @@ export type MacTool = typeof runMacTool
 
 /** ui_elements stops looking after this long and says the list is cut short, as on Windows. */
 const UI_TREE_BUDGET_MS = 2500
-
-/** How many ui_elements entries are kept, so ids from the last few lists still resolve. */
-const MAX_KEPT = 2000
-
-/**
- * The ui_elements id registry: ids are never reused, so an id from an older list still means the
- * same control or is reported stale. Keeps the most recent MAX_KEPT.
- */
-export const makeElementIds = <E extends { id: number }>(max = MAX_KEPT) => {
-  const kept = new Map<number, E>()
-  let next = 1
-  return {
-    add: (els: ReadonlyArray<Omit<E, 'id'>>): E[] =>
-      els.map((e) => {
-        const el = { ...e, id: next++ } as E
-        kept.set(el.id, el)
-        if (kept.size > max) kept.delete(kept.keys().next().value!)
-        return el
-      }),
-    get: (id: number): E => {
-      const el = kept.get(id)
-      if (!el) throw new Error(`Element ${id} is stale or unknown (not in a recent control list); call ui_elements again`)
-      return el
-    }
-  }
-}
+const HIT_BUDGET_MS = 1500
 
 const KEY_CODES: Record<string, number> = {
   enter: 36, return: 36, tab: 48, space: 49, backspace: 51, delete: 117, del: 117, esc: 53, escape: 53,
@@ -97,6 +75,7 @@ export const macCombo = (combo: string): { mods: string[] } & ({ code: number } 
 /** CGEventFlags for click modifiers: cmd is Command (as in key combos). */
 const MOUSE_FLAGS: Record<Modifier, number> = { shift: 0x20000, ctrl: 0x40000, alt: 0x80000, cmd: 0x100000 }
 export const mouseFlags = (mods: ReadonlyArray<Modifier> = []) => mods.reduce((f, m) => f | (MOUSE_FLAGS[m] ?? 0), 0)
+const HISTORY_MODIFIERS = mouseFlags(['shift', 'ctrl', 'alt', 'cmd']) | 0x800000 // Also Fn (kCGEventFlagMaskSecondaryFn).
 
 export const pngSize = (head: Buffer): { width: number; height: number } => {
   if (head.length < 24 || head.readUInt32BE(0) !== 0x89504e47) throw new Error('Screenshot is not a PNG')
@@ -155,6 +134,9 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     return (out ? JSON.parse(out) : null) as T
   }
 
+  const signatures = new Map<string, string>()
+  // Keep document paths local. Only an opaque digest goes to dispatch.
+  let historyScope: { id: string; signature: string } | undefined
   let stopPath: (() => void) | undefined
   let generation = 0
   const checkpoint = (gen: number) => {
@@ -162,6 +144,8 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
   const cancel = () => {
     generation++
+    signatures.clear()
+    historyScope = undefined
     stopPath?.()
     for (const p of typing) p.kill('SIGKILL')
   }
@@ -180,6 +164,86 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
           JSON.stringify(expected.screen) !== JSON.stringify(now.screen))))
         throw new Error('The active window moved or changed. Call look_at_screen again before acting.');
     };` : 'const checkTarget = () => {};'
+
+  const pointAt: NonNullable<Platform['pointAt']> = async (x, y, budgetMs = HIT_BUDGET_MS, purpose) => {
+    // The teaching overlay stays pixel-only on macOS.
+    if (purpose !== 'click') return null
+    const gen = generation
+    const budget = Math.min(HIT_BUDGET_MS, Math.max(0, Math.floor(budgetMs)))
+    const deadline = Date.now() + budget
+    const unavailable = (reason: LookupReason): PointHit => ({
+      window: prepared ?? { title: '', process: '' }, control: null, reason
+    })
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return unavailable('ambiguous')
+    if (!budget) return unavailable('budget_exhausted')
+    let result: Partial<PointHit> & { signature?: string }
+    try {
+      result = await jxa(`/* read AX */
+        const ownerPid = ${opts.ownerPid}, deadline = ${deadline}, cancelled = null;
+        ${MAC_WINDOWS} ${MAC_HIT}
+        try {
+          const {window,control,signature,reason} = resolve(${x},${y});
+          return {window,control,signature,reason};
+        } catch (e) { return {reason:reasonOf(e)}; }`, budget)
+    } catch {
+      checkpoint(gen)
+      return unavailable(Date.now() >= deadline ? 'budget_exhausted' : 'provider_failed')
+    }
+    checkpoint(gen)
+    if (Date.now() >= deadline) return unavailable('budget_exhausted')
+    if (!result?.window) return unavailable(result?.reason ?? 'provider_failed')
+    if (result.reason || !result.control || typeof result.signature !== 'string' || !result.signature)
+      return {window: result.window, control: null, reason: result.reason ?? 'missing_identity'}
+    // A verified point has no AXIdentifier requirement. Its one-use hitId
+    // binds the coordinates, window and AX observations checked on delivery.
+    const { pointOnly, nativeId, enabled, actions, modal } = result.control
+    if (!pointOnly && !nativeId) return unavailable('missing_identity')
+    if (pointOnly && (enabled !== true || modal !== false || !Array.isArray(actions) || actions.length))
+      return unavailable('ambiguous')
+    const hitId = createHash('sha256').update(result.signature).digest('hex')
+    signatures.set(hitId, result.signature)
+    if (signatures.size > 8) signatures.delete(signatures.keys().next().value!)
+    return {window: result.window, control: {...result.control, hitId}}
+  }
+
+  const guardedClick = async (hitId: string, x: number, y: number, button: number, down: number, up: number,
+    count: number, flags: number, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[]) => {
+    const signature = signatures.get(hitId)
+    signatures.delete(hitId)
+    if (!signature || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isInteger(count) || count < 1 || count > 3)
+      throw new DesktopInputError('stale_hit')
+    const gen = generation
+    const stop = new AbortController()
+    stopPath = () => stop.abort()
+    const form = expectedForm ? JSON.stringify(expectedForm.map(({id, ...item}) => item)) : null
+    const timeout = 2 * HIT_BUDGET_MS + (form ? UI_TREE_BUDGET_MS : 0)
+    const deadline = Date.now() + timeout
+    try {
+      await withStroke(stop.signal, async (marker, cancelled) => {
+        const failure = await jxa<{reason?: LookupReason; moved?: {x: number; y: number}} | null>(`
+          const {ownerPid,x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline} =
+            ${JSON.stringify({ownerPid: opts.ownerPid, x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline})};
+          ${MAC_WINDOWS} ${MAC_HIT} ${form ? MAC_CONTROLS + MAC_TREE : ''}
+          ${MAC_HIT_CLICK}`, timeout + 250)
+        checkpoint(gen)
+        if (failure?.reason) throw new DesktopInputError(failure.reason, failure.moved)
+        if (failure) throw Error()
+      }, async () => {
+        await jxa(`ObjC.import('CoreGraphics');
+          if ($.CGEventSourceButtonState(0,${button})) {
+            const pt = $.CGEventGetLocation($.CGEventCreate(null));
+            $.CGEventPost(0,$.CGEventCreateMouseEvent(null,${up},pt,${button}));
+          }
+          return null;`, HIT_BUDGET_MS)
+      })
+    } catch (e) {
+      checkpoint(gen)
+      if (e instanceof DesktopInputError) throw e
+      throw new Error('The click may have been delivered. Check the screen before continuing.')
+    } finally {
+      stopPath = undefined
+    }
+  }
 
   const mouse = (events: Array<[type: number, x: number, y: number, clickState?: number]>, button = 0, flags = 0) =>
     jxa<null>(`
@@ -365,8 +429,11 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     },
     cursor: () => jxa(`ObjC.import('CoreGraphics'); const p = $.CGEventGetLocation($.CGEventCreate(null)); return { x: p.x, y: p.y };`),
     move: async (x, y) => void (await mouse([[5, x, y]])),
-    click: async (x, y, button, count, modifiers = []) => {
+    pointAt,
+    click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence) => {
       const [down, up, btn] = button === 'right' ? [3, 4, 1] : button === 'middle' ? [25, 26, 2] : [1, 2, 0]
+      if (hitId !== undefined) return guardedClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence)
+      if (expectedForm || editorEvidence) throw new DesktopInputError('missing_identity')
       const evs: Array<[number, number, number, number?]> = [[5, x, y]]
       for (let i = 1; i <= Math.min(3, Math.max(1, count)); i++) evs.push([down, x, y, i], [up, x, y, i])
       // The modifiers ride on the mouse events' flags, so no key is ever left held.
@@ -468,48 +535,92 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     typeChunkSize: MAC_CHUNK,
     checksTypingTarget: true,
     type: (text, expected) => enter(text, generation, undefined, expected?.window.id, expected?.field?.id),
-    keys: async (combo) => {
+    keys: async (combo, check) => {
       const k = macCombo(combo)
       const using = k.mods.length ? `, { using: ${JSON.stringify(k.mods)} }` : ''
       const press = 'code' in k ? `keyCode(${k.code}${using})` : `keystroke(${JSON.stringify(k.char)}${using})`
+      if (check) {
+        if (!prepared) throw new DesktopInputError('target_changed')
+        const signature = check.hitId && signatures.get(check.hitId)
+        if (check.hitId) signatures.delete(check.hitId)
+        if (check.point && !signature) throw new DesktopInputError('stale_hit')
+        const history = 'char' in k && k.char === 'z' && k.mods.includes('command down')
+        const scoped = !!check.scopeId || (history && !check.point)
+        if (scoped && (!check.scopeId || check.scopeId !== historyScope?.id)) throw new DesktopInputError('target_changed')
+        const scope = scoped ? historyScope?.signature : undefined
+        const form = check.expectedForm?.map(({id, ...item}) => item)
+        const timeout = HIT_BUDGET_MS + (form ? UI_TREE_BUDGET_MS : 0)
+        const reason = await jxa<LookupReason | null>(`/* named action */
+          ${targetCheck(true)}
+          ${MAC_CONTROLS} ${MAC_TREE} ${MAC_HISTORY}
+          const ownerPid = ${opts.ownerPid}, deadline = ${Date.now() + timeout}, cancelled = null;
+          ${MAC_HIT}
+          const proof = ${JSON.stringify({ signature, form, editorEvidence: check.editorEvidence, point: check.point, focus: check.focusId, scope })};
+          try {
+            checkTarget();
+            const front = frontProcess(), win = front.windows[0];
+            const current = describe(front, win);
+            if (current.modal) return 'unsafe_ancestor';
+            if (proof.form) {
+              const local = proof.form.find(e => e.panelId);
+              const tree = enumerate(win, current, [], 400, deadline, local && local.nativeId);
+              if (tree.modal || tree.truncated ||
+                  JSON.stringify(tree.elements.map(({ref,...item}) => item)) !== JSON.stringify(proof.form))
+                return 'target_changed';
+            }
+            checkEditor(proof.editorEvidence);
+            if (proof.point && resolve(proof.point.x,proof.point.y).signature !== proof.signature) return 'target_changed';
+            const focus = proof.scope ? historyFocus(front) : readFocus(front, false, !proof.point && !proof.form);
+            if (!focus || focus.id !== proof.focus || focus.scope !== proof.scope || win.sheets().length) return 'target_changed';
+            checkTarget();
+            checkBudget();
+            // A held Shift can turn Undo into Redo, including on a focused button.
+            if (${history}) {
+              const flags = $.CGEventSourceFlagsState(0);
+              if (!Number.isSafeInteger(flags)) return 'provider_failed';
+              if (flags & ${HISTORY_MODIFIERS}) return 'target_changed';
+            }
+          } catch (e) { return reasonOf(e); }
+          Application('System Events').${press}; return null;`, timeout + 250)
+        if (reason) throw new DesktopInputError(reason)
+        return
+      }
       await jxa(`${targetCheck(false)} checkTarget(); Application('System Events').${press}; return null`)
     },
     otherWindows: true,
     uiTree: async (max, o = {}) => {
+      const gen = generation
       const target = o.window ? await matchWindow(o.window) : await frontApp(true)
       const words = (o.name ?? '').toLowerCase().split(/\s+/).filter(Boolean)
-      const result = await jxa<{ elements: Array<Omit<MacElement, 'id'>>; truncated: boolean; modal: boolean }>(`
-        ${MAC_WINDOWS} ${MAC_CONTROLS}
+      checkpoint(gen)
+      const deadline = Date.now() + UI_TREE_BUDGET_MS
+      const result = await jxa<{ elements: Array<Omit<MacElement, 'id'>>; truncated: boolean; modal: boolean }>(`/* read AX */
+        ${MAC_WINDOWS} ${MAC_CONTROLS} ${MAC_TREE}
         const target = ${JSON.stringify(target)};
-        const {p,w} = findWindow(target);
-        const words = ${JSON.stringify(words)};
-        const out = []; let truncated = false, modal = false;
-        const want = new Set(['AXButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText']);
-        const all = w.entireContents();
-        const t0 = Date.now();
-        for (let index = 0; index < all.length; index++) {
-          if (Date.now() - t0 > ${UI_TREE_BUDGET_MS}) { truncated = true; break; }
-          try {
-            const el = all[index];
-            const role = el.role();
-            if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
-            if (!want.has(role)) continue;
-            const name = label(el);
-            if (!words.every(word => name.toLowerCase().includes(word))) continue;
-            const item = readControl(el,role,name);
-            if (!item) continue;
-            if (out.length >= ${max}) { truncated = true; break; }
-            item.ref = { window:target, index, role, name, identifier:attr(el,'AXIdentifier') || null };
-            out.push(item);
-          } catch (_) { truncated = true; }
-        }
-        return { elements:out, truncated, modal };`)
+        const {w} = findWindow(target);
+        return enumerate(w,target,${JSON.stringify(words)},${max},${deadline},${JSON.stringify(o.panelFor ?? '')});`, UI_TREE_BUDGET_MS + 100)
+        .catch((error) => {
+          checkpoint(gen)
+          if (Date.now() < deadline) throw error
+          return {elements: [], truncated: true, modal: false}
+        })
+      checkpoint(gen)
       const elements = ids.add(result.elements).map(({ ref, ...el }) => el)
       return { window: result.modal ? { ...target, modal: true } : target, elements, ...(result.truncated ? { truncated: true } : {}) }
     },
-    focused: () => jxa<FocusedControl | null>(`${MAC_WINDOWS} ${MAC_CONTROLS}
-      const p = frontProcess();
-      return p.unixId() === ${opts.ownerPid} ? null : readFocus(p);`, 5000),
+    focused: async purpose => {
+      const gen = generation
+      const focus = await jxa<(FocusedControl & { scope?: string }) | null>(`/* read AX */
+        ${MAC_WINDOWS} ${MAC_CONTROLS} ${MAC_HISTORY}
+        const p = frontProcess();
+        return p.unixId() === ${opts.ownerPid} ? null : ${purpose === 'history' ? 'historyFocus' : 'readFocus'}(p);`, 5000)
+      checkpoint(gen)
+      if (!focus?.scope) return focus
+      const { scope, ...field } = focus
+      const scopeId = createHash('sha256').update(scope).digest('hex')
+      historyScope = { id: scopeId, signature: scope }
+      return { ...field, scopeId }
+    },
     elementState: (id) => live(id, true),
     invoke: async (id, expected) => {
       if (expected) {

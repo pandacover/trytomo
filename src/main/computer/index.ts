@@ -62,6 +62,8 @@ export interface ComputerUseApi {
   readonly teachDone: (id: string, outcome?: Exclude<TeachOutcome, { kind: 'stopped' }>) => Effect.Effect<void>
   /** Point takes over input. Ignore its clicks, including the final click detected after it closes. */
   readonly pointing: (on: boolean) => void
+  /** Only one owner may capture a demonstration. Physical clicks must never be confused with bot input. */
+  readonly demonstrate: (onStop: () => void) => (() => void) | null
 }
 
 export interface ComputerUseOptions {
@@ -204,8 +206,9 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   // Poll for clicks on the highlighted control, excluding the overlay's own buttons.
   let clicks: { id: string; timer: ReturnType<typeof setInterval> } | null = null
   let pointing = false
+  let demonstration: (() => void) | null = null
   let pointEndedAt = 0
-  const pointsNow = () => pointing || Date.now() - pointEndedAt < POINT_GRACE_MS
+  const pointsNow = () => !!demonstration || pointing || Date.now() - pointEndedAt < POINT_GRACE_MS
   const unwatchClicks = () => {
     if (clicks) clearInterval(clicks.timer)
     clicks = null
@@ -262,6 +265,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   })
 
   const stop: Effect.Effect<void> = Effect.suspend(() => {
+    demonstration?.()
     stoppedWith = holder
     control?.cancel()
     for (const owner of statuses.keys()) publish(owner, null)
@@ -323,6 +327,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     }
     const claim = (): string | null => {
       if (ended || revoked.has(ctx.messageId)) return STOPPED_TEXT
+      if (demonstration) return 'A skill demonstration is recording. Wait for the user to finish before using the computer.'
       if (holder === owner) return null
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
@@ -344,7 +349,10 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const step = (s: Step) => { void ctx.step(s).catch(() => undefined) }
     const progress = replyActivity(
       (doing) => {
-        if (!ended && !ctx.signal.aborted && !revoked.has(owner.messageId) && !control.stopped()) publish(owner, doing)
+        if (!ended && !ctx.signal.aborted && !revoked.has(owner.messageId) && !control.stopped()) {
+          trace?.activity()
+          publish(owner, doing)
+        }
       },
       () => holder === owner && control.paused()
     )
@@ -393,10 +401,10 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
       stops.delete(stopReply)
       modeSetters.delete(owner.messageId)
-      if (--live === 0) overlay.stopKey(false)
+      if (--live === 0 && !demonstration) overlay.stopKey(false)
       draw()
     }
-    if (live++ === 0) overlay.stopKey(true)
+    if (live++ === 0 && !demonstration) overlay.stopKey(true)
     stops.add(stopReply)
     // The reply's waits resolve as denied or stopped the moment it ends, even before `end` is called.
     ctx.signal.addEventListener('abort', () => void end(), { once: true })
@@ -405,7 +413,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     return {
       name: SERVER,
       activity: progress.activity,
-      instructions: instructions(p.name),
+      instructions: instructions(control),
       server: makeServer({
         approvalCount: () => approvalCount,
         intervention: opts.intervention,
@@ -470,7 +478,21 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     },
     approve: (id, approved) => Effect.asVoid(interaction.resolveApproval(id, approved)),
     teachDone: (id, outcome = { kind: 'done' }) => Effect.asVoid(interaction.resolveTeach(outcome, id)),
+    demonstrate: (onStop) => {
+      if (demonstration || pointing || holder || interaction.current()) return null
+      demonstration = onStop
+      if (!live) overlay.stopKey(true)
+      control?.hold(true)
+      return () => {
+        if (demonstration !== onStop) return
+        demonstration = null
+        if (!live) overlay.stopKey(false)
+        pointEndedAt = Date.now()
+        control?.hold(pointing)
+      }
+    },
     pointing: (on) => {
+      if (on) demonstration?.()
       if (on === pointing) return
       pointing = on
       if (!on) pointEndedAt = Date.now()

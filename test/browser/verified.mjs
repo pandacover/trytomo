@@ -122,6 +122,32 @@ if (!process.versions.electron) {
       assert.deepEqual(await js('events'), prior)
       assert.equal(cards.length, 1)
 
+      // Links cannot supply a file or content. A real replacement form must
+      // bind the same effect across implicit submission and direct activation.
+      await reset()
+      await js(`form.innerHTML = '<a href="#replace">Overwrite</a>'`)
+      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Overwrite') }, guarded)))
+      assert.deepEqual(await js('events'), [])
+      assert.equal(cards.length, 1)
+      await js(`form.innerHTML = '<input aria-label="Target file" value="example.txt"><input aria-label="New content" value="revised"><button type="submit">Replace file</button>'
+        form.elements[1].focus()`)
+      await run(b.press('Enter', (await run(b.snapshot)).observation, guarded))
+      assert.equal(cards.length, 2)
+      assert.match(cards[1], /Overwrite "example.txt" as "alice"/)
+      assert.match(cards[1], /New content "revised"/)
+      const afterReplace = await js('events')
+      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Replace file') }, guarded)))
+      assert.deepEqual(await js('events'), afterReplace)
+      assert.equal(cards.length, 2)
+      const changeFile = browserAuthorization(async () => {
+        await js("form.elements[0].value = 'different.txt'")
+        return true
+      })
+      await js('events.length = 0')
+      await stale(b.click({ ref: ref(await run(b.snapshot), 'Replace file') }, {
+        authorize: (p, signal) => changeFile({ ...p, url: 'https://mail.test/draft' }, signal)
+      }))
+
       // A valid draft must still match after the user decides. Changing a
       // textarea's value does not fire a DOM mutation record.
       await reset()

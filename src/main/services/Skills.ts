@@ -2,7 +2,7 @@
 // the user reviews and saves it. Bots that have skills get find_skill and use_skill (agent/skills.ts),
 // and a new task that seems to fit one gets a note in its turn (Chat.ts).
 import { Context, Effect, Layer } from 'effect'
-import { type Skill, type SkillDraft, cleanDraft, existingTemplate, skillStepsLimit } from '@shared/skills'
+import { type Skill, type SkillDraft, cleanDraft, existingTemplate, hasSkillText, skillStepsLimit } from '@shared/skills'
 import type { PathNode } from '@shared/types'
 import { type ConfigError, type DbError, InvalidInput, type MissingApiKey, type NotFound, ProviderError } from '../errors'
 import { Agent } from '../agent/driver'
@@ -74,21 +74,24 @@ export class Skills extends Context.Service<
           // the drafting prompt, so avoid materializing the full history and files.
           const path: PathNode[] = group ? d.activeTail(session, 96) : session.kind === 'primary' ? d.primaryPath(session.id) : d.activePath(session)
           const at = input.fromMessageId ? path.findIndex((n) => n.message.id === input.fromMessageId) : -1
-          if (group && input.fromMessageId && at < 0 && d.getMessage(input.fromMessageId)?.sessionId !== session.id)
-            throw new Error('The recording belongs to another chat.')
+          if (input.fromMessageId && at < 0 && (!group || d.getMessage(input.fromMessageId)?.sessionId !== session.id))
+            throw new Error('The start of the recording is missing. Return to the original chat branch or start a new recording.')
           const boundary = group ? path.findLastIndex((n) => isTopicStart(n.message)) : -1
           const start = input.latestRun ? path.findLastIndex((n) => n.message.id === group?.run?.sourceId) : Math.max(at, boundary) + 1
           if (input.latestRun && (start <= boundary || path[start]?.message.role !== 'user'))
             throw new Error('The latest discussion is no longer available.')
-          const recorded = path.slice(start).filter((n) => !group || (!n.message.post && n.message.status === 'complete'))
-          const since = at >= 0 ? path[at]!.message.createdAt : 0
+          const recorded = path.slice(start).filter(({ message }) => !isTopicStart(message) && (!group || !message.post))
+          // Streaming rows can still have empty content, or only a few tool
+          // calls. Check their status before removing blank and failed replies.
+          let streaming = recorded.some(({ message }) => message.status === 'streaming')
+          const since = recorded[0]?.message.createdAt ?? 0
           const names = new Map(d.listBots().map((b) => [b.id, b.name]))
           const line = (m: PathNode['message']) => ({
             role: m.role,
             content: group ? m.content.split('\n').filter((s) => !isSensitive(s)).join('\n') : m.content,
             author: m.authorBotId ? (names.get(m.authorBotId) ?? null) : m.formerAuthor ?? null
           })
-          const messages = recorded.map((n) => line(n.message))
+          const messages = recorded.filter(({ message }) => message.status === 'complete').map((n) => line(n.message))
           // Tomo's chat hands work off (start_job): the steps were taken in the jobs' threads, so
           // what those threads did while recording is read too, each under its job's name.
           if (session.kind === 'primary') {
@@ -98,7 +101,9 @@ export class Skills extends Context.Service<
             for (const jobId of jobIds) {
               const job = d.getJob(jobId)
               for (const thread of d.jobThreads(jobId)) {
-                const done = d.activePath(thread).filter((n) => n.message.createdAt >= since && /\S/.test(n.message.content))
+                const work = d.activePath(thread).filter(({ message }) => message.createdAt >= since && !isTopicStart(message))
+                if (work.some(({ message }) => message.status === 'streaming')) streaming = true
+                const done = work.filter(({ message }) => message.status === 'complete' && /\S/.test(message.content))
                 if (done.length === 0) continue
                 messages.push({ role: 'user', content: `(What was done on the job “${job?.title ?? thread.title}”, in ${thread.kind === 'shared' ? 'its shared thread' : `${names.get(thread.botId ?? '') ?? 'a bot'}'s thread`}:)`, author: 'Note' })
                 messages.push(...done.map((n) => line(n.message)))
@@ -107,13 +112,17 @@ export class Skills extends Context.Service<
           }
           // Recorded with Tomo, the work was its bots': the skill is for every bot unless the user narrows it.
           return {
-            messages, update, groupId: group ? session.id : undefined,
+            messages, streaming, update, groupId: group ? session.id : undefined,
             botId: group || session.kind === 'primary' ? null : d.botOf(session.id).id, primaryModel: d.primaryBot().model
           }
         })
-        const done = found.messages.filter((m) => /\S/.test(m.content))
-        if (done.length === 0 || (found.groupId && !done.some((m) => m.role === 'assistant')))
-          return yield* new InvalidInput({ message: 'Wait for a reply to finish before saving the recording.' })
+        const done = found.messages.filter((m) => hasSkillText(m.content))
+        if (found.streaming)
+          return yield* new InvalidInput({ message: 'A bot is still replying. Save the recording after it finishes.' })
+        if (!done.length)
+          return yield* new InvalidInput({ message: 'Nothing recorded yet. Ask for a task in this chat, then save after the reply.' })
+        if (!done.some((m) => m.role === 'assistant'))
+          return yield* new InvalidInput({ message: 'This recording needs a completed reply. Ask for the task in this chat and let it finish.' })
         const settings = yield* settingsStore.get
         const model = judgeModel(found.primaryModel ?? settings.defaultModel) ?? settings.defaultModel
         const instructions = found.groupId ? DRAFT_INSTRUCTIONS +

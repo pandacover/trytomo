@@ -18,6 +18,7 @@ export const MAC_WINDOWS = `
   const describe = (p,w) => {
     const info = windowRef(p,w);
     if (attr(w,'AXModal') === true || ['AXDialog','AXSystemDialog'].includes(attr(w,'AXSubrole'))) info.modal = true;
+    try { if (w.sheets().length) info.modal = true } catch (_) {}
     ObjC.import('AppKit');
     const screens = $.NSScreen.screens;
     const top = screens.objectAtIndex(0).frame.size.height;
@@ -54,10 +55,13 @@ export const MAC_CONTROLS = `
     const [x,y] = el.position(), [width,height] = el.size();
     if (width < 2 || height < 2) return null;
     const e = { type:role.replace('AX',''), name, x, y, width, height };
+    const nativeId = attr(el,'AXIdentifier');
+    if (nativeId && typeof nativeId === 'string') e.nativeId = nativeId;
     if (role !== 'AXStaticText') {
       try { e.disabled = el.enabled() === false } catch (_) {}
       try {
-        if (valued.has(role) && el.subrole() !== 'AXSecureTextField') {
+        if (valued.has(role) && el.subrole() === 'AXSecureTextField') e.sensitive = true;
+        else if (valued.has(role)) {
           const v = el.value();
           if (role === 'AXCheckBox' && v != null) e.checked = v === 2 ? 'mixed' : !!v;
           else if (role === 'AXRadioButton' || role === 'AXTab') { if (v != null) e.selected = !!v }
@@ -67,15 +71,19 @@ export const MAC_CONTROLS = `
           }
         }
       } catch (_) {}
+      if (role === 'AXButton' || role === 'AXToggleButton') {
+        const selected = attr(el,'AXSelected');
+        if (typeof selected === 'boolean') e.selected = selected;
+      }
       if (role === 'AXRow') { try { e.selected = !!el.selected() } catch (_) {} }
-      if (role === 'AXRow' || role === 'AXPopUpButton') {
+      if (role === 'AXRow' || role === 'AXPopUpButton' || role === 'AXButton' || role === 'AXToggleButton') {
         const expanded = attr(el,'AXExpanded');
         if (typeof expanded === 'boolean') e.expanded = expanded;
       }
     }
     return e;
   };
-  const readFocus = (p, includeValue = true) => {
+  const readFocus = (p, includeValue = true, requireNative = false) => {
     const el = attr(p,'AXFocusedUIElement');
     if (!el) return null;
     const e = includeValue ? readControl(el,el.role(),label(el)) : (() => {
@@ -84,8 +92,51 @@ export const MAC_CONTROLS = `
     })();
     if (!e) return null;
     const identifier = attr(el,'AXIdentifier');
-    e.id = JSON.stringify([p.unixId(),e.type,identifier || [e.name,e.x,e.y]]);
+    if (requireNative && (typeof identifier !== 'string' || !identifier.trim() || !el.enabled())) return null;
+    e.id = typeof identifier === 'string' && identifier ? identifier :
+      JSON.stringify([p.unixId(),e.type,e.name,e.x,e.y]);
     return e;
+  };
+`
+
+// System Events can reuse the same AXIdentifier after switching tabs.
+// Follow only the focused branch, without reading field names or contents.
+export const MAC_HISTORY = `
+  const historyFocus = p => {
+    const el = attr(p,'AXFocusedUIElement');
+    const id = el && attr(el,'AXIdentifier');
+    const identified = value => typeof value === 'string' && !!value.trim();
+    if (!identified(id) || !el.enabled()) return null;
+    const role = el.role();
+    if (role === 'AXButton' || role === 'AXToggleButton') {
+      const button = readControl(el,role,label(el));
+      return button && { ...button, id };
+    }
+    const win = p.windows[0], number = attr(win,'AXWindowNumber'), title = titleOf(win);
+    const unsafe = node => attr(node,'AXModal') === true || attr(node,'AXEnabled') === false ||
+      attr(node,'AXHidden') === true || ['AXDialog','AXSystemDialog','AXSheet','AXSecureTextField'].includes(attr(node,'AXSubrole'));
+    if (unsafe(win) || win.sheets().length) return null;
+    // Some providers omit AXWindowNumber. Only a unique, nonempty title
+    // can resolve the front window in that case.
+    if (!number && (!identified(title) || p.windows().filter(w => titleOf(w) === title).length !== 1)) return null;
+    const document = attr(win,'AXDocument');
+    const context = [p.unixId(), number, title, document];
+    let node = el;
+    for (let depth = 0; node && depth < 16; depth++) {
+      if (unsafe(node)) return null;
+      const kind = depth ? node.role() : role;
+      if (!identified(kind) || ['AXSheet','AXDialog','AXSystemDialog'].includes(kind)) return null;
+      if (kind === 'AXWindow') {
+        if (!depth || attr(node,'AXWindowNumber') !== number || titleOf(node) !== title ||
+            attr(node,'AXDocument') !== document) return null;
+        return { id, type:role.replace(/^AX/,''), name:'', scope:JSON.stringify(context) };
+      }
+      const identifier = depth ? attr(node,'AXIdentifier') : id, doc = attr(node,'AXDocument');
+      if (!identified(identifier) && !identified(doc)) return null;
+      context.push([kind, identifier, doc]);
+      node = attr(node,'AXParent');
+    }
+    return null;
   };
 `
 
@@ -124,4 +175,68 @@ export const MAC_RESOLVE = `
     } else el.actions.byName('AXPress').perform();
   }
   return current;
+`
+
+/** Keep form revalidation and ui_elements on exactly the same projection. The
+ * deadline must already be running when System Events enumerates the window. */
+export const MAC_TREE = `
+  // Read the whole window first so a sibling sheet, duplicate control or
+  // incomplete scan cannot disappear when we narrow to the local panel.
+  const panelElements = (out, all, panelFor, deadline) => {
+    const matches = out.filter(e => e.nativeId === panelFor);
+    if (matches.length !== 1) return out;
+    const target = matches[0];
+    const parents = item => {
+      let node = all[item.ref.index];
+      const path = [];
+      for (let depth = 0; depth < 32 && Date.now() < deadline; depth++) {
+        node = attr(node,'AXParent');
+        if (!node) return null;
+        const role = node.role();
+        if (role === 'AXWindow') return path;
+        if (role === 'AXGroup' || role === 'AXToolbar' || role === 'AXForm') {
+          const id = attr(node,'AXIdentifier');
+          const form = role === 'AXForm' || attr(node,'AXSubrole') === 'AXLandmarkForm';
+          if (form && !id) return null;
+          if (typeof id === 'string' && id) path.push({id,form});
+        }
+      }
+      return null;
+    };
+    const path = parents(target);
+    if (!path || !path.length) return out;
+    const panel = path.find(p => p.form) || path[0];
+    if (out.filter(e => e.nativeId === panel.id).length !== 1) return out;
+    const local = [];
+    for (const item of out) {
+      const chain = item === target ? path : parents(item);
+      if (!chain) return out;
+      if (chain.some(p => p.id === panel.id)) local.push(item);
+    }
+    target.panelId = panel.id;
+    return local;
+  };
+  const enumerate = (w, target, words, max, deadline, panelFor) => {
+    const out = []; let truncated = false, modal = !!target.modal;
+    const want = new Set(['AXButton','AXToggleButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar','AXForm']);
+    const all = w.entireContents();
+    for (let index = 0; index < all.length; index++) {
+      if (Date.now() >= deadline) { truncated = true; break; }
+      try {
+        const el = all[index];
+        const role = el.role();
+        if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
+        if (!want.has(role)) continue;
+        const name = label(el);
+        if (!words.every(word => name.toLowerCase().includes(word))) continue;
+        const item = readControl(el,role,name);
+        if (!item) continue;
+        if (out.length >= max) { truncated = true; break; }
+        item.ref = { window:target, index, role, name, identifier:item.nativeId || null };
+        out.push(item);
+      } catch (_) { truncated = true; }
+    }
+    const elements = panelFor && !truncated && !modal ? panelElements(out, all, panelFor, deadline) : out;
+    return { elements, truncated:truncated || Date.now() >= deadline, modal };
+  };
 `

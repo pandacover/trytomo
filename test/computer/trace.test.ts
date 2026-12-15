@@ -40,6 +40,23 @@ async function traceAction(h: Awaited<ReturnType<typeof harness>>, call: ReturnT
   } finally { await mod.end?.() }
 }
 
+test('publishing initial planning records first activity before any model or tool output', async () => {
+  const h = await harness()
+  const trace = new ComputerTrace()
+  const phases: string[] = []
+  h.cu.onDoing(({ doing }) => { if (doing) phases.push(doing.phase) })
+  const mod = h.cu.module({
+    computerTrace: trace, sessionId: 's', messageId: 'm', signal: new AbortController().signal, attach: async () => {}, step: async () => {}
+  }, { mode: h.mode })
+  try {
+    expect(phases).toEqual(['planning'])
+    const metrics = trace.finish()
+    expect(metrics.firstActivityMs).toBeGreaterThanOrEqual(0)
+    expect(metrics.firstObservationMs).toBeNull()
+    expect(metrics.responses).toHaveLength(0)
+  } finally { await mod.end?.() }
+})
+
 test('only fixed, explicitly selected tasks enable local recording', () => {
   delete process.env.TOMO_COMPUTER_TRACE
   expect(liveTrace()).toBeUndefined()

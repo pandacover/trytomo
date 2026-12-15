@@ -76,6 +76,7 @@ export interface ReplyRequest {
 
 export interface ReplyHooks {
   modelRequest?: Options['onModelRequest']
+  promptSample?: Options['onPromptSample']
   text(delta: string): void
   step(step: Step): Promise<void>
   attach(file: NewAttachmentInput): Promise<void>
@@ -483,6 +484,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         model: req.model,
         effort: req.effort,
         onModelRequest: hooks.modelRequest,
+        onPromptSample: hooks.promptSample,
         supportedEfforts: catalog?.find((m) => m.id === req.model)?.efforts,
         loadEfforts: hooks.modelRequest && !catalog ? async () => {
           await models(req.auth)

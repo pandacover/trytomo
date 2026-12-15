@@ -459,3 +459,23 @@ describe('collaboration stops', () => {
     })
   }
 })
+
+test('only the final speaker samples a completed round and spending limits disable sampling', async () => {
+  for (const maxCost of [null, 10]) {
+    let sampled = 0
+    const t = await setup(async function* (turn) {
+      turn.call.options.onPromptSample?.(async () => {
+        sampled++
+        return { text: 'Combine the ideas.', cost: 0, model: 'gpt-6-luna' }
+      })
+      yield* normal(turn)
+    }, { maxCost })
+    await t.send('Share ideas', { mode: 'roundtable' })
+    await t.finished()
+    if (maxCost === null) {
+      await until(() => t.events.some(e => e.type === 'promptSuggestion'))
+      expect(t.events.find(e => e.type === 'promptSuggestion')).toMatchObject({ messageId: (await t.messages()).at(-1)!.id })
+    }
+    expect(sampled).toBe(maxCost === null ? 1 : 0)
+  }
+})

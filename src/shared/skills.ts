@@ -45,12 +45,16 @@ export const SKILL_WHEN_CHARS = 400
 export const SKILL_STEPS_CHARS = 8000
 export const skillStepsLimit = (id: Skill['templateId']) => id === RESOLVE_GUIDE_ID ? 24_000 : SKILL_STEPS_CHARS
 
+// A model can return only zero-width formatting marks. Keep these marks
+// inside real text, where they can be significant for writing systems.
+export const hasSkillText = (text: string) => /[^\s\p{Cf}]/u.test(text)
+
 /** A draft cut to the limits, with its text tidied; null when a part the skill needs is empty. */
 export const cleanDraft = (d: SkillDraft): SkillDraft | null => {
   const name = d.name.replace(/\s+/g, ' ').trim().slice(0, SKILL_NAME_CHARS)
   const when = d.when.replace(/\s+/g, ' ').trim().slice(0, SKILL_WHEN_CHARS)
   const steps = d.steps.replace(/\r\n/g, '\n').trim().slice(0, skillStepsLimit(d.templateId))
-  if (!name || !steps) return null
+  if (!hasSkillText(name) || !hasSkillText(steps)) return null
   return {
     ...(d.id ? { id: d.id } : {}),
     ...(skillTemplate(d.templateId) ? { templateId: d.templateId } : {}),
@@ -110,4 +114,14 @@ export const matchSkills = <S extends Pick<Skill, 'name' | 'when' | 'templateId'
     .sort((a, b) => b.score - a.score || b.hits - a.hits)
     .slice(0, limit)
     .map((m) => m.s)
+}
+
+/** Only the desktop window can request a demonstration. Live updates contain counts, never control text. */
+export type DemonstrationAction = 'start' | 'status' | 'review' | 'discard'
+export interface DemonstrationStatus {
+  phase: 'idle' | 'recording' | 'stopped'
+  count: number
+  skipped: number
+  notice?: string
+  draft?: SkillDraft
 }

@@ -7,6 +7,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 ## What it does
 
 - Lists chat models from your ChatGPT plan or OpenAI API key. Choose the model and reasoning effort beside the message box.
+- Suggests a short follow-up after a reply. Press `Tab` or `→` to insert it for editing, or `Esc` to dismiss. **Settings → Model → Suggest next message** is on by default. It uses one extra request to the same model with the completed conversation. Unsent drafts stay local. Delegated workers and groups with a spending limit skip suggestions.
 - Keeps a conversation and draft for each bot in SQLite. Each bot’s chat also shows its incoming tasks, scheduled messages, group contributions and live replies. Open a job or group from its label to follow up there. Typing in the bot’s chat sends a private message. Press `Ctrl+K` to find a bot and `Ctrl+N` to start a new topic with the current bot.
 - Brings 2–12 bots into a [group chat](docs/group-chat.md). Address one bot, compare independent answers or let members discuss a question. Click the group name to manage roles, memory, skills and activity. Choose a computer operator for a single request from **+**.
 - Lets you choose a doodle or upload a picture in **Settings → Bots**. In **Settings → Appearance**, choose a landscape, solid color or gradient. Use the pencil to pick your own colors or enter hex codes.
@@ -16,7 +17,7 @@ Tomo is a desktop chat app on OpenAI's models. Replies run on its own agent runt
 - Takes images, PDFs, and text files up to 25 MB each. The model reads images and PDFs itself.
 - Opens HTML artifacts from the model in a sandboxed side panel.
 - Has a built-in browser that Tomo can use. It blocks ad and tracker hosts listed in `src/shared/blocklist.ts`.
-- Uses your computer on Windows and macOS: Tomo looks at the screen, uses your apps and finds your files, or shows you each step to do yourself. See [Computer use](#computer-use).
+- Uses your computer on Windows, macOS and Linux (X11). Tomo looks at the screen, uses your apps and finds your files, or shows you each step to do yourself. See [Computer use](#computer-use).
 - Transcribes voice input. Hold the mic button, or press `Ctrl+M` to start and stop.
 - Works from your phone or another computer, while the app runs, with every device in sync: over [Tailscale](https://tailscale.com), a Cloudflare tunnel, the same Wi-Fi, or an address of your own. See [Other devices](#other-devices).
 
@@ -52,6 +53,14 @@ Under **Settings → Skills → DaVinci Resolve**, choose **Review template** ne
 
 Try “Show me how to match these shots in DaVinci Resolve” or “In Resolve, sync the interview, cut a short version and make a subtitled preview.” For hands-on guidance or actions, enable [computer use](#computer-use). These are experimental instructions. Use a test project and check the result. [Skill notes](docs/prebuilt-skills.md) cover matching, limitations and testing.
 
+### Demonstrate a skill
+
+In the desktop app, choose **+ → Demonstrate a skill** and confirm **Start recording**. Wait for the floating indicator to say **Recording clicks**, then left-click through the task in another app. Choose **Stop** on the floating indicator, then **Review steps** in Tomo, or choose **Stop and review** directly in chat. **Record a skill** (**Record a task** in groups) uses bot replies and actions in the chat instead.
+
+Tomo turns app names and control labels into editable instructions. It skips clicks it can’t identify and excludes keystrokes, field values and screenshots. Labels can still contain private information. Avoid sensitive tasks and remove private details during review. Fill in field names, typing, gestures and any missed steps. Name the skill, describe when to use it, choose who can use it and select **Save skill** or **Discard**.
+
+The draft stays in memory on this computer until you save or discard it. Recording stops after 10 minutes, 80 steps or the skill’s text limit, whichever comes first. See [desktop requirements](src/main/computer/README.md#skill-demonstrations).
+
 ## Computer use
 
 Open **Settings › Bots**, choose Tomo or a worker, and enable **Computer**. The **+** menu in the composer shows what the current bot can use and links to these settings. Review the bot’s rules for seeing the screen, acting, running commands and changing files. You can allow, require approval or block individual capabilities. A worker uses its own permissions. Answer requests in chat. When a bot delegates work, the result comes back as a report.
@@ -65,7 +74,7 @@ Before sending, choose **Auto**, **Show me** or **Do it** in the **+** menu. You
 - **Stop** in a reply stops that reply. When available, the global shortcut `Ctrl+Alt+Esc` (`⌃⌥Esc` on Mac) stops all running computer replies. Use the on-screen Stop button if the shortcut is unavailable.
 - **Screen sharing** can still show Tomo. On Windows and macOS Tomo requests window protection briefly for its captures. Avoid sharing sensitive content during a task. On Linux, Tomo itself may appear in captures.
 
-Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Linux can take screenshots, navigate with the keyboard and draw paths. It lacks a control tree, so Tomo asks you to handle clicks and submission keys. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
+Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Tomo reads the active Linux window through AT-SPI. If it cannot verify a control, it pauses before sending a click or submission key. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
 
 Tomo can pass selected files from your current message to a worker. The originals remain in your chat. If a selected file becomes unavailable, the worker sees a notice. A deleted worker cannot resume the task under another bot’s permissions.
 

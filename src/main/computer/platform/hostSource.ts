@@ -1,3 +1,8 @@
+import { canvasPattern, pickerPattern, swatchPattern } from './editorPatterns'
+
+// Use strict .NET anchors even for a trailing newline in an accessible label.
+const nativePattern = (pattern: RegExp) => String.raw`(?i)\A${pattern.source.slice(1, -1)}\z`
+
 // The Windows control host, inlined so it ships inside app.asar with no extra resources:
 // windows.ts writes both files to %LOCALAPPDATA%/chat-v2/computer-host/<hash>/ and runs host.ps1 from there.
 // host.ps1 compiles host.cs once and keeps the DLL beside it.
@@ -286,22 +291,28 @@ public static class ChatV2Host
                 return Pt(pt.X, pt.Y);
             }
             case "move": return Move(Int(p, "x"), Int(p, "y"));
-            case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"));
-            case "focused": return Focused();
-            case "pointerPath": return PointerPath(p["points"] as object[], Int(p, "surface"), Int(p, "tool"), Str(p, "marker"));
+            case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"), Str(p, "hitId"), p.ContainsKey("expectedForm") ? (object[])p["expectedForm"] : null, p.ContainsKey("editorEvidence") ? (object[])p["editorEvidence"] : null);
+            case "focused":
+                if (Str(p, "purpose") != "history") return Focused();
+                try { return Focused(true); }
+                catch (OperationCanceledException) { throw; }
+                catch { return null; } // Never return provider errors or an incomplete history scope.
+            case "verifyCanvasStroke": return VerifyCanvasStroke(Int(p, "surface"), ExpectedBrush(p), Int(p,"x"), Int(p,"y"));
+            case "pointerPath": return PointerPath(p["points"] as object[], Int(p, "surface"), Int(p, "tool"), Str(p, "marker"),
+                p.ContainsKey("canvas") ? (Dictionary<string, object>)p["canvas"] : null, Str(p, "hitId"));
             case "drag": return Drag(Int(p, "x1"), Int(p, "y1"), Int(p, "x2"), Int(p, "y2"));
             case "scroll": return Scroll(Int(p, "x"), Int(p, "y"), Int(p, "dy", 0), Int(p, "dx", 0));
             case "type": TypeText(Str(p, "text")); return true;
-            case "keys": return Keys(Str(p, "combo"));
+            case "keys": return Keys(Str(p, "combo"), p);
             case "parseKeys": return ParseCombo(Str(p, "combo")); // diagnostics and tests: the virtual keys, nothing pressed
-            case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "firstId", 1), Str(p, "title"), Str(p, "name"));
+            case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "firstId", 1), Str(p, "title"), Str(p, "name"), true, p.ContainsKey("editorContext") && true.Equals(p["editorContext"]), Str(p, "panelFor"));
             case "ownAt": return OwnAt(Int(p, "x"), Int(p, "y")); // diagnostics and tests: nothing is sent
             case "invoke": return Invoke(Int(p, "id"), Expected(p));
             case "setValue": return SetValue(Int(p, "id"), Str(p, "text"), Expected(p));
             case "elementState": return ElementState(Int(p, "id"));
             case "elementRect": return ElementRect(Int(p, "id"));
             case "elementAt": return ElementAt(Int(p, "x"), Int(p, "y"));
-            case "pointAt": return PointAt(Int(p, "x"), Int(p, "y"), Int(p, "budgetMs", 1500));
+            case "pointAt": return PointAt(Int(p, "x"), Int(p, "y"), Int(p, "budgetMs", 1500), Str(p, "purpose") == "click");
             case "sql": return Sql(Str(p, "query"));
             case "open":
                 {
@@ -696,9 +707,8 @@ public static class ChatV2Host
     }
 
     /** "mods": comma-separated modifier names (ctrl, shift, alt, cmd = ctrl), held for the clicks. */
-    static object Click(int x, int y, string button, int count, string mods)
+    static object Click(int x, int y, string button, int count, string mods, string hitId = "", object[] expectedForm = null, object[] editorEvidence = null)
     {
-        CheckTarget(true);
         var held = new List<ushort>();
         foreach (var m in (mods ?? "").ToLowerInvariant().Split(','))
         {
@@ -707,11 +717,59 @@ public static class ChatV2Host
             if (!Vk.TryGetValue(m, out vk) || (vk != 0x10 && vk != 0x11 && vk != 0x12 && vk != 0x5B)) throw new Exception("Unknown modifier \"" + m + "\"");
             if (!held.Contains(vk)) held.Add(vk);
         }
-        POINT from; GetCursorPos(out from);
-        SetCursorPos(x, y);
-        System.Threading.Thread.Sleep(30);
-        RefuseOwnAt(x, y, from);
-        CheckTarget(true);
+        if (hitId.Length == 0)
+        {
+            if (expectedForm != null || editorEvidence != null) throw new Exception("Missing verified target");
+            CheckTarget(true);
+            POINT from; GetCursorPos(out from);
+            SetCursorPos(x, y);
+            System.Threading.Thread.Sleep(30);
+            RefuseOwnAt(x, y, from);
+            CheckTarget(true);
+        }
+        else
+        {
+            // Only this pre-press section may report a verified move without
+            // delivery. After any key or button event the outcome is uncertain.
+            bool moved = false;
+            try
+            {
+                CheckClickWindow();
+                if (PhysicalInput()) throw new ClickFailure("target_changed");
+                if (!SetCursorPos(x, y)) throw new ClickFailure("provider_failed");
+                moved = true;
+                // Prime Chromium's asynchronous accessibility hit cache. This
+                // first answer may describe the element under the previous hover.
+                AutomationElement.FromPoint(new System.Windows.Point(x, y));
+                System.Threading.Thread.Sleep(30);
+                CheckClickWindow();
+                if (expectedForm != null && !MatchesForm(expectedForm)) throw new ClickFailure("target_changed");
+                if (editorEvidence != null) CheckEditorEvidence(editorEvidence);
+                var hit = LabelledHit(inputWindow, x, y, 1500);
+                if (Str(hit, "hitId") != hitId ||
+                    ((hit.ContainsKey("labelled") || expectedForm != null) && (button != "left" || count != 1 || held.Count != 0)))
+                    throw new ClickFailure("target_changed");
+                CheckClickWindow();
+                POINT at;
+                if (!GetCursorPos(out at) || at.X != x || at.Y != y || PhysicalInput())
+                {
+                    moved = false;
+                    throw new ClickFailure("target_changed");
+                }
+                if (GetAncestor(WindowFromPoint(at), 2) != inputWindow) throw new ClickFailure("target_changed");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error)
+            {
+                CheckCancel();
+                var failure = new Dictionary<string, object>();
+                failure["reason"] = ClickReason(error);
+                POINT at;
+                if (moved && GetCursorPos(out at) && at.X == x && at.Y == y && !PhysicalInput())
+                    failure["moved"] = Pt(x, y);
+                return failure;
+            }
+        }
         uint down = MOUSEEVENTF_LEFTDOWN, up = MOUSEEVENTF_LEFTUP;
         if (button == "right") { down = MOUSEEVENTF_RIGHTDOWN; up = MOUSEEVENTF_RIGHTUP; }
         else if (button == "middle") { down = MOUSEEVENTF_MIDDLEDOWN; up = MOUSEEVENTF_MIDDLEUP; }
@@ -720,8 +778,32 @@ public static class ChatV2Host
         {
             for (int i = 0; i < Math.Min(3, Math.Max(1, count)); i++)
             {
-                CheckCancel();
-                Send(Mouse(down, 0), Mouse(up, 0));
+                if (i > 0 || (held.Count != 0 && hitId.Length != 0))
+                {
+                    // A modifier or preceding press can change the UI. A failure here is
+                    // partial delivery, never a safe pre-press rejection.
+                    try
+                    {
+                        CheckClickWindow();
+                        if (hitId.Length == 0 || Str(LabelledHit(inputWindow, x, y, 1500), "hitId") != hitId)
+                            throw new ClickFailure("target_changed");
+                        CheckClickWindow();
+                        POINT at;
+                        if (!GetCursorPos(out at) || at.X != x || at.Y != y || PhysicalInput(held) ||
+                            GetAncestor(WindowFromPoint(at), 2) != inputWindow)
+                            throw new ClickFailure("target_changed");
+                        CheckCancel();
+                    }
+                    catch { throw new Exception("Uncertain click delivery. Do not retry."); }
+                }
+                else CheckCancel();
+                var pair = new INPUT[] { Mouse(down, 0), Mouse(up, 0) };
+                uint sent = SendInput(2, pair, Marshal.SizeOf(typeof(INPUT)));
+                if (sent != 2)
+                {
+                    if (sent == 1) Send(Mouse(up, 0));
+                    throw new Exception("Uncertain click delivery. Do not retry.");
+                }
                 System.Threading.Thread.Sleep(45);
             }
         }
@@ -753,7 +835,7 @@ public static class ChatV2Host
 
     // Keep the press and its release in one serial request. A cancel invalidates
     // queued requests, so a separate "release" could itself be dropped.
-    static object PointerPath(object[] points, int surface, int tool, string marker)
+    static object PointerPath(object[] points, int surface, int tool, string marker, Dictionary<string, object> canvas = null, string hitId = "")
     {
         if (points == null || points.Length < 2 || points.Length > 192 || inputWindow == IntPtr.Zero || !haveBounds)
             throw new Exception("No prepared path or window");
@@ -782,7 +864,22 @@ public static class ChatV2Host
                 if (!held)
                 {
                     System.Threading.Thread.Sleep(30);
-                    if (surface != 0) CheckPathSurface(surface, tool, next.X, next.Y);
+                    if (hitId.Length > 0)
+                    {
+                        // A direct hit binds the canvas, its bounds, document and
+                        // native owner. Recheck it after hover before pressing.
+                        if (surface != 0 || tool != 0 || canvas != null ||
+                            Str(LabelledHit(inputWindow, next.X, next.Y, 1500), "hitId") != hitId)
+                            throw new Exception("The drawing surface changed before the press");
+                    }
+                    else if (canvas != null)
+                    {
+                        var brush = ExpectedBrush(canvas);
+                        if (Int(brush, "id") != tool || Str(canvas, "hitId").Length == 0 ||
+                            VerifyCanvasStroke(surface, brush, next.X, next.Y, points) != Str(canvas, "hitId"))
+                            throw new Exception("The drawing canvas or tool changed before the press");
+                    }
+                    else if (surface != 0) CheckPathSurface(surface, tool, next.X, next.Y);
                     CheckTarget(true);
                     if (GetAncestor(WindowFromPoint(next), 2) != inputWindow)
                         throw new Exception("Another window covers the path");
@@ -934,14 +1031,62 @@ public static class ChatV2Host
         return vks;
     }
 
-    static object Keys(string combo)
+    static object Keys(string combo, Dictionary<string, object> check = null)
     {
-        CheckTarget();
+        if (check != null && (check.ContainsKey("focusId") || check.ContainsKey("scopeId")))
+        {
+            try
+            {
+                CheckClickWindow();
+                if (check.ContainsKey("expectedForm") && !MatchesForm((object[])check["expectedForm"]))
+                    throw new ClickFailure("target_changed");
+                if (check.ContainsKey("editorEvidence")) CheckEditorEvidence((object[])check["editorEvidence"]);
+                if (check.ContainsKey("hitId"))
+                {
+                    var hit = LabelledHit(inputWindow, Int(check,"x"), Int(check,"y"), 1500);
+                    if (Str(hit, "hitId") != Str(check, "hitId")) throw new ClickFailure("target_changed");
+                }
+                if (check.ContainsKey("scopeId") || (!check.ContainsKey("hitId") && !check.ContainsKey("expectedForm")))
+                {
+                    if (inputWindow == IntPtr.Zero || Str(check, "scopeId").Length == 0)
+                        throw new ClickFailure("missing_identity");
+                    var live = Focused(true);
+                    if (live == null || Str(live, "id") != Str(check, "focusId") || Str(live, "scopeId") != Str(check, "scopeId"))
+                        throw new ClickFailure("target_changed");
+                }
+                else
+                {
+                    var focus = AutomationElement.FocusedElement;
+                    if (focus == null || RuntimeIdentity(focus) != Str(check, "focusId") || !focus.Current.IsEnabled)
+                        throw new ClickFailure("target_changed");
+                }
+                if (PhysicalInput()) throw new ClickFailure("target_changed");
+                CheckClickWindow();
+                CheckCancel();
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error)
+            {
+                CheckCancel();
+                return new Dictionary<string, object> { { "reason", ClickReason(error) } };
+            }
+        }
+        else CheckTarget();
         var vks = ParseCombo(combo);
         var seq = new List<INPUT>();
         foreach (var vk in vks) seq.Add(Key(vk, 0, Extended.Contains(vk) ? KEYEVENTF_EXTENDEDKEY : 0));
         for (int i = vks.Count - 1; i >= 0; i--) seq.Add(Key(vks[i], 0, KEYEVENTF_KEYUP | (Extended.Contains(vks[i]) ? KEYEVENTF_EXTENDEDKEY : 0)));
-        Send(seq.ToArray());
+        CheckCancel();
+        var events = seq.ToArray();
+        uint sent = SendInput((uint)events.Length, events, Marshal.SizeOf(typeof(INPUT)));
+        if (sent != events.Length)
+        {
+            // Release only keys whose down event landed without a matching up.
+            // Never replay a partially delivered submission.
+            int held = Math.Min((int)sent, events.Length - (int)sent);
+            if (held > 0) Send(seq.GetRange(events.Length - held, held).ToArray());
+            throw new Exception("Uncertain key delivery. Do not retry.");
+        }
         return true;
     }
 
@@ -955,8 +1100,11 @@ public static class ChatV2Host
 
     static Condition treeCondition, snapCondition; // built on first use (serial lane only)
 
+    // These can supply editor context but are never actionable by role alone.
+    static readonly ControlType[] WorkspaceTypes = { ControlType.Group, ControlType.Pane, ControlType.Image };
+
     /** Not offscreen AND one of the control types we report, so UI Automation filters before marshalling. */
-    static Condition TypeCondition(bool withText, bool snapOnly)
+    static Condition TypeCondition(bool withText, bool snapOnly, bool editorContext = false)
     {
         var types = new List<Condition>();
         foreach (var ct in Interactive)
@@ -964,6 +1112,9 @@ public static class ChatV2Host
             if (snapOnly && (ct == ControlType.Document || ct == ControlType.MenuBar)) continue;
             types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ct));
         }
+        if (editorContext)
+            foreach (var ct in WorkspaceTypes)
+                types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ct));
         if (withText)
         {
             types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
@@ -1012,12 +1163,13 @@ public static class ChatV2Host
      * Never the app's own window, so no id ever names one of its controls.
      */
     const int UiTreeBudgetMs = 2500;
-    static object UiTree(int max, int firstId, string title, string nameFilter)
+    static object UiTree(int max, int firstId, string title, string nameFilter, bool retain = true, bool editorContext = false, string panelFor = "")
     {
         if (firstId > nextElementId) nextElementId = firstId;
         var target = title.Length > 0 ? FindWindowByTitle(title) : TargetWindow();
         if (target == IntPtr.Zero || IsOwn(target)) throw new Exception("No foreground window");
         if (treeCondition == null) treeCondition = TypeCondition(true, false);
+        var condition = editorContext ? TypeCondition(true, false, true) : treeCondition;
         var clock = Stopwatch.StartNew();
         var root = AutomationElement.FromHandle(target);
         var cr = ControlCache();
@@ -1025,10 +1177,11 @@ public static class ChatV2Host
         var outList = new List<object>();
         var texts = new List<object>();
         bool truncated = false;
+        AutomationElement localTarget = null;
         bool modal = true.Equals(root.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true));
         using (cr.Activate())
         {
-            truncated = FindInBranches(root, treeCondition, cr, UiTreeBudgetMs, delegate (AutomationElement el)
+            truncated = FindInBranches(root, condition, cr, UiTreeBudgetMs, delegate (AutomationElement el)
             {
                 ControlType ct;
                 string name;
@@ -1040,26 +1193,39 @@ public static class ChatV2Host
                 if (r.IsEmpty || r.Width < 2 || r.Height < 2) return true;
                 foreach (string word in words) if (name.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) return true;
                 bool interactive = Interactive.Contains(ct);
-                bool label = ct == ControlType.Text && name.Length > 0 && name.Length < 80;
-                if (!interactive && !label) return true;
-                if (words.Length == 0 && !interactive && texts.Count > max / 3) return true;
-                int id = nextElementId++;
-                elements[id] = Tuple.Create(target, el);
-                elementOrder.Enqueue(id);
-                while (elementOrder.Count > MaxKept) elements.Remove(elementOrder.Dequeue());
+                // Full policy reads and their pre-press rechecks must see
+                // form labels even when they exceed the observation quota.
+                bool full = max == 400 && words.Length == 0 && title.Length == 0;
+                bool label = ct == ControlType.Text && name.Length > 0 && (full || name.Length < 80);
+                bool workspace = editorContext && Array.IndexOf(WorkspaceTypes, ct) >= 0 && !string.IsNullOrWhiteSpace(name);
+                if (!interactive && !label && !workspace) return true;
+                if (!full && words.Length == 0 && label && texts.Count > max / 3) return true;
+                int id = 0;
+                if (retain)
+                {
+                    id = nextElementId++;
+                    elements[id] = Tuple.Create(target, el);
+                    elementOrder.Enqueue(id);
+                    while (elementOrder.Count > MaxKept) elements.Remove(elementOrder.Dequeue());
+                }
                 var d = new Dictionary<string, object>();
                 d["id"] = id;
+                var ids = CachedProp(el, AutomationElement.RuntimeIdProperty) as int[];
+                if (ids != null && ids.Length > 0) d["nativeId"] = string.Join(".", ids);
                 d["type"] = ct.ProgrammaticName.Replace("ControlType.", "");
                 d["name"] = name.Length > 120 ? name.Substring(0, 120) : name;
                 d["x"] = (int)r.X; d["y"] = (int)r.Y; d["width"] = (int)r.Width; d["height"] = (int)r.Height;
                 bool enabled = true; try { enabled = el.Cached.IsEnabled; } catch { }
                 if (!enabled) d["disabled"] = true;
-                if (interactive) AddState(el, ct, d);
-                if (interactive) outList.Add(d); else texts.Add(d);
+                if (interactive || workspace) AddState(el, ct, d);
+                if (panelFor.Length > 0 && Str(d, "nativeId") == panelFor) localTarget = el;
+                if (interactive || workspace) outList.Add(d); else texts.Add(d);
                 return outList.Count + texts.Count < max;
             });
         }
         outList.AddRange(texts);
+        if (localTarget != null && !truncated && !modal)
+            ScopePanel(root, localTarget, panelFor, condition, outList, clock);
         var res = new Dictionary<string, object>();
         var window = (Dictionary<string, object>)Describe(target);
         if (modal) window["modal"] = true;
@@ -1070,9 +1236,55 @@ public static class ChatV2Host
         return res;
     }
 
+    // Scope only after the full window scan, including sibling dialogs and
+    // duplicate identities. Retain the window projection if no panel is proven.
+    static void ScopePanel(AutomationElement root, AutomationElement target, string id, Condition condition,
+        List<object> items, Stopwatch clock)
+    {
+        Dictionary<string, object> match = null;
+        foreach (Dictionary<string, object> item in items)
+            if (Str(item, "nativeId") == id)
+            {
+                if (match != null) return;
+                match = item;
+            }
+        var rootId = RuntimeIdentity(root);
+        var node = target;
+        AutomationElement panel = null;
+        // UIA_AriaRolePropertyId is not exposed by older .NET UIA clients.
+        var ariaRole = AutomationProperty.LookupById(30101);
+        for (int depth = 0; depth < 32; depth++)
+        {
+            CheckLookup(clock, UiTreeBudgetMs);
+            node = TreeWalker.RawViewWalker.GetParent(node);
+            if (node == null) return;
+            if (RuntimeIdentity(node) == rootId) break;
+            if (depth == 31) return;
+            var kind = node.Current.ControlType;
+            if (ariaRole != null && "form".Equals(node.GetCurrentPropertyValue(ariaRole))) panel = node;
+            if (panel == null && (kind == ControlType.ToolBar ||
+                ((kind == ControlType.Group || kind == ControlType.Pane) && !string.IsNullOrEmpty(node.Current.Name))))
+                panel = node;
+        }
+        if (panel == null) return;
+        var ids = new HashSet<string>();
+        foreach (AutomationElement child in panel.FindAll(TreeScope.Descendants, condition))
+        {
+            CheckLookup(clock, UiTreeBudgetMs);
+            ids.Add(RuntimeIdentity(child));
+        }
+        if (!ids.Contains(id)) throw new ClickFailure("target_changed");
+        match["panelId"] = RuntimeIdentity(panel);
+        items.RemoveAll(o => {
+            var key = Str((Dictionary<string, object>)o, "nativeId");
+            return key.Length > 0 && !ids.Contains(key);
+        });
+    }
+
     static CacheRequest ControlCache()
     {
         var cr = new CacheRequest();
+        cr.Add(AutomationElement.RuntimeIdProperty);
         cr.Add(AutomationElement.NameProperty);
         cr.Add(AutomationElement.ControlTypeProperty);
         cr.Add(AutomationElement.BoundingRectangleProperty);
@@ -1103,6 +1315,9 @@ public static class ChatV2Host
         d["x"] = (int)r.X; d["y"] = (int)r.Y;
         d["width"] = (int)r.Width; d["height"] = (int)r.Height;
         d["disabled"] = !c.IsEnabled;
+        try { d["nativeId"] = RuntimeIdentity(current); }
+        catch (OperationCanceledException) { throw; }
+        catch { } // Absent identity cannot authorize a point-based invocation.
         AddState(current, c.ControlType, d);
         return d;
     }
@@ -1135,6 +1350,7 @@ public static class ChatV2Host
     {
         var pw = CachedProp(el, AutomationElement.IsPasswordProperty);
         bool password = !(pw is bool) || (bool)pw;
+        if (true.Equals(pw)) d["sensitive"] = true;
         var v = Valued.Contains(ct) ? CachedProp(el, ValuePattern.ValueProperty) as string : null;
         if (!password && v != null) PutValue(d, v);
         else if (!password && Valued.Contains(ct))
@@ -1158,15 +1374,75 @@ public static class ChatV2Host
     }
 
     /** The control with keyboard focus, unless it is the app's own. Its value is left out for password fields. */
-    static object Focused()
+    static Dictionary<string, object> Focused(bool history = false)
     {
+        var timer = history ? Stopwatch.StartNew() : null;
         AutomationElement el = null;
         try { el = AutomationElement.FocusedElement; } catch { }
         if (el == null) return null;
         int pid = 0; try { pid = el.Current.ProcessId; } catch { }
         if (ownerPid != 0 && pid == (int)ownerPid) return null;
         var d = new Dictionary<string, object>();
-        try { d["id"] = string.Join(".", el.GetRuntimeId()); } catch { }
+        if (history)
+        {
+            var focusedRole = el.Current.ControlType;
+            var focusedId = RuntimeIdentity(el);
+            d["id"] = focusedId;
+            d["type"] = focusedRole.ProgrammaticName.Replace("ControlType.", "");
+            // Undo and Redo buttons use the existing labelled hit and toolbar checks.
+            if (focusedRole == ControlType.Button || focusedRole == ControlType.SplitButton || focusedRole == ControlType.MenuItem)
+            {
+                if (!el.Current.IsEnabled) return null;
+                d["name"] = Clip(el.Current.Name ?? "", 80);
+                return d;
+            }
+            if (el.Current.IsPassword) return null;
+            d["name"] = "";
+            // Native IDs can be reused in another document in the same HWND.
+            // Bind the complete raw ancestry without reading field values.
+            var hwnd = GetForegroundWindow();
+            uint process;
+            if (hwnd == IntPtr.Zero || GetWindowThreadProcessId(hwnd, out process) == 0 || (int)process != pid)
+                throw new ClickFailure("target_changed");
+            var cls = new StringBuilder(64);
+            if (GetClassName(hwnd, cls, cls.Capacity) == 0 || cls.ToString() == "#32770")
+                throw new ClickFailure("unsafe_ancestor");
+            var chain = new List<object>();
+            var node = el;
+            for (int depth = 0; ; depth++)
+            {
+                CheckLookup(timer, 750);
+                if (depth >= 64) throw new ClickFailure("budget_exhausted");
+                if (node == null || node.Current.ProcessId != pid) throw new ClickFailure("target_changed");
+                var role = depth == 0 ? focusedRole : node.Current.ControlType;
+                int handle = node.Current.NativeWindowHandle;
+                bool root = handle == hwnd.ToInt32();
+                if (!root && handle != 0 && GetAncestor(new IntPtr(handle), 2 /* GA_ROOT */) != hwnd)
+                    throw new ClickFailure("target_changed");
+                if (!node.Current.IsEnabled || (role == ControlType.Window && !root) ||
+                    true.Equals(node.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)))
+                    throw new ClickFailure("unsafe_ancestor");
+                var id = depth == 0 ? focusedId : RuntimeIdentity(node);
+                chain.Add(new object[] { pid, handle, role.ProgrammaticName, id });
+                if (root)
+                {
+                    if (id != RuntimeIdentity(AutomationElement.FromHandle(hwnd))) throw new ClickFailure("target_changed");
+                    if (node.FindFirst(TreeScope.Children, new PropertyCondition(WindowPattern.IsModalProperty, true)) != null)
+                        throw new ClickFailure("unsafe_ancestor");
+                    break;
+                }
+                node = TreeWalker.RawViewWalker.GetParent(node);
+            }
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                d["scopeId"] = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(NewJson().Serialize(chain))));
+            var live = AutomationElement.FocusedElement;
+            if (live == null || RuntimeIdentity(live) != focusedId || !live.Current.IsEnabled ||
+                live.Current.ControlType != focusedRole || live.Current.ProcessId != pid || GetForegroundWindow() != hwnd)
+                throw new ClickFailure("target_changed");
+            CheckLookup(timer, 750);
+            return d;
+        }
+        try { d["id"] = RuntimeIdentity(el); } catch { }
         try { d["type"] = el.Current.ControlType.ProgrammaticName.Replace("ControlType.", ""); } catch { d["type"] = ""; }
         try { d["name"] = Clip(el.Current.Name ?? "", 80); } catch { d["name"] = ""; }
         bool password = true; try { password = el.Current.IsPassword; } catch { }
@@ -1223,7 +1499,7 @@ public static class ChatV2Host
         ControlType ct;
         try { ct = el.Cached.ControlType; r = el.Cached.BoundingRectangle; } catch { return false; }
         if (!Interactive.Contains(ct) || ct == ControlType.Document || ct == ControlType.MenuBar) return false;
-        if (r.IsEmpty || r.Width < 4 || r.Height < 4 || !r.Contains(x, y)) return false;
+        if (r.IsEmpty || r.Width < 4 || r.Height < 4 || !r.Contains(x, y) || x >= r.Right || y >= r.Bottom) return false;
         return r.Width * r.Height <= limit;
     }
 
@@ -1341,14 +1617,699 @@ public static class ChatV2Host
         return h;
     }
 
+    // Consequential clicks must still refer to the form the user saw before
+    // hover. This read cannot evict a retained id or allocate one behind the
+    // adapter's back. Only list-local ids are ignored in the comparison.
+    static bool MatchesForm(object[] expectedForm)
+    {
+        if (expectedForm.Length == 0 || expectedForm.Length >= 400) return false;
+        string panelFor = "";
+        foreach (Dictionary<string, object> e in expectedForm)
+            if (e.ContainsKey("panelId")) panelFor = Str(e, "nativeId");
+        var tree = (Dictionary<string, object>)UiTree(400, 0, "", "", false, false, panelFor);
+        if (tree.ContainsKey("truncated") || ((Dictionary<string, object>)tree["window"]).ContainsKey("modal")) return false;
+        var actual = (List<object>)tree["elements"];
+        if (expectedForm.Length != actual.Count) return false;
+        for (int i = 0; i < actual.Count; i++)
+        {
+            var expected = (Dictionary<string, object>)expectedForm[i];
+            var current = (Dictionary<string, object>)actual[i];
+            if (current.Count != expected.Count) return false;
+            foreach (var field in current)
+            {
+                object value;
+                if (!expected.TryGetValue(field.Key, out value)) return false;
+                if (field.Key != "id" && !object.Equals(field.Value, value)) return false;
+            }
+        }
+        return true;
+    }
+
+    // Chromium exposes radio labels and drawing canvases as groups and images.
+    // Keep their verification separate from Point's permissive highlight search.
+    class ClickFailure : Exception
+    {
+        public readonly string Reason;
+        public ClickFailure(string reason) { Reason = reason; }
+    }
+
+    static string ClickReason(Exception error)
+    {
+        if (error is ClickFailure) return ((ClickFailure)error).Reason;
+        // UIA_E_ELEMENTNOTAVAILABLE can arrive as a raw COM exception.
+        if (error is ElementNotAvailableException || error.HResult == unchecked((int)0x80040201)) return "stale_hit";
+        return "provider_failed";
+    }
+
+    static void CheckClickWindow()
+    {
+        try { CheckTarget(true); }
+        catch (OperationCanceledException) { throw; }
+        catch { throw new ClickFailure("target_changed"); }
+    }
+
+    static bool PhysicalInput(List<ushort> held = null)
+    {
+        // Mouse buttons and modifier keys can turn a single click into another action.
+        foreach (int vk in new[] { 1, 2, 4, 0x10, 0x11, 0x12, 0x5B, 0x5C })
+            if (((GetAsyncKeyState(vk) & 0x8000) != 0) != (held != null && held.Contains((ushort)vk))) return true;
+        return false;
+    }
+
+    static string RuntimeIdentity(AutomationElement element, bool allowMissing = false)
+    {
+        int[] ids = element.GetRuntimeId();
+        if (ids == null || ids.Length == 0)
+        {
+            if (allowMissing) return "";
+            throw new ClickFailure("missing_identity");
+        }
+        return string.Join(".", ids);
+    }
+
+    static void CheckLookup(Stopwatch timer, int budgetMs)
+    {
+        CheckCancel();
+        if (timer.ElapsedMilliseconds >= budgetMs) throw new ClickFailure("budget_exhausted");
+    }
+
+    static bool ContainsPoint(System.Windows.Rect r, int x, int y)
+    {
+        return !r.IsEmpty && r.Contains(x, y) && x < r.Right && y < r.Bottom;
+    }
+
+    static List<string> ClickActions(AutomationElement el)
+    {
+        var actions = new List<string>();
+        if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty))) actions.Add("invoke");
+        if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsSelectionItemPatternAvailableProperty))) actions.Add("select");
+        if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsTogglePatternAvailableProperty))) actions.Add("toggle");
+        if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsExpandCollapsePatternAvailableProperty))) actions.Add("expand");
+        if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsRangeValuePatternAvailableProperty))) actions.Add("range");
+        if (true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsValuePatternAvailableProperty))) actions.Add("value");
+        return actions;
+    }
+
+    // Refresh only the retained controls that proved editor context.
+    static void CheckEditorEvidence(object[] evidence)
+    {
+        var timer = Stopwatch.StartNew();
+        foreach (Dictionary<string, object> expected in evidence)
+        {
+            CheckLookup(timer, 750);
+            var current = ElementState(Int(expected, "id")) as Dictionary<string, object>;
+            if (current == null || true.Equals(current["disabled"]) || Str(expected, "nativeId").Length == 0)
+                throw new ClickFailure("target_changed");
+            foreach (var key in new[] { "nativeId", "type", "name", "x", "y", "width", "height", "selected", "checked" })
+            {
+                object a, b;
+                if (current.TryGetValue(key, out a) != expected.TryGetValue(key, out b) || !object.Equals(a, b))
+                    throw new ClickFailure("target_changed");
+            }
+            CheckLookup(timer, 750);
+        }
+    }
+
+    // Unsupported or unavailable properties cannot prove that a hit is inert.
+    static bool NoClickActions(AutomationElement el, bool documentAncestor = false)
+    {
+        foreach (var property in new[] { AutomationElement.IsInvokePatternAvailableProperty,
+            AutomationElement.IsSelectionItemPatternAvailableProperty, AutomationElement.IsTogglePatternAvailableProperty,
+            AutomationElement.IsExpandCollapsePatternAvailableProperty, AutomationElement.IsRangeValuePatternAvailableProperty,
+            AutomationElement.IsValuePatternAvailableProperty })
+        {
+            var available = el.GetCurrentPropertyValue(property, true);
+            if (false.Equals(available)) continue;
+            // Browsers may expose the document address as a read-only value.
+            if (documentAncestor && property == AutomationElement.IsValuePatternAvailableProperty &&
+                true.Equals(available) && true.Equals(el.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true))) continue;
+            return false;
+        }
+        return true;
+    }
+
+    static bool PassiveSliderRow(AutomationElement row, AutomationElement target, int x, int y)
+    {
+        var type = row.Current.ControlType;
+        return target != null && target.Current.ControlType == ControlType.Slider &&
+            (type == ControlType.DataItem || type == ControlType.ListItem) &&
+            ContainsPoint(row.Current.BoundingRectangle, x, y) &&
+            true.Equals(target.GetCurrentPropertyValue(AutomationElement.IsRangeValuePatternAvailableProperty, true)) &&
+            NoClickActions(row);
+    }
+
+    // Some embedded palettes expose a modal Window even when the picker is
+    // closed. Swatches may be direct children or share one passive group
+    // beside the collapsed picker. Never search through arbitrary wrappers.
+    static string InlinePalette(AutomationElement row, AutomationElement strip, AutomationElement hit, int x, int y,
+        List<string> chain, Stopwatch timer, int budgetMs)
+    {
+        var bounds = row.Current.BoundingRectangle;
+        if (row.Current.NativeWindowHandle != 0 || !string.IsNullOrEmpty(row.Current.Name) ||
+            row.Current.IsKeyboardFocusable || hit.Current.ControlType != ControlType.Button ||
+            ClickActions(row).Count != 0) return null;
+        var hitId = RuntimeIdentity(hit);
+        int process = hit.Current.ProcessId;
+        var ids = new HashSet<string>();
+        var colors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        string picker = null;
+        var walker = TreeWalker.RawViewWalker;
+        var buttons = new List<AutomationElement>();
+        var stripBounds = System.Windows.Rect.Empty;
+        string stripId = strip == null ? null : RuntimeIdentity(strip);
+        bool pickerHit = System.Text.RegularExpressions.Regex.IsMatch(hit.Current.Name ?? "", @"${nativePattern(pickerPattern)}");
+        for (var child = walker.GetFirstChild(row); child != null; child = walker.GetNextSibling(child))
+        {
+            CheckLookup(timer, budgetMs);
+            // When the picker is the hit, a swatch group is its sibling.
+            if (pickerHit && strip == null && child.Current.ControlType == ControlType.Group)
+            {
+                strip = child;
+                stripId = RuntimeIdentity(child);
+            }
+            if (strip != null && RuntimeIdentity(child) == stripId)
+            {
+                var group = child.Current.BoundingRectangle;
+                if (!stripBounds.IsEmpty || child.Current.ControlType != ControlType.Group || !string.IsNullOrEmpty(child.Current.Name) ||
+                    child.Current.IsKeyboardFocusable || child.Current.NativeWindowHandle != 0 ||
+                    child.Current.ProcessId != process || !child.Current.IsEnabled || child.Current.IsOffscreen ||
+                    true.Equals(child.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)) ||
+                    !bounds.Contains(group) || ContainsPoint(group, x, y) == pickerHit || ClickActions(child).Count != 0) return null;
+                stripBounds = group;
+                chain.Add("strip:" + stripId + ":" + group.ToString());
+            }
+            else
+            {
+                if (buttons.Count >= (strip == null ? 16 : 1)) return null;
+                buttons.Add(child);
+            }
+        }
+        if (strip != null)
+        {
+            if (stripBounds.IsEmpty || buttons.Count != 1) return null;
+            for (var child = walker.GetFirstChild(strip); child != null; child = walker.GetNextSibling(child))
+            {
+                CheckLookup(timer, budgetMs);
+                if (buttons.Count >= 16 || !stripBounds.Contains(child.Current.BoundingRectangle)) return null;
+                buttons.Add(child);
+            }
+        }
+        foreach (var child in buttons)
+        {
+            CheckLookup(timer, budgetMs);
+            var id = RuntimeIdentity(child);
+            var r = child.Current.BoundingRectangle;
+            if (!ids.Add(id) || child.Current.ControlType != ControlType.Button ||
+                !child.Current.IsEnabled || child.Current.IsOffscreen || child.Current.ProcessId != process ||
+                child.Current.NativeWindowHandle != 0 || r.IsEmpty || r.Width <= 0 || r.Height <= 0 ||
+                !bounds.Contains(r) || ContainsPoint(r, x, y) != (id == hitId) ||
+                true.Equals(child.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true))) return null;
+            var name = child.Current.Name ?? "";
+            var actions = ClickActions(child);
+            if (id == hitId && (name != hit.Current.Name || r != hit.Current.BoundingRectangle)) return null;
+            // In the grouped layout the only button outside the strip is
+            // the picker, which we collected before traversing the strip.
+            if (System.Text.RegularExpressions.Regex.IsMatch(name, @"${nativePattern(swatchPattern)}"))
+            {
+                if (strip != null && child == buttons[0]) return null;
+                if (!colors.Add(name) || actions.Count != 1 || actions[0] != "invoke") return null;
+            }
+            else
+            {
+                if ((strip != null && child != buttons[0]) || picker != null || (id == hitId) != pickerHit ||
+                    (pickerHit && !actions.Contains("expand")) || actions.Exists(a => a != "invoke" && a != "expand") ||
+                    !System.Text.RegularExpressions.Regex.IsMatch(name, @"${nativePattern(pickerPattern)}") ||
+                    !ExpandCollapseState.Collapsed.Equals(child.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true)))
+                    return null;
+                picker = name;
+            }
+            chain.Add(id + ":" + name + ":" + r.ToString());
+            CheckLookup(timer, budgetMs);
+        }
+        return colors.Count > 0 && ids.Contains(hitId) ? picker : null;
+    }
+
+    static Dictionary<string, object> ExpectedBrush(Dictionary<string, object> p)
+    {
+        return (Dictionary<string, object>)p["brush"];
+    }
+
+    // A drawing tool may live in a group of toggles rather than a ToolBar.
+    // Require its current selection and the exact same document as the
+    // drawing canvas. Never accept an arbitrary descendant of a document.
+    static string VerifyCanvasStroke(int surface, Dictionary<string, object> brush, int x, int y, object[] points = null)
+    {
+        var area = Element(surface, true);
+        var tool = Element(Int(brush, "id"), true);
+        var hwnd = GetForegroundWindow();
+        var hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+        // Native tools drawing directly on a document keep the original
+        // exact-surface and toolbar check in CheckPathSurface.
+        if (hit == null || hit.Current.ControlType != ControlType.Image) return null;
+        try
+        {
+            var bounds = hit.Current.BoundingRectangle;
+            if (area.Current.ControlType != ControlType.Document || tool.Current.IsOffscreen ||
+                !area.Current.BoundingRectangle.Contains(bounds) ||
+                !area.Current.BoundingRectangle.Contains(tool.Current.BoundingRectangle) ||
+                !(true.Equals(brush.ContainsKey("checked") ? brush["checked"] : null) ||
+                  true.Equals(brush.ContainsKey("selected") ? brush["selected"] : null)))
+                throw new ClickFailure("target_changed");
+            var node = tool;
+            var timer = Stopwatch.StartNew();
+            for (int i = 0; ; i++)
+            {
+                CheckLookup(timer, 750);
+                if (node == null || i >= 32 || node.Current.ProcessId != area.Current.ProcessId ||
+                    !node.Current.IsEnabled || node.Current.IsOffscreen ||
+                    true.Equals(node.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)))
+                    throw new ClickFailure("unsafe_ancestor");
+                var kind = node.Current.ControlType;
+                if (kind == ControlType.Document)
+                {
+                    if (RuntimeIdentity(node) != RuntimeIdentity(area)) throw new ClickFailure("target_changed");
+                    break;
+                }
+                if (i > 0 && kind != ControlType.Group && kind != ControlType.Pane && kind != ControlType.ToolBar)
+                    throw new ClickFailure("unsafe_ancestor");
+                node = TreeWalker.RawViewWalker.GetParent(node);
+            }
+            var canvas = LabelledHit(hwnd, x, y, 1500, false, area);
+            if (Str(canvas, "nativeId") != RuntimeIdentity(hit)) throw new ClickFailure("target_changed");
+            CheckEditorEvidence(new object[] { brush });
+            // At delivery, check every sample against the live canvas. The
+            // containing document can extend past it in any direction.
+            if (points != null)
+            {
+                if (hit.Current.BoundingRectangle != bounds) throw new ClickFailure("target_changed");
+                foreach (Dictionary<string, object> sample in points)
+                    if (!ContainsPoint(bounds, Int(sample, "x"), Int(sample, "y"))) throw new ClickFailure("target_changed");
+            }
+            return Str(canvas, "hitId");
+        }
+        catch (ClickFailure) { throw new Exception("Could not confirm the drawing canvas and selected tool in the same document."); }
+    }
+
+    // Event delegation can expose one invokable group at a document's root.
+    // It must cover a passive, equally sized group and the next node must
+    // be the matching document. A small clickable row cannot qualify.
+    static bool DocumentMount(AutomationElement wrapper, AutomationElement inner, int pid, int x, int y)
+    {
+        if (inner == null || wrapper.Current.ControlType != ControlType.Group || inner.Current.ControlType != ControlType.Group ||
+            wrapper.Current.ProcessId != pid || inner.Current.ProcessId != pid ||
+            !string.IsNullOrEmpty(wrapper.Current.Name) || wrapper.Current.IsKeyboardFocusable ||
+            wrapper.Current.NativeWindowHandle != 0 || inner.Current.NativeWindowHandle != 0 ||
+            wrapper.Current.BoundingRectangle != inner.Current.BoundingRectangle ||
+            !ContainsPoint(wrapper.Current.BoundingRectangle, x, y) || ClickActions(inner).Count != 0) return false;
+        var actions = ClickActions(wrapper);
+        return actions.Count == 1 && actions[0] == "invoke";
+    }
+
+    // Even without an advertised action, window chrome and these controls
+    // can respond to a press. Never use the passive point path for them.
+    static bool MayActivate(ControlType type)
+    {
+        return (Interactive.Contains(type) && type != ControlType.Document) ||
+            type == ControlType.Window || type == ControlType.TitleBar || type == ControlType.ToolTip ||
+            type == ControlType.Menu || type == ControlType.HeaderItem || type == ControlType.Calendar ||
+            type == ControlType.ScrollBar || type == ControlType.Thumb;
+    }
+
+    // A provider can report a document-sized backing image on the first
+    // read at a new point. Only reconcile two layers of the same workspace.
+    static bool SameBackdrop(AutomationElement image, AutomationElement workspace, int pid, Stopwatch timer, int budgetMs)
+    {
+        if (workspace == null) return false;
+        var bounds = workspace.Current.BoundingRectangle;
+        var id = RuntimeIdentity(workspace);
+        var node = image;
+        for (int depth = 0; depth < 8 && node != null; depth++)
+        {
+            CheckLookup(timer, budgetMs);
+            if (node.Current.ProcessId != pid || !node.Current.IsEnabled || node.Current.IsOffscreen ||
+                node.Current.NativeWindowHandle != 0 || node.Current.BoundingRectangle != bounds ||
+                true.Equals(node.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true))) return false;
+            if (RuntimeIdentity(node) == id) return true;
+            if (node.Current.IsKeyboardFocusable || !string.IsNullOrEmpty(node.Current.Name)) return false;
+            if (depth == 0)
+            {
+                if (node.Current.ControlType != ControlType.Image || ClickActions(node).Exists(a => a != "invoke")) return false;
+            }
+            else if (node.Current.ControlType != ControlType.Group || ClickActions(node).Count != 0) return false;
+            node = TreeWalker.RawViewWalker.GetParent(node);
+        }
+        return false;
+    }
+
+    static Dictionary<string, object> LabelledHit(IntPtr hwnd, int x, int y, int budgetMs, bool primeImage = false,
+        AutomationElement strokeDocument = null)
+    {
+        var timer = Stopwatch.StartNew();
+        CheckLookup(timer, budgetMs);
+        var nativeAt = WindowFromPoint(new POINT { X = x, Y = y });
+        if (hwnd == IntPtr.Zero || IsOwn(hwnd) || GetAncestor(nativeAt, 2) != hwnd)
+            throw new ClickFailure("target_changed");
+        var window = (Dictionary<string, object>)Describe(hwnd);
+        if (window.ContainsKey("modal")) throw new ClickFailure("unsafe_ancestor");
+        uint pid; GetWindowThreadProcessId(hwnd, out pid);
+        var hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+        CheckLookup(timer, budgetMs);
+        // An initial image hit can be the canvas underneath a control while
+        // the provider warms its cache. Hover already primes its own lookup.
+        AutomationElement initialImage = null, workspace = null;
+        if (primeImage && hit != null && hit.Current.ControlType == ControlType.Image &&
+            string.IsNullOrEmpty(hit.Current.Name) && hit.Current.IsEnabled && !hit.Current.IsOffscreen &&
+            hit.Current.ProcessId == (int)pid && ContainsPoint(hit.Current.BoundingRectangle, x, y) &&
+            !hit.Current.IsKeyboardFocusable && !ClickActions(hit).Exists(a => a != "invoke"))
+        {
+            initialImage = hit;
+            CheckLookup(timer, budgetMs);
+            System.Threading.Thread.Sleep(30);
+            CheckLookup(timer, budgetMs);
+            if (GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2) != hwnd)
+                throw new ClickFailure("target_changed");
+            hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+            CheckLookup(timer, budgetMs);
+        }
+        if (hit == null) throw new ClickFailure("stale_hit");
+        if (hit.Current.ProcessId != (int)pid || !ContainsPoint(hit.Current.BoundingRectangle, x, y))
+            throw new ClickFailure("target_changed");
+
+        // The only possible targets are the topmost hit, its labelled choice,
+        // or the control containing a non-interactive child such as button text.
+        // Prove ownership all the way to this HWND, even beyond a document.
+        var kind = hit.Current.ControlType;
+        bool stroke = strokeDocument != null;
+        bool canvas = stroke || (kind == ControlType.Image && ClickActions(hit).Contains("invoke"));
+        if (canvas && (kind != ControlType.Image || hit.Current.IsKeyboardFocusable || hit.Current.NativeWindowHandle != 0 ||
+            !string.IsNullOrEmpty(hit.Current.Name) || ClickActions(hit).Exists(a => a != "invoke")))
+            throw new ClickFailure("ambiguous");
+        bool surfaceOrLabel = kind == ControlType.Group || kind == ControlType.Image || kind == ControlType.Custom;
+        bool passive = !canvas && !MayActivate(kind) && kind != ControlType.Tab;
+        var target = surfaceOrLabel || passive ? hit : null;
+        var ancestors = new List<Dictionary<string, object>>();
+        var chain = new List<string>();
+        string panel = null, parentId = null;
+        string palette = null;
+        bool inDocument = false, mount = false, sameOwner = true;
+        int panelDepth = -1;
+        AutomationElement previous = null;
+        var el = hit;
+        for (int depth = 0; ; depth++)
+        {
+            CheckLookup(timer, budgetMs);
+            if (depth >= 64) throw new ClickFailure("budget_exhausted");
+            if (el == null) throw new ClickFailure("unsafe_ancestor");
+            var ct = el.Current.ControlType;
+            bool root = el.Current.NativeWindowHandle == hwnd.ToInt32();
+            if (!el.Current.IsEnabled || el.Current.IsOffscreen) throw new ClickFailure("unsafe_ancestor");
+            if (passive && depth > 0 && (el.Current.ProcessId != (int)pid ||
+                !ContainsPoint(el.Current.BoundingRectangle, x, y) ||
+                (root && (Interactive.Contains(ct) || !NoClickActions(el))) ||
+                (ct == ControlType.Document && !mount && !NoClickActions(el, true)) ||
+                (!root && MayActivate(ct) && !Interactive.Contains(ct))))
+                throw new ClickFailure("unsafe_ancestor");
+            bool paletteRow = false;
+            if (ct == ControlType.Window && !root && (depth == 1 || (depth == 2 && previous.Current.ControlType == ControlType.Group)))
+            {
+                palette = InlinePalette(el, depth == 2 ? previous : null, hit, x, y, chain, timer, budgetMs);
+                paletteRow = palette != null;
+                // Emit a single semantic row. The group's identity and bounds
+                // remain in the signature checked again after hover.
+                if (paletteRow && depth == 2) ancestors.RemoveAt(0);
+            }
+            var modal = el.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true);
+            if (paletteRow)
+            {
+                if (!(modal is bool)) throw new ClickFailure("unsafe_ancestor");
+                chain.Add(modal.ToString());
+            }
+            else if (true.Equals(modal) || (ct == ControlType.Window && !root))
+                throw new ClickFailure("unsafe_ancestor");
+            if (!inDocument && (el.Current.ProcessId != (int)pid || !ContainsPoint(el.Current.BoundingRectangle, x, y)))
+                sameOwner = false;
+            if (mount && !inDocument)
+            {
+                if (ct != ControlType.Document || !sameOwner || previous.Current.BoundingRectangle != el.Current.BoundingRectangle ||
+                    !el.Current.BoundingRectangle.Contains(hit.Current.BoundingRectangle) ||
+                    !el.Current.BoundingRectangle.Contains(target.Current.BoundingRectangle))
+                    throw new ClickFailure("unsafe_ancestor");
+                // A web document can expose its address through a read-only
+                // ValuePattern. No command or editable value may enclose the hit.
+                var docActions = ClickActions(el);
+                if (docActions.Count != 0 && (docActions.Count != 1 || docActions[0] != "value" ||
+                    !true.Equals(el.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true))))
+                    throw new ClickFailure("unsafe_ancestor");
+                chain.Add("document:" + docActions.Count);
+            }
+            else if (mount && ct == ControlType.Document) throw new ClickFailure("unsafe_ancestor");
+            if ((palette != null || canvas) && !inDocument)
+            {
+                if (el.Current.ProcessId != (int)pid || !ContainsPoint(el.Current.BoundingRectangle, x, y))
+                    throw new ClickFailure("unsafe_ancestor");
+                if (ct == ControlType.Document)
+                {
+                    if ((stroke && RuntimeIdentity(el) != RuntimeIdentity(strokeDocument)) ||
+                        (palette != null && panel == null) || (canvas && !el.Current.BoundingRectangle.Contains(hit.Current.BoundingRectangle)))
+                        throw new ClickFailure("unsafe_ancestor");
+                }
+                else if (!paletteRow && depth != 0)
+                {
+                    if (ct != ControlType.Group && ct != ControlType.Pane && ct != ControlType.ToolBar)
+                        throw new ClickFailure("unsafe_ancestor");
+                    var actions = ClickActions(el);
+                    if (actions.Count != 0)
+                    {
+                        if ((palette != null && (panelDepth < 0 || depth <= panelDepth + 1)) ||
+                            !DocumentMount(el, previous, (int)pid, x, y))
+                            throw new ClickFailure("unsafe_ancestor");
+                        mount = true;
+                    }
+                }
+                if (depth != 0) chain.Add(el.Current.BoundingRectangle.ToString());
+            }
+            else if (!root && ct != ControlType.Document && (Interactive.Contains(ct) ||
+                (passive ? !NoClickActions(el) : ct == ControlType.Group ? ClickActions(el).Count != 0 :
+                    true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty)))))
+            {
+                // A button's text belongs to the button. Only use the leaf
+                // itself if the entire walk finds no enclosing control.
+                if (passive && !surfaceOrLabel && Interactive.Contains(ct))
+                {
+                    passive = false;
+                    target = el;
+                    ancestors.Clear();
+                    panel = null;
+                    panelDepth = -1;
+                }
+                else if (target != null)
+                {
+                    if (depth >= 2 && !inDocument && DocumentMount(el, previous, (int)pid, x, y)) mount = true;
+                    else if (!PassiveSliderRow(el, target, x, y)) throw new ClickFailure("unsafe_ancestor");
+                }
+                else if (Interactive.Contains(ct)) target = el;
+                else throw new ClickFailure("unsafe_ancestor");
+            }
+            if (mount && !inDocument && ct == ControlType.Group)
+            {
+                workspace = previous;
+                chain.Add("invoke:" + previous.Current.IsKeyboardFocusable + ":" + el.Current.BoundingRectangle);
+            }
+            if (ct == ControlType.Document) inDocument = true;
+            // Some passive pixels have no runtime ID of their own. Their
+            // enclosing native elements must still identify the location.
+            var elementId = RuntimeIdentity(el, depth == 0 && passive && !root);
+            if (depth == 1) parentId = elementId;
+            chain.Add(elementId);
+            if (passive)
+            {
+                if (depth == 0) chain.Add(el.Current.AutomationId);
+                chain.Add(el.Current.NativeWindowHandle.ToString());
+                chain.Add(el.Current.BoundingRectangle.ToString());
+            }
+            if (target != null && el != target)
+            {
+                string ancestorName = paletteRow ? palette : el.Current.Name ?? "";
+                if (ancestorName.Length > 120) ancestorName = ancestorName.Substring(0, 120);
+                ancestors.Add(new Dictionary<string, object> {
+                    { "type", paletteRow ? "InlinePalette" : ct.ProgrammaticName.Replace("ControlType.", "") }, { "name", ancestorName }
+                });
+                if (panel == null && ancestorName.Length > 0 &&
+                    (ct == ControlType.Pane || ct == ControlType.Group || ct == ControlType.ToolBar))
+                {
+                    panel = ancestorName;
+                    panelDepth = depth;
+                }
+            }
+            if (root) break;
+            previous = el;
+            el = TreeWalker.RawViewWalker.GetParent(el);
+        }
+        CheckLookup(timer, budgetMs);
+        if ((palette != null || canvas || mount) && !inDocument) throw new ClickFailure("unsafe_ancestor");
+        if (target == null) throw new ClickFailure("ambiguous");
+        // A sibling popup need not be in the hit chain. Query only immediate
+        // modal children of the owning window, never its entire subtree.
+        if (el.FindFirst(TreeScope.Children, new PropertyCondition(WindowPattern.IsModalProperty, true)) != null)
+            throw new ClickFailure("unsafe_ancestor");
+        CheckLookup(timer, budgetMs);
+        var r = target.Current.BoundingRectangle;
+        if (!ContainsPoint(r, x, y)) throw new ClickFailure("target_changed");
+        string name = target.Current.Name ?? "";
+        string type = target.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
+        if (surfaceOrLabel || passive)
+        {
+            var children = hit.FindAll(TreeScope.Children, Condition.TrueCondition);
+            CheckLookup(timer, budgetMs);
+            if (children.Count > 64) throw new ClickFailure("budget_exhausted");
+            // A group can activate a labelled choice even outside the
+            // choice's own bounds. Resolve that case before testing gaps.
+            bool labelledChoice = false;
+            if (kind == ControlType.Group)
+            {
+                foreach (AutomationElement child in children)
+                {
+                    CheckLookup(timer, budgetMs);
+                    var ct = child.Current.ControlType;
+                    if (ct == ControlType.RadioButton || ct == ControlType.CheckBox) labelledChoice = true;
+                }
+            }
+            if (kind == ControlType.Image && (canvas || children.Count > 0))
+            {
+                if (name.Length != 0 || children.Count != 1 || children[0].Current.ControlType != ControlType.Text)
+                    throw new ClickFailure("ambiguous");
+                var text = children[0];
+                // Static text providers may omit unsupported pattern flags.
+                // Verify this leaf cannot focus, act, or hide another control.
+                if (text.Current.ProcessId != (int)pid || !text.Current.IsEnabled || text.Current.IsOffscreen ||
+                    true.Equals(text.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)) ||
+                    !r.Contains(text.Current.BoundingRectangle) || text.Current.IsKeyboardFocusable ||
+                    ClickActions(text).Count != 0 || TreeWalker.RawViewWalker.GetFirstChild(text) != null ||
+                    (!canvas && (hit.Current.IsKeyboardFocusable || !NoClickActions(hit))))
+                    throw new ClickFailure("ambiguous");
+                chain.Add(RuntimeIdentity(text));
+                name = text.Current.Name ?? "";
+                if (canvas && !System.Text.RegularExpressions.Regex.IsMatch(name, @"${nativePattern(canvasPattern)}"))
+                    throw new ClickFailure("ambiguous");
+                type = "Canvas"; // The shared policy checks the fallback text.
+            }
+            else if (labelledChoice)
+            {
+                AutomationElement choice = null;
+                foreach (AutomationElement child in children)
+                {
+                    CheckLookup(timer, budgetMs);
+                    var ct = child.Current.ControlType;
+                    if (ct == ControlType.Text) continue;
+                    if (choice != null || (ct != ControlType.RadioButton && ct != ControlType.CheckBox))
+                        throw new ClickFailure("ambiguous");
+                    choice = child;
+                }
+                if (choice == null || !choice.Current.IsEnabled || choice.Current.IsOffscreen ||
+                    choice.Current.ProcessId != (int)pid || !r.Contains(choice.Current.BoundingRectangle))
+                    throw new ClickFailure("ambiguous");
+                var label = choice.Current.Name ?? "";
+                if (label.Length == 0 || name.Length >= 120 || (name != label && !name.StartsWith(label + " — ", StringComparison.Ordinal)))
+                    throw new ClickFailure("ambiguous");
+                target = choice;
+                passive = false;
+                type = choice.Current.ControlType.ProgrammaticName.Replace("ControlType.", "");
+            }
+            else
+            {
+                if (hit.Current.IsKeyboardFocusable || !NoClickActions(hit)) throw new ClickFailure("ambiguous");
+                foreach (AutomationElement child in children)
+                {
+                    CheckLookup(timer, budgetMs);
+                    var bounds = child.Current.BoundingRectangle;
+                    if (bounds.IsEmpty || bounds.Width <= 0 || bounds.Height <= 0 || ContainsPoint(bounds, x, y) ||
+                        child.Current.ProcessId != (int)pid || true.Equals(child.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)))
+                        throw new ClickFailure("ambiguous");
+                }
+            }
+        }
+        if (!passive && chain[0].Length == 0) throw new ClickFailure("missing_identity");
+        if (initialImage != null && RuntimeIdentity(initialImage, passive) != chain[0])
+        {
+            // A labelled choice is known only after checking its sole control.
+            // Command groups may expose a focusable button instead of a toggle.
+            // This reconciles the provider's layers, never the button's effect.
+            var actions = ClickActions(target);
+            bool selector = (type == "Button" || type == "RadioButton" || type == "CheckBox") &&
+                actions.Exists(a => a == "toggle" || a == "select");
+            bool command = type == "Button" && target == hit && name.Length > 0 && name.Length < 120 &&
+                actions.Count == 1 && actions[0] == "invoke" && ancestors.Count > 0 &&
+                (Str(ancestors[0], "type") == "ToolBar" ||
+                    (target.Current.IsKeyboardFocusable && Str(ancestors[0], "type") == "Group" && Str(ancestors[0], "name").Length > 0));
+            if ((!selector && !command && !canvas && palette == null) || !SameBackdrop(initialImage, workspace, (int)pid, timer, budgetMs))
+                throw new ClickFailure("target_changed");
+        }
+        var result = Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height);
+        result["name"] = name.Length > 120 ? name.Substring(0, 120) : name;
+        result["type"] = type;
+        result["enabled"] = true;
+        result["modal"] = false;
+        result["ancestors"] = ancestors;
+        if (mount) result["documentMount"] = true;
+        result["actions"] = ClickActions(target);
+        if (passive) result["pointOnly"] = true;
+        else if (surfaceOrLabel || palette != null) result["labelled"] = true;
+        var nativeId = passive ? chain[0] : RuntimeIdentity(target);
+        if (nativeId.Length > 0) result["nativeId"] = nativeId;
+        if (panel != null) result["panel"] = panel;
+        if (true.Equals(target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true)) ||
+            ToggleState.On.Equals(target.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true)))
+            result["selectedTool"] = result["name"];
+        // Bind the full hit, owner, ancestors, action semantics and exact
+        // unrounded bounds. Never return a concatenation of private labels.
+        var hitBounds = hit.Current.BoundingRectangle;
+        var evidence = new object[] { hwnd.ToInt64(), nativeAt.ToInt64(), pid, window, x, y, chain, result, name, r.ToString(),
+            hitBounds.ToString(), target.Current.BoundingRectangle.ToString() };
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+            result["hitId"] = Convert.ToBase64String(sha.ComputeHash(Encoding.UTF8.GetBytes(NewJson().Serialize(evidence))));
+        CheckLookup(timer, budgetMs);
+        // An overlay can appear while a slow ancestor provider is answering.
+        // Check the native owner and original leaf once more before returning.
+        var finalHit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+        if (finalHit == null || RuntimeIdentity(finalHit, passive) != chain[0] ||
+            (passive && (finalHit.Current.ProcessId != (int)pid || finalHit.Current.ControlType != kind ||
+                finalHit.Current.IsKeyboardFocusable || !NoClickActions(finalHit) ||
+                finalHit.Current.AutomationId != hit.Current.AutomationId ||
+                finalHit.Current.NativeWindowHandle != hit.Current.NativeWindowHandle || finalHit.Current.Name != hit.Current.Name)) ||
+            finalHit.Current.BoundingRectangle != hitBounds || !finalHit.Current.IsEnabled ||
+            finalHit.Current.IsOffscreen || !target.Current.IsEnabled || target.Current.IsOffscreen)
+            throw new ClickFailure("target_changed");
+        if (chain[0].Length == 0)
+        {
+            var parent = TreeWalker.RawViewWalker.GetParent(finalHit);
+            if (parent == null || RuntimeIdentity(parent) != parentId) throw new ClickFailure("target_changed");
+        }
+        if (WindowFromPoint(new POINT { X = x, Y = y }) != nativeAt || GetAncestor(nativeAt, 2) != hwnd)
+            throw new ClickFailure("target_changed");
+        CheckLookup(timer, budgetMs);
+        return result;
+    }
+
     /**
      * For the user's Point: the app window under a screen point, and the control there if
      * there is a sensible one. Unlike ElementAt it looks past the app's own windows, since the
      * Point overlay covers the screen and takes the mouse while the user points. Null when no
      * window is there.
      */
-    static object PointAt(int x, int y, int budgetMs)
+    static object PointAt(int x, int y, int budgetMs, bool forClick)
     {
+        // Clicks never look through an overlay or enumerate unrelated branches.
+        if (forClick)
+        {
+            var top = GetAncestor(WindowFromPoint(new POINT { X = x, Y = y }), 2);
+            var reply = new Dictionary<string, object>();
+            reply["window"] = Describe(top);
+            reply["control"] = null;
+            try { reply["control"] = LabelledHit(top, x, y, budgetMs, true); }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error) { CheckCancel(); reply["reason"] = ClickReason(error); }
+            return reply;
+        }
         IntPtr hwnd = IntPtr.Zero;
         EnumWindows(delegate (IntPtr h, IntPtr l)
         {

@@ -9,7 +9,7 @@ import type { UpdateState } from '@shared/types'
 import type { Connection } from '@shared/sync'
 import type { McpServerInput, McpServerView } from '@shared/mcp'
 import type { Schedule } from '@shared/schedules'
-import type { Skill, SkillDraft } from '@shared/skills'
+import { hasSkillText, type DemonstrationAction, type DemonstrationStatus, type Skill, type SkillDraft } from '@shared/skills'
 import type { Ask, AskAnswer, SecretInfo } from '@shared/asks'
 import { settleable } from '@shared/settle'
 import type {
@@ -188,6 +188,12 @@ class AppState {
   secrets = $state<SecretInfo[]>([])
   /** Device-local recording. A null session binds on first send, a null message records from the start. */
   recording = $state<{ sessionId: string | null; fromMessageId: string | null; startedAt: number } | null>(null)
+  /** A desktop demonstration belongs to this window, independently of the open chat. */
+  demonstration = $state<DemonstrationStatus | null>(null)
+  private demonstrationGroup?: string
+  demonstrationBusy = $state(false)
+  demonstrating = $derived(!!this.demonstration || this.demonstrationBusy)
+  reviewingDemonstration = $state(false)
   draftingSkill = $state(false)
   skillDraft = $state<SkillDraft | null>(null)
   isPrimary = $derived(this.view?.session.kind === 'primary')
@@ -235,6 +241,17 @@ class AppState {
     return this.jobByThread.get(view.session.id) ?? this.jobs.find((j) => j.id === view.session.jobId) ?? null
   })
   settings = $state<SettingsView | null>(null)
+  // Suggestions are transient. A branch switch must never offer another reply's text.
+  private suggestions = new SvelteMap<string, { messageId: string; text: string }>()
+  get promptSuggestion() {
+    if (!this.settings?.settings.promptSuggestionsEnabled || !this.view || this.opening || this.pending.length || this.streaming) return null
+    const last = this.view.path.at(-1)?.message
+    const suggestion = this.suggestions.get(this.view.session.id)
+    return last?.status === 'complete' && last.role === 'assistant' && last.id === suggestion?.messageId ? suggestion : null
+  }
+  dismissSuggestion() {
+    if (this.view) this.suggestions.delete(this.view.session.id)
+  }
   models = $state.raw<readonly ChatModel[]>(MODELS)
   modelStatus = $state('')
   private catalogRequest = 0
@@ -805,34 +822,86 @@ class AppState {
     if (list) this.skills = list
   }
 
-  get recordedActions() {
+  recordingProgress = $derived.by(() => {
     const r = this.recording
-    const path = this.view?.path
-    if (!r || !path || !this.recordingHere) return 0
-    if (this.group) {
-      // Like the skill draft, count completed contributions in this topic, including plain text.
-      const start = Math.max(this.groupTopic, r.fromMessageId ? (this.sent.get(r.fromMessageId)?.index ?? -1) : -1)
-      let replies = 0
-      for (let i = start + 1; i < path.length; i++) {
+    const path = this.view?.path ?? []
+    const at = r?.fromMessageId ? path.findIndex((n) => n.message.id === r.fromMessageId) : -1
+    const missing = !!r?.fromMessageId && at < 0
+    let replies = 0
+    let actions = 0
+    if (r && this.recordingHere && !missing) {
+      for (let i = Math.max(this.groupTopic, at) + 1; i < path.length; i++) {
         const m = path[i]!.message
-        if (m.role === 'assistant' && m.status === 'complete' && /\S/.test(m.content)) replies++
+        if (m.role !== 'assistant' || m.post || m.status !== 'complete' || !hasSkillText(m.content)) continue
+        replies++
+        actions += m.content.match(/^::step /gm)?.length ?? 0
       }
-      return replies
     }
-    const at = r.fromMessageId ? path.findIndex((n) => n.message.id === r.fromMessageId) : -1
-    let n = 0
-    for (const node of path.slice(at + 1)) if (node.message.role === 'assistant') n += node.message.content.match(/^::step /gm)?.length ?? 0
-    return n
-  }
+    const busy = this.streaming || this.pending.length > 0
+    return { replies, actions, missing, busy, ready: replies > 0 && !busy }
+  })
 
   get recordingHere() {
     const r = this.recording
     return !!r && (r.sessionId === null ? this.view === null : r.sessionId === this.view?.session.id)
   }
 
+  get canDemonstrate() {
+    if (api.remote.here || this.demonstrating || this.draftingSkill || this.skillDraft || this.pointing) return false
+    if (!this.recording) return true
+    const progress = this.recordingProgress
+    return this.recordingHere && !progress.replies && !progress.missing && !progress.busy
+  }
+
+  async demonstrate(action: DemonstrationAction) {
+    if (api.remote.here || this.demonstrationBusy) return
+    const current = this.demonstration
+    if (action === 'status') {
+      if (current?.phase !== 'recording') return
+      // A slow poll must never bring a discarded or reviewed recording back.
+      const status = await api.skills.demonstrate(action).catch(() => ({ ...current, notice: 'Couldn’t check recording status. Retrying…' }))
+      if (this.demonstration === current && !this.demonstrationBusy) this.demonstration = status.phase === 'idle' ? null : status
+      return
+    }
+    if (action === 'start' ? !this.canDemonstrate : !current) return
+    if (action === 'review' && (!current?.count || this.skillDraft || this.draftingSkill)) return
+    const groupId = this.group ? this.view?.session.id : undefined
+    this.demonstrationBusy = true
+    try {
+      const result = await this.attempt(() => api.skills.demonstrate(action))
+      if (!result) return
+      this.demonstration = result.phase === 'idle' ? null : result
+      // Keep an empty chat recording if native consent or setup was cancelled.
+      if (action === 'start' && this.demonstration) {
+        this.demonstrationGroup = groupId
+        this.recording = null
+      }
+      if (action === 'review') {
+        if (!result.draft || !hasSkillText(result.draft.steps)) return this.toast('No clicks were captured to review.')
+        this.reviewingDemonstration = true
+        this.skillDraft = this.demonstrationGroup ? { ...result.draft, groupId: this.demonstrationGroup } : result.draft
+      }
+    } finally {
+      this.demonstrationBusy = false
+    }
+  }
+
   startRecording() {
+    if (this.demonstrating || this.draftingSkill || this.recordingHere) return
     const view = this.view
-    this.recording = { sessionId: view?.session.id ?? null, fromMessageId: view?.path.at(-1)?.message.id ?? null, startedAt: Date.now() }
+    const path = view?.path ?? []
+    // A reply in progress keeps its message ID when it finishes. Anchor
+    // before the request so both the request and that reply are recorded.
+    const active = path.findLastIndex((n) => n.message.status === 'streaming')
+    const run = view?.session.group?.run
+    let start = path.length
+    if (run?.status === 'running') {
+      const source = path.findIndex((n) => n.message.id === run.sourceId)
+      if (source >= 0) start = source
+    } else if (active >= 0) {
+      start = path[active - 1]?.message.role === 'user' ? active - 1 : active
+    }
+    this.recording = { sessionId: view?.session.id ?? null, fromMessageId: path[start - 1]?.message.id ?? null, startedAt: Date.now() }
   }
 
   cancelRecording() {
@@ -841,13 +910,13 @@ class AppState {
 
   async finishRecording() {
     const r = this.recording
-    if (!r || this.draftingSkill) return
-    const sessionId = r.sessionId ?? this.view?.session.id ?? null
-    if (!sessionId) return this.toast('Nothing recorded yet: ask for the task, let it run, then save.')
+    if (!r?.sessionId || !this.recordingHere || this.demonstrating || this.draftingSkill || !this.recordingProgress.ready) return
+    const sessionId = r.sessionId
     this.draftingSkill = true
     try {
       const draft = await this.attempt(() => api.skills.draft({ sessionId, fromMessageId: r.fromMessageId }))
-      if (!draft) return
+      if (!draft || this.recording !== r) return
+      if (!hasSkillText(draft.steps)) return this.toast('The draft had no steps. Your recording is still here. Try again after a completed reply.')
       this.recording = null
       this.skillDraft = draft
     } finally {
@@ -855,7 +924,7 @@ class AppState {
     }
   }
 
-  canLearnGroup = $derived(this.group?.run?.status === 'complete' && !this.draftingSkill && !this.groupReadOnly && !this.streaming)
+  canLearnGroup = $derived(this.group?.run?.status === 'complete' && !this.demonstrating && !this.draftingSkill && !this.groupReadOnly && !this.streaming)
 
   async learnGroup(updateId?: string) {
     const sessionId = this.view?.session.id
@@ -877,10 +946,15 @@ class AppState {
     this.skillDraft = { id: s.id, templateId: s.templateId, name: s.name, when: s.when, steps: s.steps, botId: s.botId, groupId: s.groupId, sourceSessionId: s.sourceSessionId }
   }
 
+  closeSkillReview() {
+    this.skillDraft = null
+    this.reviewingDemonstration = false
+  }
+
   async saveSkill(draft: SkillDraft) {
     const saved = await this.attempt(() => api.skills.save(draft))
     if (!saved) return false
-    this.skillDraft = null
+    this.closeSkillReview()
     this.toast(draft.id ? 'Skill updated' : `Saved the skill “${saved.name}”`, 'info')
     await this.loadSkills()
     return true
@@ -1032,6 +1106,7 @@ class AppState {
     const view = await this.attempt(() => api.groups.archive(id, archived))
     if (!view) return
     this.groupEditor = null
+    if (archived && this.recording?.sessionId === id) this.cancelRecording()
     if (!archived) {
       if (this.narrow) this.sidebarOpen = false
       this.setView(view)
@@ -1423,6 +1498,7 @@ class AppState {
       () => api.sessions.remove(id)
     )
     if (!done.ok) return void (await this.refreshSessions())
+    if (this.recording?.sessionId === id) this.cancelRecording()
     this.discardDraft(id)
     await this.refreshSessions()
     if (this.view?.session.id === id) await this.openPrimary()
@@ -1853,6 +1929,14 @@ class AppState {
   }
 
   private onEvent(e: StreamEvent) {
+    if (e.type === 'promptSuggestion') {
+      this.suggestions.set(e.sessionId, { messageId: e.messageId, text: e.text })
+      return
+    }
+    if (e.type === 'clearPromptSuggestions') {
+      this.suggestions.clear()
+      return
+    }
     if (e.type === 'presence') {
       this.activity = e.presence
       this.refreshSessionsSoon()
@@ -1861,6 +1945,7 @@ class AppState {
     if (e.type === 'removed') {
       this.changes++
       const removed = new Set(e.sessionIds)
+      for (const id of removed) this.suggestions.delete(id)
       if (removed.has(this.opening ?? this.view?.session.id ?? '')) void this.openPrimary()
       else if (this.isPrimary || this.view?.activity?.some((n) => removed.has(n.message.sessionId))) void this.requestRefresh()
       this.refreshSessionsSoon()
@@ -1928,6 +2013,7 @@ class AppState {
       return
     }
     if (e.type === 'resync') {
+      this.suggestions.clear()
       this.changes++
       void this.resync()
       return
@@ -2018,6 +2104,8 @@ class AppState {
     if (!message && e.type === 'line' && this.computerOwners.has(e.messageId) && parseStep(e.text)?.tool === 'computer_takeover')
       this.toast('You have control. Send a new message to continue.', 'info')
     if (e.type === 'done') {
+      // Continue can finish again with the same message id and different content.
+      if (message && this.suggestions.get(message.sessionId)?.messageId === e.messageId) this.suggestions.delete(message.sessionId)
       // Independent speakers can still be working or waiting for approval.
       const group = this.view?.session.group
       if (message && e.groupRun && group?.run?.status === 'running' && group.run.sourceId === e.groupRun.sourceId &&

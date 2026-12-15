@@ -10,6 +10,7 @@
   import JobHeader from './JobHeader.svelte'
   import GroupProgress from './GroupProgress.svelte'
   import Composer from './Composer.svelte'
+  import DemonstrationStrip from './DemonstrationStrip.svelte'
   import AskCard from './AskCard.svelte'
   import ComputerWaitCard from './ComputerWaitCard.svelte'
   import Icon from './Icon.svelte'
@@ -331,6 +332,9 @@
       <div class="mb-2" data-approval-elsewhere>
         <ComputerWaitCard wait={elsewhere} />
       </div>
+    {/if}
+    {#if app.demonstration}
+      <DemonstrationStrip status={app.demonstration} />
     {/if}
     <Composer
       bind:this={composer}

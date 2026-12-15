@@ -1,3 +1,6 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import { inProcess } from '../../src/main/agent/module'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { decide, DEFAULT_ACCESS } from '../../src/main/agent/rules'
 import { setSecretVault } from '../../src/main/agent/secrets'
@@ -27,6 +30,41 @@ describe('automatic desktop observations', () => {
     const full = await r.tool('press_keys', { ...args, screenshot: true })
     expect(images(full)).toHaveLength(1)
     expect(shots).toBe(1)
+  })
+
+  for (const verify of [false, true]) test('access revoked during the last focus read discards the captured frame, verify=' + verify, async () => {
+    let captured = false, allowed = true
+    const h = await harness({
+      screenshot: async () => { captured = true; return { ...fakeShot, data: Buffer.from('private-pixels').toString('base64') } },
+      focused: async () => {
+        if (captured) allowed = false
+        return { type: 'Edit', name: 'Private field' }
+      }
+    })
+    const m = h.cu.module(ctx(), {
+      mode: h.mode,
+      decide: (n, i) => decide({ ...DEFAULT_ACCESS, rules: { 'computer.look': allowed ? 'allow' : 'block' } }, n, i)
+    })
+    const client = new Client({ name: 'test', version: '0' })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    await inProcess(m).connect(a)
+    await client.connect(b)
+    try {
+      const result = await client.callTool({ name: 'press_keys', arguments: {
+        combo: 'tab', screenshot: true, ...(verify && { expect: { focus: 'Private field' } })
+      } })
+      expect(allowed).toBe(false)
+      expect(images(result)).toEqual([])
+      expect(textOf(result)).not.toContain('Private field')
+      expect(result).toMatchObject({ _meta: { 'tomo/replan': true } })
+      allowed = true
+      const move = await client.callTool({ name: 'move_mouse', arguments: { x: 4, y: 4, screenshot: false } })
+      expect(textOf(move)).toContain('look_at_screen first')
+      expect(h.calls).not.toContain('move 8,8')
+    } finally {
+      await client.close()
+      await m.end!()
+    }
   })
 
   test('a stable control change is reviewable evidence and skips queued input', async () => {

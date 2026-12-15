@@ -262,11 +262,31 @@
 
   // On a touch screen the keyboard has no Shift+Enter: Return starts a new line there, and the send button sends.
   const returnSends = !isTouch()
+  const suggestion = $derived(
+    text === '' && !listening && !blocked && !toStep && !quoted && !requestedMode && !app.asks.length &&
+    !app.draftAttachments.length && !uploading && !app.recordingHere && !app.draftingSkill && !app.groupSkillId && !app.groupComputer
+      ? app.promptSuggestion : null
+  )
+  const acceptSuggestion = () => {
+    // The DOM may have an edit that Svelte hasn't reflected yet.
+    if (!suggestion || !textarea || textarea.value !== '') return
+    const value = suggestion.text
+    app.dismissSuggestion()
+    applyEdit(textarea, { value, start: value.length, end: value.length })
+  }
   const onkeydown = (e: KeyboardEvent) => {
     if (menu && (e.key === 'Escape' || menu.navigate(e))) {
       if (e.key === 'Escape') dismissed = text
       e.preventDefault()
       e.stopPropagation()
+      return
+    }
+    if (suggestion && textarea?.value === '' && !e.defaultPrevented && !e.isComposing &&
+        !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && ['Tab', 'ArrowRight', 'Escape'].includes(e.key)) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (e.key === 'Escape') app.dismissSuggestion()
+      else acceptSuggestion()
       return
     }
     if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && returnSends) {
@@ -466,7 +486,7 @@
     </div>
   {/if}
   </div>
-  <div class="relative">
+  <div class="relative" class:predicting={!!suggestion}>
     {#if !nativeDraftHighlights && marks.length && !listening}
       <!-- Older remote browsers can paint just the backgrounds behind the native input. -->
       <div bind:this={backdrop} aria-hidden="true" class="mention-backdrop pointer-events-none absolute inset-0 overflow-y-auto px-4 pt-4 pb-1 text-reading break-words whitespace-pre-wrap text-transparent select-none">{#each marks as mark, i}{preview.slice(marks[i - 1]?.end ?? 0, mark.start)}<span>{preview.slice(mark.start, mark.end)}</span>{/each}{preview.slice(marks.at(-1)?.end)}{preview.endsWith('\n') ? '\u200b' : ''}</div>
@@ -482,12 +502,24 @@
       onblur={() => (focused = false)}
       rows="1"
       enterkeyhint={returnSends ? 'send' : 'enter'}
-      placeholder={toStep && !outdated ? 'Tell it what happened, or press Done' :
+      aria-label={suggestion ? 'Message' : undefined}
+      aria-describedby={suggestion ? 'follow-up-hint' : undefined}
+      placeholder={suggestion ? '' : toStep && !outdated ? 'Tell it what happened, or press Done' :
         quote ? 'Reply or @mention another member' : group ? 'Message the group or start with @' : placeholder}
       class="fit relative block max-h-56 w-full resize-none bg-transparent px-4 pt-4 pb-1 text-reading outline-none placeholder:text-fg-4 {tall ? 'min-h-16' : 'min-h-12'} {listening
         ? 'invisible'
         : ''}"
     ></textarea>
+    {#if suggestion}
+      <div id="follow-up-hint" class="hint pointer-events-none relative self-start px-4 pt-4 pb-1 text-reading text-fg-4 select-none">
+        <span class="sr-only">Suggested next message. </span>{suggestion.text}
+        <button type="button" tabindex="-1" class="pointer-events-auto ms-1 inline-flex align-middle text-fg-3 hover:text-fg"
+          aria-label="Accept suggested message" onmousedown={(e) => e.preventDefault()} onclick={acceptSuggestion}>
+          {#if isTouch()}<Icon name="chevronRight" size={16} />{:else}<kbd class="studio-kbd">Tab</kbd>{/if}
+        </button>
+        <span class="sr-only">Press Tab or Right Arrow to accept, Escape to dismiss.</span>
+      </div>
+    {/if}
     {#if listening}
       <div class="listen absolute inset-x-0 top-0 flex items-center gap-2 px-4 pt-4 text-reading" in:fade={{ duration: 120 }}>
         <span class="thinking">{voice.phase === 'transcribing' ? 'Transcribing' : 'Listening'}</span>
@@ -595,6 +627,16 @@
   }
   .composer.focused {
     box-shadow: inset 0 1px 0 var(--glass-edge), 0 0 0 1px var(--glass-edge), 0 0 0 3px var(--pane-tint), var(--pane-shadow);
+  }
+  .predicting {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .predicting > :is(.fit, .hint) {
+    grid-area: 1 / 1;
+  }
+  .hint {
+    overflow-wrap: anywhere;
   }
   /* CSS sizing avoids a forced layout on every keystroke. */
   .fit {

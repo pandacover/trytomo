@@ -70,3 +70,10 @@ describe('API keys', () => {
     }
   })
 })
+
+test('next message suggestions default on and stay off across restarts', async () => {
+  const dir = tempDir()
+  expect((await start(dir, s => s.get)).promptSuggestionsEnabled).toBe(true)
+  await start(dir, s => s.update({ settings: { promptSuggestionsEnabled: false } }))
+  expect((await start(dir, s => s.get)).promptSuggestionsEnabled).toBe(false)
+})

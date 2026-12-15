@@ -22,6 +22,7 @@ import type {
   McpServerStatus,
   McpStdioServerConfig,
   Options,
+  PromptSample,
   Query,
   SDKAssistantMessageError,
   SDKMessage,
@@ -31,6 +32,37 @@ import type {
   ToolResultBlock,
   ToolUseBlock
 } from './types'
+
+// Keep the same model, instructions, tool definitions and cache key as the reply.
+// This request has its own lifetime and no path to tool dispatch, history or the reply stream.
+const predictNext = (
+  client: Pick<ClientOptions, 'credentials' | 'baseURL' | 'fetch' | 'clientApp'>,
+  body: Record<string, unknown>, model: string, output: Item[], effort: Options['effort']
+): PromptSample => async signal => {
+  const instruction = 'Write the most likely next message from the user, in their voice and language. Return only that message, under 20 words. Leave it empty if the next step is unclear. Do not call tools or answer the conversation.'
+  const request = {
+    ...body,
+    input: [...body.input as Item[], ...output, { type: 'message', role: 'developer', content: [{ type: 'input_text', text: instruction }] }],
+    ...(body.tools ? { tool_choice: 'none' } : {}),
+    ...(effort ? { reasoning: { effort } } : {})
+  }
+  let text = ''
+  for await (const e of streamResponse(request, { ...client, signal, maxRetries: 0 })) {
+    if (e.type === 'response.output_text.delta') text += String(e.delta ?? '')
+    if (text.length > 512) break
+    if (e.type !== 'response.completed') continue
+    const r = e.response as { output?: Item[]; usage?: Record<string, unknown> }
+    const usage = usageOf(r.usage)
+    const cost = costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
+    if (r.output?.length) {
+      const items = r.output.filter(i => i.type !== 'reasoning')
+      const parts = items.length === 1 && items[0]!.type === 'message' ? items[0]!.content as Item[] : []
+      text = parts?.length === 1 && parts[0]!.type === 'output_text' ? String(parts[0]!.text ?? '') : ''
+    }
+    return { text, cost, model }
+  }
+  return { text: '', cost: 0, model }
+}
 
 const VERSION = '1.0.0'
 /** How long a server of the user's gets to connect (Claude Code's MCP_TIMEOUT default). */
@@ -845,6 +877,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (i.type === 'message')
         for (const p of (i.content as Array<{ type: string; text?: string }>) ?? []) if (p.type === 'output_text') text += (text ? '\n\n' : '') + (p.text ?? '')
     cost += costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
+    if (o.onPromptSample && !calls.length && !incomplete && text.trim() && o.credentials) {
+      const { credentials, baseURL, fetch, clientApp } = o
+      o.onPromptSample(predictNext({ credentials, baseURL, fetch, clientApp }, body, model, kept, supportedEffort(levels, 'low')))
+    }
     trace?.plan(calls.filter(desktopAction).length, calls.filter(browserAction).length)
     return { items: kept, text, calls, usage, incomplete, id }
   }

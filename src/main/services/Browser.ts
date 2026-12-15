@@ -26,6 +26,8 @@ export interface BrowserProposal {
   editable?: boolean
   /** null means a send was recognized but its details could not be established. */
   send?: { account: string; recipient: string; content: string } | null
+  /** null means an overwrite was recognized without a unique, visible file and new content. */
+  replacement?: { account: string; file: string; content: string } | null
   keys?: string
 }
 
@@ -475,7 +477,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       }
 
       const stale = (refresh = false) => new BrowserError({ refresh, message: 'The observed browser target changed or is unavailable. Check the current state before continuing.', stale: true })
-      type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits' | 'editable' | 'send'> & { protected?: boolean }
+      type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits' | 'editable' | 'send' | 'replacement'> & { protected?: boolean }
       const resolve = (wc: WebContents, target: BrowserTarget, check: Check, point?: BrowserPoint, expectedText?: string) =>
         Effect.gen(function* () {
           if (!current || live() !== wc || target.observation !== current.observation) return yield* Effect.fail(stale())
@@ -490,11 +492,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           const blocked = guards?.beforeInput?.()
           if (blocked) return yield* Effect.fail(fail(blocked))
           if (!guards?.authorize) return
-          const { url, label, role, context, submits, editable, send } = point
+          const { url, label, role, context, submits, editable, send, replacement } = point
           const allowed = yield* Effect.tryPromise({
-            try: (signal) => guards.authorize!({ ...action, text: point.protected ? undefined : action.text, url, label, role, context, submits, editable, send }, signal),
+            try: (signal) => guards.authorize!({ ...action, text: point.protected ? undefined : action.text, url, label, role, context, submits, editable, send, replacement }, signal),
             catch: () => fail('Could not verify browser authorization.')
           })
+          if (!allowed && replacement === null)
+            return yield* Effect.fail(fail('Cannot verify the account, file and replacement content. Pause for the user to complete this overwrite manually.'))
           if (!allowed) return yield* Effect.fail(fail(send === null
             ? 'Cannot verify the sender, recipient and message. Pause for the user to complete this send manually.'
             : 'The browser action was not authorized.'))

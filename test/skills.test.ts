@@ -53,7 +53,9 @@ describe('cleanDraft', () => {
       sourceSessionId: null
     })
     expect(cleanDraft({ name: ' ', when: '', steps: '1. a', botId: null, sourceSessionId: null })).toBeNull()
-    expect(cleanDraft({ name: 'a', when: '', steps: '  ', botId: null, sourceSessionId: null })).toBeNull()
+    for (const steps of ['  ', '\u200b \u2060\n']) {
+      expect(cleanDraft({ name: 'a', when: '', steps, botId: null, sourceSessionId: null })).toBeNull()
+    }
   })
 })
 

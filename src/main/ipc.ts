@@ -83,7 +83,7 @@ let accountRevision = 0
 const accountChanged = Agent.use((agent) => Effect.sync(() => {
   accountRevision++
   agent.resetModels()
-}))
+})).pipe(Effect.andThen(Chat.use(c => c.suggestions.clear)))
 const withAccount = (view: SettingsView) => ChatGpt.use((c) => Effect.sync((): SettingsView => ({ ...view, chatgpt: c.account(), accountRevision })))
 const settingsView = SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
 
@@ -453,7 +453,9 @@ const handlers: Record<string, Handler> = {
   'settings:get': () => settingsView,
   'settings:update': (patch: SettingsPatch) =>
     SettingsStore.use((s) => s.update(patch)).pipe(
-      Effect.tap(() => patch.openaiKey !== undefined || patch.settings?.auth !== undefined ? accountChanged : Effect.void),
+      Effect.tap(() => patch.openaiKey !== undefined || patch.settings?.auth !== undefined
+        ? accountChanged
+        : patch.settings?.promptSuggestionsEnabled === false ? Chat.use(c => c.suggestions.clear) : Effect.void),
       Effect.flatMap(withAccount),
       Effect.tap((view) =>
         Effect.sync(() => {
@@ -580,6 +582,11 @@ export const makeInvoke =
           .catch((e: unknown) => (quitting() ? unanswered : Promise.reject(e)))
   }
 
-export const registerIpc = (invoke: Invoke) => {
+export const registerIpc = (invoke: Invoke, demonstrate: ReturnType<typeof import('./recording/desktop').desktopDemonstrations>['invoke']) => {
+  // Keep recorder consent and captured steps out of the shared remote invocation path.
+  ipcMain.handle('skills:demonstrate', async (event, action) => {
+    try { return { ok: true, value: await demonstrate(event, action) } }
+    catch (e) { return { ok: false, error: { tag: 'InvalidInput', message: errorMessage(e) } } }
+  })
   for (const channel of Object.keys(handlers)) ipcMain.handle(channel, (_event, ...args: unknown[]) => invoke(channel, args))
 }
