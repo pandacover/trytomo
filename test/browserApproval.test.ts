@@ -191,3 +191,34 @@ test('an explicit browser Ask rule still requires one decision for Compose', asy
   expect(t.state.prompts).toBe(1)
   expect(t.state.dispatched).toBe(1)
 })
+
+test('an overwrite link, ambiguous button or implicit submission cannot use a page URL as the file', async () => {
+  let cards = 0
+  const authorize = browserAuthorization(async () => { cards++; return true })
+  for (const label of ['Overwrite', 'Replace file']) {
+    const base: BrowserProposal = { url: send.url, label, context: 'Destination: https://mail.test/replace', role: 'link', action: 'click' }
+    for (const proposal of [base, { ...base, role: 'button' }, { ...base, action: 'press' as const, keys: 'Enter' },
+      { ...base, action: 'type' as const, submit: true, label: 'Content', replacement: null }])
+      expect(await authorize(proposal, signal)).toBe(false)
+  }
+  expect(cards).toBe(0)
+})
+
+test('overwrite grants bind the exact file, account and content once across equivalent gestures', async () => {
+  const replacement = { account: 'Work', file: 'assets/example.txt', content: 'Example content' }
+  const proposal: BrowserProposal = {
+    url: send.url, action: 'click', label: 'Overwrite', role: 'button', submits: true,
+    context: 'Submit: Overwrite', replacement
+  }
+  const cards: string[] = []
+  const authorize = browserAuthorization(async (_, detail) => { cards.push(detail); return true })
+  for (const field of Object.keys(replacement))
+    expect(await authorize({ ...proposal, replacement: { ...replacement, [field]: '' } }, signal)).toBe(false)
+  expect(await authorize(proposal, signal)).toBe(true)
+  expect(await authorize({ ...proposal, action: 'press', label: 'Content', role: 'textbox', keys: 'Enter' }, signal)).toBe(false)
+  expect(await authorize({ ...proposal, action: 'type', label: 'Content', role: 'textbox', submit: true }, signal)).toBe(false)
+  expect(cards).toHaveLength(1)
+  for (const value of Object.values(replacement)) expect(cards[0]).toContain(value)
+  expect(await authorize({ ...proposal, replacement: { ...replacement, file: 'assets/other.txt' } }, signal)).toBe(true)
+  expect(cards).toHaveLength(2)
+})

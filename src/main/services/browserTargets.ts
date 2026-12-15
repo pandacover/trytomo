@@ -3,6 +3,7 @@ import { FIELD_PRIVACY_JS } from './browserPrivacy'
 // Run these scripts in a dedicated isolated world. The page shares the DOM, but cannot
 // read or replace the object holding the actual nodes or forge refs with DOM attributes.
 export const TARGET_WORLD = 1009
+export const REPLACE_LABEL = /\b(?:overwrite|replace)\b/i
 export const SEND_LABEL = /\bsend\b/i
 
 export const INTERACTIVE = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick]'
@@ -181,6 +182,10 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const sendButton = (editing || check === 'enter') && [...scope.querySelectorAll('button,[role=button],input[type=submit],input[type=button]')]
     .some(button => sends.test(name(button)))
   const isSend = sends.test(label) || (submitter && sends.test(name(submitter))) || sendButton
+  const replaces = ${REPLACE_LABEL}
+  const replacing = replaces.test(label) || (submitter && replaces.test(name(submitter))) ||
+    ((editing || check === 'enter') && [...scope.querySelectorAll('button,[role=button],input[type=submit],input[type=button]')]
+      .some(button => replaces.test(name(button))))
   const draftField = pattern => {
     const matches = related.filter(f => f.type !== 'hidden' && !submitControl(f) && pattern.test(name(f).trim().replace(/:$/, '')))
     if (matches.length !== 1) return null
@@ -197,6 +202,14 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const send = isSend && sender && to && message
     ? { account: sender, recipient: proposed(to), content: proposed(message) } : null
   const complete = send && Object.values(send).every(v => typeof v === 'string' && v.trim() && redact(v) === v)
+  // Only an actual overwrite form can supply the file and new contents.
+  // Never infer either from a link, endpoint or nearby text.
+  const file = replacing && draftField(/^(?:file path|target file|target path)$/i)
+  const replacementBody = replacing && draftField(/^(?:new content|replacement content|content)$/i)
+  const replacement = replacing && form && submitter && replaces.test(name(submitter)) &&
+    !isSend && sender && file && replacementBody && file.form === form && replacementBody.form === form
+    ? { account: sender, file: proposed(file), content: proposed(replacementBody) } : null
+  const knownReplacement = replacement && Object.values(replacement).every(v => typeof v === 'string' && v.trim() && redact(v) === v)
   const summary = [
     accountName && 'Account: ' + accountName,
     submitter && 'Submit: ' + name(submitter),
@@ -207,7 +220,7 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   ].filter(Boolean).join(' · ')
   // Keep the complete comparison inside this world. A field being filled is the only
   // allowed change, and only after the actual insert has happened.
-  const seal = JSON.stringify([label, role, submits, !!isSend, !!editor, accountName, destination, form?.action, subject.href,
+  const seal = JSON.stringify([label, role, submits, !!isSend, !!replacing, file && name(file), replacementBody && name(replacementBody), !!editor, accountName, destination, form?.action, subject.href,
     from && name(from), to && name(to), message && name(message),
     subject.formAction, submitter?.formAction, submitter && name(submitter), related.map(field =>
       [name(field), field === el && editing ? null : value(field), field.checked])])
@@ -225,5 +238,6 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   return { ...p, url: redact(location.href), label: redact(label).slice(0, 240), role,
     context: redact(summary).slice(0, 2000), submits, protected: protectedField(subject),
     editable: keyboard && !!editor && subject === el,
-    ...(isSend ? { send: complete ? send : null } : {}) }
+    ...(isSend ? { send: complete ? send : null } : {}),
+    ...(replacing ? { replacement: knownReplacement ? replacement : null } : {}) }
 })()`

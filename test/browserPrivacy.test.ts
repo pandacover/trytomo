@@ -24,7 +24,7 @@ const field = (attrs: Record<string, string>, value: string, label?: string) => 
   getBoundingClientRect: () => ({ width: 140, height: 28, top: 10, bottom: 38 })
 })
 
-const page = (inputs: ReturnType<typeof field>[], echo = '') => {
+const page = (inputs: ReturnType<typeof field>[], echo = '', query = 'next=' + encodeURIComponent(echo)) => {
   const document = {
     title: 'Checkout ' + echo,
     documentElement: { scrollHeight: 800 },
@@ -32,7 +32,7 @@ const page = (inputs: ReturnType<typeof field>[], echo = '') => {
     querySelectorAll: (selector: string) => selector.startsWith('a[href]') || selector.startsWith('input,') ? inputs : []
   }
   return (js: string) => runInNewContext(js, {
-    document, location: { href: 'https://shop.test/?next=' + encodeURIComponent(echo) },
+    document, URLSearchParams, location: { href: 'https://shop.test/?' + query },
     getComputedStyle: () => ({ opacity: 1 }), scrollY: 0, scrollX: 0, innerHeight: 800, innerWidth: 1200,
     crypto, devicePixelRatio: 1, visualViewport: null, addEventListener() {},
     MutationObserver: class { observe() {} }
@@ -40,6 +40,24 @@ const page = (inputs: ReturnType<typeof field>[], echo = '') => {
 }
 
 describe('protected browser fields', () => {
+  test('redacts form-encoded password echoes in snapshot and read URLs and text', () => {
+    for (const password of ['manual secret', "manual !~+()' secret", '  another secret  ']) {
+      const query = new URLSearchParams({ next: password, trimmed: password.trim(), page: 'receipt' }).toString()
+      const inspect = page([field({ type: 'password' }, password)], query, query)
+      for (const script of [SNAPSHOT_JS, READ_JS]) {
+        const result = inspect(script)
+        expect(result.url).toBe('https://shop.test/?next=••••••&trimmed=••••••&page=receipt')
+        expect(JSON.stringify(result)).not.toMatch(/manual|another|secret/)
+      }
+    }
+  })
+
+  test('redacts manually entered passwords after page text normalizes spaces', () => {
+    const password = 'manual   secret'
+    const inspect = page([field({ type: 'password' }, password)], password)
+    expect(inspect(READ_JS).text).toBe('Checkout ••••••')
+  })
+
   test('filters live and default values before clipping names, previews and page text', () => {
     const password = 'synthetic password ' + 'xyz'.repeat(40)
     const card = '4111111111111111'

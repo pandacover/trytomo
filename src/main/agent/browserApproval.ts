@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { parseKeys, type BrowserApi, type BrowserGuards, type BrowserProposal } from '../services/Browser'
-import { SEND_LABEL } from '../services/browserTargets'
+import { REPLACE_LABEL, SEND_LABEL } from '../services/browserTargets'
 import { scrubSecrets } from './secrets'
 import { browserModule } from './browser'
 import type { ToolModuleFactory } from './module'
@@ -17,7 +17,7 @@ export const needsBrowserConfirmation = (p: BrowserProposal) => {
     return key === 'Enter' || key === ' ' || key === 'Delete' || (modifiers & ~8) !== 0
   }
   if (p.submits === false && p.role === 'button' && /^(compose|new (?:draft|message|email))$/i.test(p.label.trim())) return false
-  return p.submits || consequence.test(p.label) ||
+  return p.submits || p.replacement !== undefined || REPLACE_LABEL.test(p.label) || consequence.test(p.label) ||
     !/^(?:a|link|input|textbox|textarea|select|option|combobox|tab|radio|checkbox|summary)$/i.test(p.role)
 }
 
@@ -38,7 +38,13 @@ export const browserAuthorization = (confirm: Confirm, ttlMs = 90_000) => {
     const page = new URL(p.url)
     if (page.protocol !== 'https:' && page.protocol !== 'http:') return false
     const sending = p.send !== undefined || SEND_LABEL.test(p.label)
-    const submission = sending || p.submit || p.submits || consequence.test(p.label) ||
+    const replacing = p.replacement !== undefined || REPLACE_LABEL.test(p.label)
+    if (replacing) {
+      if (sending || !p.replacement || /^(?:a|link)$/i.test(p.role)) return false
+      const { account, file, content } = p.replacement
+      if ([account, file, content].some(v => !v?.trim() || v.length > 2000 || scrubSecrets(v, 1) !== v)) return false
+    }
+    const submission = replacing || sending || p.submit || p.submits || consequence.test(p.label) ||
       (p.action === 'press' && parseKeys(p.keys ?? '').key === 'Enter' && p.role !== 'button')
     if (submission && !p.context.trim() && !/^(?:a|link)$/i.test(p.role)) return false
     if (sending) {
@@ -51,7 +57,9 @@ export const browserAuthorization = (confirm: Confirm, ttlMs = 90_000) => {
     if (submission) {
       const effect = p.send
         ? ['send', page.origin, p.send.account, p.send.recipient, p.send.content]
-        : ['submit', p.url, p.context]
+        : p.replacement
+          ? ['overwrite', page.origin, p.replacement.account, p.replacement.file, p.replacement.content]
+          : ['submit', p.url, p.context]
       const key = createHash('sha256').update(JSON.stringify(effect)).digest('hex')
       if (attempted.has(key)) return false
       attempted.add(key)
@@ -62,6 +70,8 @@ export const browserAuthorization = (confirm: Confirm, ttlMs = 90_000) => {
       `${action} “${p.label}” (${p.role})`,
       p.send && `From ${JSON.stringify(p.send.account)} to ${JSON.stringify(p.send.recipient)}`,
       p.send && `Message ${JSON.stringify(p.send.content)}`,
+      p.replacement && `Overwrite ${JSON.stringify(p.replacement.file)} as ${JSON.stringify(p.replacement.account)}`,
+      p.replacement && `New content ${JSON.stringify(p.replacement.content)}`,
       p.context,
       p.action === 'type' ? `New value: ${p.text ?? '[protected]'}` : ''
     ].filter(Boolean).join('\n'))
