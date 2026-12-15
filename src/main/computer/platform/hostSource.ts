@@ -1582,6 +1582,36 @@ public static class ChatV2Host
         return true;
     }
 
+    static bool HasClass(AutomationElement el, string token)
+    {
+        return Array.IndexOf((el.Current.ClassName ?? "").Split(' '), token) >= 0;
+    }
+
+    // Excalidraw marks its always-visible rows as aria-modal dialogs. Only
+    // recognize a swatch directly inside a row with a closed color picker.
+    // The enclosing shape panel and editor must also be proved below.
+    static string InlinePalette(AutomationElement row, AutomationElement hit, List<string> chain)
+    {
+        if (row.Current.NativeWindowHandle != 0 || !string.IsNullOrEmpty(row.Current.Name) ||
+            !HasClass(row, "color-picker-container") || hit.Current.ControlType != ControlType.Button ||
+            !HasClass(hit, "color-picker__button") || HasClass(hit, "properties-trigger") ||
+            !row.Current.BoundingRectangle.Contains(hit.Current.BoundingRectangle) ||
+            !true.Equals(hit.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty, true)) ||
+            !System.Text.RegularExpressions.Regex.IsMatch(hit.Current.Name ?? "", @"\A(#[0-9a-fA-F]{6}|transparent)\z"))
+            return null;
+        var children = row.FindAll(TreeScope.Children, Condition.TrueCondition);
+        if (children.Count < 2 || children.Count > 16) return null;
+        var picker = children[children.Count - 1];
+        var name = picker.Current.Name;
+        if (picker.Current.ControlType != ControlType.Button || (name != "Background" && name != "Stroke") ||
+            !HasClass(picker, "properties-trigger") || !picker.Current.IsEnabled || picker.Current.IsOffscreen ||
+            !row.Current.BoundingRectangle.Contains(picker.Current.BoundingRectangle) ||
+            !ExpandCollapseState.Collapsed.Equals(picker.GetCurrentPropertyValue(ExpandCollapsePattern.ExpandCollapseStateProperty, true)))
+            return null;
+        chain.Add(RuntimeIdentity(picker));
+        return name;
+    }
+
     static Dictionary<string, object> LabelledHit(IntPtr hwnd, int x, int y, int budgetMs)
     {
         var timer = Stopwatch.StartNew();
@@ -1593,6 +1623,14 @@ public static class ChatV2Host
         uint pid; GetWindowThreadProcessId(hwnd, out pid);
         var hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
         CheckLookup(timer, budgetMs);
+        // Chromium can return the underlying canvas while it asynchronously
+        // resolves the first hit. Prime it before choosing a target, as on hover.
+        if (hit != null && hit.Current.ControlType == ControlType.Image && HasClass(hit, "excalidraw__canvas"))
+        {
+            System.Threading.Thread.Sleep(30);
+            CheckLookup(timer, budgetMs);
+            hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+        }
         if (hit == null) throw new ClickFailure("stale_hit");
         if (hit.Current.ProcessId != (int)pid || !ContainsPoint(hit.Current.BoundingRectangle, x, y))
             throw new ClickFailure("target_changed");
@@ -1606,6 +1644,10 @@ public static class ChatV2Host
         var ancestors = new List<Dictionary<string, object>>();
         var chain = new List<string>();
         string panel = null;
+        string palette = null;
+        bool shapePanel = false, paletteDocument = false;
+        int editorDepth = -1;
+        var editorBounds = System.Windows.Rect.Empty;
         var el = hit;
         for (int depth = 0; ; depth++)
         {
@@ -1614,26 +1656,49 @@ public static class ChatV2Host
             if (el == null) throw new ClickFailure("unsafe_ancestor");
             var ct = el.Current.ControlType;
             bool root = el.Current.NativeWindowHandle == hwnd.ToInt32();
-            if (!el.Current.IsEnabled || el.Current.IsOffscreen ||
-                true.Equals(el.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)) ||
-                (ct == ControlType.Window && !root)) throw new ClickFailure("unsafe_ancestor");
+            if (!el.Current.IsEnabled || el.Current.IsOffscreen) throw new ClickFailure("unsafe_ancestor");
+            if (depth == 1 && ct == ControlType.Window && !root) palette = InlinePalette(el, hit, chain);
+            bool paletteRow = depth == 1 && palette != null;
+            if (!paletteRow && (true.Equals(el.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true)) ||
+                (ct == ControlType.Window && !root))) throw new ClickFailure("unsafe_ancestor");
+            if (palette != null && !paletteDocument)
+            {
+                if (el.Current.ProcessId != (int)pid || !ContainsPoint(el.Current.BoundingRectangle, x, y))
+                    throw new ClickFailure("unsafe_ancestor");
+                if (ct == ControlType.Group && HasClass(el, "selected-shape-actions")) shapePanel = true;
+                else if (ct == ControlType.Group && shapePanel && HasClass(el, "excalidraw"))
+                {
+                    editorDepth = depth;
+                    editorBounds = el.Current.BoundingRectangle;
+                }
+                if (ct == ControlType.Document)
+                {
+                    if (editorDepth < 0) throw new ClickFailure("unsafe_ancestor");
+                    paletteDocument = true;
+                }
+            }
             chain.Add(RuntimeIdentity(el));
             if (!root && ct != ControlType.Document && (Interactive.Contains(ct) ||
                 true.Equals(el.GetCurrentPropertyValue(AutomationElement.IsInvokePatternAvailableProperty))))
             {
                 if (target != null)
                 {
-                    if (!PassiveSliderRow(el, target, x, y)) throw new ClickFailure("unsafe_ancestor");
+                    // React exposes its event delegation root as invokable.
+                    // Accept only the unnamed wrapper immediately around the editor.
+                    bool mount = editorDepth >= 0 && depth == editorDepth + 1 && ct == ControlType.Group &&
+                        el.Current.AutomationId == "root" && string.IsNullOrEmpty(el.Current.Name) && !el.Current.IsKeyboardFocusable &&
+                        el.Current.NativeWindowHandle == 0 && el.Current.BoundingRectangle == editorBounds;
+                    if (!mount && !PassiveSliderRow(el, target, x, y)) throw new ClickFailure("unsafe_ancestor");
                 }
                 else if (Interactive.Contains(ct)) target = el;
                 else throw new ClickFailure("unsafe_ancestor");
             }
             if (target != null && el != target)
             {
-                string ancestorName = el.Current.Name ?? "";
+                string ancestorName = paletteRow ? palette : el.Current.Name ?? "";
                 if (ancestorName.Length > 120) ancestorName = ancestorName.Substring(0, 120);
                 ancestors.Add(new Dictionary<string, object> {
-                    { "type", ct.ProgrammaticName.Replace("ControlType.", "") }, { "name", ancestorName }
+                    { "type", paletteRow ? "Palette" : ct.ProgrammaticName.Replace("ControlType.", "") }, { "name", ancestorName }
                 });
                 if (panel == null && ancestorName.Length > 0 &&
                     (ct == ControlType.Pane || ct == ControlType.Group || ct == ControlType.ToolBar)) panel = ancestorName;
@@ -1642,6 +1707,7 @@ public static class ChatV2Host
             el = TreeWalker.RawViewWalker.GetParent(el);
         }
         CheckLookup(timer, budgetMs);
+        if (palette != null && !paletteDocument) throw new ClickFailure("unsafe_ancestor");
         if (target == null) throw new ClickFailure("ambiguous");
         // A sibling popup need not be in the hit chain. Query only immediate
         // modal children of the owning window, never its entire subtree.
@@ -1702,7 +1768,7 @@ public static class ChatV2Host
         result["ancestors"] = ancestors;
         result["actions"] = ClickActions(target);
         result["nativeId"] = RuntimeIdentity(target);
-        if (surfaceOrLabel) result["labelled"] = true;
+        if (surfaceOrLabel || palette != null) result["labelled"] = true;
         if (panel != null) result["panel"] = panel;
         if (true.Equals(target.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true)) ||
             ToggleState.On.Equals(target.GetCurrentPropertyValue(TogglePattern.ToggleStateProperty, true)))

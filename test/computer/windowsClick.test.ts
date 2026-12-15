@@ -48,9 +48,10 @@ ${fixture}
     // corresponding simulated tree into the same dispatcher as the app.
     const rows: {scenario: string; hit: PointHit; elements: UiElement[]}[] =
       r.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
-    expect(rows.map(r => r.scenario)).toEqual(['data', 'list', 'actionable', 'selectable', 'unknown', 'selected', 'missing', 'blade'])
+    expect(rows.map(r => r.scenario)).toEqual(['data', 'list', 'actionable', 'selectable', 'unknown', 'selected', 'missing', 'blade', 'cold', 'stroke'])
     for (const { scenario, hit, elements } of rows) {
-      const window = { ...hit.window, process: 'Resolve', title: 'Synthetic' }
+      const palette = scenario === 'cold' || scenario === 'stroke'
+      const window = { ...hit.window, process: palette ? 'chrome' : 'Resolve', title: 'Synthetic' }
       let presses = 0, scans = 0
       const {p} = fakePlatform({
         foreground: async () => window,
@@ -65,7 +66,7 @@ ${fixture}
         if (scenario === 'selected' && !delivery.editorEvidence?.[0]?.selected) throw Error('Missing tool')
         presses++
       })))
-      const allowed = ['data', 'list', 'selected', 'blade'].includes(scenario)
+      const allowed = palette || ['data', 'list', 'selected', 'blade'].includes(scenario)
       expect(result._tag).toBe(allowed ? 'Success' : 'Failure')
       expect(presses).toBe(allowed ? 1 : 0)
       expect(scans).toBe(['selected', 'missing'].includes(scenario) ? 1 : 0)

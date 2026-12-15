@@ -16,6 +16,14 @@ A stable double-click delivers two pairs. If the first pair changes the target, 
 
 The fixture also pipes the C# resolver output into the shared TypeScript dispatcher. It checks a labelled Blade radio, a custom Timeline with and without a selected tool, and Zoom sliders inside passive, actionable and ambiguous rows. Changing the selected tool during hover must prevent input.
 
+## Excalidraw color swatches
+
+With Rectangle selected in Excalidraw 0.18.1 on Windows Chromium, the light blue Background button is named `#a5d8ff`. Its parent is an unnamed UI Automation window with `IsModal=true`. Both inline color rows have this property even while their pickers are closed. The Background label belongs to the last button in the row. The first point lookup can also return the underlying canvas while Chromium resolves the swatch.
+
+The fixture replays that first lookup and checks that the correct row and swatch survive the hover check. An expanded picker, an unrelated dialog, an enclosing action, a missing shape panel or editor, and switching between Stroke and Background during hover must prevent input.
+
+For a live check, start a blank drawing, select Rectangle and ask Tomo to click the light blue square under Background. Verify that Background becomes `#a5d8ff`, Stroke stays unchanged and Rectangle remains selected. Repeat with the color picker expanded and confirm the inline swatch is blocked.
+
 ## Negative controls
 
 These two changes were tested separately in disposable copies of `src/main/computer/platform/hostSource.ts` with the command above. Both produced the expected failures.

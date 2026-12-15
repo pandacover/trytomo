@@ -40,6 +40,24 @@ const fixture = (os: 'windows' | 'macos', patch: Partial<DesktopTarget> = {}) =>
 
 const result = <A,E>(effect: Effect.Effect<A,E>) => Effect.runPromise(Effect.result(effect))
 const single = ['105 110 left 1']
+test('a verified inline Background swatch works without a tree scan that sees the row as modal', async () => {
+  const row = { type: 'Palette', name: 'Background' }
+  const patch = { name: '#a5d8ff', modal: false, panel: 'Selected shape actions', ancestors: [row] }
+  const { state, click, control } = fixture('windows', patch)
+  state.modal = 'tree'
+  await Effect.runPromise(click())
+  expect((await result(control.click(105, 110, 'left', 1, ['shift'])))._tag).toBe('Failure')
+  expect(state.pressed).toEqual(single)
+  for (const change of [
+    { panel: 'Account' }, { type: 'SplitButton' }, { actions: ['toggle'] }, { name: 'Undo' },
+    { modal: true }, { ancestors: [{ ...row, type: 'Dialog' }] }, { ancestors: [row, { type: 'Link', name: '' }] }
+  ]) {
+    const other = fixture('windows', { ...patch, ...change })
+    expect((await result(other.click()))._tag).toBe('Failure')
+    expect(other.state.pressed).toEqual([])
+  }
+})
+
 for (const os of ['windows', 'macos'] as const) {
   test(os + ' requires both editor and toolbar evidence for each role, including palette swatches', async () => {
     for (const type of ['Button', 'SplitButton', 'MenuItem', 'Link', 'Hyperlink']) {

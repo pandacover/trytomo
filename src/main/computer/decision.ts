@@ -41,6 +41,11 @@ export function editorTarget(w: WindowInfo, t: DesktopTarget, inspected: readonl
   if (!w.id || w.modal || t.modal || !t.hitId || t.enabled !== true) return false
   const parents = t.ancestors ?? []
   if (parents.some(a => /^(?:link|hyperlink|button|splitbutton|menuitem|dialog|sheet)$/i.test(a.type))) return false
+  // The Windows provider verifies the inline palette, shape panel and editor
+  // together. A generic dialog or a color label alone cannot establish this.
+  const row = parents[0]
+  if (t.panel === 'Selected shape actions' && row?.type === 'Palette' && /^(Background|Stroke)$/.test(row.name))
+    return t.type === 'Button' && /^(#[\da-f]{6}|transparent)$/i.test(t.name) && t.actions?.includes('invoke') === true
   const isPanel = panel.test(t.panel ?? '') || parents.some(a => panel.test(a.name))
   const drawing = tool.test(t.selectedTool ?? '') || inspected.filter(selected).length === 1
   const surface = inspected.some(workspace)

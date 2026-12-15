@@ -15,7 +15,7 @@ public static class ClickFixture
     // HOST_METHODS
 
     const string Private = "private fixture label";
-    static AutomationElement root, hit, radio;
+    static AutomationElement root, hit, radio, coldHit;
     static string fault;
     static int nextId, downs, ups, scans;
     static Action hover, afterPair;
@@ -33,7 +33,8 @@ public static class ClickFixture
         public bool IsEnabled = true, IsOffscreen = false;
         public Rect BoundingRectangle;
         public ControlType ControlType;
-        public string Name;
+        public string Name, ClassName = "", AutomationId = "";
+        public bool IsKeyboardFocusable, invoke, modal, expanded;
         public AutomationElement parent;
         public List<AutomationElement> children = new List<AutomationElement>();
         public AutomationElement Current { get { FailAt("property"); return this; } }
@@ -53,6 +54,7 @@ public static class ClickFixture
         {
             FailAt("point");
             if (fault == "stale") throw new ElementNotAvailableException(Private);
+            if (coldHit != null) { var first = coldHit; coldHit = null; return first; }
             return hit;
         }
         public AutomationElement FindFirst(TreeScope scope, Condition cond)
@@ -71,6 +73,9 @@ public static class ClickFixture
             IsValuePatternAvailableProperty = new object();
         public object GetCurrentPropertyValue(object property, bool ignoreDefault = false)
         {
+            if (property == WindowPattern.IsModalProperty) return modal;
+            if (property == ExpandCollapsePattern.ExpandCollapseStateProperty)
+                return expanded ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed;
             if (property == IsRangeValuePatternAvailableProperty) return ControlType == ControlType.Slider;
             if (ControlType == ControlType.ListItem || ControlType == ControlType.DataItem)
             {
@@ -78,7 +83,7 @@ public static class ClickFixture
                 if (property == IsSelectionItemPatternAvailableProperty && fault == "selectable") return true;
                 if (property == IsInvokePatternAvailableProperty && fault == "actionable") return true;
             }
-            if (property == IsInvokePatternAvailableProperty) return ControlType == ControlType.Button;
+            if (property == IsInvokePatternAvailableProperty) return invoke || ControlType == ControlType.Button;
             return property == IsSelectionItemPatternAvailableProperty && ControlType == ControlType.RadioButton;
         }
     }
@@ -303,6 +308,57 @@ public static class ClickFixture
         Require(uncertain == (change != "stable"), "wrong partial delivery outcome");
     }
 
+    static void Palette(string change)
+    {
+        Reset();
+        var bounds = root.BoundingRectangle;
+        var document = new AutomationElement(ControlType.Document, "", bounds, root);
+        var mount = new AutomationElement(ControlType.Group, "", bounds, document) { invoke = true, AutomationId = "root" };
+        var editor = new AutomationElement(ControlType.Group, "", bounds, mount) { ClassName = "excalidraw excalidraw-container" };
+        var panel = new AutomationElement(ControlType.Group, "Selected shape actions", bounds, editor) { ClassName = "selected-shape-actions zen-mode-transition" };
+        var island = new AutomationElement(ControlType.Group, "", bounds, panel);
+        var row = new AutomationElement(ControlType.Window, "", new Rect(80, 96, 176, 34), island) { ClassName = "color-picker-container", modal = true };
+        hit = new AutomationElement(ControlType.Button, "#a5d8ff", new Rect(100, 100, 22, 22), row) { ClassName = "color-picker__button" };
+        var picker = new AutomationElement(ControlType.Button, "Background", new Rect(230, 98, 26, 26), row) { ClassName = "color-picker__button active-color properties-trigger" };
+        switch (change)
+        {
+            case "cold":
+                coldHit = new AutomationElement(ControlType.Image, "", bounds, editor) { ClassName = "excalidraw__canvas static" };
+                break;
+            case "stroke": picker.Name = "Stroke"; hit.Name = "#1971c2"; break;
+            case "expanded": picker.expanded = true; break;
+            case "unrelated": picker.Name = "Payment"; break;
+            case "native": row.NativeWindowHandle = 2; break;
+            case "dialog": row.ClassName = "dialog"; break;
+            case "modal": island.modal = true; break;
+            case "wrapper": island.invoke = true; break;
+            case "focusable": mount.IsKeyboardFocusable = true; break;
+            case "other-mount": mount.AutomationId = "action"; break;
+            case "link": mount.ControlType = ControlType.Hyperlink; break;
+            case "button": island.ControlType = ControlType.Button; break;
+            case "action": hit.Name = "Submit"; break;
+            case "panel": panel.ClassName = ""; break;
+            case "editor": editor.ClassName = ""; break;
+            case "sheet": fault = "sheet"; break;
+        }
+        var lookup = (Data)PointAt(102, 102, 1500, true);
+        var control = lookup["control"] as Data;
+        if (change != "cold" && change != "stroke")
+        {
+            Require(control == null && Str(lookup,"reason") == "unsafe_ancestor", "unsafe palette " + change);
+            return;
+        }
+        Require(control != null && Str(control,"name") == hit.Name, "missed palette " + change + " " + Str(lookup,"reason"));
+        Console.WriteLine(NewJson().Serialize(new Data { {"scenario", change}, {"hit", lookup}, {"elements", new object[0]} }));
+        var id = Str(control, "hitId");
+        Click(102, 102, "left", 1, "", id);
+        Require(downs == 1 && ups == 1 && scans == 0, "missed swatch press");
+        Click(102, 102, "right", 1, "", id);
+        hover = () => { if (change == "cold") picker.Name = "Stroke"; else picker.id++; };
+        var result = (Data)Click(102, 102, "left", 1, "", id);
+        Require(downs == 1 && Str(result,"reason") == "target_changed", "pressed after palette change");
+    }
+
     public static void Test()
     {
         Reset();
@@ -361,6 +417,9 @@ public static class ClickFixture
         Replay("selected");
         Replay("missing");
         Replay("blade");
+        foreach (var change in new[] { "cold", "stroke", "expanded", "unrelated", "native", "dialog",
+            "modal", "wrapper", "focusable", "other-mount", "link", "button", "action", "panel", "editor", "sheet" })
+            Palette(change);
         EditorTarget(ControlType.Button);
         EditorTarget(ControlType.Button, true);
         EditorTarget(ControlType.Custom);
