@@ -45,7 +45,7 @@
     { id: 'scheduled', label: 'Scheduled', icon: 'clock', keywords: 'automation tasks reminders' },
     { id: 'connections', label: 'Connections', icon: 'plug', keywords: 'mcp servers integrations' },
     { id: 'secrets', label: 'Secrets', icon: 'lock', keywords: 'passwords credentials' },
-    { id: 'model', label: 'Model', icon: 'sparkle', keywords: 'small summaries artifacts' },
+    { id: 'model', label: 'Model', icon: 'sparkle', keywords: 'small summaries artifacts suggest next message prompt autocomplete tab completion' },
     { id: 'memory', label: 'Memory', icon: 'brain', keywords: 'history facts lessons review' },
     { id: 'voice', label: 'Voice', icon: 'mic', keywords: 'microphone speech language transcription' },
     { id: 'appearance', label: 'Appearance', icon: 'sun', keywords: 'theme light dark wallpaper landscape background gradient solid color colour fonts reading size pin keep on top' },
@@ -601,12 +601,19 @@
         <section id="settings-model">
           <header class="pane-head">
             <h3 class="t-title">Model</h3>
-            <p>Manage summaries and interactive replies. Choose each bot’s default model in Bots.</p>
+            <p>Manage summaries, suggestions and interactive replies. Choose each bot’s default model in Bots.</p>
           </header>
           <div class="group-card">
             <div class="srow">
               <div class="l"><b>Small model</b><span>Writes short summaries of conversations. Choose None to turn summaries off.</span></div>
               <div class="w-[200px] shrink-0"><ModelPicker block value={form.titleModel} onchange={(id) => (form.titleModel = id)} noneLabel="None" /></div>
+            </div>
+            <div class="srow">
+              <div class="l">
+                <b>Suggest next message</b>
+                <span>Show a suggested follow-up in the empty message box. Press Tab or → to accept, or Esc to dismiss. Uses one extra request to the chat model per eligible reply.</span>
+              </div>
+              {@render toggle(form.promptSuggestionsEnabled, 'Suggest next message', () => (form.promptSuggestionsEnabled = !form.promptSuggestionsEnabled))}
             </div>
             <div class="srow">
               <div class="l"><b>Interactive artifacts</b><span>The model can build small HTML apps that run in the side panel</span></div>

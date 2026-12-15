@@ -106,6 +106,8 @@ interface Store {
   unparkAttachments(key: string): void
   approveEverywhere(): Promise<void>
   onEvent(e: unknown): void
+  promptSuggestion: { messageId: string; text: string } | null
+  dismissSuggestion(): void
   mcpWithBot(id: string, botId: string, on: boolean): (s: McpServerView[]) => McpServerView[]
 }
 
@@ -919,4 +921,28 @@ describe('files for a chat', () => {
     expect(app.draftAttachments.map((f) => f.id)).toEqual(['two', 'three'])
     app.draftAttachments = []
   })
+})
+
+test('next message hints follow the current chat and completed branch without touching drafts', () => {
+  const old = app.settings
+  try {
+    app.settings = { settings: { promptSuggestionsEnabled: true } }
+    const event = { type: 'promptSuggestion', sessionId: 'a', messageId: 'r1', text: 'Explain that step.' }
+    app.onEvent(event)
+    expect(app.promptSuggestion?.text).toBe(event.text)
+    expect(app.hasDraft('a')).toBe(false)
+    app.setView(viewOf('b'))
+    expect(app.promptSuggestion).toBeNull()
+    app.setView(viewOf('a', [message('branch', 'assistant')]))
+    expect(app.promptSuggestion).toBeNull()
+    app.setView(viewOf('a'))
+    expect(app.promptSuggestion?.text).toBe(event.text)
+    app.dismissSuggestion()
+    expect(app.promptSuggestion).toBeNull()
+    app.onEvent(event)
+    app.onEvent({ type: 'clearPromptSuggestions' })
+    expect(app.promptSuggestion).toBeNull()
+  } finally {
+    app.settings = old
+  }
 })

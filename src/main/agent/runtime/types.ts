@@ -171,7 +171,11 @@ export interface McpServerStatus {
   tools?: Array<{ name: string; description?: string; annotations?: { readOnly?: boolean; destructive?: boolean } }>
 }
 
+// A single, isolated generation from the just-completed turn. Never adds a journal entry.
+export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost: number; model: string }>
+
 export interface Options {
+  onPromptSample?: (sample: PromptSample) => void
   computerTrace?: import('../../computer/trace').ComputerTrace
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */

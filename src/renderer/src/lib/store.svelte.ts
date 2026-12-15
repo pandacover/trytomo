@@ -235,6 +235,17 @@ class AppState {
     return this.jobByThread.get(view.session.id) ?? this.jobs.find((j) => j.id === view.session.jobId) ?? null
   })
   settings = $state<SettingsView | null>(null)
+  // Suggestions are transient. A branch switch must never offer another reply's text.
+  private suggestions = new SvelteMap<string, { messageId: string; text: string }>()
+  get promptSuggestion() {
+    if (!this.settings?.settings.promptSuggestionsEnabled || !this.view || this.opening || this.pending.length || this.streaming) return null
+    const last = this.view.path.at(-1)?.message
+    const suggestion = this.suggestions.get(this.view.session.id)
+    return last?.status === 'complete' && last.role === 'assistant' && last.id === suggestion?.messageId ? suggestion : null
+  }
+  dismissSuggestion() {
+    if (this.view) this.suggestions.delete(this.view.session.id)
+  }
   models = $state.raw<readonly ChatModel[]>(MODELS)
   modelStatus = $state('')
   private catalogRequest = 0
@@ -1853,6 +1864,14 @@ class AppState {
   }
 
   private onEvent(e: StreamEvent) {
+    if (e.type === 'promptSuggestion') {
+      this.suggestions.set(e.sessionId, { messageId: e.messageId, text: e.text })
+      return
+    }
+    if (e.type === 'clearPromptSuggestions') {
+      this.suggestions.clear()
+      return
+    }
     if (e.type === 'presence') {
       this.activity = e.presence
       this.refreshSessionsSoon()
@@ -1861,6 +1880,7 @@ class AppState {
     if (e.type === 'removed') {
       this.changes++
       const removed = new Set(e.sessionIds)
+      for (const id of removed) this.suggestions.delete(id)
       if (removed.has(this.opening ?? this.view?.session.id ?? '')) void this.openPrimary()
       else if (this.isPrimary || this.view?.activity?.some((n) => removed.has(n.message.sessionId))) void this.requestRefresh()
       this.refreshSessionsSoon()
@@ -1928,6 +1948,7 @@ class AppState {
       return
     }
     if (e.type === 'resync') {
+      this.suggestions.clear()
       this.changes++
       void this.resync()
       return
@@ -2018,6 +2039,8 @@ class AppState {
     if (!message && e.type === 'line' && this.computerOwners.has(e.messageId) && parseStep(e.text)?.tool === 'computer_takeover')
       this.toast('You have control. Send a new message to continue.', 'info')
     if (e.type === 'done') {
+      // Continue can finish again with the same message id and different content.
+      if (message && this.suggestions.get(message.sessionId)?.messageId === e.messageId) this.suggestions.delete(message.sessionId)
       // Independent speakers can still be working or waiting for approval.
       const group = this.view?.session.group
       if (message && e.groupRun && group?.run?.status === 'running' && group.run.sourceId === e.groupRun.sourceId &&

@@ -1438,3 +1438,72 @@ describe('sessions that went missing or were left behind', () => {
     expect(existsSync(file(second))).toBe(true)
   })
 })
+
+describe('suggested next messages', () => {
+  test('a suggestion arrives after completion, leaving the two saved messages unchanged', async () => {
+    const t = setup(async function* (turn) {
+      turn.call.options.onPromptSample?.(async () => ({ model: 'gpt-6-luna', text: '  Show me an example.  ', cost: 0 }))
+      yield* reply(turn)
+    })
+    const s = await t.run(newSession)
+    await t.run(sendTo(s, s.rootId, 'Explain this.'))
+    await settle(() => t.events.some(e => e.type === 'promptSuggestion'))
+    const view = await t.run(Chat.use(c => c.view(s.id)))
+    expect(view.path.map(n => n.message.content)).toEqual(['Explain this.', 'ok'])
+    expect(t.events.filter(e => e.type === 'done' || e.type === 'promptSuggestion').map(e => e.type)).toEqual(['done', 'promptSuggestion'])
+    expect(t.events.find(e => e.type === 'promptSuggestion')).toMatchObject({
+      sessionId: s.id, messageId: view.path.at(-1)!.message.id, text: 'Show me an example.'
+    })
+  })
+
+  test('disabled chats never request a sample', async () => {
+    const t = setup(reply, { promptSuggestionsEnabled: false, memoryModel: '', titleModel: '' })
+    const s = await t.run(newSession)
+    await t.run(sendTo(s, s.rootId, 'Explain this.'))
+    await t.waitForDone(1)
+    expect(t.replies()[0]!.options.onPromptSample).toBeUndefined()
+  })
+
+  for (const change of ['new turn', 'disable']) {
+    test('a pending sample is cancelled on ' + change, async () => {
+      const ready = Promise.withResolvers<AbortSignal>()
+      const waiting = Promise.withResolvers<{ text: string; model: string; cost: number }>()
+      const t = setup(async function* (turn) {
+        if (promptText(turn.call).includes('First')) turn.call.options.onPromptSample?.(signal => {
+          ready.resolve(signal)
+          return waiting.promise
+        })
+        yield* reply(turn)
+      })
+      const s = await t.run(newSession)
+      const view = await t.run(sendTo(s, s.rootId, 'First'))
+      const signal = await ready.promise
+      if (change === 'new turn') {
+        await t.run(sendTo(s, view.path.at(-1)!.message.id, 'Second'))
+        await t.waitForDone(2)
+      } else await t.run(Chat.use(c => c.suggestions.clear))
+      expect(signal.aborted).toBe(true)
+      waiting.resolve({ text: 'Late suggestion', model: 'gpt-6-luna', cost: 0 })
+      await Bun.sleep(0)
+      expect(t.events.some(e => e.type === 'promptSuggestion')).toBe(false)
+    })
+  }
+
+  test('noisy predictions and failures leave a successful reply alone', async () => {
+    for (const text of ['...', 'Repeat', 'one\ntwo', '{{secret:token}}', 'word '.repeat(20), null]) {
+      const t = setup(async function* (turn) {
+        turn.call.options.onPromptSample?.(async () => {
+          if (text === null) throw Error('private provider details')
+          return { text, model: 'gpt-6-luna', cost: 0 }
+        })
+        yield* reply(turn)
+      })
+      const s = await t.run(newSession)
+      await t.run(sendTo(s, s.rootId, 'Repeat'))
+      await t.waitForDone(1)
+      await Bun.sleep(5)
+      expect(t.events.find(e => e.type === 'done')).toMatchObject({ status: 'complete' })
+      expect(t.events.some(e => e.type === 'promptSuggestion')).toBe(false)
+    }
+  })
+})

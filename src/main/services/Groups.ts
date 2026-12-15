@@ -208,8 +208,10 @@ export class Groups extends Context.Service<Groups, {
       const spent = () => group.maxCost !== null && run.replies > 0 && (run.cost === null || run.cost >= group.maxCost)
       const budget = () => run.cost === null ? 'Cost unavailable for this budget' : 'Reached the spending limit'
       let failed = false
+      let suggestion: Effect.Effect<void> | undefined
 
       const work = Effect.gen(function* () {
+        const predict = yield* chat.suggestions.begin(id)
         // Encode files once, even when several models are answering concurrently.
         const blocks = yield* attachments.toBlocks(round.stored)
         const next = discussion(members, lead)
@@ -223,6 +225,7 @@ export class Groups extends Context.Service<Groups, {
             broadcaster.send({ type: 'thread', sessionId: id, groupReply: message, groupRun: { ...run } })
           }
           const { id: messageId, model } = message
+          if (messageId === tail) suggestion = undefined
           const before = context.before()
           const after = context.after()
           const mode = authorized ? computerMode : null
@@ -255,6 +258,10 @@ export class Groups extends Context.Service<Groups, {
               profile: '', prompt, auth, modules: mode ? [operatorTools(bot.id, activity.mode)] : [],
               session: { id, resume: null, persist: false, baseCost: 0 }
             }, {
+              // Only the last speaker of a successful round can offer a follow-up.
+              promptSample: settings.promptSuggestionsEnabled && group.maxCost === null
+                ? sample => { if (messageId === tail) suggestion = predict(messageId, source.content, sample) }
+                : undefined,
               text: output.push, checkpoint: () => {}, step: output.step, tool: activity.tool, attach: async () => {},
               retry: (attempt) => broadcaster.send({ type: 'retrying', messageId, attempt })
             }, signal),
@@ -348,6 +355,7 @@ export class Groups extends Context.Service<Groups, {
             d.setGroupRun(id, run)
           }))
           changed(id, run, tail)
+          if (status === 'complete' && suggestion) yield* suggestion
           if (run.status === 'complete' && run.replies >= 2 && 'send' in request && settings.memoryModel && group.maxCost === null && !run.operatorId) {
             yield* Effect.forkIn(Effect.interruptible(suggest(settings.memoryModel, id, source.id,
               () => broadcaster.send({ type: 'group-memory', sessionId: id }))), scope)

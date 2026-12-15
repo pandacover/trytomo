@@ -556,3 +556,49 @@ describe('ChatGPT sign-in requests', () => {
     expect(resultOf(await run('hi', opts(empty.fetch, { credentials: chatgpt }))).result).not.toBe('API Error: 400 400')
   })
 })
+
+describe('next message sampling', () => {
+  test('one isolated low-effort request reuses the final prompt and never extends the session', async () => {
+    const dir = tempDir()
+    const ran: string[] = []
+    const api = fakeApi(call('mcp__srv__echo', { text: 'hello' }), text('Done.'), text('Show me the output.'))
+    const samples: import('../src/main/agent/runtime').PromptSample[] = []
+    await run('Run it', opts(api.fetch, {
+      sessionId: 'follow-up', sessionsDir: dir, persistSession: true, effort: 'high',
+      systemPrompt: { type: 'custom', prompt: 'Write clearly.' }, mcpServers: { srv: echoServer(ran) },
+      onPromptSample: sample => samples.push(sample)
+    }))
+    expect(samples).toHaveLength(1)
+    expect(api.requests).toHaveLength(2)
+    const file = sessionFile(dir, 'follow-up')
+    const before = readFileSync(file, 'utf8')
+    const result = await samples[0]!(new AbortController().signal)
+    expect(result.text).toBe('Show me the output.')
+    expect(result.cost).toBeGreaterThan(0)
+    expect(api.requests).toHaveLength(3)
+    const original = api.requests[1]!.body
+    const sample = api.requests[2]!.body
+    expect(sample).toMatchObject({ model: original.model, prompt_cache_key: 'follow-up', instructions: original.instructions,
+      tools: original.tools, tool_choice: 'none', reasoning: { effort: 'low' }, store: false })
+    expect(sample.input.slice(0, -2)).toEqual(original.input)
+    expect(sample.input.at(-2)).toMatchObject({ role: 'assistant', content: [{ type: 'output_text', text: 'Done.' }] })
+    expect(sample.input.at(-1).role).toBe('developer')
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(ran).toEqual(['hello'])
+  })
+
+  test('a provider returning a tool call during sampling cannot run it', async () => {
+    const ran: string[] = []
+    const api = fakeApi(text('Done.'), call('mcp__srv__echo', { text: 'unwanted' }))
+    const samples: import('../src/main/agent/runtime').PromptSample[] = []
+    await run('hi', opts(api.fetch, {
+      credentials: { kind: 'chatgpt', token: async () => 'fixture' },
+      mcpServers: { srv: echoServer(ran) }, onPromptSample: sample => samples.push(sample)
+    }))
+    const result = await samples[0]!(new AbortController().signal)
+    expect(result.text).toBe('')
+    expect(ran).toEqual([])
+    expect(api.requests[1]!.body.truncation).toBeUndefined()
+    expect(api.requests[1]!.headers.get('authorization')).toBe('Bearer fixture')
+  })
+})

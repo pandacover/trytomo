@@ -425,6 +425,7 @@ export interface Settings {
   sttModel: string
   sttLanguage: string
   artifactsEnabled: boolean
+  promptSuggestionsEnabled: boolean
   /** Names new chats from their first message; '' keeps the start of the message as the title. */
   titleModel: string
   /** Picks facts about the user out of their messages; '' turns memory off (nothing learned or sent). */
@@ -466,6 +467,8 @@ export interface SettingsPatch {
 }
 
 export type StreamEvent =
+  | { type: 'promptSuggestion'; sessionId: string; messageId: string; text: string }
+  | { type: 'clearPromptSuggestions' }
   | { type: 'line'; messageId: string; index: number; text: string }
   | {
       type: 'done'

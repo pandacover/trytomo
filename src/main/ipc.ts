@@ -83,7 +83,7 @@ let accountRevision = 0
 const accountChanged = Agent.use((agent) => Effect.sync(() => {
   accountRevision++
   agent.resetModels()
-}))
+})).pipe(Effect.andThen(Chat.use(c => c.suggestions.clear)))
 const withAccount = (view: SettingsView) => ChatGpt.use((c) => Effect.sync((): SettingsView => ({ ...view, chatgpt: c.account(), accountRevision })))
 const settingsView = SettingsStore.use((s) => s.view).pipe(Effect.flatMap(withAccount))
 
@@ -453,7 +453,9 @@ const handlers: Record<string, Handler> = {
   'settings:get': () => settingsView,
   'settings:update': (patch: SettingsPatch) =>
     SettingsStore.use((s) => s.update(patch)).pipe(
-      Effect.tap(() => patch.openaiKey !== undefined || patch.settings?.auth !== undefined ? accountChanged : Effect.void),
+      Effect.tap(() => patch.openaiKey !== undefined || patch.settings?.auth !== undefined
+        ? accountChanged
+        : patch.settings?.promptSuggestionsEnabled === false ? Chat.use(c => c.suggestions.clear) : Effect.void),
       Effect.flatMap(withAccount),
       Effect.tap((view) =>
         Effect.sync(() => {
