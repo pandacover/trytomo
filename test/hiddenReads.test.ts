@@ -4,6 +4,8 @@ import { Effect, ManagedRuntime } from 'effect'
 import type { WebContents, WebContentsView } from 'electron'
 import type { BrowserEvent } from '../src/shared/types'
 import { Browser, READ_JS, RESULTS_JS, SNAPSHOT_JS } from '../src/main/services/Browser'
+import { OBSERVE_SHOT_JS, TARGET_WORLD } from '../src/main/services/browserTargets'
+import { PRIVATE_CONTENT_JS } from '../src/main/services/browserPrivacy'
 import { browserModule } from '../src/main/agent/browser'
 import { connectTools } from './toolKit'
 
@@ -14,11 +16,31 @@ const fixture = async () => {
   const panelCalls: string[] = []
   const reading = Promise.withResolvers<void>()
   const unblock = Promise.withResolvers<void>()
+  let revision = 0
   const panel = {
-    getType: () => 'webview', isDestroyed: () => false, once: () => {},
+    getType: () => 'webview', isDestroyed: () => false, on: () => {}, once: () => {},
     debugger: { on: () => {}, isAttached: () => true, sendCommand: async (_: string, p: { type: string }) => panelCalls.push(p.type) },
     isLoading: () => false,
+    capturePage: async () => ({ getSize: () => ({ width: 800, height: 800 }) }),
+    executeJavaScriptInIsolatedWorld: async (id: number, [{ code }]: [{ code: string }]) => {
+      if (code === PRIVATE_CONTENT_JS) return false
+      expect(id).toBe(TARGET_WORLD)
+      if (code === SNAPSHOT_JS) {
+        panelCalls.push('snapshot')
+        const observation = 'draft' + ++revision
+        return {
+          observation, url: 'https://draft.test/', title: 'Draft', text: '',
+          elements: `[e${observation}-1] button "Save"`, scroll: { y: 0, height: 800, viewport: 800 }
+        }
+      }
+      if (code === OBSERVE_SHOT_JS) {
+        panelCalls.push('screenshot')
+        return { observation: 'shot' + ++revision, width: 800 }
+      }
+      return { x: 10, y: 20, url: 'https://draft.test/', label: 'Save', role: 'button', context: 'Draft' }
+    },
     mainFrame: {
+      get framesInSubtree(): unknown[] { return [this] },
       executeJavaScript: async (js: string) => {
         if (js === READ_JS) {
           panelCalls.push('read')
@@ -26,11 +48,7 @@ const fixture = async () => {
           await unblock.promise
           return { url: 'https://draft.test/', title: 'Draft', text: 'still here' }
         }
-        if (js === SNAPSHOT_JS) {
-          panelCalls.push('snapshot')
-          return { url: 'https://draft.test/', title: 'Draft', text: '', elements: '[e1] button "Save"', scroll: { y: 0, height: 800, viewport: 800 } }
-        }
-        return { x: 10, y: 20 }
+        throw new Error('Unexpected panel script')
       }
     }
   } as unknown as WebContents
@@ -102,7 +120,7 @@ describe('isolated browser reads', () => {
     await Effect.runPromise(f.browser.shown(false))
     await using owner = await connectTools(browserModule(f.browser), 'one')
     await using other = await connectTools(browserModule(f.browser), 'two')
-    expect((await owner.call('snapshot', {})).text).toContain('[e1] button "Save"')
+    expect((await owner.call('snapshot', {})).text).toContain('[edraft1-1] button "Save"')
     expect((await other.call('snapshot', {})).isError).toBe(true)
     const stopped = other.call('read', { url: 'https://stalled.test/' }).catch(() => null)
     const successful = owner.call('read', { url: 'https://other.test/' })
@@ -112,7 +130,10 @@ describe('isolated browser reads', () => {
     expect(f.closed).toEqual(['https://stalled.test/'])
     expect((await successful).text).toContain('body of https://other.test/')
     expect(f.events).toHaveLength(1)
-    expect((await owner.call('click', { ref: 'e1' })).step?.label).toContain('Save')
+    const clicked = await owner.call('click', { ref: 'edraft1-1' })
+    expect(clicked.isError).toBe(false)
+    expect(clicked.step?.label).toContain('Save')
+    expect(f.panelCalls).toEqual(['snapshot', 'mouseMoved', 'mousePressed', 'mouseReleased', 'snapshot'])
     await owner.module.end!()
     expect(f.events.at(-1)).toMatchObject({ type: 'control', active: false })
   })
@@ -124,32 +145,38 @@ describe('isolated browser reads', () => {
     const next = { ...first }
     await run(f.browser.attach(1))
     await run(f.browser.status('Observing', first))
-    await run(f.browser.snapshot)
+    const snap = await run(f.browser.snapshot)
+    const ref = `e${snap.observation}-1`
     await run(f.browser.release(first))
     await run(f.browser.status('Resuming', next))
     await run(f.browser.release(first))
     expect(f.events.at(-1)).toMatchObject({ type: 'control', active: true, label: 'Resuming' })
-    expect((await run(Effect.flip(f.browser.click({ ref: 'e1' })))).message).toContain('snapshot')
-    expect((await run(Effect.flip(f.browser.type('e1', 'new', false)))).message).toContain('snapshot')
-    expect((await run(Effect.flip(f.browser.click({ x: 1, y: 2 })))).message).toContain('screenshot')
-    expect(f.panelCalls).toEqual(['snapshot'])
+    expect((await run(Effect.flip(f.browser.click({ ref })))).stale).toBe(true)
+    expect((await run(Effect.flip(f.browser.type(ref, 'new', false)))).stale).toBe(true)
+    expect((await run(Effect.flip(f.browser.press('Enter', snap.observation)))).stale).toBe(true)
+    const shot = await run(f.browser.screenshot())
     await run(f.browser.release(next))
+    await run(f.browser.status('Back to first', first))
+    expect((await run(Effect.flip(f.browser.click({ x: 1, y: 2, observation: shot.observation })))).stale).toBe(true)
+    expect(f.panelCalls).toEqual(['snapshot', 'screenshot'])
+    await run(f.browser.release(first))
   })
 
   test('a panel read, physical input and its snapshot cannot interleave', async () => {
     await using f = await fixture()
     const run = Effect.runPromise
     await run(f.browser.attach(1))
+    const { observation } = await run(f.browser.snapshot)
     const read = run(f.browser.read(null))
     await f.reading
-    const press = run(f.browser.press('Tab'))
+    const press = run(f.browser.press('Tab', observation))
     const snapshot = run(f.browser.snapshot)
     await Bun.sleep(10)
-    expect(f.panelCalls).toEqual(['read'])
+    expect(f.panelCalls).toEqual(['snapshot', 'read'])
     f.unblock()
     expect((await read).text).toBe('still here')
     await Promise.all([press, snapshot])
-    expect(f.panelCalls).toEqual(['read', 'rawKeyDown', 'keyUp', 'snapshot', 'snapshot'])
+    expect(f.panelCalls).toEqual(['snapshot', 'read', 'rawKeyDown', 'keyUp', 'snapshot', 'snapshot'])
     expect(f.loads).toEqual([])
   })
 })
