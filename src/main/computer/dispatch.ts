@@ -242,7 +242,8 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
   const name = clean(target.name)
   // "Order" can describe sorting. Only a verified native selection or
   // expansion below can disambiguate it from a purchase.
-  const sortOrder = /^sort order$/i.test(name) && button(target)
+  const menuRole = /^(popupbutton|menubutton)$/i.test(target.type)
+  const sortOrder = /^sort order$/i.test(name) && (button(target) || menuRole)
   const consequential = !sortOrder && isConsequential(target.name)
   if ('disabled' in target && target.disabled) reject('stale_hit')
   const single = op.kind !== 'click' || (op.button === 'left' && op.count === 1 && !op.modifiers.length)
@@ -260,7 +261,7 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     if (!/^(button|splitbutton|menuitem)$/i.test(target.type) || !(redo ? /^redo$/i : /^undo$/i).test(name)) reject('ambiguous')
   }
   const tab = tabRole.test(target.type)
-  const unfamiliar = tab || (button(target) && !navigation.test(name) && !editing)
+  const unfamiliar = tab || sortOrder || (button(target) && !navigation.test(name) && !editing)
   if ((editing || custom || unfamiliar) && !consequential) {
     if (!single || !p.pointAt || (chord && !historyShortcut.test(chord) && !/^(enter|return|space)$/.test(chord))) return reject('ambiguous')
     if (unfamiliar && (!complete(name) || target.name.length >= 120 || name.length >= 120)) return reject('ambiguous')
@@ -287,11 +288,16 @@ const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
     // are useful evidence, not a prerequisite for a routine interaction.
     const inline = t.ancestors?.[0]?.type === 'InlinePalette'
     const direct = !!t.nativeId && t.enabled === true && t.modal === false
-    if (sortOrder && (!direct || !selectionHit(t) || !t.actions?.every(a => /^(select|expand|showmenu)$/i.test(a)))) reject('ambiguous')
+    // AXPopUpButton and AXMenuButton can expose a separate primary press.
+    // Only an exclusive AXShowMenu action proves that this opens the menu.
+    const selection = sortOrder && menuRole
+      ? t.actions?.length === 1 && /^showmenu$/i.test(t.actions[0]!)
+      : selectionHit(t)
+    if (sortOrder && (!direct || inline || !selection || !t.actions?.every(a => /^(select|expand|showmenu)$/i.test(a)))) reject('ambiguous')
     if (sensitivePanel(t) && !navigation.test(name)) reject('ambiguous')
-    const ordinary = !inline && direct && (button(t) || tab) && !!complete(name) && name.length < 120 &&
-      (!editing || selectionHit(t))
-    if (ordinary && unfamiliar && !selectionHit(t)) {
+    const ordinary = !inline && direct && (button(t) || tab || sortOrder) && !!complete(name) && name.length < 120 &&
+      (!editing || selection)
+    if (ordinary && unfamiliar && !selection) {
       if (!inspected) inspect()
       const context = await controls({ panelFor: t.nativeId })
       if (sensitiveForm(context)) reject('approval_required')

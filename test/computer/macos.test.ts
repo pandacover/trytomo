@@ -431,6 +431,24 @@ describe('macOS editor structures', () => {
     await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow('unsafe_ancestor')
     expect(state.events).toEqual([5])
   })
+  for (const role of ['AXPopUpButton', 'AXMenuButton']) {
+    test(role + ' opens a verified sort menu without treating a press as an expansion', async () => {
+      for (const [name, actions, allowed] of [
+        ['Sort by', ['AXShowMenu'], true], ['Sort order', ['AXShowMenu'], true],
+        ['Sort order', ['AXPress'], false], ['Sort order', ['AXPress', 'AXShowMenu'], false],
+        ['Place order', ['AXShowMenu'], false]
+      ] as const) {
+        const {p, state} = mac(notes, owner => ({
+          AXRole: role, AXTitle: name, AXIdentifier: 'menu', AXEnabled: true, actions,
+          AXPosition: {x:0,y:0}, AXSize: {width:100,height:20}, AXWindow: owner, AXParent: owner
+        }))
+        const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
+        expect(result._tag, name + ' ' + actions).toBe(allowed ? 'Success' : 'Failure')
+        expect(state.events).toEqual(allowed ? [5,1,2] : [])
+        if (allowed) expect(state.enumerated).toBe(0)
+      }
+    })
+  }
   test('a passive swatch group beside a collapsed picker resolves as one inline palette', async () => {
     for (const change of ['grouped','grouped-action','grouped-expanded','grouped-modal','grouped-missing']) {
       const {p, state} = drawing('palette', change)

@@ -58,11 +58,11 @@ export function inspectedButton(t: DesktopTarget, tree: readonly UiElement[], cl
   const item = matches[0]
   if (!item || matches.length !== 1 || item.disabled || item.name !== t.name || item.type !== t.type ||
       item.x !== t.x || item.y !== t.y || item.width !== t.width || item.height !== t.height) return false
-  if (!t.actions?.length || !t.actions.every(a => /^(invoke|press|toggle|select|expand)$/i.test(a))) return false
-  // An invoke-only toolbar button could be a submit action. A toggle,
-  // selection or expanded state on that same object distinguishes a panel
-  // control from a generic command. False means available but inactive.
-  if (item.checked != null || item.selected != null || item.expanded != null) return true
+  // Expand-only hits went through selectionHit. If expansion and a primary
+  // press coexist, menu state cannot tell us what the primary press will do.
+  if (!t.actions?.length || !t.actions.every(a => /^(invoke|press|toggle|select)$/i.test(a))) return false
+  // Some providers report just the primary action on a split button.
+  if (!/^splitbutton$/i.test(t.type) && (item.checked != null || item.selected != null || item.expanded != null)) return true
   // Local playback and shuffle commands often lack toggle state. Use the actual accessible
   // name from the matching control, never a model-provided description.
   if (clearContext && /^(button|menuitem|splitbutton)$/i.test(t.type) &&

@@ -75,6 +75,22 @@ for (const os of ['windows', 'macos', 'linux'] as const) {
     }
   })
 
+  test(os + ' a split menu state cannot authorize the primary action', async () => {
+    for (const type of ['SplitButton', 'Button']) {
+      for (const expanded of [false, true]) {
+        const go = { ...button, type, name: 'Go', expanded, panelId: 'actions' }
+        if (type === 'SplitButton') expect((await run(go, click)).decision.outcome).toBe('blocked')
+        for (const input of [click, invoke(go), { kind: 'keys', combo: 'space' } as const]) {
+          const mixed = await run(go, input, { actions: [press, 'expand'] })
+          expect(mixed.decision.outcome).toBe('blocked')
+          const menu = await run(go, input, { actions: ['expand'] })
+          expect(menu.decision.outcome).toBe('allowed')
+          expect(menu.scans).toBe(input.kind === 'keys' ? 1 : 0)
+        }
+      }
+    }
+  })
+
   test(os + ' a press-only toolbar button binds its own state after one inspection', async () => {
     for (const state of [
       { name: 'Media Pool', selected: false }, { name: 'Mixer', expanded: false },

@@ -146,12 +146,26 @@ public static class ClickFixture
     const uint MOUSEEVENTF_LEFTDOWN = 2, MOUSEEVENTF_LEFTUP = 4, MOUSEEVENTF_RIGHTDOWN = 8,
         MOUSEEVENTF_RIGHTUP = 16, MOUSEEVENTF_MIDDLEDOWN = 32, MOUSEEVENTF_MIDDLEUP = 64;
     const int UiTreeBudgetMs = 2500;
-    static AutomationElement inspector, timecode;
+    // Legacy UIA clients cannot identify an enclosing form by its ARIA role.
+    static class AutomationProperty
+    {
+        public static object LookupById(int id) { return null; }
+    }
+    static AutomationElement[] panelControls;
     static Data UiTree(int max, int first, string title, string query, bool retain, bool editor, string panelFor)
     {
         var items = new List<object>();
-        foreach (var el in new[] { hit, timecode, inspector })
-            items.Add(new Data { {"nativeId", RuntimeIdentity(el)}, {"name", el.Name} });
+        foreach (var el in panelControls)
+        {
+            var r = el.BoundingRectangle;
+            var item = Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height);
+            item["id"] = el.id;
+            item["type"] = el.ControlType.ProgrammaticName.Replace("ControlType.", "");
+            item["nativeId"] = RuntimeIdentity(el);
+            item["name"] = el.Name;
+            if (el.picker) item["expanded"] = el.expanded;
+            items.Add(item);
+        }
         if (panelFor == RuntimeIdentity(hit))
             ScopePanel(root, hit, panelFor, Condition.TrueCondition, items, Stopwatch.StartNew());
         var window = new Data();
@@ -159,15 +173,35 @@ public static class ClickFixture
         return new Data { {"window", window}, {"elements", items} };
     }
 
+    static void ComposeSplitButton()
+    {
+        var doc = ResetDocument();
+        var compose = new AutomationElement(ControlType.Group, "Compose", doc.BoundingRectangle, doc);
+        var recipient = new AutomationElement(ControlType.Edit, "Recipient", new Rect(10, 10, 300, 24), compose);
+        var message = new AutomationElement(ControlType.Edit, "Message text", new Rect(10, 40, 300, 40), compose);
+        var bar = new AutomationElement(ControlType.ToolBar, "Actions", new Rect(10, 90, 300, 40), compose);
+        hit = new AutomationElement(ControlType.SplitButton, "Go", new Rect(95, 95, 70, 30), bar)
+            { invoke = true, picker = true };
+        panelControls = new[] { hit, recipient, message };
+        var lookup = (Data)PointAt(102, 102, 1500, true);
+        var items = (List<object>)UiTree(400, 1, "", "", true, false, RuntimeIdentity(hit))["elements"];
+        Require(items.Count == 1 && Str((Data)items[0], "panelId") == RuntimeIdentity(bar), "nested toolbar");
+        Require(MatchesForm(items.ToArray()), "stable toolbar without form metadata");
+        Console.WriteLine(NewJson().Serialize(new Data { {"scenario", "compose-split"}, {"hit", lookup}, {"elements", items} }));
+    }
+
     static void Playback()
     {
         Reset();
-        var bar = new AutomationElement(ControlType.ToolBar, "Playback", root.BoundingRectangle, root);
-        hit = new AutomationElement(ControlType.Button, "Play", root.BoundingRectangle, bar);
-        inspector = new AutomationElement(ControlType.Edit, "Zoom", root.BoundingRectangle, root);
-        timecode = new AutomationElement(ControlType.Text, "00:01", root.BoundingRectangle, root);
+        var bar = new AutomationElement(ControlType.ToolBar, "Playback", new Rect(10, 90, 300, 40), root);
+        hit = new AutomationElement(ControlType.Button, "Play", new Rect(95, 95, 70, 30), bar);
+        var inspector = new AutomationElement(ControlType.Edit, "Zoom", new Rect(400, 100, 100, 30), root);
+        var timecode = new AutomationElement(ControlType.Text, "00:01", new Rect(400, 160, 100, 30), root);
+        panelControls = new[] { hit, timecode, inspector };
+        var lookup = (Data)PointAt(102, 102, 1500, true);
         var expected = ((List<object>)UiTree(400, 1, "", "", true, false, RuntimeIdentity(hit))["elements"]).ToArray();
         Require(expected.Length == 1 && Str((Data)expected[0], "panelId") == RuntimeIdentity(bar), "playback scope");
+        Console.WriteLine(NewJson().Serialize(new Data { {"scenario", "play"}, {"hit", lookup}, {"elements", expected} }));
         timecode.Name = "00:02";
         Require(MatchesForm(expected), "unrelated timecode");
         fault = "sheet";
@@ -838,6 +872,7 @@ public static class ClickFixture
     public static void Test()
     {
         Playback();
+        ComposeSplitButton();
         foreach (var change in new[] { "", "tool-reset", "tool-hidden", "tool-sheet", "tool-replaced",
             "different-document", "covered", "dialog", "link", "sheet", "focusable", "action", "label", "nested" })
             CanvasStroke(change);

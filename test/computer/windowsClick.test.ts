@@ -55,8 +55,12 @@ ${fixture}
     const web = ['shared-swatch', 'shared-canvas', 'shared-radio', 'shared-undo', 'grouped-undo',
       'draw', 'rectangle', 'group', 'image', 'custom', 'canvas', 'picker', 'grouped-picker',
       'cold-draw', 'cold-rectangle', 'cold-canvas']
-    expect(rows.map(r => r.scenario)).toEqual(['data', 'list', 'actionable', 'selectable', 'unknown', 'selected', 'missing', 'blade', ...palettes, 'account', ...passive, ...web])
+    expect(rows.map(r => r.scenario)).toEqual(['play', 'compose-split', 'data', 'list', 'actionable', 'selectable', 'unknown', 'selected', 'missing', 'blade', ...palettes, 'account', ...passive, ...web])
     for (const { scenario, hit, elements, point = {x: 102, y: 102} } of rows) {
+      if (scenario === 'compose-split') {
+        expect(hit.control).toMatchObject({ name: 'Go', type: 'SplitButton', actions: ['invoke', 'expand'] })
+        expect(elements).toMatchObject([{ nativeId: hit.control!.nativeId, expanded: false }])
+      }
       const palette = palettes.includes(scenario) || scenario.endsWith('picker') || scenario === 'shared-swatch'
       const compound = scenario === 'anonymous' || scenario === 'gap'
       if (passive.includes(scenario)) expect(hit.control).toMatchObject({ pointOnly: true, enabled: true, modal: false, actions: [] })
@@ -80,10 +84,11 @@ ${fixture}
         if (scenario === 'strip') expect(delivery.point).toEqual({x:111,y:111})
         presses++
       })))
-      const allowed = palette || passive.includes(scenario) || web.includes(scenario) || ['data', 'list', 'selected', 'missing', 'blade'].includes(scenario)
+      const allowed = palette || passive.includes(scenario) || web.includes(scenario) || ['play', 'data', 'list', 'selected', 'missing', 'blade'].includes(scenario)
       expect(result._tag, scenario).toBe(allowed ? 'Success' : 'Failure')
       expect(presses).toBe(allowed ? 1 : 0)
-      if (!['draw', 'rectangle', 'cold-draw', 'cold-rectangle'].includes(scenario)) expect(scans, scenario).toBe(0)
+      if (scenario === 'play' || scenario === 'compose-split') expect(scans, scenario).toBe(1)
+      else if (!['draw', 'rectangle', 'cold-draw', 'cold-rectangle'].includes(scenario)) expect(scans, scenario).toBe(0)
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })

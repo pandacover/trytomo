@@ -44,7 +44,9 @@ Run `bun test test/computer/panelControls.test.ts test/computer/routine.test.ts 
 
 An unfamiliar button with a generic press or invoke action needs one inspection regardless of its placement. The dispatcher must find exactly one enabled control with the same native ID, role, name and bounds. By default that control must report `checked`, `selected` or `expanded`. A value of `false` identifies an inactive control. A missing value supplies no evidence. The Media Pool replay uses `checked` on Windows, `selected` on macOS and `expanded` on Linux.
 
-A matched local command such as Preview sequence or Shuffle photos can work without toggle state. A field other than Search, Filter or Find, or an enabled consequential action such as Send, rules out this exception in the same panel. A verified native select or expand action can disambiguate Sort order. Place order still requires approval.
+A matched local command such as Preview sequence or Shuffle photos can work without toggle state. A field other than Search, Filter or Find, or an enabled consequential action such as Send, rules out this exception in the same panel. A verified native select or expand action can disambiguate Sort order. For macOS pop-up buttons and menu buttons, Sort order requires `AXShowMenu` as the sole action. Place order still requires approval.
+
+A split button has a primary action and a menu. The menu’s expanded or collapsed state cannot establish what the primary action does. The Windows fixture checks a Go split button in a Compose toolbar when UI Automation supplies no form role. Even if the inspection sees only the toolbar, the dispatcher sends zero presses. Expand-only controls can still open directly.
 
 The adapter scans the window for modals, truncation and duplicate identities before limiting the inspection to the target’s native panel. An enclosing form takes precedence over a nested toolbar. Without a verified boundary the dispatcher uses the entire window. The adapter repeats the same check before input, so an unrelated timecode can change while playback starts. Exact approvals always retain the full form check.
 
