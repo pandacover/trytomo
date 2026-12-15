@@ -52,13 +52,16 @@ export const BEGIN_OBSERVATION_JS = `
 // targets before capture so movement while the model was thinking can't retarget it.
 export const OBSERVE_SHOT_JS = `(() => {
   ${BEGIN_OBSERVATION_JS}
-  state.geometry = new WeakMap()
   const nodes = document.getElementsByTagName('*')
-  for (let i = 0; i < Math.min(nodes.length, 10000); ++i) {
-    const el = nodes[i]
-    const r = el.getBoundingClientRect()
-    if (r.bottom > 0 && r.right > 0 && r.left < innerWidth && r.top < innerHeight)
-      state.geometry.set(el, rect(el))
+  if (nodes.length <= 10000) {
+    const layout = el => {
+      const css = getComputedStyle(el)
+      return [rect(el), css.visibility, css.opacity, css.pointerEvents, css.zIndex].join('|')
+    }
+    // Check even nodes that have moved away. The newly exposed node may itself
+    // have identical geometry to when it was covered by a different control.
+    const geometry = Array.from(nodes, el => [el, layout(el)])
+    state.sameLayout = () => geometry.every(([el, before]) => layout(el) === before)
   }
   return { observation, width: innerWidth }
 })()`
@@ -90,9 +93,9 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   if (!s || !s.valid() || s.observation !== observation || s.position() !== s.scroll) return null
   const keyboard = check === 'press' || check === 'enter'
   let record = keyboard ? s.focus : s.refs.get(ref)
-  if (!keyboard && !ref && s.geometry && Number.isFinite(x) && Number.isFinite(y)) {
+  if (!keyboard && !ref && s.sameLayout && Number.isFinite(x) && Number.isFinite(y)) {
     const under = document.elementFromPoint(x, y)
-    if (!under || s.geometry.get(under) !== s.rect(under)) return null
+    if (!under || !s.sameLayout()) return null
     if (!point) s.hit = s.remember(under)
     record = s.hit
     if (record?.el !== under) return null

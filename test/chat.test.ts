@@ -822,7 +822,7 @@ describe('browser', () => {
 
   test('a screenshot comes back as an image, a saved one goes on the reply, and a recording is saved to a file', async () => {
     const log: string[] = []
-    const contents: Array<Array<{ type: string; text?: string; data?: string }>> = []
+    const contents: Array<Array<{ type: string; text?: string; data?: string; mimeType?: string }>> = []
     const t = setup(
       async function* (t) {
         for (const [name, input] of [
