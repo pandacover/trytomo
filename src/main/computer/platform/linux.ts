@@ -7,6 +7,8 @@ import { readFile, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node:path'
 import { runProcess } from './proc'
+import { withStroke } from './stroke'
+import { X11_PATH } from './x11Path'
 import { type FileHit, type Modifier, type Platform, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
 
 export const linuxSupported = (env: NodeJS.ProcessEnv = process.env) => {
@@ -566,44 +568,19 @@ export const makeLinuxPlatform = (opts: {
     return geometry ? { ...window, bounds: geometry.bounds } : window
   }
 
+  let path: AbortController | undefined
   const pointerPath: NonNullable<Platform['pointerPath']> = async (points, window, signal) => {
-    const gen = cancelGen
-    const checkpoint = () => {
-      if (gen !== cancelGen || signal.aborted) throw cancelledError()
-    }
-    const check = async (at: { x: number; y: number }) => {
-      checkpoint()
-      const [id, current, raw] = await Promise.all([
-        activeId(), client(window.id!), act(['getmouselocation', '--shell'], { timeoutMs: 600 })
-      ])
-      checkpoint()
-      const over = Number(/^WINDOW=(\d+)/m.exec(raw)?.[1])
-      const now = parseMouse(raw)
-      if (Math.hypot(now.x - at.x, now.y - at.y) > 3) throw new Error('Pointer takeover')
-      if (window.id !== id || (over !== Number(id) && over !== current.parent) ||
-          JSON.stringify(current.bounds) !== JSON.stringify(window.bounds))
-        throw new Error('The window moved or another window covers the path')
-    }
-    const first = points[0]!
-    checkpoint()
-    await act(moveTo(first.x, first.y), { killable: true })
-    await check(first)
-    checkpoint()
-    dragging = true
+    if (!window.id || !window.bounds || path) throw new Error('No available window for this path')
+    path = new AbortController()
+    const stop = AbortSignal.any([signal, path.signal])
     try {
-      await act(['mousedown', '1'], { timeoutMs: 600 })
-      const start = performance.now()
-      for (let i = 1; i < points.length; i++) {
-        const next = points[i]!
-        const wait = next.ms - (performance.now() - start)
-        if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait))
-        await check(points[i - 1]!)
-        checkpoint()
-        await act(['mousemove', String(next.x), String(next.y)], { timeoutMs: 600 })
-      }
+      await withStroke(stop, async (marker, cancelled) => {
+        await run('python3', ['-I', '-c', X11_PATH], {
+          input: JSON.stringify([window.id, window.bounds, points, marker, cancelled]), timeoutMs: 3500
+        })
+      }, async () => { await act(['mouseup', '1'], { timeoutMs: 600 }) })
     } finally {
-      dragging = false
-      await act(['mouseup', '1'])
+      path = undefined
     }
   }
 
@@ -823,12 +800,14 @@ export const makeLinuxPlatform = (opts: {
     },
     cancel: async () => {
       cancelGen++
+      path?.abort()
       for (const p of killable) p.kill('SIGTERM')
       // An interrupted drag must not leave the button held down. (Leave it alone otherwise: the
       // user may be holding it.)
       if (dragging) await run('xdotool', ['mouseup', '1']).catch(() => undefined)
     },
     dispose: () => {
+      path?.abort()
       // Key presses in flight finish on their own (each is a short chunk), so no key is left held.
       for (const p of killable) p.kill('SIGTERM')
       killable.clear()

@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HOST_CS, HOST_PS1 } from './hostSource'
+import { runProcess } from './proc'
+import { withStroke } from './stroke'
 import { type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
 
 interface HostWindow {
@@ -71,6 +73,7 @@ interface HostMsg {
  * time budgets but always finish their first branch.
  */
 export const hostTimeout = (method: string, params: Record<string, unknown> = {}): number => {
+  if (method === 'pointerPath') return 5000
   if (method === 'sleep') return Number(params['ms'] ?? 100) + 10_000
   // setValue may type the whole text in one call where the control has no value to set.
   // Leave room for slow accessibility providers during the intervening focus checks.
@@ -304,12 +307,19 @@ export const makeWindowsPlatform = (opts: {
     pressed: () => call<{ x: number; y: number } | null>('pressed'),
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
     click: async (x, y, button, count, modifiers = []) => void (await call('click', { x, y, button, count, ...(modifiers.length ? { mods: modifiers.join(',') } : {}) })),
-    pointerPath: async (points, _target, signal) => {
+    checksPathSurface: true,
+    pointerPath: async (points, _target, signal, guard) => {
       signal.throwIfAborted()
       const stop = () => void host?.call('cancel').catch(() => undefined)
       signal.addEventListener('abort', stop, { once: true })
       try {
-        await call('pointerPath', { points })
+        await withStroke(signal, (marker) => call<void>('pointerPath', { points, ...guard, marker }), async (marker) => {
+          const r = await runProcess('powershell.exe', [
+            '-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', installHost(opts.hostDir), '-ReleaseStroke', marker
+          ], { timeoutMs: 3000, graceMs: 500, kill: ['SIGKILL'] })
+          if (r.timedOut || r.code !== 0) throw new Error('Windows could not confirm pointer release. Check the mouse button.')
+        })
       } finally {
         signal.removeEventListener('abort', stop)
       }

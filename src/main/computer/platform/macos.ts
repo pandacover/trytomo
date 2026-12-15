@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { jpegSize } from './linux'
 import { runProcess } from './proc'
+import { withStroke } from './stroke'
 import { MAC_WINDOWS, MAC_CONTROLS, MAC_RESOLVE } from './macScripts'
 import { type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
@@ -372,19 +373,17 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     pointerPath: async (points, _target, signal) => {
       const gen = generation
       if (!prepared?.bounds) throw new Error('Unknown window bounds')
-      // A killed osascript cannot run its finally clause. Signal cancellation by
-      // removing an empty private directory and let the script release in place.
-      const dir = await mkdtemp(join(tmpdir(), 'tomo-stroke-'))
-      const stop = () => void rm(dir, { recursive: true, force: true }).catch(() => undefined)
-      stopPath = stop
-      signal.addEventListener('abort', stop, { once: true })
+      const path = new AbortController()
+      stopPath = () => path.abort()
       try {
         checkpoint(gen)
-        signal.throwIfAborted()
-        await jxa(`
+        await withStroke(AbortSignal.any([signal, path.signal]), async (marker, cancelled) => {
+          await jxa(`
           ObjC.import('CoreGraphics'); ObjC.import('AppKit');
           ${targetCheck(true)}
           const points = ${JSON.stringify(points)};
+          const marker = ${JSON.stringify(marker)};
+          const files = $.NSFileManager.defaultManager;
           const cursor = () => $.CGEventGetLocation($.CGEventCreate(null));
           const post = (type, pt) => $.CGEventPost(0, $.CGEventCreateMouseEvent(null, type, $.CGPointMake(pt.x, pt.y), 0));
           let number = null;
@@ -403,16 +402,18 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
             number = top.kCGWindowNumber;
             const pos = cursor();
             if (last && Math.hypot(pos.x-last.x,pos.y-last.y)>3) throw new Error('Pointer takeover');
-            if (!$.NSFileManager.defaultManager.fileExistsAtPath(${JSON.stringify(dir)})) throw new Error('Cancelled');
+            if (files.fileExistsAtPath(${JSON.stringify(cancelled)})) throw new Error('Cancelled');
           };
           checkTarget();
           check(points[0], null);
+          if ($.CGEventSourceButtonState(0, 0)) throw new Error('Pointer takeover');
           post(5, points[0]);
           delay(0.03);
           check(points[0], points[0]);
           if ($.CGEventSourceButtonState(0, 0)) throw new Error('Pointer takeover');
+          post(1, points[0]);
           try {
-            post(1, points[0]);
+            if (!files.createFileAtPathContentsAttributes(marker, null, null)) throw new Error('Could not track pointer press');
             const start = Date.now();
             for (let i = 1; i < points.length; i++) {
               const wait = points[i].ms - (Date.now() - start);
@@ -420,12 +421,26 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
               check(points[i], points[i-1]);
               post(6, points[i]);
             }
-          } finally { post(2, cursor()); }
-          return null;`)
+          } finally {
+            post(2, cursor());
+            delay(0.02);
+            if ($.CGEventSourceButtonState(0, 0)) throw new Error('Could not confirm pointer release');
+            files.removeItemAtPathError(marker, null);
+          }
+          return null;`, 5000)
+        }, async () => {
+          await jxa(`
+            ObjC.import('CoreGraphics');
+            if ($.CGEventSourceButtonState(0, 0)) {
+              const pt = $.CGEventGetLocation($.CGEventCreate(null));
+              $.CGEventPost(0, $.CGEventCreateMouseEvent(null, 2, pt, 0));
+              delay(0.03);
+              if ($.CGEventSourceButtonState(0, 0)) throw new Error('Check the mouse button. Could not confirm pointer release.');
+            }
+            return null;`, 1500)
+        })
       } finally {
         stopPath = undefined
-        signal.removeEventListener('abort', stop)
-        await rm(dir, { recursive: true, force: true })
       }
     },
     drag: async (x1, y1, x2, y2) => {

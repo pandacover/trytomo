@@ -37,7 +37,7 @@ ComputerUse.layer({
 - Before each input, focus goes back to the app the user was in. On Windows, when a Tomo window is in front, that app is the topmost app window under it in z-order. On macOS it is the app of the frontmost normal window that isn't Tomo's.
 - If the mouse moves more than 28 px from where computer use left it, the reply pauses.
 - Windows only: a window running as administrator drops Tomo's input, so the tools say so instead of trying.
-- Linux (`platform/linux.ts`) needs an X11 display (not Wayland or XWayland) and the command-line tools `xdotool`, `xprop`, `wmctrl`, ImageMagick's `import`, `find`, `grep` and `xdg-open` (Debian: `xdotool x11-utils wmctrl imagemagick xdg-utils`); a missing tool is reported as such. The tools always run with a UTF-8 locale.
+- Linux (`platform/linux.ts`) needs an X11 display (not Wayland or XWayland) and the command-line tools `xdotool`, `xprop`, `wmctrl`, ImageMagick's `import`, `find`, `grep` and `xdg-open` (Debian: `xdotool x11-utils wmctrl imagemagick xdg-utils`); a missing tool is reported as such. Continuous pointer paths also need Python 3 with its standard ctypes module for X11 hit testing and button state. The tools always run with a UTF-8 locale.
   - It can't read controls yet (`controls: false`), so ui_elements isn't offered and the Linux prompt tells the model to work from screenshots and pixels.
   - Linux can't hide windows from capture, so when Tomo is in front a screenshot first brings the remembered app back. The overlay isn't shown on Linux (without a compositor X11 draws it solid black over the screen); set `CHAT_V2_LINUX_OVERLAY=1` to show it on a desktop with a compositor.
   - Focus: restoreFocus falls back to the next app window if the remembered one closed, skips panels, docks and desktop windows, and fails if the app won't come to the front, so input never lands in Tomo.
@@ -69,6 +69,7 @@ The Windows host (`host.ps1` and `host.cs`) is inlined in `platform/hostSource.t
 ## Tests
 
 - `bun scripts/bench-computer.ts --runs 5` runs the agent against a scripted model and simulated desktop. The timings exclude remote inference and real OS latency. Add `--native` to separately time local read-only window, cursor and focus queries. No native input or screenshots are taken.
+- `bun scripts/bench-paths.ts` compares three curved strokes with one endpoint drag per stroke. It counts scripted model requests, including observation and final answer, and measures the largest distance from a requested vertex to the recorded trajectory in native pixels. Windows checks the selected toolbar tool and exact surface under each grouped press via UI Automation. Use one stroke per call wherever those checks are unavailable.
 - `bun scripts/bench-observations.ts 3` compares automatic feedback with a requested full frame for form edits, a toggle, dense text, a drawing and a dialog outside the crop. It measures returned PNG bytes, captures, elapsed time and missed changes after the common first look. The simulator uses production delays and synthetic bitmaps in place of native capture and decoding. A miss means the expected evidence was absent from the tool result.
 - `bun test/computer/visual-smoke.ts` checks the Electron image decoder against synthetic JPEG fixtures and reports encoded sizes and encoding time.
 

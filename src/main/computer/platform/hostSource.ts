@@ -5,7 +5,7 @@
 
 export const HOST_PS1 = String.raw`# Tomo's Windows control host for computer use: compiles host.cs once (cached by content
 # hash), then serves JSON-line requests on stdin until stdin closes.
-param([int]$ElectronPid = 0)
+param([int]$ElectronPid = 0, [string]$ReleaseStroke = '')
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8
@@ -30,6 +30,10 @@ if (-not (Test-Path $dll)) {
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing, System.Data, System.Web.Extensions
 Add-Type -Path $dll
 
+if ($ReleaseStroke) {
+  [ChatV2Host]::ReleaseStroke($ReleaseStroke)
+  return
+}
 [ChatV2Host]::Init($ElectronPid)
 [Console]::Out.WriteLine('{"ready":true}')
 [Console]::Out.Flush()
@@ -284,7 +288,7 @@ public static class ChatV2Host
             case "move": return Move(Int(p, "x"), Int(p, "y"));
             case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"));
             case "focused": return Focused();
-            case "pointerPath": return PointerPath(p["points"] as object[]);
+            case "pointerPath": return PointerPath(p["points"] as object[], Int(p, "surface"), Int(p, "tool"), Str(p, "marker"));
             case "drag": return Drag(Int(p, "x1"), Int(p, "y1"), Int(p, "x2"), Int(p, "y2"));
             case "scroll": return Scroll(Int(p, "x"), Int(p, "y"), Int(p, "dy", 0), Int(p, "dx", 0));
             case "type": TypeText(Str(p, "text")); return true;
@@ -727,9 +731,27 @@ public static class ChatV2Host
         return Pt(x, y);
     }
 
+    // Invoked by a fresh helper if the serial host timed out or died.
+    public static void ReleaseStroke(string marker)
+    {
+        if (!File.Exists(marker)) return;
+        if ((GetAsyncKeyState(1) & 0x8000) != 0) ReleaseButton();
+        File.Delete(marker);
+    }
+
+    static void ReleaseButton()
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            if (SendInput(1, new INPUT[] { Mouse(MOUSEEVENTF_LEFTUP, 0) }, Marshal.SizeOf(typeof(INPUT))) == 1) return;
+            System.Threading.Thread.Sleep(8);
+        }
+        throw new Exception("Windows refused the pointer release");
+    }
+
     // Keep the press and its release in one serial request. A cancel invalidates
     // queued requests, so a separate "release" could itself be dropped.
-    static object PointerPath(object[] points)
+    static object PointerPath(object[] points, int surface, int tool, string marker)
     {
         if (points == null || points.Length < 2 || points.Length > 192 || inputWindow == IntPtr.Zero || !haveBounds)
             throw new Exception("No prepared path or window");
@@ -752,23 +774,35 @@ public static class ChatV2Host
                 var next = new POINT { X = Int(point, "x"), Y = Int(point, "y") };
                 if (GetAncestor(WindowFromPoint(next), 2) != inputWindow)
                     throw new Exception("Another window covers the path");
+                if (!held && (GetAsyncKeyState(1) & 0x8000) != 0) throw new Exception("Pointer takeover");
                 if (!SetCursorPos(next.X, next.Y)) throw new Exception("Could not move to path");
                 last = next;
                 if (!held)
                 {
                     System.Threading.Thread.Sleep(30);
+                    if (surface != 0) CheckPathSurface(surface, tool, next.X, next.Y);
                     CheckTarget(true);
                     if (GetAncestor(WindowFromPoint(next), 2) != inputWindow)
                         throw new Exception("Another window covers the path");
                     if (!GetCursorPos(out pos) || !pos.Equals(next) || (GetAsyncKeyState(1) & 0x8000) != 0)
                         throw new Exception("Pointer takeover");
+                    if (SendInput(1, new INPUT[] { Mouse(MOUSEEVENTF_LEFTDOWN, 0) }, Marshal.SizeOf(typeof(INPUT))) != 1)
+                        throw new Exception("Windows refused the pointer press");
                     held = true;
-                    Send(Mouse(MOUSEEVENTF_LEFTDOWN, 0));
+                    File.WriteAllText(marker, "");
+
                     clock.Start();
                 }
             }
         }
-        finally { if (held) Send(Mouse(MOUSEEVENTF_LEFTUP, 0)); }
+        finally
+        {
+            if (held)
+            {
+                ReleaseButton();
+                File.Delete(marker);
+            }
+        }
         return true;
     }
 
@@ -1145,6 +1179,29 @@ public static class ChatV2Host
     {
         var r = Element(id).Current.BoundingRectangle;
         return Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height);
+    }
+
+    // Point's heuristics skip large documents and can look behind overlays.
+    // A grouped press requires the *exact* surface at this point and a
+    // selected toolbar control belonging to the same foreground window.
+    static void CheckPathSurface(int surface, int tool, int x, int y)
+    {
+        var area = Element(surface, true);
+        var brush = Element(tool, true);
+        var state = (Dictionary<string, object>)ElementState(tool);
+        object selected, toggled;
+        if (state == null || (bool)state["disabled"] ||
+            (!(state.TryGetValue("selected", out selected) && true.Equals(selected)) &&
+             !(state.TryGetValue("checked", out toggled) && true.Equals(toggled))))
+            throw new Exception("The drawing tool is no longer selected");
+        var parent = TreeWalker.ControlViewWalker.GetParent(brush);
+        for (int depth = 0; parent != null && depth < 6 && parent.Current.ControlType != ControlType.ToolBar; depth++)
+            parent = TreeWalker.ControlViewWalker.GetParent(parent);
+        if (parent == null || parent.Current.ControlType != ControlType.ToolBar)
+            throw new Exception("Could not verify a selected toolbar tool. Use one stroke at a time.");
+        var hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+        if (hit == null || !Automation.Compare(area, hit) || !hit.Current.IsEnabled)
+            throw new Exception("The drawing surface is covered or changed");
     }
 
     /** A control a highlight can snap to: interactive, not a whole document, containing the point, not huge. */
