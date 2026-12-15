@@ -201,7 +201,11 @@ export class Attachments extends Context.Service<
               blocks.push(known.block)
               continue
             }
-            const data = yield* Effect.tryPromise({ try: () => readFile(a.path), catch: fileError(`Attachment ${a.name} is missing`) })
+            // A worker can report this error back to the model. Keep local paths private.
+            const data = yield* Effect.tryPromise({
+              try: () => readFile(a.path),
+              catch: (cause) => new FileError({ message: `Attachment ${a.name} is unavailable. Please attach it again.`, cause })
+            })
             let block: PromptBlock
             let chars: number
             if (a.kind === 'image') {

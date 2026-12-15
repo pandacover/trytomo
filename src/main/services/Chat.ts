@@ -573,6 +573,13 @@ export class Chat extends Context.Service<
             if (gone.size > 0) lineage = yield* db.use((d) => d.lineageUntil(assistant.parentId!, plannable(look)))
             const plan = yield* db.use((d) => planTurn(lineage, assistant, partial !== null, look))
             const prompt = yield* promptFor(plan, partial, browserLesson ? 'teach' : mode ?? handoffMode, pausedFor, nameOf)
+            // Images have no filename in their model block. Give the delegating bot a
+            // source list in the same order, scoped to this request even on replay.
+            if (bot.isPrimary && (session.kind === 'primary' || session.kind === 'shared' && session.jobId) &&
+                user?.role === 'user' && !user.authorBotId && !user.post && user.attachments.length) {
+              const files = user.attachments.map(({ id, name }) => ({ id, name }))
+              prompt.unshift({ type: 'text', text: `Current request attachments for start_job, in order: ${JSON.stringify(files)}` })
+            }
             if (jobs) prompt.unshift({ type: 'text', text: jobs })
             if (hint) prompt.unshift({ type: 'text', text: hint })
             // Claim the session before starting so concurrent replies can decide whether to fork.

@@ -301,14 +301,24 @@ export class Team extends Context.Service<
               const created = sync((d) => d.transaction(() => {
                 const prior = d.priorPost(source, 'task', doer.id, task)
                 if (prior) return { prior }
+                // Never accept an arbitrary stored file, another turn's attachments
+                // or files a bot sent back in a report. Copy only into this worker.
+                const selected = new Set(input.attachmentIds)
+                const files = user?.sessionId === ctx.sessionId
+                  ? user.attachments.filter((a) => selected.has(a.id)).map((a) => a.id)
+                  : []
+                if (files.length !== selected.size) return { unavailable: true }
                 const { job } = d.createJob({ title, botId: doer.id, threadBotId: me.id, parentJobId: input.subTask ? (ctx.jobId ?? null) : null })
                 const thread = d.workerThread(job.id, doer.id, true)!
                 d.updateSession(thread.id, { computerMode: mode })
                 const taskPost = { kind: 'task' as const, to: doer.id, state: null }
                 d.appendPost({ threadId: job.threadId!, authorBotId: me.id, text: task, post: taskPost, sourceTurnId: source })
-                d.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: task, status: 'complete', sourceTurnId: source, authorBotId: me.id, post: taskPost })
+                const turn = d.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: task, status: 'complete', sourceTurnId: source, authorBotId: me.id, post: taskPost })
+                if (files.length) d.bindAttachments(files, turn.id)
                 return { job, thread }
               }))
+              if ('unavailable' in created)
+                return fail('A selected attachment is unavailable on this user request. No job was started. Check the current attachment IDs or ask the user to reattach the file.')
               if (created.prior)
                 return { ok: true, text: `Already handed off this task (job id ${created.prior.jobId}). No duplicate job was started.`, step: null }
               const { job, thread } = created
