@@ -1,0 +1,34 @@
+# Investigating a pause in DaVinci Resolve
+
+## Native evidence
+
+| System | Resolve version | Result |
+| --- | --- | --- |
+| Windows host available through WSL | Unavailable | No Resolve installation found in the default directory or registered installations. No native edit was attempted. |
+| macOS | Unavailable | No Mac available for this investigation. |
+
+Neither system has a confirmed failure location. A matching synthetic failure cannot establish the cause of a pause in Resolve.
+
+## Capturing an authorized reproduction
+
+1. Use a disposable local project with a generated solid color clip, a single video track and no accounts, imported media or private filenames. Record the exact Resolve build, OS version, display scale, UI language and Tomo commit. Use only existing screen and control permissions. If access is unavailable, record that limitation and stop.
+2. On the Edit page select the clip with Selection active. Ask Tomo to open Inspector and change Zoom from 1.00 to 1.10. Record the intended edit, active panel, selected tool, last completed step, first paused step and whether a click occurred. If the reported edit differs, reproduce that edit separately. Record a successful run as such.
+3. With a debugger attached to the development build, inspect the result of the click lookup in `dispatch.ts` (`hitAt`). Retain the native point `{x,y}`, the `PointHit` including its ancestor chain and the existing `uiTree` result for that same window. Use the normal authorized `ui_elements` tool to obtain a tree before the attempt if needed. If the window or layout changed, discard the pair. Record the fixed reason from the dispatch decision or tool result. Do not call click, invoke or any input primitive from the debugger.
+4. Filter the data locally with `bun scripts/resolve-fixture.ts`. It reads one JSON object from standard input with keys `point`, `hit`, `tree` and `reason`. The first three use the platform shapes above. Use a private pipe or a temporary file outside the checkout with owner-only permissions. Avoid pasting raw data into a shell command, log, issue or chat. Destroy any raw temporary file after filtering.
+5. Review the result before sharing. It uses a 1000 × 1000 window-relative coordinate space, per-observation aliases, allowlisted vocabulary and up to 40 relevant controls. Missing names or IDs remain unknown. The output omits titles, field values, original IDs, paths and images. Preserve the reason, truncation and modal flags. Record a hover replacement separately as a boolean determined locally from the native comparison. Aliases cannot establish continuity across captures.
+6. Recreate any confirmed case in the replay test using the filtered target, point and relevant controls. Use synthetic placeholders for any approval details. Record the expected result from an independent observation and keep the OS and build with the fixture. Repeat with a dialog over the same point and a simulated file overwrite. Never authorize an actual overwrite to test the guard.
+
+## Synthetic regression cases
+
+Run `bun test test/computer/resolveReplay.test.ts`. The test feeds both platform conventions through the shared dispatcher. A fake adapter checks the hover identity before counting a press. No native app, pointer or files are used.
+
+| Synthetic case | Windows and macOS decision | Simulated presses |
+| --- | --- | --- |
+| Inspector, Inspecteur, Timeline with Selection, Zoom in a row | `routine` | 1 each |
+| Unidentified overlay | `ambiguous` | 0 |
+| Modal over the same point | `unsafe_ancestor` | 0 |
+| Replacement after hover | `target_changed` | 0 |
+| Overwrite declined | `approval_denied` | 0 |
+| Replacement content changes during approval | `target_changed` | 0 |
+| Fresh approval for the exact destination and content | `approval_required` with approved outcome | 1 |
+| Repeated request for the same overwrite | `repeat_blocked` | 0 |
