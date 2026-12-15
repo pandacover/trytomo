@@ -299,8 +299,6 @@ export class Team extends Context.Service<
               // Persist the job and its first *unanswered* turn together. Startup's
               // normal drain can recover even a self-handoff if we exit before launch.
               const created = sync((d) => d.transaction(() => {
-                const prior = d.priorPost(source, 'task', doer.id, task)
-                if (prior) return { prior }
                 // Never accept an arbitrary stored file, another turn's attachments
                 // or files a bot sent back in a report. Copy only into this worker.
                 const selected = new Set(input.attachmentIds)
@@ -308,6 +306,8 @@ export class Team extends Context.Service<
                   ? user.attachments.filter((a) => selected.has(a.id)).map((a) => a.id)
                   : []
                 if (files.length !== selected.size) return { unavailable: true }
+                const prior = d.priorPost(source, 'task', doer.id, task, { files })
+                if (prior) return { prior }
                 const { job } = d.createJob({ title, botId: doer.id, threadBotId: me.id, parentJobId: input.subTask ? (ctx.jobId ?? null) : null })
                 const thread = d.workerThread(job.id, doer.id, true)!
                 d.updateSession(thread.id, { computerMode: mode })
@@ -375,7 +375,7 @@ export class Team extends Context.Service<
                   `No one else is on “${job.title}”, so a message to everyone would reach no one. Name a bot with to to bring it in${me.isPrimary ? ', or hand the work on with start_job' : `, or tell ${primary.name}`}.`
                 )
 
-              const prior = sync((d) => d.priorPost(source, 'message', to?.id ?? null, text, job.threadId!))
+              const prior = sync((d) => d.priorPost(source, 'message', to?.id ?? null, text, { threadId: job.threadId! }))
               if (prior) return prior.post?.state
                 ? fail('That request was already held or refused. It was not sent again.')
                 : { ok: true, text: 'That message was already posted. It was not sent again.', step: null }

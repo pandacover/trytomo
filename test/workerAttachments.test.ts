@@ -9,10 +9,15 @@ import { makeTestApp, useTempDirs } from './kit'
 import { asked, isAsk, promptText, teamActions, toolText } from './teamKit'
 
 const { tempDir, runtimes } = useTempDirs('tomo-job-files-')
-const setup = (dir = tempDir()) => {
+const setup = (dir = tempDir(), streamed?: ReturnType<typeof Promise.withResolvers<void>>) => {
   const app = makeTestApp({
     dir,
     script: async function* (t) {
+      if (streamed && !isAsk(t.call)) {
+        yield* t.text('Starting').slice(0, 2)
+        streamed.resolve()
+        await t.wait(new Promise(() => {}))
+      }
       const request = asked(t.call)
       if (!isAsk(t.call) && request.startsWith('delegate ')) {
         const requests = JSON.parse(request.slice('delegate '.length))
@@ -108,3 +113,32 @@ for (const missing of [false, true]) {
     }
   })
 }
+
+test('retries match the selected files even when several tasks have identical text', async () => {
+  const t = setup()
+  const first = await t.add('reference.png', 'image/png', 'first')
+  const second = await t.add('reference.png', 'image/png', 'second')
+  const requests = [[first], [second], [], [second, first], [first, second], [second], [first], []]
+  await t.delegate(requests.map(attachment_ids => ({ bot: 'yourself', task: 'Draw this', attachment_ids })), [first, second])
+  await t.until(t.idle)
+  expect(await t.d((d) => d.listJobs())).toHaveLength(4)
+  const images = t.tasks().map(c => c.prompt.filter(b => b.source).map(b => b.source))
+  const image = (data: string) => ({ type: 'base64', media_type: 'image/png', data: Buffer.from(data).toString('base64') })
+  expect(images).toEqual(expect.arrayContaining([[image('first')], [image('second')], [], [image('first'), image('second')]]))
+})
+
+test('continuing a primary reply before its first checkpoint restores the source file list with the image', async () => {
+  const streamed = Promise.withResolvers<void>()
+  const t = setup(tempDir(), streamed)
+  const file = await t.add('reference.png', 'image/png', 'reference')
+  const view = await t.runtime.runPromise(Jobs.use((j) => j.send({ text: 'Draw this', attachmentIds: [file] })))
+  await streamed.promise
+  await t.runtime.dispose()
+  const next = setup(t.dir)
+  await next.runtime.runPromise(Chat.use(c => c.continue({ sessionId: view.session.id, assistantId: view.path.at(-1)!.message.id })))
+  await next.until(next.idle)
+  const replay = next.replies()[0]!
+  expect(replay.options.resume).toBeUndefined()
+  expect(replay.prompt.filter(b => b.source)).toMatchObject([{ type: 'image', source: { data: Buffer.from('reference').toString('base64') } }])
+  expect(promptText(replay)).toContain(JSON.stringify({ id: file, name: 'reference.png' }))
+})

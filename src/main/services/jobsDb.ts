@@ -478,12 +478,22 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     },
     appendPost,
     /** A retry may change the title or refer to the same bot by id instead of name. */
-    priorPost: (source: string, kind: 'task' | 'message', to: string | null, text: string, threadId?: string) => {
+    priorPost: (source: string, kind: 'task' | 'message', to: string | null, text: string, { threadId, files }: { threadId?: string; files?: readonly string[] }) => {
+      // Each copied attachment has a fresh id and keeps its unique upload path.
+      // Match the set on the worker's initial turn, never on the shared post.
       const row = one<{ id: string; job_id: string }>(
         `select m.id, s.job_id from messages m join sessions s on s.id = m.session_id
          where m.source_turn_id = ? and m.role = 'assistant' and m.post_kind = ? and m.post_to is ? and m.content = ?
-           and (? is null or m.session_id = ?) order by m.seq limit 1`,
-        source, kind, to, text, threadId ?? null, threadId ?? null
+           and (? is null or m.session_id = ?)
+           and (m.post_kind != 'task' or (
+             select json_group_array(a.path order by a.path)
+             from messages turn join sessions worker on worker.id = turn.session_id
+               join attachments a on a.message_id = turn.id
+             where turn.source_turn_id = m.source_turn_id and turn.post_kind = 'task'
+               and worker.kind = 'worker' and worker.job_id = s.job_id and worker.bot_id = m.post_to
+           ) = (select json_group_array(path order by path) from attachments where id in (select value from json_each(?))))
+         order by m.seq limit 1`,
+        source, kind, to, text, threadId ?? null, threadId ?? null, JSON.stringify(files ?? [])
       )
       return row && { jobId: row.job_id, post: getMessage(row.id)?.post }
     },

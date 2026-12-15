@@ -601,9 +601,10 @@ export class Chat extends Context.Service<
             const prompt = yield* promptFor(plan, partial, browserLesson ? 'teach' : mode ?? handoffMode, pausedFor, nameOf)
             // Images have no filename in their model block. Give the delegating bot a
             // source list in the same order, scoped to this request even on replay.
+            const source = plan.turns.findLast(m => m.role !== 'user' || !m.authorBotId)
             if (bot.isPrimary && (session.kind === 'primary' || session.kind === 'shared' && session.jobId) &&
-                user?.role === 'user' && !user.authorBotId && !user.post && user.attachments.length) {
-              const files = user.attachments.map(({ id, name }) => ({ id, name }))
+                source?.role === 'user' && !source.post && source.attachments.length) {
+              const files = source.attachments.map(({ id, name }) => ({ id, name }))
               prompt.unshift({ type: 'text', text: `Current request attachments for start_job, in order: ${JSON.stringify(files)}` })
             }
             if (jobs) prompt.unshift({ type: 'text', text: jobs })
