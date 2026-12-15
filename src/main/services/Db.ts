@@ -217,7 +217,8 @@ export const MIGRATIONS: string[] = [
   `alter table messages add column switched_mode text;
    alter table messages add column report_outcome text;
    alter table messages add column source_turn_id text;
-   create index messages_source_turn on messages(source_turn_id) where source_turn_id is not null;`
+   create index messages_source_turn on messages(source_turn_id) where source_turn_id is not null;`,
+  `alter table sessions add column worker_run text;`
 ]
 
 interface SessionRow {
@@ -859,7 +860,11 @@ export const makeDb = (file: string) => {
         pinned?: boolean
       }
     ) => transaction(() => {
-      if (getSession(id)?.kind === 'group') throw new Error('Use group settings to change this discussion.')
+      const session = getSession(id)
+      if (session?.kind === 'group') throw new Error('Use group settings to change this discussion.')
+      // Keep the primary composer's bot default, and remember an explicit selection
+      // separately so only that selection bypasses the computer shortcut on handoff.
+      if (session?.kind === 'primary' && session.botId && patch.effort) jobs.updateBot(session.botId, { effort: patch.effort })
       // Neither pinning nor unpinning touches updated_at, so the chat keeps its date group.
       if (patch.pinned === true) run('update sessions set pinned_at = coalesce(pinned_at, ?) where id = ?', Date.now(), id)
       if (patch.pinned === false) run('update sessions set pinned_at = null where id = ?', id)

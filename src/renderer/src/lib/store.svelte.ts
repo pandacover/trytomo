@@ -448,7 +448,7 @@ class AppState {
 
   chat = $derived({
     model: (this.isPrimary ? this.primaryBot?.model : this.view?.session.model) ?? null,
-    effort: this.isPrimary ? null : this.view?.session.effort,
+    effort: this.view?.session.effort,
     systemPrompt: this.view?.session.systemPrompt ?? null,
     // What the chat's bot can use (Settings › Bots), not a switch of the chat's own.
     browserEnabled: this.currentBot?.modules.includes('browser') ?? false,
@@ -922,7 +922,8 @@ class AppState {
     const session = this.view?.session
     if (session && !session.jobId && session.kind === 'shared' && !bots.some((b) => b.id === session.botId && !b.isPrimary)) {
       await this.openPrimary()
-    } else if (deleted || (session?.kind === 'primary' && session.botId !== this.primaryBot?.id)) {
+    } else if (deleted || (session?.kind === 'primary' &&
+      (session.botId !== this.primaryBot?.id || (session.effort && session.effort !== this.primaryBot.effort)))) {
       await this.reloadView()
     }
   }
@@ -950,6 +951,8 @@ class AppState {
       (list) => (this.bots = list),
       () => void this.loadBots()
     )
+    if (bots.ok && this.isPrimary && this.primaryBot?.id === id && patch.effort !== undefined && this.chat.effort && patch.effort !== this.chat.effort)
+      await this.reloadView()
     return bots.ok
   }
 
@@ -1426,10 +1429,10 @@ class AppState {
     }
     const view = this.view
     if (!view) return
-    // In the primary conversation these are the bot's defaults. Jobs have local overrides.
-    const { model, effort, ...rest } = patch
-    if (this.isPrimary && (model !== undefined || effort !== undefined) && this.primaryBot) {
-      await this.updateBot(this.primaryBot.id, { ...(model !== undefined ? { model } : {}), ...(effort !== undefined ? { effort } : {}) })
+    // Primary effort is saved with the session so Auto and a deliberate choice are distinct.
+    const { model, ...rest } = patch
+    if (this.isPrimary && model !== undefined && this.primaryBot) {
+      await this.updateBot(this.primaryBot.id, { model })
       if (Object.keys(rest).length === 0) return
       patch = rest
     }
@@ -1450,7 +1453,16 @@ class AppState {
       },
       () => api.sessions.update(id, patch)
     )
+    if (ok.ok && view.session.kind === 'primary' && patch.effort) await this.loadBots()
     if (ok.ok && this.view?.session.id === id) await this.reloadView()
+  }
+
+  async updateWorker(id: string, patch: Pick<SessionPatch, 'model' | 'effort'>) {
+    const detail = this.jobDetail
+    if (!detail?.bots.some((b) => b.threadId === id && b.worker)) return
+    if (this.view?.session.id === id) return this.updateSession(patch)
+    await this.attempt(() => api.sessions.update(id, patch))
+    await this.loadJobDetail(detail.job.id)
   }
 
   /** The thread a message is in: in the primary's conversation, each turn is in its job's. */
@@ -1824,11 +1836,14 @@ class AppState {
     return true
   }
 
+  private detailLoad = new Latest()
   async loadJobDetail(jobId: string | null) {
     if (!jobId) return void (this.jobDetail = null)
+    if (this.view?.session.jobId !== jobId) return
+    const load = this.detailLoad.take()
     const detail = await this.attempt(() => api.jobs.detail(jobId))
     const open = this.view?.session
-    if (detail && open && open.kind !== 'primary' && open.jobId === jobId) this.jobDetail = detail
+    if (load.current() && detail && open && open.kind !== 'primary' && open.jobId === jobId) this.jobDetail = detail
   }
 
   private onEvent(e: StreamEvent) {
@@ -1892,7 +1907,8 @@ class AppState {
         // A gap, or a device that missed the start of the round, needs a snapshot.
       }
       this.refreshSessionsSoon()
-      if (this.jobDetail && this.view?.session.id === e.sessionId) void this.loadJobDetail(this.jobDetail.job.id)
+      if (this.jobDetail && (this.view?.session.id === e.sessionId || this.jobDetail.bots.some((b) => b.threadId === e.sessionId)))
+        void this.loadJobDetail(this.jobDetail.job.id)
       if (this.appendTurn(e)) return
       if (this.view?.session.id === e.sessionId) void this.requestRefresh()
       return
@@ -1948,7 +1964,10 @@ class AppState {
     if (e.type === 'jobs') {
       // Summaries and usage land in bursts after each reply: one reload for them all.
       clearTimeout(this.jobsTimer)
-      this.jobsTimer = setTimeout(() => void this.refreshJobs(), 120)
+      this.jobsTimer = setTimeout(() => {
+        void this.refreshJobs()
+        if (this.view?.session.jobId) void this.loadJobDetail(this.view.session.jobId)
+      }, 120)
       return
     }
     if (e.type === 'memory') {

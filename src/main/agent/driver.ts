@@ -75,6 +75,7 @@ export interface ReplyRequest {
 }
 
 export interface ReplyHooks {
+  modelRequest?: Options['onModelRequest']
   text(delta: string): void
   step(step: Step): Promise<void>
   attach(file: NewAttachmentInput): Promise<void>
@@ -471,6 +472,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         ...base(req.auth),
         model: req.model,
         effort: req.effort,
+        onModelRequest: hooks.modelRequest,
         supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
         computerTrace: timing?.trace,
         // Rendered on every request rather than kept from the first: a chat's instructions and

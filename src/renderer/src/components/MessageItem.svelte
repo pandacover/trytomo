@@ -244,6 +244,14 @@
 {:else if message.post || (message.role === 'user' && message.authorBotId)}
   <div class="msg {message.post?.kind === 'report' ? '-mx-4' : ''} {far ? 'far' : ''}">
     <PostCard {message} {fresh} {repeatedReport} />
+    {#if primary && node.jobId && message.post?.kind === 'report' && !repeatedReport}
+      {@const job = app.jobs.find((j) => j.id === node.jobId)}
+      {#if job}
+        <button class="btn quiet sm mt-1" onclick={() => app.openJob(job)}>
+          <Icon name="jobCard" size={16} />Open job
+        </button>
+      {/if}
+    {/if}
     {#if queued}{@render queuedNote('mt-2 pl-2')}{/if}
   </div>
 {:else if message.role === 'user'}

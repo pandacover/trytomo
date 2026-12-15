@@ -2,7 +2,7 @@
 // Each post becomes a new turn, queued if the recipient is already replying.
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
-import type { Bot, BotPatch } from '@shared/types'
+import type { Bot, BotPatch, Effort } from '@shared/types'
 import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, type Verdict, cleanRules, ruleValue } from '@shared/rules'
 import { EFFORTS, MODELS, isOpenAIModel, modelName } from '@shared/models'
 import { ellipsize } from '@shared/steps'
@@ -14,7 +14,8 @@ export interface TeamDeps {
   readonly who: (ctx: RunContext) => { me: Bot; primary: Bot; bots: Bot[]; place: TeamPlace; connections?: Connections | undefined }
   readonly startJob: (
     ctx: RunContext,
-    input: { bot: string; task: string; title?: string | undefined; subTask?: boolean | undefined; mode?: 'do' | 'teach' | undefined; attachmentIds?: string[] }
+    input: { bot: string; task: string; title?: string | undefined; subTask?: boolean | undefined; mode?: 'do' | 'teach' | undefined; attachmentIds?: string[] },
+    explicitEffort: Effort | null
   ) => Promise<TeamResult>
   readonly message: (ctx: RunContext, input: { text: string; to?: string | undefined; thread?: string | undefined }, signal: AbortSignal) => Promise<TeamResult>
   readonly listJobs: (ctx: RunContext) => Promise<TeamResult>
@@ -184,7 +185,7 @@ ${roster}`
 
 /** The tool set, for a reply of any bot. */
 export const teamModule =
-  (deps: TeamDeps): ToolModuleFactory =>
+  (deps: TeamDeps, explicitEffort: Effort | null = null): ToolModuleFactory =>
   (ctx) => {
     const { me, primary, bots, place, connections } = deps.who(ctx)
     const createGroup = tool(
@@ -216,7 +217,7 @@ export const teamModule =
             'For work on the computer: "teach" when the user wants to be shown how (the thread guides them on screen, step by step, and they do it themselves), "do" when they want it done. Left out, it follows how the user\'s message reads'
           )
       },
-      (a) => guarded(ctx, () => deps.startJob(ctx, { bot: a.bot, task: a.task, title: a.title, subTask: a.sub_task, mode: a.mode, attachmentIds: a.attachment_ids })),
+      (a) => guarded(ctx, () => deps.startJob(ctx, { bot: a.bot, task: a.task, title: a.title, subTask: a.sub_task, mode: a.mode, attachmentIds: a.attachment_ids }, explicitEffort)),
       { searchHint: 'start_job: delegate, hand off work to a bot or to yourself, open a job, do something that takes steps' }
     )
     const message = tool(

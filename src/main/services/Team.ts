@@ -269,7 +269,7 @@ export class Team extends Context.Service<
             step: { tool: 'team_group', label: `Created group “${group.title}”`, detail: nameList(members), ok: true } }
         },
 
-        startJob: (ctx, input) =>
+        startJob: (ctx, input, explicitEffort) =>
           Effect.runPromise(
             Effect.gen(function* () {
               const { me, bots, place } = deps.who(ctx)
@@ -310,7 +310,10 @@ export class Team extends Context.Service<
                 if (prior) return { prior }
                 const { job } = d.createJob({ title, botId: doer.id, threadBotId: me.id, parentJobId: input.subTask ? (ctx.jobId ?? null) : null })
                 const thread = d.workerThread(job.id, doer.id, true)!
-                d.updateSession(thread.id, { computerMode: mode })
+                // Snapshot the initiating reply's model and explicit effort only for self-handoffs.
+                // Other bots use their own defaults. Existing threads keep their job overrides.
+                const selection = doer.id === me.id ? { model: d.getMessage(ctx.messageId)?.model, effort: explicitEffort } : {}
+                d.updateSession(thread.id, { computerMode: mode, ...selection })
                 const taskPost = { kind: 'task' as const, to: doer.id, state: null }
                 d.appendPost({ threadId: job.threadId!, authorBotId: me.id, text: task, post: taskPost, sourceTurnId: source })
                 const turn = d.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: task, status: 'complete', sourceTurnId: source, authorBotId: me.id, post: taskPost })
@@ -587,8 +590,9 @@ export class Team extends Context.Service<
       }
 
       // The primary always needs delegation tools, even with no other bots.
-      const module = teamModule(deps)
-      chat.provideTools((session: Session) => (session.kind === 'primary' || (session.botId && sync((d) => d.listBots().length) > 1) ? [module] : []))
+      chat.provideTools((session: Session) =>
+        session.kind === 'primary' || (session.botId && sync((d) => d.listBots().length) > 1) ? [teamModule(deps, session.effort)] : []
+      )
 
       /** Report a worker’s reply to the sender, then let Chat drain held turns. */
       const report = (messageId: string, status: MessageStatus, limited = false) =>
@@ -732,7 +736,9 @@ export class Team extends Context.Service<
         detail: (jobId) =>
           db.require('Job', (d) => {
             const job = d.getJob(jobId)
-            return job ? { job, bots: d.botsOnJob(jobId), notes: d.jobNotes(jobId), schedules: d.listSchedules({ jobId }) } : undefined
+            if (!job) return undefined
+            const bots = d.botsOnJob(jobId).map((b) => b.threadId ? { ...b, worker: d.workerSettings(b.threadId) } : b)
+            return { job, bots, notes: d.jobNotes(jobId), schedules: d.listSchedules({ jobId }) }
           }),
         createBot: (patch) => db.use((d) => d.createBot(patch)).pipe(Effect.andThen(bots), Effect.tap(() => Effect.sync(pushPresence))),
         removeBot: (id) =>

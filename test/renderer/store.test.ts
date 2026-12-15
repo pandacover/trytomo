@@ -92,6 +92,7 @@ interface Store {
   continueReply(id: string): Promise<void>
   stop(): Promise<void>
   updateBot(id: string, patch: Partial<Bot>): Promise<boolean>
+  updateWorker(id: string, patch: { model?: string | null; effort?: string | null }): Promise<void>
   updateSession(patch: { model?: string; effort?: string }): Promise<void>
   changeMcp(f: () => Promise<McpServerView[]>, predict?: (s: McpServerView[]) => McpServerView[]): Promise<boolean>
   mcpWith(id: string, input: { enabled?: boolean }): (s: McpServerView[]) => McpServerView[]
@@ -669,6 +670,24 @@ describe('settings that show at once', () => {
     await first
     expect(app.models).toEqual([{ id: 'new-model' }])
     app.settings = initial
+  })
+
+  test('job details in a shared thread change only the selected worker', async () => {
+    const edits: unknown[] = []
+    handlers.set('sessions.update', async (...args) => edits.push(args))
+    handlers.set('jobs.detail', async () => ({
+      job: job('a'),
+      bots: [{ botId: 'tomo', threadId: null }, { botId: 'scout', threadId: 'worker', worker: { model: null, effort: null, lastRun: null } }],
+      schedules: [], notes: []
+    }))
+    app.setView(viewOf('a'))
+    await tick()
+    await app.updateWorker('worker', { model: 'gpt-b', effort: 'high' })
+    await app.updateWorker('worker', { model: null, effort: null })
+    await app.updateWorker('unrelated', { effort: 'max' })
+    expect(edits).toEqual([['worker', { model: 'gpt-b', effort: 'high' }], ['worker', { model: null, effort: null }]])
+    expect(app.chat.model).toBeNull()
+    expect(app.primaryBot!.model).toBe('gpt-a')
   })
 
   test("a chat's model and effort show at once and roll back on failure", async () => {

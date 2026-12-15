@@ -7,6 +7,7 @@
   import { voice } from '@/lib/voice.svelte'
   import type { PathNode } from '@shared/types'
   import GroupHeader from './GroupHeader.svelte'
+  import JobHeader from './JobHeader.svelte'
   import GroupProgress from './GroupProgress.svelte'
   import Composer from './Composer.svelte'
   import AskCard from './AskCard.svelte'
@@ -257,13 +258,9 @@
   {#if view && app.group}
     <GroupHeader session={view.session} group={app.group} />
   {:else if view?.session.jobId && app.currentBot}
-    {@const bot = app.currentBot}
-    <header class="mt-[var(--bar-h)] flex h-12 shrink-0 items-center gap-3 px-5 max-sm:px-3">
-      <button class="btn quiet sm shrink-0" onclick={() => app.openBot(bot)}>
-        <Icon name="chevronLeft" size={16} />{bot.name} chat
-      </button>
-      <span class="truncate text-body font-medium" data-chat-title>{view.session.title}</span>
-    </header>
+    {#key view.session.id}
+      <JobHeader session={view.session} bot={app.currentBot} />
+    {/key}
   {/if}
   {#if empty}
     <div class="min-h-0 flex-1"></div>

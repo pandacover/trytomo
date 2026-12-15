@@ -1,7 +1,7 @@
 // Sessions are shared job threads, private worker threads, or primary chat.
 // via_session_id lets primary chat include legacy turns routed to job threads.
 import { randomUUID } from 'node:crypto'
-import type { Bot, BotPatch, Effort, Job, JobStatus, JobUsage, Message, MessageStatus, PathNode, Post, Role, Session } from '@shared/types'
+import type { Bot, BotPatch, Effort, Job, JobStatus, JobUsage, Message, MessageStatus, PathNode, Post, Role, Session, WorkerRun, WorkerSettings } from '@shared/types'
 import { AVATAR_TINTS } from '@shared/bots'
 import { parseContent, type ArtifactBlock } from '@shared/artifacts'
 import { cleanModules, cleanRules } from '@shared/rules'
@@ -460,9 +460,19 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
         // Words letting a primary approve for the user were said to that bot: they don't pass to another.
         run('update bots set is_primary = 0, approves_for_user = null, updated_at = ? where id = ?', Date.now(), old.id)
         run('update bots set is_primary = 1, updated_at = ? where id = ?', Date.now(), id)
+        run(`update sessions set effort = null where kind = 'primary'`)
         run(`update sessions set bot_id = ? where kind = 'primary' or (kind = 'shared' and job_id is not null and bot_id = ?)`, id, old.id)
       }),
     workerThread,
+    recordWorkerRun: (id: string, settings: WorkerRun) => {
+      run(`update sessions set worker_run = ? where id = ? and kind = 'worker'`, JSON.stringify(settings), id)
+    },
+    workerSettings: (id: string): WorkerSettings | undefined => {
+      const row = one<{ model: string | null; effort: Effort | null; worker_run: string | null }>(
+        `select model, effort, worker_run from sessions where id = ? and kind = 'worker'`, id
+      )
+      return row && { model: row.model, effort: row.effort, lastRun: parseJson<WorkerRun | null>(row.worker_run, null) }
+    },
     /** The bots on a job: its owner, then those with a thread of their own on it, then any that posted there. */
     botsOnJob: (jobId: string): Array<{ botId: string; threadId: string | null }> => {
       const job = getJob(jobId)
@@ -587,6 +597,9 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     },
     updateBot: (id: string, patch: BotPatch) => transaction(() => {
       const now = Date.now()
+      // Changing the primary bot's default in Settings retires a previous composer choice.
+      if (patch.effort !== undefined)
+        run(`update sessions set effort = null where kind = 'primary' and bot_id = ? and effort is not ?`, id, patch.effort)
       const columns = {
         name: patch.name,
         instructions: patch.instructions,

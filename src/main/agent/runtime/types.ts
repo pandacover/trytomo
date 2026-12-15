@@ -186,6 +186,8 @@ export interface Options {
   model?: string
   effort?: Effort
   supportedEfforts?: readonly Effort[]
+  /** First main request only, excluding auxiliary searches and tool-loop repeats. */
+  onModelRequest?: (model: string, effort: Effort | null) => void
   /** Disabled: no reasoning at all, where the model allows it (one-off asks). */
   thinking?: { type: 'disabled' | 'enabled' }
   systemPrompt?: { type: 'custom'; prompt: string }

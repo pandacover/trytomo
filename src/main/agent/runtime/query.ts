@@ -659,6 +659,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     id: string
   }
 
+  const mainReasoning = reasoning()
+  let onModelRequest = o.onModelRequest
   const modelCall = async (): Promise<CallResult> => {
     const tools = toolsNow()
     const byApiName = new Map(tools.map((t) => [apiName(t.name), t]))
@@ -667,7 +669,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       input: fitted(),
       ...(o.systemPrompt?.prompt ? { instructions: o.systemPrompt.prompt } : {}),
       ...(tools.length > 0 ? { tools: tools.map(apiTool), tool_choice: 'auto', parallel_tool_calls: true } : {}),
-      ...reasoning(),
+      ...mainReasoning,
       prompt_cache_key: sessionId,
       // Past the context window, the oldest turns are dropped instead of the call failing. A ChatGPT
       // sign-in refuses this parameter with a 400, so it is only sent with an API key.
@@ -692,7 +694,14 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     for (let attempt = 0; ; attempt++) {
       let opened = false
       try {
-        for await (const e of streamResponse(body, { ...clientOptions(step.signal), onOpen: () => (opened = true) })) {
+        for await (const e of streamResponse(body, {
+          ...clientOptions(step.signal),
+          onOpen: () => (opened = true),
+          onRequest: () => {
+            onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
+            onModelRequest = undefined
+          }
+        })) {
           handleEvent(e)
         }
         // A continuation that only repeated what was shown has nothing new to add.

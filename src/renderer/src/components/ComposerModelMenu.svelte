@@ -48,10 +48,13 @@
     <div class="flex flex-col" data-column>
       <div class="column-title">Reasoning<span class="ml-auto truncate text-caption">{name.replace(/^GPT-/, '')}</span></div>
       <div class="min-h-0 overflow-y-auto overscroll-contain" data-effort-list>
+        {#if app.isPrimary && levels.length}
+          <p class="px-2 py-1 text-caption text-fg-3">A level carries over to {app.primaryBot?.name}’s own jobs. Auto allows faster computer steps. Other bots use their own settings.</p>
+        {/if}
         {#each [...(fallback ? [null] : []), ...levels] as level (level)}
           {@const checked = level === null ? !effort : (!fallback || !!effort) && level === current}
           <button class="menu-item" aria-pressed={checked} onclick={() => { close(); void app.updateSession({ effort: level }) }}>
-            <span class="flex-1 truncate">{level ? effortNames[level] : 'Default'}</span>
+            <span class="flex-1 truncate">{level ? effortNames[level] : app.isPrimary ? 'Auto for jobs' : 'Default'}</span>
             {#if !level && fallback}<span class="text-caption text-fg-3">{effortNames[fallback]}</span>{/if}
             {#if checked}<Icon name="check" size={16} />{/if}
           </button>

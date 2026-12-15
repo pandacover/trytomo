@@ -552,7 +552,8 @@ export class Chat extends Context.Service<
           const settings = yield* settingsStore.get
           const session = yield* db.require('Session', (d) => d.getSession(assistant.sessionId))
           const bot = yield* db.use((d) => d.botOf(session.id))
-          const runOn = chatModel(assistant.model, settings, bot.model) ?? settings.defaultModel
+          // Continuing a worker also picks up edits made while it was paused.
+          const runOn = chatModel(session.kind === 'worker' ? session.model : assistant.model, settings, bot.model) ?? settings.defaultModel
           model = runOn
           const auth = yield* authFor(settings)
           const bots = yield* db.use((d) => d.listBots())
@@ -644,7 +645,16 @@ export class Chat extends Context.Service<
             .filter(Boolean)
             .join('\n\n')
           const activity = startActivity({ messageId: assistant.id, sessionId: session.id, botId: bot.id }, mode)
+          const preferred = bot.effort ?? settings.effort
+          const requested = session.effort ?? (usesComputer ? lowerEffort(preferred, effortFor(runOn)) : preferred)
+          const loweredFrom = !session.effort && requested !== preferred ? preferred : null
           const hooks: ReplyHooks = {
+            modelRequest: session.kind === 'worker' ? (model, effort) => {
+              Effect.runSync(db.use((d) => d.recordWorkerRun(session.id, { model, effort, requested, loweredFrom })).pipe(
+                Effect.tap(() => Effect.sync(() => broadcaster.send({ type: 'jobs' }))),
+                quiet('Could not record worker settings', undefined)
+              ))
+            } : undefined,
             text: (delta) => Effect.runSync(Effect.forEach(buffer.push(delta), emit, { discard: true })),
             step: (step) => Effect.runPromise(endLine.pipe(Effect.andThen(emit(stepLine(step))))),
             attach: (file) => Effect.runPromise(attachToReply(assistant.id, file)),
@@ -680,8 +690,7 @@ export class Chat extends Context.Service<
                 jobId: session.jobId,
                 messageId: assistant.id,
                 model: runOn,
-                // Computer use makes many short click-and-look calls: the bot thinks at most what suits them.
-                effort: session.effort ?? (usesComputer ? lowerEffort(bot.effort ?? settings.effort, effortFor(runOn)) : (bot.effort ?? settings.effort)),
+                effort: requested,
                 instructions,
                 profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
                 prompt,

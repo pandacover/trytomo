@@ -66,7 +66,9 @@ Before sending, choose **Auto**, **Show me** or **Do it** in the **+** menu. You
 
 Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Linux uses screenshots and keyboard or pixel input. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
 
-Computer jobs default to at most Low effort on Sol and Luna and Medium on other models. You can override the effort in the model picker.
+When the primary bot hands a job to itself, the job starts with the chat’s model. Picking a reasoning level in the main composer also carries that level into new jobs the bot takes itself. Choose **Auto for jobs** to keep the chat’s effort and let computer jobs use shorter steps. Other bots start with their own defaults.
+
+Auto caps the requested effort at Low on Sol and Luna and Medium on other models. Tomo then picks a supported level, which can be higher if the model requires it. Open a job and expand its title to see each worker’s last request and any adjustment. Change the model or effort there for that worker’s next reply or continuation on this job. **Bot default** and **Auto** restore automatic choices.
 
 ## Other devices
 
