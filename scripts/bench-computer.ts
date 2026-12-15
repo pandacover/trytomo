@@ -78,7 +78,7 @@ async function simulate(name: Scenario) {
   }
   const element = (id: number) => ({
     ...target, id, type: labels ? 'Edit' : 'Button',
-    name: labels ? labels[id - 1]! : 'Save', value: values.get(id)
+    name: labels ? labels[id - 1]! : name === 'Small moving target' ? 'Find' : 'Save', value: values.get(id)
   })
   const newDraft = { ...target, id: 3, type: 'Button', name: 'New draft' }
   const document = { ...fakeShot.screen, type: 'Document', name: 'Page 0' }
@@ -199,7 +199,7 @@ async function simulate(name: Scenario) {
       if (m.type !== 'user') return
       for (const r of toolResults([m])) {
         if (r.tool_use_id === 'observe' && !r.is_error &&
-          (controls ? textOf(r).includes(name === 'Create draft' ? 'New draft' : labels?.[0] ?? 'Save')
+          (controls ? textOf(r).includes(name === 'Create draft' ? newDraft.name : element(1).name)
             : Array.isArray(r.content) && r.content.some(b => b.type === 'image'))) observed = true
         if (name === 'Mouse takeover' && r.tool_use_id === 'action_0_0') h.moveMouse(720, 500)
       }

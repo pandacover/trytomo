@@ -198,6 +198,8 @@ const allToolDefs = (d: ToolDeps) => {
     if (name === 'teach_step' && d.mode() !== 'teach') return Promise.resolve(text(DO_MODE, true))
     if (!guarded && d.control.paused()) return Promise.resolve(text('The user has taken over. Wait for their next request.', true))
     if (!d.count(opts.read ? 'read' : 'act')) return Promise.resolve(text(opts.read ? TOO_MANY_READS_TEXT : TOO_MANY_TEXT, true))
+    const intervention = guarded ? d.intervention?.() : undefined
+    if (intervention?.aborted) return Promise.resolve(text('Skipped without running. The user interrupted this action.', true))
     if (sensitiveEntry && name === 'look_at_screen') return Promise.resolve(text(withheld, true))
     const approval = d.approvalCount()
     const inputCount = d.control.inputCount()
@@ -241,7 +243,6 @@ const allToolDefs = (d: ToolDeps) => {
     const operation = guarded ? Effect.andThen(d.control.checkInput, withFeedback) : withFeedback
     // MCP may cancel one call while its reply is still alive (e.g. timeout).
     const request = (opts.request as { signal?: AbortSignal } | undefined)?.signal
-    const intervention = guarded ? d.intervention?.() : undefined
     // Invalidate the native dispatch generation synchronously, even if the
     // approval result and correction arrive in the same event-loop turn.
     intervention?.addEventListener('abort', d.control.interrupt, { once: true })

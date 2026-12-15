@@ -35,7 +35,7 @@ const sampleJs = (intent: Intent) => `(() => {
     if (document.readyState === 'loading' || action.kind === 'navigation') return null
     if (action.kind === 'scroll') return [scrollX, scrollY]
     if (action.kind === 'tab') return active !== document.body && visible(active) ? key(active) : null
-    const el = action.ref ? globalThis.tomo?.refs.get(action.ref)?.el
+    const el = action.ref ? globalThis[Symbol.for('tomo.observation')]?.refs.get(action.ref)?.el
       : document.elementFromPoint(action.x, action.y)
     if (!el) return null
     const controls = el.getAttribute('aria-controls')

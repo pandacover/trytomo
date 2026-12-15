@@ -10,10 +10,10 @@ Linux, Xvfb, software rendering, 20 samples per case and version. Times are in m
 
 | Scenario | d255b4a median | d255b4a p95 | Readiness median | Readiness p95 |
 | --- | ---: | ---: | ---: | ---: |
-| Type in a field | 518 | 523 | 111 | 117 |
-| Menu enabled after 260 ms | 868 | 868 | 340 | 348 |
-| Redirect after 150 ms | 868 | 870 | 616 | 618 |
-| Unchanged screen | 867 | 868 | 517 | 518 |
-| Continuous animation | 1566 | 1568 | 516 | 518 |
+| Type in a field | 518 | 519 | 113 | 117 |
+| Menu enabled after 260 ms | 867 | 868 | 347 | 352 |
+| Redirect after 150 ms | 867 | 869 | 614 | 620 |
+| Unchanged screen | 867 | 868 | 515 | 526 |
+| Continuous animation | 1564 | 1568 | 515 | 518 |
 
 The animation case includes Chromium’s scheduling of input in a hidden webview. Its timing can vary with the display and compositor. Use these numbers for comparing the local fixtures only.

@@ -124,7 +124,7 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const protectedField = el => fields.state.has(el)
   const subject = control || el
   const form = subject.form || subject.closest('form')
-  const scope = form || subject.closest('[role=dialog],dialog,relatedet,section,article,main') || document.body
+  const scope = form || subject.closest('[role=dialog],dialog,fieldset,section,article,main') || document.body
   const name = field => field.getAttribute('aria-label') || field.labels?.[0]?.innerText ||
     (!field.isContentEditable && !protectedField(field) && field.innerText) ||
     (field.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(field.type) && (field.value || field.alt)) || field.placeholder || field.title || field.name || ''

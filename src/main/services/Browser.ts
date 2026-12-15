@@ -707,6 +707,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             yield* moveCursor(w / 2, h / 2)
             yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards)
             yield* settle
+            // Scrolling is itself an explicit read. An approved read can include
+            // the new viewport unless permission was revoked during settlement.
+            const blocked = guards?.beforeInput?.()
+            if (blocked) return yield* Effect.fail(fail(blocked))
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
 

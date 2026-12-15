@@ -252,7 +252,7 @@ export class Chat extends Context.Service<
       const gateFor = (bot: Bot, session: Session, messageId: string): Gate => ({
         decide: (tool, input) => {
           // Bot settings can change while a worker is running or a card is open.
-          const current = tool.startsWith('mcp__browser__')
+          const current = tool.startsWith('mcp__browser__') || tool.startsWith('mcp__computer__')
             ? Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
             : bot
           const decision = decideAccess(current ?? { ...bot, modules: [] }, tool, input)
@@ -325,7 +325,8 @@ export class Chat extends Context.Service<
             ? [
                 (ctx: Parameters<ToolModuleFactory>[0]) =>
                   computer.module(ctx, {
-                    intervention,
+                    intervention: () => inbox.get(session.id)?.length || stopRequested.has(messageId)
+                      ? AbortSignal.abort() : intervention(),
                     mode: () => computerReplies.get(ctx.messageId)?.mode ?? 'teach',
                     setMode: (mode) => void switchMode(ctx.sessionId, ctx.messageId, mode),
                     stop: () => void Effect.runFork(stop(ctx.messageId)),
