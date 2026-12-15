@@ -8,30 +8,65 @@ export interface PlannedCall {
 }
 
 const desktop = 'mcp__computer__'
+const browser = 'mcp__browser__'
+// Only these reads have their own page. A read of the shared panel can depend
+// on a failed navigation, and must not report the previous page as its result.
+const independentRead = ({ name, input, def }: PlannedCall) =>
+  def?.readOnly && (name === browser + 'search' ||
+    (name === browser + 'read' && typeof input.url === 'string' && input.url.trim().length > 0))
+const ACT = ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'] as const
+export const ACT_TOOLS = new Set<string>(ACT.map(n => desktop + n))
+export const desktopAction = (call: PlannedCall) => ACT_TOOLS.has(call.name) || call.name === desktop + 'reveal_file'
+const browserInputs = new Set(['navigate', 'history', 'click', 'type', 'press', 'scroll'].map(name => browser + name))
+export const browserAction = (call: PlannedCall) => browserInputs.has(call.name)
 const observation = new Set(['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'wait'])
 
+const liveStep = ({ name, input }: PlannedCall) =>
+  ((name === desktop + 'click' || name === desktop + 'type_text') && input.target != null) ||
+  (name === desktop + 'focus_window' && (input.expect as { target?: unknown } | undefined)?.target != null)
+
 /**
- * A response can contain several desktop actions. The model has only seen the
+ * A response can contain several browser and desktop actions. The model has only seen the
  * screen from before that response. A local check can authorize the next
  * semantic step, but cannot reinterpret preplanned pixels on a new screen.
  */
 export const desktopBatch = (calls: PlannedCall[]) => {
-  if (!calls.some((c) => c.name.startsWith(desktop))) return null
+  if (!calls.some((c) => c.name.startsWith(desktop) || c.name.startsWith(browser))) return null
+  const deadline = calls.some(liveStep) ? performance.now() + 12_000 : undefined
+  let steps = 0
   let changed = false
   let needsCheck = false
   let skipped: string | undefined
+  let reason: 'pixels' | 'unverified' | 'failed' | 'replan' = 'replan'
   return {
-    before({ name, input, def }: PlannedCall): string | undefined {
+    deadline,
+    get reason() { return reason },
+    before(call: PlannedCall): string | undefined {
+      if (independentRead(call)) return undefined
+      const { name, input, def } = call
       if (skipped) return skipped
       const tool = name.startsWith(desktop) ? name.slice(desktop.length) : ''
-      if (changed && tool && (input.x != null || input.from_x != null || input.region != null || input.inspect != null))
+      if (changed && tool && (input.x != null || input.from_x != null || input.paths != null || input.region != null || input.inspect != null)) {
+        reason = 'pixels'
         return (skipped = 'The screen may have changed since you chose these pixels. Inspect the latest frame and choose the target again.')
-      if (needsCheck && !observation.has(tool) && !def?.readOnly)
+      }
+      if (needsCheck && !observation.has(tool) && !def?.readOnly) {
+        reason = 'unverified'
         return (skipped = 'The preceding action has no verified outcome. Check its result before deciding what to do next.')
+      }
+      if (deadline != null) {
+        if (++steps > 6 || performance.now() >= deadline)
+          return (skipped = 'Named plan limit reached. Review completed steps and plan again.')
+        if (tool === 'ask_approval' || tool === 'teach_step')
+          return (skipped = 'End the plan before approval or guidance. Request it separately.')
+        if (!liveStep(call) || (changed && tool === 'focus_window'))
+          return (skipped = 'Use a separate response for other actions. Only an initial window switch may precede named steps.')
+      }
       return undefined
     },
     after({ name, def }: PlannedCall, result: { failed?: boolean; replan?: boolean; verified?: boolean }) {
       if (result.failed || result.replan) {
+        reason = result.failed ? 'failed' : 'replan'
         skipped = 'Review the preceding result and any new instructions before deciding what to do next.'
         return
       }
@@ -46,7 +81,7 @@ export const desktopBatch = (calls: PlannedCall[]) => {
       if (tool === 'clear_highlight' || tool === 'remember') return
       if (observation.has(tool) || def?.readOnly) return
       changed = true
-      needsCheck = !tool || !result.verified
+      needsCheck = !(tool || name.startsWith(browser)) || !result.verified
     }
   }
 }

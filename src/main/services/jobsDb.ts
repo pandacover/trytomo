@@ -1,7 +1,7 @@
 // Sessions are shared job threads, private worker threads, or primary chat.
 // via_session_id lets primary chat include legacy turns routed to job threads.
 import { randomUUID } from 'node:crypto'
-import type { Bot, BotPatch, Effort, Job, JobStatus, JobUsage, Message, MessageStatus, PathNode, Post, Role, Session } from '@shared/types'
+import type { Bot, BotPatch, Effort, Job, JobStatus, JobUsage, Message, MessageStatus, PathNode, Post, Role, Session, WorkerRun, WorkerSettings } from '@shared/types'
 import { AVATAR_TINTS } from '@shared/bots'
 import { parseContent, type ArtifactBlock } from '@shared/artifacts'
 import { cleanModules, cleanRules } from '@shared/rules'
@@ -460,9 +460,19 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
         // Words letting a primary approve for the user were said to that bot: they don't pass to another.
         run('update bots set is_primary = 0, approves_for_user = null, updated_at = ? where id = ?', Date.now(), old.id)
         run('update bots set is_primary = 1, updated_at = ? where id = ?', Date.now(), id)
+        run(`update sessions set effort = null where kind = 'primary'`)
         run(`update sessions set bot_id = ? where kind = 'primary' or (kind = 'shared' and job_id is not null and bot_id = ?)`, id, old.id)
       }),
     workerThread,
+    recordWorkerRun: (id: string, settings: WorkerRun) => {
+      run(`update sessions set worker_run = ? where id = ? and kind = 'worker'`, JSON.stringify(settings), id)
+    },
+    workerSettings: (id: string): WorkerSettings | undefined => {
+      const row = one<{ model: string | null; effort: Effort | null; worker_run: string | null }>(
+        `select model, effort, worker_run from sessions where id = ? and kind = 'worker'`, id
+      )
+      return row && { model: row.model, effort: row.effort, lastRun: parseJson<WorkerRun | null>(row.worker_run, null) }
+    },
     /** The bots on a job: its owner, then those with a thread of their own on it, then any that posted there. */
     botsOnJob: (jobId: string): Array<{ botId: string; threadId: string | null }> => {
       const job = getJob(jobId)
@@ -478,12 +488,22 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     },
     appendPost,
     /** A retry may change the title or refer to the same bot by id instead of name. */
-    priorPost: (source: string, kind: 'task' | 'message', to: string | null, text: string, threadId?: string) => {
+    priorPost: (source: string, kind: 'task' | 'message', to: string | null, text: string, { threadId, files }: { threadId?: string; files?: readonly string[] }) => {
+      // Each copied attachment has a fresh id and keeps its unique upload path.
+      // Match the set on the worker's initial turn, never on the shared post.
       const row = one<{ id: string; job_id: string }>(
         `select m.id, s.job_id from messages m join sessions s on s.id = m.session_id
          where m.source_turn_id = ? and m.role = 'assistant' and m.post_kind = ? and m.post_to is ? and m.content = ?
-           and (? is null or m.session_id = ?) order by m.seq limit 1`,
-        source, kind, to, text, threadId ?? null, threadId ?? null
+           and (? is null or m.session_id = ?)
+           and (m.post_kind != 'task' or (
+             select json_group_array(a.path order by a.path)
+             from messages turn join sessions worker on worker.id = turn.session_id
+               join attachments a on a.message_id = turn.id
+             where turn.source_turn_id = m.source_turn_id and turn.post_kind = 'task'
+               and worker.kind = 'worker' and worker.job_id = s.job_id and worker.bot_id = m.post_to
+           ) = (select json_group_array(path order by path) from attachments where id in (select value from json_each(?))))
+         order by m.seq limit 1`,
+        source, kind, to, text, threadId ?? null, threadId ?? null, JSON.stringify(files ?? [])
       )
       return row && { jobId: row.job_id, post: getMessage(row.id)?.post }
     },
@@ -534,7 +554,7 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
       all<{ id: string }>(
         `select distinct m.session_id as id from messages m left join messages c on c.id = m.active_child_id
           where m.role = 'user' and (c.id is null or c.role = 'user' or c.post_kind is not null)
-            and m.session_id not in (select id from sessions where kind = 'group')`
+            and m.session_id not in (select id from sessions where kind = 'group' or (kind = 'worker' and bot_id is null))`
       ).map((r) => r.id),
     /** Posts are delivered in order. The latest bot turn is the recovery cursor. */
     lastBotTurnSeq: (sessionId: string): number =>
@@ -577,6 +597,9 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     },
     updateBot: (id: string, patch: BotPatch) => transaction(() => {
       const now = Date.now()
+      // Changing the primary bot's default in Settings retires a previous composer choice.
+      if (patch.effort !== undefined)
+        run(`update sessions set effort = null where kind = 'primary' and bot_id = ? and effort is not ?`, id, patch.effort)
       const columns = {
         name: patch.name,
         instructions: patch.instructions,
@@ -605,8 +628,11 @@ export const makeJobsDb = ({ all, one, run, transaction, getSession, createSessi
     },
     /** The bot a thread belongs to; threads from before bots count as the primary's. */
     botOf: (sessionId: string): Bot => {
-      const row = one<{ bot_id: string | null }>('select bot_id from sessions where id = ?', sessionId)
-      return (row?.bot_id ? getBot(row.bot_id) : undefined) ?? primaryBot()
+      const row = one<{ bot_id: string | null; kind: string }>('select bot_id, kind from sessions where id = ?', sessionId)
+      const bot = row?.bot_id ? getBot(row.bot_id) : undefined
+      // Deleted workers retain readable history, but their tasks cannot acquire the primary's permissions.
+      if (!bot && row?.kind === 'worker') throw new Error('The bot assigned to this worker thread was deleted.')
+      return bot ?? primaryBot()
     },
     // A direct conversation has a bot but no job. Its history stays independent of delegated work.
     botChat: (botId: string) => transaction(() => {

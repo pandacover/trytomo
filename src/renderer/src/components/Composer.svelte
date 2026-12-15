@@ -529,8 +529,8 @@
       <ComposerModelMenu
         {model}
         {onmodel}
-        effort={app.isPrimary ? botEffort : app.chat.effort}
-        inherited={app.isPrimary ? undefined : defaultEffort}
+        effort={app.chat.effort}
+        inherited={app.isPrimary ? botEffort : defaultEffort}
       />
     {/if}
     <button

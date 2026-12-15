@@ -4,6 +4,7 @@ import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, 
 import type { Bot } from '@shared/types'
 import { isReadOnlyCommand } from '../computer/policy'
 import { DENIED, ownsTool, type RunContext, type ToolModuleFactory } from './module'
+import { pressedLabel, typedLabel } from './browserActivity'
 import { scrubSecrets, shownText } from './secrets'
 
 export type AccessBot = Pick<Bot, 'name' | 'modules' | 'rules' | 'isPrimary'>
@@ -23,7 +24,7 @@ const mcp = (server: string, names: readonly string[], rule: RuleId) => names.ma
 /** Every tool a tool set brings, by its full name, and the rule it falls under. Bash is decided by its command. */
 const TOOL_RULES: ReadonlyMap<string, RuleId> = new Map<string, RuleId>([
   ...mcp('computer', ['look_at_screen', 'ui_elements', 'list_windows', 'wait', 'teach_step', 'clear_highlight'], 'computer.look'),
-  ...mcp('computer', ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'move_mouse', 'open', 'focus_window'], 'computer.act'),
+  ...mcp('computer', ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'], 'computer.act'),
   ...mcp('computer', ['ask_approval'], 'computer.irreversible'),
   ...mcp('computer', ['find_files', 'reveal_file'], 'files.read'),
   ...mcp('computer', ['remember'], 'memory.save'),
@@ -111,9 +112,12 @@ const preview = (text: string, limit = 120) => {
 /** Both the card and the deputy see the actual action before any secret is substituted. */
 const computerDetail = (tool: string, a: Record<string, unknown>, target: ComputerTarget) => {
   const point = (x: unknown, y: unknown) => `(${x}, ${y})`
-  const at = a.element != null
-    ? [target.elementName && `“${preview(target.elementName, 72)}”`, `element ${a.element}`].filter(Boolean).join(' · ')
-    : a.x != null && a.y != null ? point(a.x, a.y) : 'focused control'
+  const named = a.target as { role?: string; label?: string; process?: string; window?: string } | undefined
+  const at = named?.role && named.label && named.process
+    ? preview([named.process, named.window, `${named.role} “${named.label}”`].filter(Boolean).join(' · '), 180)
+    : a.element != null
+      ? [target.elementName && `“${preview(target.elementName, 72)}”`, `element ${a.element}`].filter(Boolean).join(' · ')
+      : a.x != null && a.y != null ? point(a.x, a.y) : 'focused control'
   const action = () => {
     switch (tool) {
       case 'click': {
@@ -129,6 +133,15 @@ const computerDetail = (tool: string, a: Record<string, unknown>, target: Comput
         const direction = a.horizontal ? (amount < 0 ? 'left' : 'right') : (amount < 0 ? 'up' : 'down')
         return `Scroll ${direction} ${Math.abs(amount)} · ${at}`
       }
+      case 'pointer_path': {
+        const paths = Array.isArray(a.paths) ? a.paths : []
+        const strokes = paths.map(p => {
+          const pts = Array.isArray(p?.points) ? p.points : []
+          const first = pts[0], last = pts.at(-1)
+          return `${point(first?.x, first?.y)} → ${point(last?.x, last?.y)} (${pts.length} points, ${p?.duration_ms} ms)`
+        })
+        return `Draw ${strokes.join(', ')}${a.surface ? ` · surface ${a.surface}, tool ${a.tool}` : ''}`
+      }
       case 'drag': return `Drag ${point(a.from_x, a.from_y)} → ${point(a.to_x, a.to_y)}`
       case 'open': return `Open ${a.target}`
       case 'focus_window': return `Switch to ${a.title}`
@@ -140,6 +153,8 @@ const computerDetail = (tool: string, a: Record<string, unknown>, target: Comput
 
 /** What the call will act on, for the card: its main arguments. */
 export const callDetail = (input: Record<string, unknown>, tool = '', target: ComputerTarget = {}): string => {
+  if (tool === 'mcp__browser__type') return `Type ${typedLabel(String(input.text ?? ''))} into ${input.ref}${input.submit ? ' and press Enter' : ''}`
+  if (tool === 'mcp__browser__press') return `Press ${pressedLabel(String(input.keys ?? ''))}`
   if (TOOL_RULES.get(tool) === 'computer.act') return computerDetail(tool.slice('mcp__computer__'.length), input, target)
   return DETAIL_KEYS.flatMap((k) => {
     const v = input[k]

@@ -116,10 +116,26 @@ export interface Post {
 /** What a bot is doing, shown on its avatar. */
 export type Presence = 'idle' | 'thinking' | 'working' | 'waiting' | 'stuck' | 'done'
 
+export interface WorkerSettings {
+  /** Overrides for subsequent turns, independent of the most recent request. */
+  model: string | null
+  effort: Effort | null
+  lastRun: WorkerRun | null
+}
+
+export interface WorkerRun {
+  model: string
+  /** Null means the request omitted the reasoning parameter. */
+  effort: Effort | null
+  requested: Effort
+  /** When set, automatic computer use lowered this default before checking model support. */
+  loweredFrom: Effort | null
+}
+
 export interface JobDetail {
   job: Job
-  /** The owner first, then the others in the order they joined. `threadId` is the bot's own thread on the job (none for the primary). */
-  bots: Array<{ botId: string; threadId: string | null }>
+  /** The owner first. Even the primary can have its own worker thread. */
+  bots: Array<{ botId: string; threadId: string | null; worker?: WorkerSettings }>
   notes: MemoryRecord[]
   /** Its active schedules (services/Scheduler.ts), soonest first. */
   schedules: Schedule[]

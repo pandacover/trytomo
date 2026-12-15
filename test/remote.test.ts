@@ -135,6 +135,8 @@ describe('what a paired device may call', () => {
     expect(echoes('groups:memory', ['g'], null)).toEqual([])
     expect(echoes('jobs:send', [{}], { session: { id: 'p' } })).toEqual([{ type: 'thread', sessionId: 'p' }, { type: 'jobs' }])
     expect(echoes('sessions:markRead', ['s1'], null)).toEqual([{ type: 'sessions' }])
+    expect(echoes('sessions:update', ['s1', { effort: 'high' }], null)).toEqual([{ type: 'thread', sessionId: 's1' }, { type: 'bots' }])
+    expect(echoes('sessions:update', ['s1', { effort: null }], null)).toEqual([{ type: 'thread', sessionId: 's1' }])
     expect(echoes('sessions:get', ['s1'], null)).toEqual([])
     expect(SYNCED.has('browser:event')).toBe(false)
   })

@@ -3,6 +3,7 @@ import { Context, Effect, Layer } from 'effect'
 import { APPROVE_ARM_MS, type ComputerDoing } from '@shared/computer'
 import { type Step, stepText } from '@shared/steps'
 import type { RunContext, ToolModule } from '../agent/module'
+import { replyActivity } from './activity'
 import { makeControl } from './control'
 import { type ApprovalKind, type Deputy, makeInteraction, type Owner, type TeachOutcome, type TeachTarget, type Waiting } from './interaction'
 import type { Platform } from './platform/types'
@@ -24,6 +25,8 @@ export type { Platform } from './platform/types'
 export { computerEffort as effortFor } from '@shared/models'
 
 export interface ModuleOptions {
+  /** A correction invalidates pending input even if the model consumes it in another result. */
+  readonly intervention?: () => AbortSignal
   readonly mode: () => Mode
   readonly setMode?: (mode: Mode) => void
   readonly stop?: () => void
@@ -40,7 +43,7 @@ export interface ComputerUseApi {
   /** Queue behind other replies' approvals. With a kind, the deputy can answer before the user sees the card. */
   readonly ask: (owner: Owner, title: string, detail: string, kind?: ApprovalKind) => Effect.Effect<boolean>
   readonly setDeputy: (deputy: Deputy | null) => void
-  /** Called with the computer tool each reply runs now, live (null once it ends); returns a function that stops listening. */
+  /** Called with the activity of each computer reply, live (null once it ends); returns a function that stops listening. */
   readonly onDoing: (listener: (e: { sessionId: string; messageId: string; doing: ComputerDoing | null }) => void) => () => void
   /** Cuts off input in progress and releases every wait. Input stays off until `userTurn`. The Stop shortcut runs it. */
   readonly stop: Effect.Effect<void>
@@ -67,6 +70,8 @@ export interface ComputerUseOptions {
   readonly remember: (fact: string, ctx: RunContext) => Promise<void>
   /** How long an action gets to show its effect before the screenshot after it (tests shorten it). */
   readonly settleMs?: number
+  /** Simulated desktops can supply decoded fixtures outside Electron. */
+  readonly decodeFrame?: typeof import('./visual').decodeFrame
   /** How long content protection gets to reach the screen before a screenshot is taken (tests shorten it). */
   readonly protectMs?: number
 }
@@ -106,12 +111,12 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     }
   }
   const p = o.platform
-  const control = p ? makeControl(p, async (signal, ...args) => {
+  const control = p ? makeControl(p, async (signal, shoot) => {
     const letGo = shield()
     try {
       await shielded
       signal.throwIfAborted()
-      return await p.screenshot(...args)
+      return await shoot()
     } finally {
       letGo()
     }
@@ -123,9 +128,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   let holder: Owner | null = null
   /** Who held the computer when it was last stopped; a later holder's input is allowed again. */
   let stoppedWith: Owner | null = null
-  let lastStep: string | null = null
-  /** The tool a computer reply runs now, for the notch (the newest, if several run). */
-  let now: { messageId: string; text: string } | null = null
+  // The input holder has priority over a different reply still planning.
+  const statuses = new Map<Owner, ComputerDoing>()
   const stops = new Set<() => void>()
   const owners = new Map<string, Owner>()
   const revoked = new Set<string>()
@@ -139,8 +143,17 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const w = interaction.current()
     if (w?.kind === 'approval') return { text: 'Needs your OK', waiting: true, approval: { id: w.id, title: w.title, detail: w.detail } }
     if (w?.kind === 'teach') return { text: `Your turn · ${stepText({ label: `Step ${w.step} of ${w.total}`, detail: w.instruction }, NOTCH_MAX)}`, waiting: true }
-    const doing = now?.text ?? lastStep
-    return { text: doing ? `Working · ${doing}` : 'Working', waiting: false }
+    const doing = holder ? statuses.get(holder) : statuses.values().next().value
+    return doing ? { text: doing.label, waiting: false } : null
+  }
+  const publish = (owner: Owner, doing: ComputerDoing | null) => {
+    const prev = statuses.get(owner)
+    if (doing) {
+      if (prev?.label === doing.label && prev.phase === doing.phase) return
+      statuses.set(owner, doing)
+    } else if (!statuses.delete(owner)) return
+    draw()
+    for (const f of doingListeners) f({ ...owner, doing })
   }
   const draw = () => overlay.show(acting !== null, spot, activity())
   const interaction = makeInteraction({
@@ -251,6 +264,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   const stop: Effect.Effect<void> = Effect.suspend(() => {
     stoppedWith = holder
     control?.cancel()
+    for (const owner of statuses.keys()) publish(owner, null)
     acting = null
     draw()
     return interaction.cancelAll()
@@ -260,6 +274,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const owner = owners.get(messageId)
     if (!owner) return Effect.void
     revoked.add(messageId)
+    publish(owner, null)
     if (holder === owner) {
       stoppedWith = owner
       control?.cancel()
@@ -277,6 +292,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   const module = (ctx: RunContext, opts: ModuleOptions): ToolModule => {
     if (!control || !p) throw new Error('Computer use needs Windows, macOS, or Linux with an X11 display.')
     const owner: Owner = { sessionId: ctx.sessionId, messageId: ctx.messageId }
+    const trace = ctx.computerTrace
+    const unsubscribe = trace && interaction.subscribe(w => trace.userWait(w?.messageId === owner.messageId && w.sessionId === owner.sessionId))
     owners.set(ctx.messageId, owner)
     const decide = opts.decide ?? defaultDecide
     const canObserve = () => decide('mcp__computer__look_at_screen', {}).verdict === 'allow'
@@ -294,6 +311,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
     })
     let ended = false
+    let approvalCount = 0
     let acts = 0
     let reads = 0
     let tripped = false
@@ -308,7 +326,12 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (holder === owner) return null
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
-      control.bind(() => opts.mode() === 'do' && !ended, canObserve)
+      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, (title, detail) => {
+        if (decide('mcp__computer__ask_approval', {}).verdict === 'block') return Effect.succeed(false)
+        approvalCount++
+        // A consequential dispatch always needs the user's own decision.
+        return approval(owner, title, detail).pipe(Effect.tap(ok => Effect.sync(() => { if (ok && !ended) setActing(true) })))
+      }, trace)
       if (!turned) turn()
       else {
         control.resetTakeover()
@@ -318,29 +341,13 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       return null
     }
     const stopReply = opts.stop ?? (() => {})
-    /** The last finished step's line, saved and shown; the live line goes only after it. */
-    let lastLine: Promise<void> = Promise.resolve()
-    const step = (s: Step) => {
-      lastStep = stepText(s, NOTCH_MAX)
-      draw()
-      lastLine = ctx.step(s).catch(() => undefined)
-    }
-    let doingSeq = 0
-    let showing = false
-    const doing = (d: ComputerDoing | null) => {
-      const n = ++doingSeq
-      const send = () => {
-        // A newer tool started meanwhile: its line stays.
-        if (n !== doingSeq || (!d && !showing)) return
-        showing = d !== null
-        if (d) now = { messageId: owner.messageId, text: stepText(d, NOTCH_MAX) }
-        else if (now?.messageId === owner.messageId) now = null
-        draw()
-        for (const f of doingListeners) f({ ...owner, doing: d })
-      }
-      if (d) send()
-      else void lastLine.then(send)
-    }
+    const step = (s: Step) => { void ctx.step(s).catch(() => undefined) }
+    const progress = replyActivity(
+      (doing) => {
+        if (!ended && !ctx.signal.aborted && !revoked.has(owner.messageId) && !control.stopped()) publish(owner, doing)
+      },
+      () => holder === owner && control.paused()
+    )
     if (opts.setMode) modeSetters.set(owner.messageId, opts.setMode)
     const setActing = (on: boolean) => {
       if (on) acting = owner
@@ -361,13 +368,20 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
       return false
     }
-    const end = async () => {
-      if (ended) return
+    let ending: Promise<void> | undefined
+    const end = () => ending ??= finish()
+    const finish = async () => {
       ended = true
+      unsubscribe?.()
+      trace?.userWait(false)
       if (holder === owner) {
         if (ctx.signal.aborted && !control.stopped()) control.interrupt()
+        const release = control.pathRelease()
+        if (release) await release
+        control.releaseTrace()
         holder = null
       }
+      publish(owner, null)
       owners.delete(ctx.messageId)
       revoked.delete(ctx.messageId)
       switches.delete(ctx.messageId)
@@ -379,30 +393,30 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
       stops.delete(stopReply)
       modeSetters.delete(owner.messageId)
-      doing(null)
-      if (--live === 0) {
-        overlay.stopKey(false)
-        lastStep = null
-      }
+      if (--live === 0) overlay.stopKey(false)
       draw()
     }
     if (live++ === 0) overlay.stopKey(true)
-    draw()
     stops.add(stopReply)
     // The reply's waits resolve as denied or stopped the moment it ends, even before `end` is called.
     ctx.signal.addEventListener('abort', () => void end(), { once: true })
     if (!holder) turn()
+    progress.show()
     return {
       name: SERVER,
+      activity: progress.activity,
       instructions: instructions(p.name),
       server: makeServer({
+        approvalCount: () => approvalCount,
+        intervention: opts.intervention,
+        trace,
         control,
         interaction,
         owner,
         setActing,
         remember: (fact) => o.remember(fact, ctx),
         step,
-        doing,
+        doing: progress.doing,
         mode: opts.mode,
         canObserve,
         inputSignal: () => input.signal,
@@ -410,6 +424,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         signal: ctx.signal,
         count,
         ...(o.settleMs != null ? { settleMs: o.settleMs } : {}),
+        decodeFrame: o.decodeFrame,
         shield: { leadMs: protectMs, hold: shield },
         claim
       }),

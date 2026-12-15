@@ -11,7 +11,8 @@ import { WRITING_GUIDELINES } from '../guidelines'
 import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
 import { playbookBlock } from '../reconciler'
-import { browserModule } from '../agent/browser'
+import { guardedBrowser } from '../agent/browserApproval'
+import { ruleValue } from '@shared/rules'
 import { Agent, type Auth, type PromptBlock, type ReplyHooks, SessionGone } from '../agent/driver'
 import { type PrimaryContext, judgeModel, primaryJudge, smallModelJudge } from '../agent/judge'
 import { deputyInstructions, deputyMayAnswer, deputyPrompt, parseDeputy } from '../agent/deputy'
@@ -250,25 +251,44 @@ export class Chat extends Context.Service<
       const computerOn = (session: Session, bot: Bot) => moduleOn(session, bot, 'computer') && computer.supported
       const gateFor = (bot: Bot, session: Session, messageId: string): Gate => ({
         decide: (tool, input) => {
-          const decision = decideAccess(bot, tool, input)
+          // Bot settings can change while a worker is running or a card is open.
+          const current = tool.startsWith('mcp__browser__') || tool.startsWith('mcp__computer__')
+            ? Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
+            : bot
+          const decision = decideAccess(current ?? { ...bot, modules: [] }, tool, input)
           if ((decision.rule === 'browser.act' || decision.rule === 'browser.script') &&
               (computerReplies.get(messageId)?.mode ?? (session.kind === 'worker' ? lastMode(session.id) : null)) === 'teach')
             return { ...decision, verdict: 'block', reason: 'In Show me mode, guide the user instead of operating the page for them.' }
           return decision
         },
-        ask: (ctx, title, detail, signal, rule) => Effect.runPromise(computer.ask({ sessionId: ctx.sessionId, messageId: ctx.messageId }, title, detail, rule), { signal })
+        ask: (ctx, title, detail, signal, rule) => {
+          // The desktop module already times visible cards for mixed workers.
+          // A browser-only worker can use the same queue without that module.
+          const trace = !computerOn(session, bot) && ctx.computerTrace
+          const off = trace && computer.subscribe(w => trace.userWait(w?.sessionId === ctx.sessionId && w.messageId === ctx.messageId))
+          const answer = Effect.runPromise(computer.ask({ sessionId: ctx.sessionId, messageId: ctx.messageId }, title, detail, rule), { signal })
+          return trace && off ? answer.finally(() => { off(); trace.userWait(false) }) : answer
+        }
       })
       /** What the chat's last message was read as (do it, or show me how); a follow-up like "next" keeps it. */
       const lastMode = (sessionId: string): Mode =>
         Effect.runSync(db.use((d) => d.getSession(sessionId)?.computerMode ?? 'do').pipe(Effect.orElseSucceed(() => 'do' as const)))
       const saveMode = (sessionId: string, mode: Mode) =>
         Effect.runSync(db.use((d) => d.updateSession(sessionId, { computerMode: mode })).pipe(Effect.ignore))
+      // A transition to Show me invalidates outstanding input even
+      // if the user hands control back before a pending card or glide ends.
+      const pendingInputs = new Map<string, AbortController>()
+      const revokeInput = (messageId: string) => {
+        pendingInputs.get(messageId)?.abort()
+        pendingInputs.delete(messageId)
+      }
       /** Tracked by message so Stop and mode changes reach the running computer task. */
       const switchMode = (sessionId: string, messageId: string, mode: Mode, inherited = false) => {
         const run = computerReplies.get(messageId)
         if (!run || run.sessionId !== sessionId) return false
         if (run.mode === mode) return true
         run.mode = mode
+        if (mode === 'teach') revokeInput(messageId)
         computer.modeChanged(messageId, mode)
         if (groupStops.has(messageId)) Effect.runSync(db.use((d) => d.setGroupComputerMode(sessionId, mode)).pipe(Effect.ignore))
         else Effect.runSync(db.use((d) => d.transaction(() => {
@@ -290,14 +310,30 @@ export class Chat extends Context.Service<
       const answerers: Array<(sessionId: string, text: string) => boolean> = []
       const toolSets = (session: Session, messageId: string, bot: Bot, withMemory: boolean, task: SkillTask): ToolModuleFactory[] => {
         const gate = gateFor(bot, session, messageId)
+        const intervention = () => {
+          const controller = pendingInputs.get(messageId) ?? new AbortController()
+          pendingInputs.set(messageId, controller)
+          return controller.signal
+        }
         return [
           ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
-          ...(moduleOn(session, bot, 'browser') ? [ruled(browserModule(browser), gate)] : []),
+          ...(moduleOn(session, bot, 'browser') ? [guardedBrowser(browser, {
+            gate,
+            interrupted: () => stopRequested.has(messageId) ? 'The user stopped this reply.'
+              : inbox.get(session.id)?.length ? 'The worker received new instructions.' : null,
+            intervention,
+            allowsSubmission: () => {
+              const current = Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
+              return !!current && ruleValue(current.rules, 'computer.irreversible') !== 'block'
+            }
+          })] : []),
           ...(computerOn(session, bot)
             ? [
                 (ctx: Parameters<ToolModuleFactory>[0]) =>
                   computer.module(ctx, {
+                    intervention: () => inbox.get(session.id)?.length || stopRequested.has(messageId)
+                      ? AbortSignal.abort() : intervention(),
                     mode: () => computerReplies.get(ctx.messageId)?.mode ?? 'teach',
                     setMode: (mode) => void switchMode(ctx.sessionId, ctx.messageId, mode),
                     stop: () => void Effect.runFork(stop(ctx.messageId)),
@@ -348,6 +384,7 @@ export class Chat extends Context.Service<
         }
       }
       const endActivity = (messageId: string) => {
+        revokeInput(messageId)
         groupStops.delete(messageId)
         computerReplies.delete(messageId)
         if (runningReplies.delete(messageId)) active()
@@ -526,7 +563,8 @@ export class Chat extends Context.Service<
           const settings = yield* settingsStore.get
           const session = yield* db.require('Session', (d) => d.getSession(assistant.sessionId))
           const bot = yield* db.use((d) => d.botOf(session.id))
-          const runOn = chatModel(assistant.model, settings, bot.model) ?? settings.defaultModel
+          // Continuing a worker also picks up edits made while it was paused.
+          const runOn = chatModel(session.kind === 'worker' ? session.model : assistant.model, settings, bot.model) ?? settings.defaultModel
           model = runOn
           const auth = yield* authFor(settings)
           const bots = yield* db.use((d) => d.listBots())
@@ -573,6 +611,14 @@ export class Chat extends Context.Service<
             if (gone.size > 0) lineage = yield* db.use((d) => d.lineageUntil(assistant.parentId!, plannable(look)))
             const plan = yield* db.use((d) => planTurn(lineage, assistant, partial !== null, look))
             const prompt = yield* promptFor(plan, partial, browserLesson ? 'teach' : mode ?? handoffMode, pausedFor, nameOf)
+            // Images have no filename in their model block. Give the delegating bot a
+            // source list in the same order, scoped to this request even on replay.
+            const source = plan.turns.findLast(m => m.role !== 'user' || !m.authorBotId)
+            if (bot.isPrimary && (session.kind === 'primary' || session.kind === 'shared' && session.jobId) &&
+                source?.role === 'user' && !source.post && source.attachments.length) {
+              const files = source.attachments.map(({ id, name }) => ({ id, name }))
+              prompt.unshift({ type: 'text', text: `Current request attachments for start_job, in order: ${JSON.stringify(files)}` })
+            }
             if (jobs) prompt.unshift({ type: 'text', text: jobs })
             if (hint) prompt.unshift({ type: 'text', text: hint })
             // Claim the session before starting so concurrent replies can decide whether to fork.
@@ -610,7 +656,16 @@ export class Chat extends Context.Service<
             .filter(Boolean)
             .join('\n\n')
           const activity = startActivity({ messageId: assistant.id, sessionId: session.id, botId: bot.id }, mode)
+          const preferred = bot.effort ?? settings.effort
+          const requested = session.effort ?? (usesComputer ? lowerEffort(preferred, effortFor(runOn)) : preferred)
+          const loweredFrom = !session.effort && requested !== preferred ? preferred : null
           const hooks: ReplyHooks = {
+            modelRequest: session.kind === 'worker' ? (model, effort) => {
+              Effect.runSync(db.use((d) => d.recordWorkerRun(session.id, { model, effort, requested, loweredFrom })).pipe(
+                Effect.tap(() => Effect.sync(() => broadcaster.send({ type: 'jobs' }))),
+                quiet('Could not record worker settings', undefined)
+              ))
+            } : undefined,
             text: (delta) => Effect.runSync(Effect.forEach(buffer.push(delta), emit, { discard: true })),
             step: (step) => Effect.runPromise(endLine.pipe(Effect.andThen(emit(stepLine(step))))),
             attach: (file) => Effect.runPromise(attachToReply(assistant.id, file)),
@@ -646,8 +701,7 @@ export class Chat extends Context.Service<
                 jobId: session.jobId,
                 messageId: assistant.id,
                 model: runOn,
-                // Computer use makes many short click-and-look calls: the bot thinks at most what suits them.
-                effort: session.effort ?? (usesComputer ? lowerEffort(bot.effort ?? settings.effort, effortFor(runOn)) : (bot.effort ?? settings.effort)),
+                effort: requested,
                 instructions,
                 profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
                 prompt,
@@ -851,7 +905,10 @@ export class Chat extends Context.Service<
         })
         const busy = !turn.started
         const steering = busy && session.kind === 'worker'
-        if (steering) inbox.set(session.id, [...(inbox.get(session.id) ?? []), turn.userId])
+        if (steering) {
+          inbox.set(session.id, [...(inbox.get(session.id) ?? []), turn.userId])
+          for (const reply of runningReplies.values()) if (reply.sessionId === session.id) revokeInput(reply.messageId)
+        }
         // Held, but the reply may have ended since `busy` was read (its drain saw nothing then): answer it now.
         if (busy && (yield* drain(session.id).pipe(Effect.orElseSucceed(() => false)))) return { messageId: turn.userId, started: true, steering: false }
         return { messageId: turn.userId, started: turn.started, steering }

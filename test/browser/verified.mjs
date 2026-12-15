@@ -1,0 +1,252 @@
+// bun test/browser/verified.mjs — hidden local webview, temporary profile, no model or network.
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ManagedRuntime } from 'effect'
+import { browserAuthorization } from '../../src/main/agent/browserApproval'
+import { Browser } from '../../src/main/services/Browser'
+
+if (!process.versions.electron) {
+  const dir = mkdtempSync(join(tmpdir(), 'tomo-browser-check-'))
+  try {
+    const bundle = join(dir, 'verified.cjs')
+    const built = spawnSync('bun', ['build', process.argv[1], '--target=node', '--format=cjs', '--external=electron', '--outfile', bundle], { stdio: 'inherit' })
+    assert.equal(built.status, 0)
+    const env = { ...process.env }
+    delete env.ELECTRON_RUN_AS_NODE
+    const run = spawnSync(require('electron'), ['--disable-gpu', bundle, dir], { env, stdio: 'inherit', timeout: 30000 })
+    if (run.error) throw run.error
+    process.exitCode = run.status ?? 1
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+} else {
+  const { app, BrowserWindow, webContents } = require('electron')
+  const dir = process.argv.at(-1)
+  app.setPath('userData', dir)
+  app.whenReady().then(async () => {
+    writeFileSync(join(dir, 'host.html'), '<webview style="width:740px;height:500px" src="about:blank"></webview>')
+    const host = new BrowserWindow({ show: false, webPreferences: { webviewTag: true } })
+    const attached = once(host.webContents, 'did-attach-webview')
+    await host.loadFile(join(dir, 'host.html'))
+    const [, wc] = await attached
+    const rt = ManagedRuntime.make(Browser.layer(() => {}, (id) => webContents.fromId(id)))
+    try {
+      const b = await rt.runPromise(Browser)
+      const run = (effect) => rt.runPromise(effect)
+      await run(b.attach(wc.id))
+      await run(b.shown(false))
+      const js = (code) => wc.mainFrame.executeJavaScript(code)
+      const ref = (snap, label) => {
+        const line = snap.elements.split('\n').find(line => line.includes('"' + label + '"'))
+        assert.ok(line, 'Expected control ' + label)
+        return /^\[([^\]]+)\]/.exec(line)[1]
+      }
+      const fixture = `<!doctype html><title>Draft</title>
+        <main><div aria-label="Account Alice" data-account="alice">Alice</div>
+        <form id="draftForm">
+          <input aria-label="Recipient" value="one@example.test">
+          <input aria-label="Amount" value="12">
+          <input aria-label="Subject" value="First">
+          <button type="button">Draft</button>
+          <button type="submit">Send</button>
+        </form>
+        <input form="draftForm" aria-label="Copy" value="cc@example.test"></main>
+        <script>
+          const main = document.querySelector('main')
+          const template = main.innerHTML
+          let form, recipient, amount, subject, draft, send
+          function restore() {
+            document.onmousemove = null
+            document.querySelector('dialog')?.remove()
+            main.innerHTML = template
+            form = document.querySelector('form')
+            ;[recipient, amount, subject, draft, send] = form.elements
+            events.length = 0
+          }
+          const events = []
+          for (const e of ['mousedown','input','keydown','submit']) {
+            document.addEventListener(e, event => {
+              events.push(e)
+              if (e === 'submit') event.preventDefault()
+            })
+          }
+        </script>`
+      writeFileSync(join(dir, 'form.html'), fixture)
+      await wc.loadFile(join(dir, 'form.html'))
+      // A hidden webview dispatches its initial resize asynchronously. Let that
+      // happen before observing. It does not reliably tick requestAnimationFrame.
+      await new Promise(done => setTimeout(done, 200))
+      const reset = async () => {
+        await js('restore()')
+        return run(b.snapshot)
+      }
+      const stale = async (effect, allowed = []) => {
+        await assert.rejects(run(effect), err => err.stale === true)
+        assert.deepEqual(await js('events'), allowed)
+      }
+
+      // Exercise the real form extractor and approval policy on a local page.
+      // Supply the fixture's synthetic HTTPS origin at the policy boundary.
+      const cards = []
+      const authorize = browserAuthorization(async (_, detail) => { cards.push(detail); return true })
+      const guarded = { authorize: (p, signal) => authorize({ ...p, url: 'https://mail.test/draft' }, signal) }
+      await reset()
+      await js(`form.action = 'https://mail.test/send'
+        form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Hello</textarea>')
+        recipient.remove()`)
+      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, guarded)))
+      assert.deepEqual(await js('events'), [])
+      assert.deepEqual(cards, [])
+
+      await reset()
+      await js(`draft.innerText = 'Compose'
+        form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Hello</textarea>')
+        document.body.insertAdjacentHTML('beforeend', '<output id="clock">12:00</output>')`)
+      const composing = await run(b.snapshot)
+      await js("clock.innerText = '12:01'")
+      await run(b.click({ ref: ref(composing, 'Compose') }, guarded))
+      await js('subject.focus()')
+      await run(b.press('Ctrl+A', (await run(b.snapshot)).observation, guarded))
+      assert.deepEqual(cards, [])
+      await run(b.press('Ctrl+Enter', (await run(b.snapshot)).observation, guarded))
+      assert.equal(cards.length, 1)
+      assert.match(cards[0], /Hello/)
+      assert.match(cards[0], /one@example.test/)
+      assert.match(cards[0], /alice/)
+      const prior = await js('events')
+      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, guarded)))
+      assert.deepEqual(await js('events'), prior)
+      assert.equal(cards.length, 1)
+
+      // A valid draft must still match after the user decides. Changing a
+      // textarea's value does not fire a DOM mutation record.
+      await reset()
+      await js(`form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Original</textarea>')`)
+      const changeBody = browserAuthorization(async (_, detail) => {
+        assert.match(detail, /Original/)
+        await js("form.querySelector('textarea').value = 'Different'")
+        return true
+      })
+      await stale(b.click({ ref: ref(await run(b.snapshot), 'Send') }, {
+        authorize: (p, signal) => changeBody({ ...p, url: 'https://mail.test/draft' }, signal)
+      }))
+
+      const start = await reset()
+      assert.equal(await run(b.evaluate('return document.title')), 'Draft')
+      await assert.rejects(run(b.evaluate('document.querySelector("form").requestSubmit()')))
+      assert.deepEqual(await js('events'), [])
+      const typed = await run(b.type(ref(start, 'Subject'), 'Revised', false))
+      assert.equal(await js('subject.value'), 'Revised')
+      await run(b.click({ ref: ref(typed, 'Draft') }))
+      assert.deepEqual(await js('events'), ['mousedown', 'input', 'mousedown'])
+      await run(b.type(ref(await run(b.snapshot), 'Subject'), 'Final', true))
+      assert.deepEqual(await js('events.slice(-4)'), ['mousedown', 'input', 'keydown', 'submit'])
+
+      await reset()
+      await js(`form.insertAdjacentHTML('beforeend', '<input type="button" value="Send draft">')`)
+      const inputButton = await run(b.snapshot)
+      let subjectButton
+      await assert.rejects(run(b.click({ ref: ref(inputButton, 'Send draft') }, {
+        authorize: async proposal => { subjectButton = proposal; return false }
+      })))
+      assert.equal(subjectButton?.role, 'button')
+      assert.equal(subjectButton?.label, 'Send draft')
+      assert.deepEqual(await js('events'), [])
+
+      const down = await reset()
+      await js("send.onmousedown = () => amount.value = '900'; void 0")
+      await stale(b.click({ ref: ref(down, 'Send') }), ['mousedown'])
+      await reset()
+      await js(`form.setAttribute('action', 'https://pay.test/pay')
+        send.insertAdjacentHTML('beforebegin', '<button formaction="https://pay.test/save">Save</button>')`)
+      let preview
+      const review = { authorize: async p => { preview = p.context; return false } }
+      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, review)))
+      assert.match(preview, /Destination: https:\/\/pay.test\/pay/)
+      await js('recipient.focus()')
+      await assert.rejects(run(b.press('Enter', (await run(b.snapshot)).observation, review)))
+      assert.match(preview, /Destination: https:\/\/pay.test\/save/)
+      const reordered = await reset()
+      await js('form.prepend(send); void 0')
+      await stale(b.click({ ref: ref(reordered, 'Draft') }))
+      const replaced = await reset()
+      await js("subject.onclick = () => subject.replaceWith(subject.cloneNode()); void 0")
+      await stale(b.type(ref(replaced, 'Subject'), 'Wrong', false), ['mousedown'])
+      assert.equal(await js('form.elements[2].value'), 'First')
+
+      for (const mutate of [
+        "recipient.value = 'other@example.test'",
+        "amount.value = '1200'",
+        "form.elements[5].value = 'different@example.test'",
+        "document.querySelector('div').dataset.account = 'bob'",
+        "document.querySelector('div').setAttribute('aria-label', 'Account Bob')",
+        "send.style.transform = 'translateY(80px)'"
+      ]) {
+        const snap = await reset()
+        let prompts = 0
+        await stale(b.click({ ref: ref(snap, 'Send') }, {
+          authorize: async (proposal) => {
+            prompts++
+            assert.equal(proposal.label, 'Send')
+            assert.match(proposal.context, /one@example.test/)
+            assert.match(proposal.context, /12/)
+            assert.match(proposal.context, /Alice/)
+            await js(mutate)
+            return true
+          }
+        }))
+        assert.equal(prompts, 1)
+      }
+
+      await reset()
+      await js('recipient.focus()')
+      const focused = await run(b.snapshot)
+      await stale(b.press('Enter', focused.observation, {
+        authorize: async () => { await js('amount.focus()'); return true }
+      }))
+
+      // The pointer itself can trigger a popup after the user approves.
+      const hover = await reset()
+      await js("document.onmousemove = () => document.body.appendChild(document.createElement('dialog')).showModal(); void 0")
+      await stale(b.click({ ref: ref(hover, 'Send') }))
+
+      await reset()
+      const point = await js('({x: draft.offsetLeft + 5, y: draft.offsetTop + 5})')
+      const stable = await run(b.screenshot())
+      await run(b.click({ ...point, observation: stable.observation }))
+      assert.deepEqual(await js('events'), ['mousedown'])
+      await reset()
+      const shot = await run(b.screenshot())
+      await js("draft.style.transform = 'translateY(80px)'")
+      await stale(b.click({ ...point, observation: shot.observation }))
+
+      await reset()
+      await js(`form.insertAdjacentHTML('beforeend', '<input type="password"><input autocomplete="cc-number"><input autocomplete="one-time-code">')
+        form.elements[5].value = 'sensitive-password'
+        form.elements[6].value = '4111111111111111'
+        form.elements[7].value = '932641'`)
+      const protectedSnap = await run(b.snapshot)
+      const privateData = /sensitive-password|4111111111111111|932641/
+      assert.ok(!privateData.test(JSON.stringify(protectedSnap)), 'Protected snapshot values must be omitted')
+      assert.ok(ref(protectedSnap, 'Subject'))
+      let proposed
+      await assert.rejects(run(b.click({ ref: ref(protectedSnap, 'Send') }, {
+        authorize: async (proposal) => { proposed = proposal; return false }
+      })))
+      assert.ok(proposed)
+      assert.ok(!privateData.test(JSON.stringify(proposed)), 'Protected approval values must be omitted')
+      assert.deepEqual(await js('events'), [])
+      console.log('PASS — real browser input, stale targets, changed approvals, protected fields')
+    } finally {
+      await rt.dispose()
+      host.destroy()
+    }
+  }).then(() => app.quit(), error => {
+    console.error(error)
+    app.exit(1)
+  })
+}

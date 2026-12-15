@@ -1,6 +1,9 @@
 // bun scripts/bench-computer.ts --runs 5 [--native]
 // The simulated run exercises query, tool discovery, permissions, MCP and the loop detector.
 // No remote model, session files, real input or screen access. Native probes are separate.
+import { readFileSync } from 'node:fs'
+import { ComputerTrace } from '../src/main/computer/trace'
+import { liveReport, report, summary } from './computer-report'
 import { parseArgs } from 'node:util'
 import { replyHooks } from '../src/main/agent/driver'
 import { makeWatch } from '../src/main/agent/watch'
@@ -8,7 +11,19 @@ import { makePlatform } from '../src/main/computer/platform'
 import { disposeAll, fakeShot, harness, textOf } from '../test/computer/fakes'
 import { calls, fakeApi, opts, run, text, toolResults } from '../test/fakeResponses'
 
-const { values } = parseArgs({ options: { runs: { type: 'string', default: '5' }, native: { type: 'boolean' } } })
+const { values } = parseArgs({ options: { runs: { type: 'string', default: '5' }, native: { type: 'boolean' }, live: { type: 'string' } } })
+if (values.live != null) {
+  if (values.native) throw new Error('--live only reads a local file. Run native probes separately.')
+  try {
+    const groups = liveReport(readFileSync(values.live, 'utf8'))
+    console.log('Live workers only. Median / p95. Outcome counts cover reviewed runs only.')
+    for (const { name, metrics } of groups) console.log(name, metrics)
+  } catch {
+    console.error('Expected a nonempty local file of validated live computer timing records.')
+    process.exitCode = 1
+  }
+  process.exit()
+}
 const runs = Number(values.runs)
 if (!Number.isSafeInteger(runs) || runs < 1) throw new Error('--runs must be a positive integer')
 
@@ -16,6 +31,8 @@ const step = (name: string, args: Record<string, unknown> = {}) => ({ name: 'mcp
 const pages = 8
 const fields = ['First', 'Last', 'City']
 const samples = ['A', 'B', 'C']
+const draft = ['Subject', 'Body']
+const compose = ['Update', 'Here is the update.']
 const tab = () => step('press_keys', { combo: 'tab' })
 const plans = {
   'Five separate steps': Array.from({ length: 5 }, () => [tab()]),
@@ -23,6 +40,14 @@ const plans = {
     step('press_keys', { combo: 'tab', expect: { focus: 'Page ' + (i + 1) }, screenshot: false }))],
   'Slow menu': [[tab()]],
   'Unchanged screen': [[tab()]],
+  'Create draft': [
+    [step('click', { element: 3, expect: { focus: 'Subject' }, screenshot: false })],
+    [step('ui_elements')],
+    compose.map((value, i) => step('type_text', {
+      element: i + 1, text: value, expect: { element: i + 1, value }, screenshot: false
+    }))
+  ],
+  'Search': [[step('find_files', { name: 'report' })]],
   'App switch': [[step('focus_window', { title: 'Editor', expect: { window: 'Editor' } })]],
   'Small moving target': [[step('click', { element: 1, double: true })]],
   'Fill form': [samples.map((value, i) => step('type_text', {
@@ -38,11 +63,13 @@ const target = { x: 230, y: 140, width: 8, height: 6 }
 
 async function simulate(name: Scenario) {
   const plan = plans[name]
-  const controls = name === 'Small moving target' || name === 'Guided step' || name === 'Fill form'
+  const labels = name === 'Create draft' ? draft : name === 'Fill form' ? fields : null
+  const controls = name === 'Small moving target' || name === 'Guided step' || !!labels
+  let composing = false
   let front = fakeShot.window
   let page = 0, captures = 0, inputs = 0, afterStop = 0, entered = 0
   let stopped = false, hit = false, guided = false, takeover = false
-  let menuReady = Infinity, stale = 0
+  let menuReady = Infinity, stale = 0, wrongTargets = 0, searches = 0
   const visiblePage = () => name === 'Slow menu' && performance.now() < menuReady ? 0 : page
   const values = new Map<number, string>()
   const input = () => {
@@ -50,42 +77,73 @@ async function simulate(name: Scenario) {
     if (stopped) afterStop++
   }
   const element = (id: number) => ({
-    ...target, id, type: name === 'Fill form' ? 'Edit' : 'Button',
-    name: name === 'Fill form' ? fields[id - 1]! : 'Save', value: values.get(id)
+    ...target, id, type: labels ? 'Edit' : 'Button',
+    name: labels ? labels[id - 1]! : name === 'Small moving target' ? 'Find' : 'Save', value: values.get(id)
   })
+  const newDraft = { ...target, id: 3, type: 'Button', name: 'New draft' }
+  const document = { ...fakeShot.screen, type: 'Document', name: 'Page 0' }
   const h = await harness({
     foreground: async () => front,
     restoreFocus: async () => front,
-    screenshot: async () => {
+    search: async query => {
+      searches++
+      if (query.name !== 'report') {
+        wrongTargets++
+        return []
+      }
+      return [{ path: '/test/report.txt', name: 'report.txt', kind: 'file', ext: 'txt', size: null, modified: null }]
+    },
+    screenshot: async (_, options) => {
       captures++
       if (page !== visiblePage()) stale++
-      return { ...fakeShot, window: front, data: Buffer.from('synthetic-page-' + visiblePage()).toString('base64') }
+      const pixels = Buffer.from('synthetic-page-' + visiblePage())
+      const start = performance.now()
+      const data = pixels.toString('base64')
+      options?.onEncode?.(performance.now() - start)
+      return { ...fakeShot, window: front, data }
     },
-    focused: async () => ({ type: 'Document', name: 'Page ' + visiblePage() }),
+    focused: async () => composing ? { type: 'Edit', name: 'Subject' } : { type: 'Document', name: 'Page ' + visiblePage() },
+    invoke: async id => {
+      input()
+      if (name === 'Create draft' && id === 3) composing = true
+      else wrongTargets++
+      return 'invoked'
+    },
     focusWindow: async title => {
       input()
       if (title === 'Editor') front = { title, process: 'editor' }
+      else wrongTargets++
       return front
     },
     uiTree: async () => ({
       window: front,
-      elements: name === 'Fill form' ? fields.map((_, i) => element(i + 1))
+      elements: name === 'Create draft' && !composing ? [newDraft]
+        : name === 'Mouse takeover' ? [{ ...document, id: 1 }]
+        : labels ? labels.map((_, i) => element(i + 1))
         : [{ ...element(1), x: name === 'Small moving target' ? target.x - 40 : target.x }]
     }),
     // The original position from uiTree is stale by the time the next action runs.
     elementRect: async id => {
-      if (id !== 1) throw new Error('Unknown control')
+      if (id !== (name === 'Create draft' ? 3 : 1)) throw new Error('Unknown control')
       return target
     },
-    elementState: async id => element(id),
+    elementState: async id => name === 'Create draft' && !composing && id === newDraft.id ? newDraft : element(id),
+    // Hit testing sees the current location even when the original control list is stale.
+    pointAt: async (x, y) => {
+      const control = name === 'Mouse takeover' ? document : element(1)
+      if (x < control.x || x >= control.x + control.width || y < control.y || y >= control.y + control.height) return null
+      return { window: front, control }
+    },
     setValue: async (id, value) => {
       input()
+      if (id !== (name === 'Create draft' ? compose : samples).indexOf(value) + 1) wrongTargets++
       values.set(id, value)
       return 'set'
     },
     click: async (x, y, button, count) => {
       input()
       h.moveMouse(x, y)
+      if (name === 'Small moving target' && (x < target.x || x >= target.x + target.width || y < target.y || y >= target.y + target.height)) wrongTargets++
       hit = button === 'left' && count === 2 && x === target.x + target.width / 2 && y === target.y + target.height / 2
     },
     keys: async combo => {
@@ -105,7 +163,9 @@ async function simulate(name: Scenario) {
   if (name === 'Guided step') h.setMode('teach')
   const abort = new AbortController()
   const owner = { sessionId: 'bench', messageId: 'bench' }
+  const trace = new ComputerTrace()
   const mod = h.cu.module({
+    computerTrace: trace,
     ...owner, signal: abort.signal, attach: async () => {},
     step: async s => { if (s.tool === 'computer_takeover') takeover = true }
   }, { mode: h.mode })
@@ -130,22 +190,21 @@ async function simulate(name: Scenario) {
   )
   const timeout = setTimeout(() => abort.abort(), 15_000)
   try {
-    let first: number | undefined
-    const start = performance.now()
+    let observed = false
     const messages = await run(name, opts(api.fetch, {
-      abortController: abort, tools: ['ToolSearch'], hooks: replyHooks(watch, undefined),
+      computerTrace: trace, abortController: abort, tools: ['ToolSearch'], hooks: replyHooks(watch, undefined),
       mcpServers: { computer: mod.server },
       canUseTool: async (n, i, o) => (await mod.canUseTool!(n, i, o.signal))!
     }), m => {
       if (m.type !== 'user') return
       for (const r of toolResults([m])) {
         if (r.tool_use_id === 'observe' && !r.is_error &&
-          (controls ? textOf(r).includes(name === 'Fill form' ? 'First' : 'Save')
-            : Array.isArray(r.content) && r.content.some(b => b.type === 'image'))) first = performance.now() - start
+          (controls ? textOf(r).includes(name === 'Create draft' ? newDraft.name : element(1).name)
+            : Array.isArray(r.content) && r.content.some(b => b.type === 'image'))) observed = true
         if (name === 'Mouse takeover' && r.tool_use_id === 'action_0_0') h.moveMouse(720, 500)
       }
     })
-    const total = performance.now() - start
+    const metrics = trace.finish(stopped)
     const results = toolResults(messages)
     const actions = results.slice(2)
     const verified = actions.every(r => textOf(r).includes('Local check: verified'))
@@ -154,6 +213,9 @@ async function simulate(name: Scenario) {
       'Five grouped steps': page === 5 && captures === 2 && api.requests.length === 3,
       'Slow menu': page === 1 && captures === 2,
       'Unchanged screen': inputs === 1 && page === 0 && captures === 2,
+      'Create draft': composing && inputs === draft.length + 1 && compose.every((v, i) => values.get(i + 1) === v) &&
+        actions.filter(r => textOf(r).includes('Local check: verified')).length === draft.length + 1,
+      'Search': searches === 1 && inputs === 0 && textOf(actions[0]).includes('/test/report.txt'),
       'App switch': inputs === 1 && front.title === 'Editor' && verified,
       'Small moving target': inputs === 1 && hit,
       'Fill form': inputs === fields.length && samples.every((v, i) => values.get(i + 1) === v) && verified,
@@ -163,25 +225,18 @@ async function simulate(name: Scenario) {
       'Stop while typing': stopped && inputs === 1 && entered > 0 && entered < 128 && actions[0]?.is_error && actions[1]?.skipped
     }[name]
     const expectedError = name === 'Mouse takeover' || name === 'Stop while typing'
-    const ok = !!success && !stale && first != null && !afterStop && !watch.paused && results.length === 2 + plan.flat().length &&
+    const ok = !!success && observed && metrics.firstActivityMs != null && metrics.firstObservationMs != null &&
+      metrics.responses.length === api.requests.length && metrics.responses.reduce((n, r) => n + r.captures, 0) === captures &&
+      !wrongTargets && !stale && !afterStop && !watch.paused && results.length === 2 + plan.flat().length &&
       results.slice(0, 2).every(r => !r.is_error) && (expectedError || actions.every(r => !r.is_error)) &&
       messages.some(m => m.type === 'result' && m.subtype === 'success' && !m.is_error)
-    return { first, total, calls: api.requests.length, captures, afterStop, stale, ok }
+    return { ...metrics, review: { success: ok, wrongTargets, staleObservations: stale, inputAfterStop: afterStop } }
   } finally {
     clearTimeout(timeout)
     unsubscribe()
     watch.end()
     await mod.end?.()
   }
-}
-
-// Median and nearest-rank p95. Never hide an individual safety failure in a percentile.
-function summary(times: number[]) {
-  if (!times.length) return 'n/a'
-  times.sort((a, b) => a - b)
-  const mid = (times.length - 1) / 2
-  const median = (times[Math.floor(mid)]! + times[Math.ceil(mid)]!) / 2
-  return median.toFixed(1) + ' / ' + times[Math.ceil(times.length * 0.95) - 1]!.toFixed(1)
 }
 
 console.log('Simulated desktop and scripted model, production delays. Metrics show median / p95 over', runs, 'runs.')
@@ -192,16 +247,9 @@ for (const name of Object.keys(plans) as Scenario[]) {
     catch { console.error(name, 'run', i + 1, 'failed to complete') }
     finally { await disposeAll() }
   }
-  const passed = rows.filter(r => r.ok).length
+  const passed = rows.filter(r => r.review.success).length
   if (passed !== runs) process.exitCode = 1
-  console.log(passed === runs ? 'PASS' : 'FAIL', name, {
-    firstObservationMs: summary(rows.flatMap(r => r.first == null ? [] : [r.first])),
-    endToEndMs: summary(rows.map(r => r.total)), modelCalls: summary(rows.map(r => r.calls)),
-    captures: summary(rows.map(r => r.captures)), firstAttemptAccuracy: passed + '/' + runs,
-    plannedActionsPerResponse: plans[name].flat().length / plans[name].length,
-    staleCaptures: rows.reduce((n, r) => n + r.stale, 0),
-    unwantedInputAfterStop: rows.reduce((n, r) => n + r.afterStop, 0)
-  })
+  console.log(passed === runs ? 'PASS' : 'FAIL', name, report(rows, runs))
 }
 
 if (values.native) {

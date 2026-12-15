@@ -1,3 +1,4 @@
+import { liveTrace } from '../computer/trace'
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
@@ -9,7 +10,7 @@ import { Context, Layer } from 'effect'
 import { ellipsize, type Step } from '@shared/steps'
 import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
 import { errorMessage } from '../errors'
-import { ownsTool, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
+import { ownsTool, type ReplyActivity, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
 import { REJECTED } from '../usage/sdk'
 
@@ -74,6 +75,7 @@ export interface ReplyRequest {
 }
 
 export interface ReplyHooks {
+  modelRequest?: Options['onModelRequest']
   text(delta: string): void
   step(step: Step): Promise<void>
   attach(file: NewAttachmentInput): Promise<void>
@@ -367,14 +369,21 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     ...(deps.trackProcess ? { trackProcess: deps.trackProcess } : {})
   })
 
-  // Keep only public capability metadata. Fetching the picker must never block a reply.
-  let catalog: ChatModel[] = []
+  // Keep only public capability metadata. Cold workers may start before a picker has ever opened.
+  let catalog: ChatModel[] | null = null
+  let loading: Promise<ChatModel[] | null> | undefined
   let revision = 0
-  const models = async (auth: Auth) => {
-    const request = ++revision
-    const result = await fetchCatalog(base(auth))
-    if (revision === request && result) catalog = result
-    return result
+  const models = (auth: Auth) => {
+    if (loading) return loading
+    const request = revision
+    loading = fetchCatalog(base(auth)).then((result) => {
+      if (revision === request) {
+        loading = undefined
+        if (result) catalog = result
+      }
+      return result
+    })
+    return loading
   }
   const sessionFiles = (id: string) => {
     const file = sessionFile(deps.sessionsDir, id)
@@ -386,28 +395,35 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     const stop = () => abort.abort()
     signal.addEventListener('abort', stop)
     if (signal.aborted) stop()
+    const timing = liveTrace()
     // A new text block after earlier text starts a new paragraph (a step between them already did).
     let wroteText = false
     let endsWithNewline = true
     const text = (delta: string) => {
       if (delta === '' || abort.signal.aborted) return
+      timing?.trace.activity()
       hooks.text(delta)
       wroteText = true
       endsWithNewline = delta.endsWith('\n')
     }
     const ctx: RunContext = {
+      computerTrace: timing?.trace,
       sessionId: req.sessionId,
       messageId: req.messageId,
       jobId: req.jobId ?? null,
       signal: abort.signal,
       step: async (step) => {
         if (abort.signal.aborted) return
+        timing?.trace.activity()
         await hooks.step(step)
         wroteText = false
       },
       attach: (file) => hooks.attach(file)
     }
     const modules: ToolModule[] = []
+    const activity = (event: ReplyActivity) => {
+      for (const m of modules) m.activity?.(event)
+    }
     // A pause away from a hook: the query is interrupted (aborted if that fails or takes too
     // long), and the reply ends paused with everything it did kept.
     let pausing: Pause | null = null
@@ -466,7 +482,13 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         ...base(req.auth),
         model: req.model,
         effort: req.effort,
-        supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
+        onModelRequest: hooks.modelRequest,
+        supportedEfforts: catalog?.find((m) => m.id === req.model)?.efforts,
+        loadEfforts: hooks.modelRequest && !catalog ? async () => {
+          await models(req.auth)
+          return catalog?.find((m) => m.id === req.model)?.efforts
+        } : undefined,
+        computerTrace: timing?.trace,
         // Rendered on every request rather than kept from the first: a chat's instructions and
         // tools can change between turns.
         systemPrompt: { type: 'custom', prompt: system },
@@ -474,6 +496,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         tools: modules.length > 0 ? ['ToolSearch', ...new Set(modules.flatMap((m) => m.builtins ?? []))] : [],
         mcpServers: Object.fromEntries(modules.map((m) => [m.name, m.server])),
         canUseTool: permit(modules),
+        onToolStart: (name) => activity({ kind: 'tool', name }),
         includePartialMessages: true,
         ...(req.session.persist === false ? { persistSession: false } : {}),
         // No cap on model calls: the watch pauses a reply that is stuck instead.
@@ -492,6 +515,13 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       // A failure on a rate limit pauses the reply (services/Chat.ts).
       let rejected = false
       let retries = 0
+      let reconnecting = false
+      const connected = () => {
+        if (!reconnecting) return
+        reconnecting = false
+        activity({ kind: 'connected' })
+        hooks.retry?.(0)
+      }
       const limited = (said: string) => {
         if (rejected || (failure?.kind ?? kindOf(said)) !== 'rate_limit') return
         rejected = true
@@ -504,15 +534,24 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
           if (abort.signal.aborted) break
           if (m.type === 'system' && m.subtype === 'api_retry') {
             retries = Math.max(retries, m.attempt)
+            reconnecting = true
+            activity({ kind: 'retry' })
             hooks.retry?.(m.attempt)
+            continue
+          }
+          if (m.type === 'system' && m.subtype === 'api_reconnected') {
+            connected()
             continue
           }
           if (m.type === 'stream_event') {
             const e = m.event
             // Once paused, what still streams in before the query ends isn't kept.
             if (pausing || watch?.paused) continue
-            if (e.type === 'content_block_start' && e.content_block.type === 'text' && wroteText) text(endsWithNewline ? '\n' : '\n\n')
-            else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') {
+            connected()
+            if (e.type === 'content_block_start' && e.content_block.type === 'text') {
+              activity({ kind: 'writing' })
+              if (wroteText) text(endsWithNewline ? '\n' : '\n\n')
+            } else if (e.type === 'content_block_delta' && e.delta.type === 'text_delta') {
               text(e.delta.text)
               watch?.text(e.delta.text)
             }
@@ -524,7 +563,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             if (m.error) failure = { kind: m.error, text: textOf(m.message.content) }
             else if (retries > 0) {
               retries = 0
-              hooks.retry?.(0)
+              connected()
             }
             if (m.error === 'rate_limit') limited('')
             // A tool call: the text before it is done, so a step line can come now.
@@ -543,6 +582,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             const uuid = (m as { uuid?: string }).uuid
             if (uuid) hooks.checkpoint(uuid)
             const content = m.message.content
+            if (Array.isArray(content)) {
+              const failed = content.some((b) => b.type === 'tool_result' && b.is_error)
+              activity({ kind: failed ? 'recovery' : 'planning' })
+            }
             for (const b of Array.isArray(content) ? content : []) {
               if (b.type === 'tool_result') {
                 // A skipped call never ran. It cannot be evidence that the bot is looping.
@@ -584,10 +627,13 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       signal.removeEventListener('abort', stop)
       if (grace) clearTimeout(grace)
       watch?.end()
+      const saving = timing && modules.some(m => !m.external && (m.name === 'computer' || m.name === 'browser'))
+        ? timing.save(deps.cwd, abort.signal.aborted || !!pausing) : undefined
       abort.abort()
       // A cleanup that stalls (a page that never answers) can't keep the reply from ending: its
       // thread would hold every later message, and Stop couldn't end it either.
       const cleaned = await orAfter(Promise.allSettled(modules.map((m) => m.end?.())), deps.moduleEndMs ?? MODULE_END_MS, 'stalled' as const)
+      if (saving) await saving
       if (cleaned === 'stalled') console.warn(`A tool set's cleanup took over ${deps.moduleEndMs ?? MODULE_END_MS} ms; the reply ended without waiting for it.`)
     }
   }
@@ -609,7 +655,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         persistSession: false,
         maxTurns: 1,
         effort: 'low',
-        supportedEfforts: catalog.find((m) => m.id === req.model)?.efforts,
+        supportedEfforts: catalog?.find((m) => m.id === req.model)?.efforts,
         thinking: { type: 'disabled' },
         abortController: abort
       }
@@ -637,7 +683,8 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
   return {
     resetModels: () => {
       revision++
-      catalog = []
+      catalog = null
+      loading = undefined
     },
     models,
     reply,

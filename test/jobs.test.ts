@@ -123,6 +123,28 @@ describe('the migration to bots and jobs', () => {
     db.close()
   })
 
+  test('primary composer choices update defaults and reset independently of existing jobs', () => {
+    const db = makeDb(join(tempDir(), 'chat.db'))
+    const primary = db.primarySession()
+    db.updateSession(primary.id, { effort: 'max' })
+    expect(db.primaryBot().effort).toBe('max')
+    db.updateSession(primary.id, { effort: null })
+    expect(db.primaryBot().effort).toBe('max')
+    expect(db.primarySession().effort).toBeNull()
+    db.updateSession(primary.id, { effort: 'high' })
+    const { job } = db.createJob({ title: 'Check calendar', botId: 'tomo' })
+    const worker = db.workerThread(job.id, 'tomo', true)!
+    db.updateSession(worker.id, { effort: 'xhigh' })
+    db.updateBot('tomo', { effort: 'medium' })
+    expect(db.primarySession().effort).toBeNull()
+    db.updateSession(primary.id, { effort: 'max' })
+    db.setPrimary(db.createBot({ name: 'Scout', effort: 'low' }).id)
+    expect(db.primarySession().effort).toBeNull()
+    expect(db.primaryBot().effort).toBe('low')
+    expect(db.getSession(worker.id)?.effort).toBe('xhigh')
+    db.close()
+  })
+
   test('a job follows its thread: title, time, reopening, and forks as child jobs', () => {
     const db = makeDb(join(tempDir(), 'chat.db'))
     const { job: j, thread } = db.createJob({ title: 'New chat', botId: 'tomo' })

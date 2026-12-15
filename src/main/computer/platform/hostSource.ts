@@ -5,7 +5,7 @@
 
 export const HOST_PS1 = String.raw`# Tomo's Windows control host for computer use: compiles host.cs once (cached by content
 # hash), then serves JSON-line requests on stdin until stdin closes.
-param([int]$ElectronPid = 0)
+param([int]$ElectronPid = 0, [string]$ReleaseStroke = '')
 $ErrorActionPreference = 'Stop'
 $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8
@@ -30,6 +30,10 @@ if (-not (Test-Path $dll)) {
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing, System.Data, System.Web.Extensions
 Add-Type -Path $dll
 
+if ($ReleaseStroke) {
+  [ChatV2Host]::ReleaseStroke($ReleaseStroke)
+  return
+}
 [ChatV2Host]::Init($ElectronPid)
 [Console]::Out.WriteLine('{"ready":true}')
 [Console]::Out.Flush()
@@ -272,7 +276,7 @@ public static class ChatV2Host
             case "actualForeground": return Describe(GetForegroundWindow());
             case "windows": return ListWindows();
             case "focusWindow": return FocusWindow(Str(p, "title"));
-            case "screenshot": return Screenshot(Int(p, "maxWidth", 1280), Int(p, "maxHeight", 0), Int(p, "rx"), Int(p, "ry"), Int(p, "rw"), Int(p, "rh"), Int(p, "hideCursor") == 0);
+            case "screenshot": return Screenshot(Int(p, "maxWidth", 1280), Int(p, "maxHeight", 0), Int(p, "rx"), Int(p, "ry"), Int(p, "rw"), Int(p, "rh"), Int(p, "hideCursor") == 0, Int(p, "timing") == 1);
             case "cursor": { POINT pt; GetCursorPos(out pt); return Pt(pt.X, pt.Y); }
             // The high bit is down now. The low bit could be an earlier click somewhere else.
             case "pressed": {
@@ -284,6 +288,7 @@ public static class ChatV2Host
             case "move": return Move(Int(p, "x"), Int(p, "y"));
             case "click": return Click(Int(p, "x"), Int(p, "y"), Str(p, "button", "left"), Int(p, "count", 1), Str(p, "mods"));
             case "focused": return Focused();
+            case "pointerPath": return PointerPath(p["points"] as object[], Int(p, "surface"), Int(p, "tool"), Str(p, "marker"));
             case "drag": return Drag(Int(p, "x1"), Int(p, "y1"), Int(p, "x2"), Int(p, "y2"));
             case "scroll": return Scroll(Int(p, "x"), Int(p, "y"), Int(p, "dy", 0), Int(p, "dx", 0));
             case "type": TypeText(Str(p, "text")); return true;
@@ -291,8 +296,8 @@ public static class ChatV2Host
             case "parseKeys": return ParseCombo(Str(p, "combo")); // diagnostics and tests: the virtual keys, nothing pressed
             case "uiTree": return UiTree(Int(p, "max", 250), Int(p, "firstId", 1), Str(p, "title"), Str(p, "name"));
             case "ownAt": return OwnAt(Int(p, "x"), Int(p, "y")); // diagnostics and tests: nothing is sent
-            case "invoke": return Invoke(Int(p, "id"));
-            case "setValue": return SetValue(Int(p, "id"), Str(p, "text"));
+            case "invoke": return Invoke(Int(p, "id"), Expected(p));
+            case "setValue": return SetValue(Int(p, "id"), Str(p, "text"), Expected(p));
             case "elementState": return ElementState(Int(p, "id"));
             case "elementRect": return ElementRect(Int(p, "id"));
             case "elementAt": return ElementAt(Int(p, "x"), Int(p, "y"));
@@ -424,6 +429,8 @@ public static class ChatV2Host
         d["pid"] = (int)pid;
         d["title"] = Title(h);
         d["process"] = ProcName(pid);
+        var cls = new StringBuilder(64);
+        if (GetClassName(h, cls, cls.Capacity) > 0 && cls.ToString() == "#32770") d["modal"] = true;
         d["elevated"] = IsElevated(pid);
         d["hostElevated"] = IsElevated((uint)Process.GetCurrentProcess().Id);
         d["monitor"] = MonitorRect(h);
@@ -578,7 +585,7 @@ public static class ChatV2Host
      * The target window's monitor, or the region rx,ry,rw,rh (physical pixels) when rw and rh are
      * set, shrunk to fit maxWidth (and maxHeight, if set), never enlarged. The pointer can be omitted for region comparisons.
      */
-    static object Screenshot(int maxWidth, int maxHeight, int rx, int ry, int rw, int rh, bool cursor)
+    static object Screenshot(int maxWidth, int maxHeight, int rx, int ry, int rw, int rh, bool cursor, bool timing)
     {
         var target = TargetWindow();
         // No other app window at all: the monitor the app itself is on.
@@ -605,9 +612,11 @@ public static class ChatV2Host
                 ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
                 using (var ms = new MemoryStream())
                 {
+                    var encoding = timing ? Stopwatch.StartNew() : null;
                     outBmp.Save(ms, jpeg, ps);
                     var d = new Dictionary<string, object>();
                     d["data"] = Convert.ToBase64String(ms.ToArray());
+                    if (encoding != null) d["encodingMs"] = encoding.Elapsed.TotalMilliseconds;
                     d["mime"] = "image/jpeg";
                     d["imageWidth"] = ow; d["imageHeight"] = oh;
                     d["screen"] = m;
@@ -722,6 +731,81 @@ public static class ChatV2Host
             for (int i = held.Count - 1; i >= 0; i--) Send(Key(held[i], 0, KEYEVENTF_KEYUP | (held[i] == 0x5B ? KEYEVENTF_EXTENDEDKEY : 0)));
         }
         return Pt(x, y);
+    }
+
+    // Invoked by a fresh helper if the serial host timed out or died.
+    public static void ReleaseStroke(string marker)
+    {
+        if (!File.Exists(marker)) return;
+        if ((GetAsyncKeyState(1) & 0x8000) != 0) ReleaseButton();
+        File.Delete(marker);
+    }
+
+    static void ReleaseButton()
+    {
+        for (int i = 0; i < 3; ++i)
+        {
+            if (SendInput(1, new INPUT[] { Mouse(MOUSEEVENTF_LEFTUP, 0) }, Marshal.SizeOf(typeof(INPUT))) == 1) return;
+            System.Threading.Thread.Sleep(8);
+        }
+        throw new Exception("Windows refused the pointer release");
+    }
+
+    // Keep the press and its release in one serial request. A cancel invalidates
+    // queued requests, so a separate "release" could itself be dropped.
+    static object PointerPath(object[] points, int surface, int tool, string marker)
+    {
+        if (points == null || points.Length < 2 || points.Length > 192 || inputWindow == IntPtr.Zero || !haveBounds)
+            throw new Exception("No prepared path or window");
+        var clock = new Stopwatch();
+        bool held = false;
+        POINT last = new POINT();
+        try
+        {
+            foreach (var item in points)
+            {
+                var point = (Dictionary<string, object>)item;
+                int ms = Int(point, "ms");
+                if (ms < 0 || ms > 2000) throw new Exception("Invalid path duration");
+                int wait = ms - (int)clock.ElapsedMilliseconds;
+                if (wait > 0) System.Threading.Thread.Sleep(Math.Min(wait, 16));
+                CheckTarget(true);
+                POINT pos;
+                if (held && (!GetCursorPos(out pos) || Math.Abs(pos.X - last.X) > 3 || Math.Abs(pos.Y - last.Y) > 3))
+                    throw new Exception("Pointer takeover");
+                var next = new POINT { X = Int(point, "x"), Y = Int(point, "y") };
+                if (GetAncestor(WindowFromPoint(next), 2) != inputWindow)
+                    throw new Exception("Another window covers the path");
+                if (!held && (GetAsyncKeyState(1) & 0x8000) != 0) throw new Exception("Pointer takeover");
+                if (!SetCursorPos(next.X, next.Y)) throw new Exception("Could not move to path");
+                last = next;
+                if (!held)
+                {
+                    System.Threading.Thread.Sleep(30);
+                    if (surface != 0) CheckPathSurface(surface, tool, next.X, next.Y);
+                    CheckTarget(true);
+                    if (GetAncestor(WindowFromPoint(next), 2) != inputWindow)
+                        throw new Exception("Another window covers the path");
+                    if (!GetCursorPos(out pos) || !pos.Equals(next) || (GetAsyncKeyState(1) & 0x8000) != 0)
+                        throw new Exception("Pointer takeover");
+                    if (SendInput(1, new INPUT[] { Mouse(MOUSEEVENTF_LEFTDOWN, 0) }, Marshal.SizeOf(typeof(INPUT))) != 1)
+                        throw new Exception("Windows refused the pointer press");
+                    held = true;
+                    File.WriteAllText(marker, "");
+
+                    clock.Start();
+                }
+            }
+        }
+        finally
+        {
+            if (held)
+            {
+                ReleaseButton();
+                File.Delete(marker);
+            }
+        }
+        return true;
     }
 
     static object Drag(int x1, int y1, int x2, int y2)
@@ -880,7 +964,11 @@ public static class ChatV2Host
             if (snapOnly && (ct == ControlType.Document || ct == ControlType.MenuBar)) continue;
             types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ct));
         }
-        if (withText) types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+        if (withText)
+        {
+            types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text));
+            types.Add(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window));
+        }
         return new AndCondition(new PropertyCondition(AutomationElement.IsOffscreenProperty, false), new OrCondition(types.ToArray()));
     }
 
@@ -899,7 +987,7 @@ public static class ChatV2Host
         var clock = Stopwatch.StartNew();
         var walker = TreeWalker.ControlViewWalker;
         AutomationElement branch = null;
-        try { branch = walker.GetFirstChild(root, cr); } catch { }
+        try { branch = walker.GetFirstChild(root, cr); } catch { return true; }
         bool first = true;
         while (branch != null)
         {
@@ -907,11 +995,11 @@ public static class ChatV2Host
             if (!first && clock.ElapsedMilliseconds > budgetMs) return true;
             first = false;
             AutomationElementCollection found = null;
-            try { found = branch.FindAll(TreeScope.Subtree, cond); } catch { } // the branch went away mid-walk
+            try { found = branch.FindAll(TreeScope.Subtree, cond); } catch { return true; } // the branch went away mid-walk
             if (found != null)
                 foreach (AutomationElement el in found)
                     if (!visit(el)) return true;
-            try { branch = walker.GetNextSibling(branch, cr); } catch { branch = null; }
+            try { branch = walker.GetNextSibling(branch, cr); } catch { return true; }
         }
         return false;
     }
@@ -937,6 +1025,7 @@ public static class ChatV2Host
         var outList = new List<object>();
         var texts = new List<object>();
         bool truncated = false;
+        bool modal = true.Equals(root.GetCurrentPropertyValue(WindowPattern.IsModalProperty, true));
         using (cr.Activate())
         {
             truncated = FindInBranches(root, treeCondition, cr, UiTreeBudgetMs, delegate (AutomationElement el)
@@ -945,7 +1034,9 @@ public static class ChatV2Host
                 string name;
                 System.Windows.Rect r;
                 try { ct = el.Cached.ControlType; name = el.Cached.Name ?? ""; r = el.Cached.BoundingRectangle; }
-                catch { return true; }
+                catch { return false; }
+                // Check dialogs before applying the caller's label filter.
+                if (ct == ControlType.Window && true.Equals(CachedProp(el, WindowPattern.IsModalProperty))) modal = true;
                 if (r.IsEmpty || r.Width < 2 || r.Height < 2) return true;
                 foreach (string word in words) if (name.IndexOf(word, StringComparison.OrdinalIgnoreCase) < 0) return true;
                 bool interactive = Interactive.Contains(ct);
@@ -970,7 +1061,9 @@ public static class ChatV2Host
         }
         outList.AddRange(texts);
         var res = new Dictionary<string, object>();
-        res["window"] = Describe(target);
+        var window = (Dictionary<string, object>)Describe(target);
+        if (modal) window["modal"] = true;
+        res["window"] = window;
         res["elements"] = outList;
         if (truncated) res["truncated"] = true;
         res["ms"] = clock.ElapsedMilliseconds;
@@ -986,6 +1079,7 @@ public static class ChatV2Host
         cr.Add(AutomationElement.IsEnabledProperty);
         // Control state, fetched in the same cross-process call; unsupported patterns read as NotSupported.
         cr.Add(AutomationElement.IsPasswordProperty);
+        cr.Add(WindowPattern.IsModalProperty);
         cr.Add(ValuePattern.ValueProperty);
         cr.Add(RangeValuePattern.ValueProperty);
         cr.Add(TogglePattern.ToggleStateProperty);
@@ -1097,6 +1191,29 @@ public static class ChatV2Host
     {
         var r = Element(id).Current.BoundingRectangle;
         return Rect((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height);
+    }
+
+    // Point's heuristics skip large documents and can look behind overlays.
+    // A grouped press requires the *exact* surface at this point and a
+    // selected toolbar control belonging to the same foreground window.
+    static void CheckPathSurface(int surface, int tool, int x, int y)
+    {
+        var area = Element(surface, true);
+        var brush = Element(tool, true);
+        var state = (Dictionary<string, object>)ElementState(tool);
+        object selected, toggled;
+        if (state == null || (bool)state["disabled"] ||
+            (!(state.TryGetValue("selected", out selected) && true.Equals(selected)) &&
+             !(state.TryGetValue("checked", out toggled) && true.Equals(toggled))))
+            throw new Exception("The drawing tool is no longer selected");
+        var parent = TreeWalker.ControlViewWalker.GetParent(brush);
+        for (int depth = 0; parent != null && depth < 6 && parent.Current.ControlType != ControlType.ToolBar; depth++)
+            parent = TreeWalker.ControlViewWalker.GetParent(parent);
+        if (parent == null || parent.Current.ControlType != ControlType.ToolBar)
+            throw new Exception("Could not verify a selected toolbar tool. Use one stroke at a time.");
+        var hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
+        if (hit == null || !Automation.Compare(area, hit) || !hit.Current.IsEnabled)
+            throw new Exception("The drawing surface is covered or changed");
     }
 
     /** A control a highlight can snap to: interactive, not a whole document, containing the point, not huge. */
@@ -1265,6 +1382,30 @@ public static class ChatV2Host
         return res;
     }
 
+    static Dictionary<string, object> Expected(Dictionary<string, object> p)
+    {
+        return p.ContainsKey("expected") ? (Dictionary<string, object>)p["expected"] : null;
+    }
+
+    // A named target could change while its request waits on the serial lane.
+    // Re-read the retained control here, immediately before the UIA operation.
+    static void CheckNamed(int id, Dictionary<string, object> expected, bool entry)
+    {
+        if (expected == null) return;
+        var current = (Dictionary<string, object>)ElementState(id);
+        CheckTarget(true);
+        if (current == null || (bool)current["disabled"]) throw new Exception("The named control is unavailable.");
+        foreach (string key in new [] { "id", "name", "type", "x", "y", "width", "height", "checked", "selected", "expanded" })
+        {
+            object a, b;
+            expected.TryGetValue(key, out a);
+            current.TryGetValue(key, out b);
+            if (!object.Equals(a, b)) throw new Exception("The named control changed.");
+        }
+        if (entry && (!current.ContainsKey("value") || (string)current["value"] != "" || current.ContainsKey("valueTruncated")))
+            throw new Exception("The field is no longer known to be empty.");
+    }
+
     /**
      * Run a UI Automation pattern call and say how it went. For controls read through the
      * accessibility bridge (classic Win32, WinForms) the call returns only when what it started is
@@ -1272,9 +1413,10 @@ public static class ChatV2Host
      * held this lane until the caller's timeout ended the host. So the call runs on its own thread,
      * and after 1.5 s it is left to finish there.
      */
-    static string Pattern(string done, System.Threading.ThreadStart call)
+    static string Pattern(int id, Dictionary<string, object> expected, string done, System.Threading.ThreadStart call)
     {
         CheckTarget();
+        CheckNamed(id, expected, false);
         Exception error = null;
         var t = new System.Threading.Thread(delegate () { try { call(); } catch (Exception e) { error = e; } });
         t.IsBackground = true;
@@ -1284,19 +1426,20 @@ public static class ChatV2Host
         return done;
     }
 
-    static object Invoke(int id)
+    static object Invoke(int id, Dictionary<string, object> expected)
     {
         var el = Element(id, true);
         object pat;
-        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { var p = (InvokePattern)pat; return Pattern("invoked", delegate () { p.Invoke(); }); }
-        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { var p = (TogglePattern)pat; return Pattern("toggled", delegate () { p.Toggle(); }); }
-        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { var p = (SelectionItemPattern)pat; return Pattern("selected", delegate () { p.Select(); }); }
+        if (el.TryGetCurrentPattern(InvokePattern.Pattern, out pat)) { var p = (InvokePattern)pat; return Pattern(id, expected, "invoked", delegate () { p.Invoke(); }); }
+        if (el.TryGetCurrentPattern(TogglePattern.Pattern, out pat)) { var p = (TogglePattern)pat; return Pattern(id, expected, "toggled", delegate () { p.Toggle(); }); }
+        if (el.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pat)) { var p = (SelectionItemPattern)pat; return Pattern(id, expected, "selected", delegate () { p.Select(); }); }
         if (el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out pat))
         {
             var ec = (ExpandCollapsePattern)pat;
             bool expand = ec.Current.ExpandCollapseState == ExpandCollapseState.Collapsed;
-            return Pattern("expanded/collapsed", delegate () { if (expand) ec.Expand(); else ec.Collapse(); });
+            return Pattern(id, expected, "expanded/collapsed", delegate () { if (expand) ec.Expand(); else ec.Collapse(); });
         }
+        if (expected != null) throw new Exception("No supported native action on this named control.");
         var r = el.Current.BoundingRectangle;
         Click((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2), "left", 1, "");
         return "clicked";
@@ -1307,17 +1450,19 @@ public static class ChatV2Host
      * else by selecting all and typing over it); other controls get it typed at
      * the caret. "set": focus didn't move.
      */
-    static object SetValue(int id, string text)
+    static object SetValue(int id, string text, Dictionary<string, object> expected)
     {
         var el = Element(id, true);
         object pat;
         if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
         {
             CheckTarget();
+            CheckNamed(id, expected, true);
             ((ValuePattern)pat).SetValue(text);
             CheckCancel();
             return "set";
         }
+        if (expected != null) throw new Exception("No supported native value operation on this named control.");
         CheckTarget();
         var window = GetForegroundWindow();
         el.SetFocus();

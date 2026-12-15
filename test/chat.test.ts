@@ -43,7 +43,7 @@ const fakeBrowser = (log: string[]) =>
       type: (ref, text) => Effect.sync(() => (log.push(`type ${ref} ${text}`), page())),
       press: (k) => Effect.sync(() => (log.push(`press ${k}`), page())),
       scroll: (dy) => Effect.sync(() => (log.push(`scroll ${dy}`), page())),
-      screenshot: () => Effect.succeed({ dataUrl: 'data:image/jpeg;base64,AAAA', png: new Uint8Array(4) }),
+      screenshot: () => Effect.succeed({ observation: 'shot123', dataUrl: 'data:image/jpeg;base64,AAAA', png: new Uint8Array(4) }),
       evaluate: () => Effect.succeed('42'),
       elementAt: () => Effect.succeed(null),
       screencast: () => Effect.void,
@@ -52,7 +52,7 @@ const fakeBrowser = (log: string[]) =>
       stopRecording: Effect.sync(() => (log.push('record stop'), { path: 'C:\\Videos\\Tomo\\recording-1.webm', seconds: 7 })),
       recordReply: () => Effect.void,
       status: (label) => Effect.sync(() => void log.push(`status ${label}`)),
-      release: Effect.sync(() => void log.push('release'))
+      release: () => Effect.sync(() => void log.push('release'))
     } satisfies BrowserApi)
   )
 
@@ -806,7 +806,7 @@ describe('browser', () => {
     expect(results[0]).toContain('Results for "camera settings"')
     expect(results[2]).toContain('[e1] button "Bought!"')
     expect(results[3]).toBe("Bash isn't available in this chat.")
-    expect(log).toEqual(['status Searching “camera settings”', 'search camera settings', 'status Opened shop.test', 'navigate shop.test', 'status Clicked “Buy now”', 'click e1', 'release'])
+    expect(log).toEqual(['search camera settings', 'status Opened shop.test', 'navigate shop.test', 'status Clicked “Buy now”', 'click e1', 'release'])
 
     const message = (await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message
     expect(message.content).toBe(
@@ -822,7 +822,7 @@ describe('browser', () => {
 
   test('a screenshot comes back as an image, a saved one goes on the reply, and a recording is saved to a file', async () => {
     const log: string[] = []
-    const contents: Array<Array<{ type: string; text?: string; data?: string }>> = []
+    const contents: Array<Array<{ type: string; text?: string; data?: string; mimeType?: string }>> = []
     const t = setup(
       async function* (t) {
         for (const [name, input] of [
@@ -842,7 +842,11 @@ describe('browser', () => {
     const s = await browserChat(t)
     await t.run(sendTo(s, s.rootId, 'Screenshot and record it'))
     await t.waitForDone(1)
-    expect(contents[0]).toEqual([{ type: 'image', data: 'AAAA', mimeType: 'image/jpeg' } as never])
+    expect(contents[0]).toEqual([
+      { type: 'text', text: expect.stringContaining('Observation: shot123') },
+      { type: 'image', data: 'AAAA', mimeType: 'image/jpeg' }
+    ])
+    expect(contents[1]![1]!.text).toContain('Observation: shot123')
     expect(contents[1]![0]!.text).toMatch(/^Saved as screenshot-\d{6}\.png and attached to your reply\.$/)
     expect(contents[3]![0]!.text).toBe('Recording stopped after 7s and saved to C:\\Videos\\Tomo\\recording-1.webm')
     const message = (await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message
@@ -1121,7 +1125,12 @@ describe('computer use', () => {
     expect(results[1]).toContain('the mode is do from now on')
     expect(click).toBe('allow')
     expect((await t.run(Chat.use((c) => c.view(s.id)))).session.computerMode).toBe('do')
-    expect(doings()).toEqual(['Looking at the screen', null, 'Step 1 of 2', null, 'Step 2 of 2', null, 'Click', null])
+    expect(doings()).toEqual([
+      'Planning the next step', 'Looking at the screen', 'Planning the next step',
+      'Step 1 of 2', 'Checking the screen', 'Planning the next step',
+      'Step 2 of 2', 'Checking the screen', 'Planning the next step',
+      'Click', 'Waiting for the app', 'Checking the screen', 'Planning the next step', 'Writing a reply', null
+    ])
     const content = (await messageOf(t, s.id)).content
     expect(content).toContain(stepLine({ tool: 'computer_teach_step', label: 'Step 1 of 2', ok: true, detail: "Click Display · Couldn't find it" }))
     expect(content).toContain(stepLine({ tool: 'computer_teach_step', label: 'Step 2 of 2', ok: true, detail: 'Click Scale · Handed over' }))
@@ -1319,7 +1328,7 @@ describe('rules', () => {
     await t.run(ComputerUse.use((c) => c.approve(first.id, true)))
     await settle(() => waitsOf(t).at(-1)?.kind === 'approval' && waitsOf(t).at(-1)!.id !== first.id)
     const second = waitsOf(t).at(-1)!
-    expect(second).toMatchObject({ title: 'Act on a web page', detail: 'hello · e2' })
+    expect(second).toMatchObject({ title: 'Act on a web page', detail: 'Type [text hidden] into e2' })
     await t.run(ComputerUse.use((c) => c.approve(second.id, false)))
     await t.waitForDone(1)
     expect(log).toContain('click e1')

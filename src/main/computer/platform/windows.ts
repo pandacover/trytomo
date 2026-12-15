@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HOST_CS, HOST_PS1 } from './hostSource'
+import { runProcess } from './proc'
+import { withStroke } from './stroke'
 import { type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
 
 interface HostWindow {
@@ -13,6 +15,7 @@ interface HostWindow {
   bounds?: ScreenRect
   title: string
   process: string
+  modal?: boolean
   elevated?: boolean
   hostElevated?: boolean
   minimized?: boolean
@@ -22,6 +25,7 @@ const toWindow = (w: HostWindow): WindowInfo => ({
   ...(w.hwnd ? { id: `${w.pid}:${w.hwnd}` } : {}),
   ...(w.monitor ? { screen: w.monitor } : {}),
   ...(w.bounds ? { bounds: w.bounds } : {}),
+  ...(w.modal ? { modal: true } : {}),
   title: w.title,
   process: w.process,
   ...(w.elevated && !w.hostElevated ? { blocked: true } : {})
@@ -71,6 +75,7 @@ interface HostMsg {
  * time budgets but always finish their first branch.
  */
 export const hostTimeout = (method: string, params: Record<string, unknown> = {}): number => {
+  if (method === 'pointerPath') return 5000
   if (method === 'sleep') return Number(params['ms'] ?? 100) + 10_000
   // setValue may type the whole text in one call where the control has no value to set.
   // Leave room for slow accessibility providers during the intervening focus checks.
@@ -296,13 +301,31 @@ export const makeWindowsPlatform = (opts: {
     screenshot: async (maxWidth, o = {}) => {
       const r = o.region
       const region = r ? { rx: Math.round(r.x), ry: Math.round(r.y), rw: Math.max(1, Math.round(r.width)), rh: Math.max(1, Math.round(r.height)) } : {}
-      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow }>('screenshot', { maxWidth, ...(o.cursor === false ? { hideCursor: 1 } : {}), ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...region })
+      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow; encodingMs?: number }>('screenshot', { maxWidth, ...(o.onEncode ? { timing: 1 } : {}), ...(o.cursor === false ? { hideCursor: 1 } : {}), ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...region })
+      if (s.encodingMs != null) o.onEncode?.(s.encodingMs)
       return { ...s, window: toWindow(s.window) }
     },
     cursor: () => call('cursor'),
     pressed: () => call<{ x: number; y: number } | null>('pressed'),
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
     click: async (x, y, button, count, modifiers = []) => void (await call('click', { x, y, button, count, ...(modifiers.length ? { mods: modifiers.join(',') } : {}) })),
+    checksPathSurface: true,
+    pointerPath: async (points, _target, signal, guard) => {
+      signal.throwIfAborted()
+      const stop = () => void host?.call('cancel').catch(() => undefined)
+      signal.addEventListener('abort', stop, { once: true })
+      try {
+        await withStroke(signal, (marker) => call<void>('pointerPath', { points, ...guard, marker }), async (marker) => {
+          const r = await runProcess('powershell.exe', [
+            '-NoProfile', '-NoLogo', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+            '-File', installHost(opts.hostDir), '-ReleaseStroke', marker
+          ], { timeoutMs: 3000, graceMs: 500, kill: ['SIGKILL'] })
+          if (r.timedOut || r.code !== 0) throw new Error('Windows could not confirm pointer release. Check the mouse button.')
+        })
+      } finally {
+        signal.removeEventListener('abort', stop)
+      }
+    },
     drag: async (x1, y1, x2, y2) => void (await call('drag', { x1, y1, x2, y2 })),
     scroll: async (x, y, dy, dx) => void (await call('scroll', { x, y, dy, dx })),
     type: async (text) => void (await call('type', { text })),
@@ -319,8 +342,8 @@ export const makeWindowsPlatform = (opts: {
       for (const e of r.elements) nextElementId = Math.max(nextElementId, e.id + 1)
       return { window: toWindow(r.window), elements: r.elements, ...(r.truncated ? { truncated: true } : {}) }
     },
-    invoke: (id) => call('invoke', { id }),
-    setValue: (id, text) => call('setValue', { id, text }),
+    invoke: (id, expected) => call('invoke', { id, expected }),
+    setValue: (id, text, expected) => call('setValue', { id, text, expected }),
     elementState: (id) => call<UiElement>('elementState', { id }),
     elementRect: (id) => call<ScreenRect>('elementRect', { id }),
     elementAt: (x, y) => call<ScreenRect | null>('elementAt', { x: Math.round(x), y: Math.round(y) }),

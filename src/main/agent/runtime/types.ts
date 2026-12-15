@@ -106,12 +106,13 @@ export interface SDKRateLimitInfo {
 export type SDKMessage =
   | { type: 'system'; subtype: 'init'; tools: string[]; mcp_servers: Array<{ name: string; status: string }>; model: string; session_id: string; uuid: string }
   | { type: 'system'; subtype: 'api_retry'; attempt: number; error: string; session_id: string; uuid: string }
+  | { type: 'system'; subtype: 'api_reconnected'; session_id: string; uuid: string }
   | SDKStreamEvent
   | SDKAssistantMessage
   | (SDKUserMessage & { uuid: string; session_id: string })
   | SDKResultMessage
 
-export type PermissionResult = { behavior: 'allow'; updatedInput?: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: boolean }
+export type PermissionResult = { behavior: 'allow'; approved?: boolean; updatedInput?: Record<string, unknown> } | { behavior: 'deny'; message: string; interrupt?: boolean }
 
 export type CanUseTool = (name: string, input: Record<string, unknown>, opts: { signal: AbortSignal; toolUseID: string }) => Promise<PermissionResult>
 
@@ -171,6 +172,7 @@ export interface McpServerStatus {
 }
 
 export interface Options {
+  computerTrace?: import('../../computer/trace').ComputerTrace
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */
   baseURL?: string
@@ -185,6 +187,10 @@ export interface Options {
   model?: string
   effort?: Effort
   supportedEfforts?: readonly Effort[]
+  /** Resolve a cold worker's capabilities before serializing its first request. */
+  loadEfforts?: () => Promise<readonly Effort[] | undefined>
+  /** First main request only, excluding auxiliary searches and tool-loop repeats. */
+  onModelRequest?: (model: string, effort: Effort | null) => void
   /** Disabled: no reasoning at all, where the model allows it (one-off asks). */
   thinking?: { type: 'disabled' | 'enabled' }
   systemPrompt?: { type: 'custom'; prompt: string }
@@ -192,6 +198,8 @@ export interface Options {
   tools?: string[]
   mcpServers?: Record<string, McpServerConfig>
   canUseTool?: CanUseTool
+  /** Actual dispatch, after permission and batch checks. No tool arguments. */
+  onToolStart?: (name: string) => void
   /** A worker may have received new directions while the model was replying or a card was open. */
   beforeDesktopAction?: () => string | null
   hooks?: Hooks

@@ -7,6 +7,8 @@ import { readFile, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node:path'
 import { runProcess } from './proc'
+import { withStroke } from './stroke'
+import { X11_PATH } from './x11Path'
 import { type FileHit, type Modifier, type Platform, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
 
 export const linuxSupported = (env: NodeJS.ProcessEnv = process.env) => {
@@ -545,6 +547,43 @@ export const makeLinuxPlatform = (opts: {
     return info(w)
   }
 
+  // xdotool's location reports the reparenting window manager's frame id.
+  // Use xwininfo for the client bounds (getwindowgeometry double counts decorations).
+  const client = async (id: string) => {
+    const raw = await run('xwininfo', ['-id', id, '-stats', '-children'], { timeoutMs: 600 })
+    const x = Number(/Absolute upper-left X:\s+(-?\d+)/.exec(raw)?.[1])
+    const y = Number(/Absolute upper-left Y:\s+(-?\d+)/.exec(raw)?.[1])
+    const width = Number(/Width:\s+(\d+)/.exec(raw)?.[1])
+    const height = Number(/Height:\s+(\d+)/.exec(raw)?.[1])
+    const parent = Number(/Parent window id: (0x[0-9a-f]+)/i.exec(raw)?.[1])
+    if (!Number.isFinite(x + y + width + height)) throw new Error('Unknown window bounds')
+    const root = Number(/Root window id: (0x[0-9a-f]+)/i.exec(raw)?.[1])
+    return { bounds: { x, y, width, height }, parent: parent === root ? null : parent }
+  }
+  const framed = async (window: WindowInfo): Promise<WindowInfo> => {
+    const geometry = window.id && await client(window.id).catch((e: Error) => {
+      if (e.name === 'Cancelled') throw e
+      return null
+    })
+    return geometry ? { ...window, bounds: geometry.bounds } : window
+  }
+
+  let path: AbortController | undefined
+  const pointerPath: NonNullable<Platform['pointerPath']> = async (points, window, signal) => {
+    if (!window.id || !window.bounds || path) throw new Error('No available window for this path')
+    path = new AbortController()
+    const stop = AbortSignal.any([signal, path.signal])
+    try {
+      await withStroke(stop, async (marker, cancelled) => {
+        await run('python3', ['-I', '-c', X11_PATH], {
+          input: JSON.stringify([window.id, window.bounds, points, marker, cancelled]), timeoutMs: 3500
+        })
+      }, async () => { await act(['mouseup', '1'], { timeoutMs: 600 }) })
+    } finally {
+      path = undefined
+    }
+  }
+
   // ---------------------------------------------------------------- screenshot
 
   const screenSize = async () => {
@@ -624,7 +663,7 @@ export const makeLinuxPlatform = (opts: {
       else await rememberedOrBelow()
       return w && !own(w) ? info(w) : info(remembered)
     },
-    restoreFocus: async () => info(await bringBack()),
+    restoreFocus: async () => framed(await info(await bringBack())),
     foreground: target,
     actualForeground: async () => info(await active()),
     windows: async () => {
@@ -651,13 +690,17 @@ export const makeLinuxPlatform = (opts: {
       }
       const [screen, data] = await Promise.all([screenSize(), capture(maxWidth, o)])
       const { width: imageWidth, height: imageHeight } = jpegSize(data)
+      // ImageMagick captures and compresses in one process. Only base64 is separable.
+      const start = o.onEncode && performance.now()
+      const encoded = data.toString('base64')
+      if (start != null) o.onEncode?.(performance.now() - start)
       return {
-        data: data.toString('base64'),
+        data: encoded,
         mime: 'image/jpeg',
         imageWidth,
         imageHeight,
         screen: o.region ? { ...o.region } : { x: 0, y: 0, ...screen },
-        window: await target()
+        window: await framed(await target())
       }
     },
     cursor: async () => parseMouse(await run('xdotool', ['getmouselocation', '--shell'])),
@@ -671,6 +714,7 @@ export const makeLinuxPlatform = (opts: {
         throw e
       }
     },
+    pointerPath,
     drag: async (x1, y1, x2, y2) => {
       const args = [...moveTo(x1, y1), 'mousedown', '1']
       for (let s = 1; s <= 12; s++) {
@@ -756,12 +800,14 @@ export const makeLinuxPlatform = (opts: {
     },
     cancel: async () => {
       cancelGen++
+      path?.abort()
       for (const p of killable) p.kill('SIGTERM')
       // An interrupted drag must not leave the button held down. (Leave it alone otherwise: the
       // user may be holding it.)
       if (dragging) await run('xdotool', ['mouseup', '1']).catch(() => undefined)
     },
     dispose: () => {
+      path?.abort()
       // Key presses in flight finish on their own (each is a short chunk), so no key is left held.
       for (const p of killable) p.kill('SIGTERM')
       killable.clear()

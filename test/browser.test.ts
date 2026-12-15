@@ -1,7 +1,8 @@
 import { afterAll, describe, expect, test } from 'bun:test'
+import { createContext, runInContext } from 'node:vm'
 import { Effect, ManagedRuntime } from 'effect'
 import type { BrowserEvent } from '../src/shared/types'
-import { Browser, CURSOR_GLIDE_MS, FRAME_MS, parseKeys } from '../src/main/services/Browser'
+import { Browser, FRAME_MS, parseKeys } from '../src/main/services/Browser'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -54,6 +55,7 @@ describe('the browser service', () => {
   const page = (css: { width: number; height: number }, scale: number) => {
     const commands: Array<{ method: string; params: Record<string, unknown> }> = []
     const resized: number[] = []
+    const privacy = { main: () => false, children: [] as Array<{ executeJavaScript: () => Promise<boolean> }>, captures: 0 }
     let onMessage: (e: unknown, method: string, params: Record<string, unknown>) => void = () => {}
     const image = (width: number, height: number) => ({
       getSize: () => ({ width, height }),
@@ -64,16 +66,60 @@ describe('the browser service', () => {
       toJPEG: () => Buffer.from(`jpeg ${width}`),
       toPNG: () => Buffer.from(`png ${width}`)
     })
+    // Run the actual injected scripts in an isolated context. The stub is one
+    // editable control, with independent hit testing and focus.
+    const field = {
+      tagName: 'INPUT', type: 'text', value: '', isConnected: true, ownerDocument: {},
+      formAction: '', getAttribute: () => null, hasAttribute: () => false, closest: () => null, matches: () => true,
+      getBoundingClientRect: () => ({ left: 0, top: 0, bottom: css.height, right: css.width, ...css }),
+      contains: (el: unknown) => el === field, checkVisibility: () => true,
+      select: () => {}, scrollIntoView: () => {}
+    }
+    const document = {
+      activeElement: field as object, hit: field as object,
+      body: { querySelectorAll: () => [field], innerText: '' },
+      documentElement: { scrollHeight: css.height },
+      querySelector: (_selector: string): object | null => null,
+      querySelectorAll: (selector: string): object[] => selector.startsWith('[')
+        ? [document.querySelector(selector)].filter((el): el is object => !!el) : [field],
+      getElementsByTagName: () => [field], elementFromPoint: () => document.hit
+    }
+    field.ownerDocument = document
+    const pending: object[] = []
+    let deliver: (records: object[]) => void
+    const mutate = (target: object, immediate = true, removedNodes: object[] = []) => {
+      pending.push({ target, removedNodes })
+      if (immediate) deliver(pending.splice(0))
+    }
+    const world = createContext({
+      crypto, document, location: { href: 'https://example.com/' },
+      innerWidth: css.width, innerHeight: css.height, scrollX: 0, scrollY: 0, devicePixelRatio: scale, visualViewport: null,
+      getComputedStyle: () => ({ opacity: '1' }),
+      addEventListener() {}, removeEventListener() {},
+      MutationObserver: class {
+        constructor(callback: typeof deliver) { deliver = callback }
+        observe() {}
+        disconnect() { pending.length = 0 }
+        takeRecords() { return pending.splice(0) }
+      }
+    })
+    let navigate = () => {}
     const wc = {
       getType: () => 'webview',
       isDestroyed: () => false,
       isLoading: () => false,
       isWaitingForResponse: () => false,
       once: () => {},
+      on: (_: string, callback: (event: { isMainFrame: boolean }) => void) => { navigate = () => callback({ isMainFrame: true }) },
+      executeJavaScriptInIsolatedWorld: async (id: number, [{ code }]: [{ code: string }]) => id === 1002 ? privacy.main() : runInContext(code, world),
       mainFrame: {
+        get framesInSubtree(): unknown[] { return [this, ...privacy.children] },
         executeJavaScript: async (js: string) => (js === 'innerWidth' ? css.width : js.startsWith('[innerWidth') ? [css.width, css.height] : { url: 'https://example.com/', title: 'Example', elements: '', text: '', scroll: { y: 0, height: css.height, viewport: css.height } })
       },
-      capturePage: async (r?: { width: number; height: number }) => (r ? image(Math.round(r.width * scale), Math.round(r.height * scale)) : image(Math.round(css.width * scale), Math.round(css.height * scale))),
+      capturePage: async (r?: { width: number; height: number }) => {
+        privacy.captures++
+        return r ? image(Math.round(r.width * scale), Math.round(r.height * scale)) : image(Math.round(css.width * scale), Math.round(css.height * scale))
+      },
       debugger: {
         on: (_: string, f: typeof onMessage) => void (onMessage = f),
         isAttached: () => true,
@@ -81,7 +127,7 @@ describe('the browser service', () => {
         sendCommand: async (method: string, params: Record<string, unknown> = {}) => void commands.push({ method, params })
       }
     } as unknown as import('electron').WebContents
-    return { wc, commands, resized, frame: (data: string) => onMessage(null, 'Page.screencastFrame', { data, sessionId: 1 }) }
+    return { wc, commands, resized, privacy, document, world, field, mutate, navigate: () => navigate(), frame: (data: string) => onMessage(null, 'Page.screencastFrame', { data, sessionId: 1 }) }
   }
 
   const browserOn = async (wc: import('electron').WebContents) => {
@@ -105,30 +151,50 @@ describe('the browser service', () => {
     // 1335 device pixels wide, given to the model 890 wide (it used to be 1335: every click 1.5x off).
     expect(widthOf(shot.dataUrl)).toBe(890)
     expect(Buffer.from(shot.png).toString()).toBe('png 1335')
-    await rt.runPromise(b.click({ x: 410, y: 210 }))
+    await rt.runPromise(b.click({ observation: shot.observation, x: 410, y: 210 }))
     expect(pressedAt(p.commands)).toEqual({ x: 410, y: 210 })
   })
 
   test('a panel wider than the image: the click is scaled back up to page pixels', async () => {
     const p = page({ width: 1600, height: 900 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    // Before any screenshot, x and y are page pixels.
-    await rt.runPromise(b.click({ x: 100, y: 50 }))
-    expect(pressedAt(p.commands)).toEqual({ x: 100, y: 50 })
-    p.commands.length = 0
-    expect(widthOf((await rt.runPromise(b.screenshot())).dataUrl)).toBe(1280)
-    await rt.runPromise(b.click({ x: 640, y: 360 }))
+    // Naked coordinates have no verified page or viewport.
+    expect((await rt.runPromise(Effect.flip(b.click({ x: 100, y: 50 })))).stale).toBe(true)
+    expect(p.commands).toEqual([])
+    const shot = await rt.runPromise(b.screenshot())
+    expect(widthOf(shot.dataUrl)).toBe(1280)
+    await rt.runPromise(b.click({ observation: shot.observation, x: 640, y: 360 }))
     expect(pressedAt(p.commands)).toEqual({ x: 800, y: 450 })
   })
 
   test("a region shot and the user's PNG change nothing: at 100% nothing is resized or scaled", async () => {
     const p = page({ width: 884, height: 535 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    expect(widthOf((await rt.runPromise(b.screenshot())).dataUrl)).toBe(884)
+    const shot = await rt.runPromise(b.screenshot())
+    expect(widthOf(shot.dataUrl)).toBe(884)
     expect(widthOf((await rt.runPromise(b.screenshot({ x: 0, y: 0, width: 300, height: 200 }))).dataUrl)).toBe(300)
     expect(p.resized).toEqual([])
-    await rt.runPromise(b.click({ x: 300, y: 200 }))
+    await rt.runPromise(b.click({ observation: shot.observation, x: 300, y: 200 }))
     expect(pressedAt(p.commands)).toEqual({ x: 300, y: 200 })
+  })
+
+  test('protected fields block screenshots, region captures and script extraction, including in child frames', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    p.privacy.main = () => true
+    expect((await rt.runPromise(Effect.flip(b.screenshot()))).message).toContain('protected field')
+    expect((await rt.runPromise(Effect.flip(b.evaluate('return document.activeElement.value')))).message).toContain('protected field')
+    p.privacy.main = () => false
+    p.privacy.children.push({ executeJavaScript: async () => true })
+    expect((await rt.runPromise(Effect.flip(b.screenshot({ x: 0, y: 0, width: 30, height: 10 })))).message).toContain('protected field')
+    expect(p.privacy.captures).toBe(0)
+    p.privacy.children.length = 0
+    p.privacy.main = () => p.privacy.captures > 0
+    expect((await rt.runPromise(Effect.flip(b.screenshot()))).message).toContain('protected field')
+    expect(p.privacy.captures).toBe(1)
+    p.privacy.main = () => { throw new Error('private page error') }
+    expect((await rt.runPromise(Effect.flip(b.screenshot()))).message).toContain('Could not check')
+    expect(p.privacy.captures).toBe(1)
   })
 
   test('an unknown key fails and sends nothing; a known one is pressed', async () => {
@@ -137,34 +203,192 @@ describe('the browser service', () => {
     const e = await rt.runPromise(Effect.flip(b.press('banana')))
     expect(e.message).toContain('Unknown key "banana"')
     expect(p.commands).toEqual([])
-    await rt.runPromise(b.press('enter'))
+    const snap = await rt.runPromise(b.snapshot)
+    await rt.runPromise(b.press('enter', snap.observation))
     expect(p.commands.map((c) => [c.method, c.params.type, c.params.key, c.params.windowsVirtualKeyCode])).toEqual([
       ['Input.dispatchKeyEvent', 'keyDown', 'Enter', 13],
       ['Input.dispatchKeyEvent', 'keyUp', 'Enter', 13]
     ])
   })
 
-  test('a click waits for the cursor to glide only when someone can see it', async () => {
+  test('refs cannot migrate across revisions, tab changes, navigation or replies', async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    const click = async () => {
-      const t0 = performance.now()
-      await rt.runPromise(b.click({ x: 10, y: 10 }))
-      return performance.now() - t0
+    for (const change of [
+      () => rt.runPromise(b.snapshot),
+      () => rt.runPromise(b.attach(2)),
+      () => p.navigate(),
+      () => rt.runPromise(b.status('Another job', { sessionId: 'other', messageId: 'm2' }))
+    ]) {
+      const snap = await rt.runPromise(b.snapshot)
+      const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+      await change()
+      expect((await rt.runPromise(Effect.flip(b.click({ ref })))).stale).toBe(true)
+      expect((await rt.runPromise(Effect.flip(b.type(ref, 'value', false)))).stale).toBe(true)
+      expect(p.commands).toEqual([])
     }
-    // Until the panel says otherwise it is on show. (A click also waits for the page to settle,
-    // seen or not, so the glide is the difference between the two.)
-    const seen = await click()
+  })
+
+  test('coordinates become invalid on viewport change or after a fresh screenshot', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const first = await rt.runPromise(b.screenshot())
+    const second = await rt.runPromise(b.screenshot())
+    const click = (observation?: string) => rt.runPromise(Effect.flip(b.click({ x: 100, y: 50, observation })))
+    expect((await click(first.observation)).stale).toBe(true)
+    p.world.innerWidth = 900
+    expect((await click(second.observation)).stale).toBe(true)
+    expect(p.commands).toEqual([])
+  })
+
+  test('sibling clock updates allow a live ref but invalidate screenshot coordinates', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const clock = { parentNode: p.document.body, textContent: '12:00' }
+    const shot = await rt.runPromise(b.screenshot())
+    clock.textContent = '12:01'
+    p.mutate(clock, false)
+    expect((await rt.runPromise(Effect.flip(b.click({ x: 20, y: 30, observation: shot.observation })))).stale).toBe(true)
+    expect(p.commands).toEqual([])
+
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    clock.textContent = '12:02'
+    p.mutate(clock)
+    await rt.runPromise(b.click({ ref }, { authorize: async () => {
+      clock.textContent = '12:03'
+      p.mutate(clock, false)
+      return true
+    } }))
+    expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
+  })
+
+  for (const change of ['covered', 'replaced', 'reinserted', 'form', 'account', 'label']) test('a clock tick cannot hide a changed target: ' + change, async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const account = { getAttribute: () => 'Alice' }
+    const form = { querySelectorAll: () => [p.field], querySelector: () => null }
+    p.document.querySelector = selector => selector === '[data-account]' ? account : null
+    const label = { innerText: 'Recipient' }
+    Object.assign(p.field, { form, parentNode: form, labels: [label] })
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    p.mutate({ parentNode: p.document.body })
+    const result = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async () => {
+      if (change === 'covered') p.document.hit = { tagName: 'DIALOG' }
+      if (change === 'replaced') {
+        p.document.hit = { ...p.field }
+        p.field.isConnected = false
+      }
+      if (change === 'reinserted') p.mutate(p.document.body, false, [form])
+      if (change === 'form') p.mutate({ parentNode: form })
+      if (change === 'account') p.mutate({ parentNode: account })
+      if (change === 'label') label.innerText = 'Subject'
+      return true
+    } })))
+    expect(result.stale).toBe(true)
+    expect(p.commands).toEqual([])
+  })
+
+  test('a covered or replaced field, changed form content and lost focus block dispatch', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
     await rt.runPromise(b.shown(false))
-    const unseen = await click()
-    expect(seen - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
-    // Off show but recorded: the video shows the glide.
-    await rt.runPromise(b.screencast(true))
-    expect((await click()) - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
-    await rt.runPromise(b.screencast(false))
-    expect((await click()) - unseen).toBeLessThan(CURSOR_GLIDE_MS / 2)
-    await rt.runPromise(b.shown(true))
-    expect((await click()) - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    for (const change of [
+      () => { p.document.hit = {} },
+      () => { p.field.isConnected = false },
+      () => { p.field.value = 'changed' }
+    ]) {
+      const error = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async () => { change(); return true } })))
+      expect(error.stale).toBe(true)
+      p.document.hit = p.field
+      p.field.isConnected = true
+    }
+    p.document.activeElement = {}
+    expect((await rt.runPromise(Effect.flip(b.press('Enter', snap.observation)))).stale).toBe(true)
+    expect(p.commands).toEqual([])
+  })
+
+  test('an account ID or custom form destination changing during authorization invalidates the action', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    await rt.runPromise(b.shown(false))
+    let account = 'Alice'
+    const active = { getAttribute: (key: string) => key === 'data-account' ? account : null }
+    p.document.querySelector = selector => selector === '[data-account]' ? active : null
+    p.field.formAction = 'https://example.com/save'
+    p.field.hasAttribute = () => true
+    for (const change of [() => { account = 'Bob' }, () => { p.field.formAction = 'https://example.com/publish' }]) {
+      const snap = await rt.runPromise(b.snapshot)
+      const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+      const error = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async proposal => {
+        expect(proposal.context).toContain('Account: ' + account)
+        expect(proposal.context).toContain('Destination: https://example.com/save')
+        change()
+        return true
+      } })))
+      expect(error.stale).toBe(true)
+      expect(p.commands).toEqual([])
+    }
+  })
+
+  test('a correction arriving after approval still stops the input', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    await rt.runPromise(b.shown(false))
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    let blocked = false
+    const error = await rt.runPromise(Effect.flip(b.click({ ref }, {
+      beforeInput: () => blocked ? 'New instruction' : null,
+      authorize: async () => { blocked = true; return true }
+    })))
+    expect(error.message).toContain('New instruction')
+    expect(p.commands).toEqual([])
+  })
+
+  test('visible and recorded clicks give cursor feedback without holding input for a glide', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b, events } = await browserOn(p.wc)
+    for (const mode of ['visible', 'hidden', 'recorded']) {
+      if (mode === 'hidden') await rt.runPromise(b.shown(false))
+      if (mode === 'recorded') await rt.runPromise(b.screencast(true))
+      const signal = new AbortController()
+      events.length = p.commands.length = 0
+      const { observation } = await rt.runPromise(b.screenshot())
+      const click = rt.runPromiseExit(b.click({ x: 10, y: 12, observation }), { signal: signal.signal })
+      await sleep(100)
+      signal.abort()
+      expect((await click)._tag).toBe('Failure')
+      expect(pressedAt(p.commands)).toEqual({ x: 10, y: 12 })
+      expect(events).toEqual(mode === 'hidden' ? [] : [
+        { type: 'cursor', x: 10, y: 12, click: false },
+        { type: 'cursor', x: 10, y: 12, click: true }
+      ])
+    }
+  })
+
+  test('Stop during navigation detaches the DOM listener before a slow load answers', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const abort = new AbortController()
+    const listeners = new Set<() => void>()
+    const listenersAtStop: number[] = []
+    Object.assign(p.wc, {
+      once: (_: string, f: () => void) => listeners.add(f),
+      stop: () => listenersAtStop.push(listeners.size),
+      off: (_: string, f: () => void) => listeners.delete(f),
+      loadURL: () => {
+        setTimeout(() => abort.abort(), 1)
+        return new Promise(() => {})
+      }
+    })
+    const result = await rt.runPromiseExit(b.navigate('https://example.com/'), { signal: abort.signal })
+    expect(result._tag).toBe('Failure')
+    expect(listenersAtStop).toEqual([0])
+    expect(listeners.size).toBe(0)
   })
 
   test('screencast frames are thinned by time, every one is acknowledged, and the last one always arrives', async () => {

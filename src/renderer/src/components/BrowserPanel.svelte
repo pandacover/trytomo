@@ -483,10 +483,13 @@
       {/if}
 
       {#if app.cursor.visible && app.control.active}
+        <!-- Keep the click at its actual coordinates while the pointer glides. -->
+        {#key app.cursor.click}
+          {#if app.cursor.click}
+            <span class="agent-ripple pointer-events-none" style:left={app.cursor.click.x + 3 + 'px'} style:top={app.cursor.click.y + 3 + 'px'}></span>
+          {/if}
+        {/key}
         <div class="agent-cursor pointer-events-none absolute top-0 left-0" style="transform: translate({app.cursor.x}px, {app.cursor.y}px)" transition:fade={{ duration: 150 }}>
-          {#key app.cursor.clicks}
-            {#if app.cursor.clicks > 0}<span class="agent-ripple"></span>{/if}
-          {/key}
           <svg width="20" height="20" viewBox="0 0 20 20" class="drop-shadow"><path d="M3 2l13 7-5.6 1.4L8 16z" fill="var(--fg)" stroke="var(--bg)" stroke-width="1.4" stroke-linejoin="round" /></svg>
         </div>
       {/if}

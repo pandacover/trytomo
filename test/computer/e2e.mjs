@@ -7,7 +7,7 @@ import { smoke } from '../smoke-kit.mjs'
 
 const kit = smoke({ script: 'test/computer/e2e.mjs', name: 'chat-v2-computer-e2e', query: 'test/computer/e2e-query.ts', computer: 'test/computer/e2e-platform.ts' })
 const { data, outDir, ok, sleep, until, capture } = kit
-const { app, page } = await kit.launch()
+const { app, page } = await kit.launch({ CHAT_V2_LINUX_OVERLAY: '1' })
 const fake = (prefix) => kit.log.filter((l) => l.startsWith(`[fake-computer] ${prefix}`))
 const shortcutHeld = () => app.evaluate(({ globalShortcut }) => globalShortcut.isRegistered('Control+Alt+Escape'))
 await page.waitForSelector('textarea')
@@ -20,16 +20,16 @@ const lastReply = () => page.locator('[data-reply-scope]').last()
 
 try {
   // Computer use is Tomo's (Settings › Bots), not a switch of the chat: the composer's tools open it there.
-  await page.locator('button[data-tools]').click()
+  await page.locator('.composer [data-add-menu] > button').click()
   await page.locator('[data-tools-settings]').click()
   await page.locator('[data-bot]').waitFor()
   await page.getByRole('switch', { name: 'Computer' }).click()
   await page.getByRole('switch', { name: 'Computer', checked: true }).waitFor()
   await page.keyboard.press('Escape')
-  await page.locator('button[data-tools~="computer"]').waitFor()
-  await page.locator('button[data-tools]').click()
+  await page.locator('.settings-card').waitFor({ state: 'detached' })
+  await page.locator('.composer [data-add-menu] > button').click()
   await page.getByRole('group', { name: 'Computer mode' }).getByRole('button', { name: 'Show me' }).click()
-  await page.locator('button[data-tools]').click()
+  await page.locator('.composer [data-add-menu] > button').click()
   await page.getByRole('group', { name: 'Computer mode' }).getByRole('button', { name: 'Auto' }).click()
 
   // Point before any computer reply: the overlay window is made for it, and its page still hears Point.
@@ -56,10 +56,21 @@ try {
   // Continue in the job thread where the computer tools run.
   await send('Hand the computer tests to yourself')
   await until(async () => (await page.locator('[data-post="report"]').count()) === 1, 'Tomo hands the work to itself, and its own thread reports back')
-  const jobRow = page.locator('aside [data-row^="chat:"]', { hasText: 'Computer tests' })
-  await until(async () => (await jobRow.count()) === 1, 'the job is in the sidebar')
-  await jobRow.locator('button').first().click()
+  const jobRow = page.locator('[data-activity-source="job"]', { hasText: 'Computer tests' })
+  await until(async () => (await jobRow.count()) === 1, 'the job is in the conversation')
+  await jobRow.first().click()
   await until(async () => (await page.locator('[data-chat-title]').count()) === 1 && (await page.locator('[data-chat-title]').innerText()) === 'Computer tests', "the job opens on Tomo's own thread")
+
+  // Hold inference so first feedback must come from the app, before the first token.
+  await composer.fill('Give me a slow reply')
+  const started = performance.now()
+  await composer.press('Enter')
+  const planning = 'Planning the next step'
+  await until(async () => (await lastReply().innerText()).includes(planning), 'chat shows planning during slow inference')
+  const chatMs = performance.now() - started
+  await until(async () => (await early.locator('.notch').innerText()).includes(planning), 'the overlay shows the same planning state')
+  console.log(`First feedback from send (60 ms polling): chat ${Math.round(chatMs)} ms, notch ${Math.round(performance.now() - started)} ms`)
+  await until(async () => (await lastReply().innerText()).includes('Ready now.') && (await early.locator('.notch').count()) === 0, 'completion clears the activity')
 
   await send('Delete the old files in Downloads')
   // A card that is over folds away for a moment, inert meanwhile: only a live one counts.
@@ -191,6 +202,7 @@ try {
   ok((await lastReply().locator('[data-computer-mode]').innerText()) === 'Showing you', 'the reply shows it is showing you how')
   await capture('mode-chip')
   await overlay.getByRole('button', { name: 'Can’t find it' }).click()
+  await lastReply().getByRole('button', { name: /Computer/ }).first().click()
   await until(async () => (await lastReply().innerText()).includes("Couldn't find it"), "Can't find it ends the step, and the step line says so")
   await until(() => calloutSays('Click Scale'), 'the model shows the step again')
   await overlay.getByRole('button', { name: 'Do it for me' }).click()
@@ -200,6 +212,7 @@ try {
   // With no access to the overlay the same controls are reachable by keyboard in the chat.
   await send('Show me how to change the scale')
   await step.getByRole('button', { name: 'Can’t find it' }).press('Enter')
+  await lastReply().getByRole('button', { name: /Computer/ }).first().click()
   await until(async () => (await lastReply().innerText()).includes("Couldn't find it"), 'the chat asks for help on this step')
   await step.getByRole('button', { name: 'Do it for me' }).press('Enter')
   await until(async () => (await lastReply().innerText()).includes('Changed the scale.'), 'the chat hands over this step')
@@ -244,7 +257,7 @@ try {
   await send('Please type a lot')
   await until(async () => fake('type').length > 0, 'typing started')
   // Live progress: the tool under way shows in the reply while it runs, with the reply's mode.
-  await until(async () => (await lastReply().locator('[data-step-line="now"]').count()) === 1 && (await lastReply().locator('[data-step-line="now"]').innerText()).includes('Type'), 'the step under way shows live')
+  await until(async () => (await lastReply().locator('[data-step-line="now"]').count()) === 1 && (await lastReply().locator('[data-step-line="now"]').innerText()).includes('Typing'), 'the step under way shows live')
   ok((await lastReply().locator('[data-computer-mode]').innerText()) === 'Doing it', 'the reply shows it is doing it')
   await capture('live-step')
   const stop = page.getByRole('button', { name: 'Stop', exact: true })
@@ -262,7 +275,7 @@ try {
 
   // Stop in the notch, as from any app.
   await send('Please type a lot')
-  await until(async () => (await notch.count()) === 1 && (await notch.innerText()).includes('Working'), 'the notch shows a reply at work')
+  await until(async () => (await notch.count()) === 1 && (await notch.innerText()).includes('Typing'), 'the notch shows a reply at work')
   await notch.getByRole('button', { name: 'Stop' }).click()
   await until(async () => (await lastReply().innerText()).includes('Stopped.'), "the notch's Stop stops the reply")
   await until(async () => (await notch.count()) === 0, 'and the notch goes')
@@ -272,7 +285,7 @@ try {
     const b = screen.getPrimaryDisplay().bounds
     globalThis.e2ePointer = { x: b.x + 300, y: b.y + 200 }
   })
-  // Point is a row in the composer's + menu; the + itself shows while Point is on (data-pointing).
+  // Point is a row in the composer's + menu; the + itself shows as active while Point is on.
   const addButton = page.locator('[data-add-menu] > button')
   const pointButton = {
     count: async () => {
@@ -286,7 +299,7 @@ try {
       await addButton.click()
       await page.locator('[data-add=point]').click()
     },
-    getAttribute: async () => String((await addButton.getAttribute('data-pointing')) === 'true')
+    getAttribute: async () => String(await addButton.evaluate((el) => el.classList.contains('active')))
   }
   // Clicks the scripted replies made before; Point must add none.
   const clicksBeforePoint = fake('click').length

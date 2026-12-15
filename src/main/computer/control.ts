@@ -1,5 +1,8 @@
+import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
-import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, UiElement, WindowInfo } from './platform/types'
+import type { ComputerTrace } from './trace'
+import { activationKey, makeDispatch, type Approval, type Input } from './dispatch'
+import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string }> {}
 
@@ -8,6 +11,7 @@ export class UserTookOver extends Data.TaggedError('UserTookOver')<{}> {}
 export class Stopped extends Data.TaggedError('Stopped')<{}> {}
 
 type Ctl<A> = Effect.Effect<A, ControlError>
+type ElementTarget = number | ((window: WindowInfo) => Ctl<UiElement>)
 type Act<A> = Effect.Effect<A, ControlError | UserTookOver | Stopped>
 
 const TAKEOVER_PX = 28
@@ -57,12 +61,19 @@ export const sameWindow = (a: WindowInfo, b: WindowInfo) =>
 export const sameField = (a: FocusedControl, b: FocusedControl) =>
   a.id || b.id ? a.id === b.id : a.type === b.type && a.name === b.name
 
-const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+export const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 
 /** Shared input checks and coordinate mapping for a platform. */
-type Capture = (signal: AbortSignal, ...args: Parameters<Platform['screenshot']>) => Promise<Screenshot>
+type ProtectCapture = (signal: AbortSignal, shoot: () => Promise<Screenshot>) => Promise<Screenshot>
 
-export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.screenshot(...args)) => {
+export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) => shoot()) => {
+  let trace: ComputerTrace | undefined
+  const takeShot = (signal: AbortSignal, width: number, options?: ShotOptions) => {
+    const timing = trace
+    return protect(signal, () => timing
+      ? timing.capture(onEncode => p.screenshot(width, { ...options, onEncode }))
+      : p.screenshot(width, options))
+  }
   let shot: Pick<Screenshot, 'imageWidth' | 'imageHeight' | 'screen' | 'window'> | null = null
   // Recheck the last verified postcondition after any intervening approval.
   type Recheck = (window: WindowInfo) => Effect.Effect<boolean>
@@ -77,7 +88,22 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
   let paused = false
   let mayAct = () => true
   let mayInspect = () => true
-  const interrupt = () => void p.cancel?.().catch(() => undefined)
+  let generation = 0
+  let inputCount = 0
+  let authorizeInput = makeDispatch(p, () => Effect.succeed(false))
+  const interrupt = () => {
+    generation++
+    void p.cancel?.().catch(() => undefined)
+  }
+  const guarded = <A>(window: WindowInfo, op: Input, send: () => Promise<A>): Act<A> => {
+    const start = generation
+    const active = () => generation === start && mayInspect() && mayAct() && !gate.signal.aborted && !held && !paused
+    return authorizeInput(window, op, active, () => {
+      inputCount++
+      trace?.input(gate.signal.aborted)
+      return send()
+    }).pipe(Effect.mapError(message => new ControlError({ message })))
+  }
   const names = new Map<number, string>()
   let gate = new AbortController()
 
@@ -90,6 +116,12 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       try: f,
       catch: (e) => new ControlError({ message: e instanceof Error ? e.message : String(e) })
     })
+
+  const dispatch = <A>(f: () => Promise<A>) => lift(() => {
+    inputCount++
+    trace?.input(gate.signal.aborted)
+    return f()
+  })
 
   const checkInput = Effect.gen(function* () {
     yield* checkpoint
@@ -117,12 +149,13 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       (fg.screen && !sameRect(shot.screen, fg.screen)) ||
       (shot.window.bounds && fg.bounds && !sameRect(shot.window.bounds, fg.bounds)))) {
       shot = null
+      trace?.stale()
       return Effect.fail(new ControlError({ message: 'The active window or display changed. Call look_at_screen again before acting.' }))
     }
     return Effect.void
   })
 
-  const focused = () => p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
+  const focused = () => p.controls !== false && p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
   const preflight = Effect.gen(function* () {
     yield* pointer
     const fg = yield* lift(() => p.restoreFocus())
@@ -134,6 +167,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     verified = null
     if (prior && (!mayInspect() || !(yield* prior(fg)))) {
       shot = null
+      trace?.stale()
       return yield* new ControlError({ message: 'The verified target changed. No input was sent. Check the screen again.' })
     }
     yield* checkInput
@@ -154,9 +188,17 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
 
   const act = <A>(f: () => Promise<A>, cursorAfter?: { x: number; y: number }): Act<A> =>
     preflight.pipe(
-      Effect.andThen(lift(f)),
+      Effect.andThen(dispatch(f)),
       Effect.tap(() => Effect.sync(() => cursorAfter && leave(cursorAfter)))
     )
+
+  const resolveElement = (target: ElementTarget) => Effect.gen(function* () {
+    const window = yield* preflight
+    if (typeof target === 'number') return { id: target, live: null, window }
+    if (!mayInspect()) return yield* new ControlError({ message: 'Screen access is required for a named target.' })
+    const live = yield* target(window)
+    return { id: live.id, live: { ...live }, window }
+  })
 
   const needShot = Effect.suspend(() =>
     shot ? Effect.succeed(shot) : Effect.fail(new ControlError({ message: 'Call look_at_screen first so coordinates have a frame of reference.' }))
@@ -171,8 +213,111 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     })
   }))
 
+  // Native buttons can fire on release anywhere inside their bounds. Refuse
+  // gestures that start over an activation control, even for a long drag.
+  const checkPress = (w: WindowInfo, x: number, y: number) => Effect.gen(function* () {
+    if (p.controls === false) return
+    if (!mayInspect()) return yield* new ControlError({ message: 'Screen access required to check the gesture.' })
+    const activator = (el: { type: string }) => /^(button|splitbutton|menuitem|link|hyperlink|popupbutton|menubutton|togglebutton|checkbox|radiobutton)$/i.test(el.type)
+    if (p.pointAt) {
+      const hit = yield* lift(() => p.pointAt!(x, y))
+      if (hit && sameWindow(w, hit.window) && (!hit.control || !activator(hit.control))) return
+    } else {
+      const t = yield* lift(() => p.uiTree(400))
+      if (!t.truncated && sameWindow(w, t.window) && !t.elements.some(e => activator(e) && containsPath(e, [{ x, y }]))) return
+    }
+    return yield* new ControlError({ message: 'Cannot rule out activating a control. Use a verified click for a button.' })
+  })
+
+  let pathRelease: Promise<void> | null = null
+  type PathProgress = { attempted: number; completed: number }
+  const drawPath = (input: PathInput, cancelled: AbortSignal, progress: PathProgress): Act<void> => Effect.gen(function* () {
+    const { paths, surface, tool } = input
+    const frame = yield* needShot
+    if (!p.pointerPath || !frame.window.id || !frame.window.bounds || !mayInspect())
+      return yield* new ControlError({ message: 'A continuous path needs screen access and a known window frame. Take a fresh look or use an individual drag.' })
+    if (paths.reduce((n, a) => n + a.points.length, 0) > 128 || paths.reduce((n, a) => n + a.duration_ms, 0) > 4000)
+      return yield* new ControlError({ message: 'A path group is limited to 128 points and 4000 ms.' })
+    const guarded = paths.length > 1 || surface != null || tool != null
+    if (guarded && (!surface || !tool || surface === tool || !p.elementState || !p.checksPathSurface))
+      return yield* new ControlError({ message: 'Cannot verify the surface and selected tool. Use one stroke at a time.' })
+
+    // Validate the entire group before moving the mouse, even the last point.
+    const strokes = []
+    for (const { points, duration_ms } of paths) {
+      const mapped = yield* Effect.forEach(points, ({ x, y }) => toScreen(x, y))
+      const samples = samplePath(mapped, duration_ms)
+      if (!samples.length || (!guarded && !movedBeyondClick(samples[0]!, samples.at(-1)!)) || !containsPath(frame.window.bounds, samples))
+        return yield* new ControlError({ message: 'Each path must move inside the active window.' })
+      strokes.push(samples)
+    }
+    const signal = AbortSignal.any([cancelled, gate.signal, AbortSignal.timeout(6500)])
+    let prior: { area: UiElement; brush: UiElement } | undefined
+    for (const [i, samples] of strokes.entries()) {
+      // Never restore a different window over a popup that opened between strokes.
+      const win = !i ? yield* preflight : yield* lift(() => p.actualForeground?.() ?? p.foreground())
+      yield* checkFrame(win)
+      if (!win.bounds || win.blocked || !mayInspect() || frame !== shot || signal.aborted)
+        return yield* new ControlError({ message: 'The window, permission or time limit changed. Check for partial strokes.' })
+      if (guarded) {
+        const area = yield* lift(() => p.elementState!(surface!))
+        const brush = yield* lift(() => p.elementState!(tool!))
+        if (!area || !brush || area.id !== surface || brush.id !== tool || area.disabled || brush.disabled ||
+            !/^(document|canvas|textarea|image)$/i.test(area.type) || !selectedTool(brush) ||
+            (prior && (!sameControl(prior.area, area) || !sameControl(prior.brush, brush))) ||
+            !strokes.every(stroke => containsPath(area, stroke)))
+          return yield* new ControlError({ message: 'Could not confirm the drawing surface, tool or bounds. Check for partial strokes and use one stroke at a time.' })
+        prior = { area, brush }
+      } else yield* checkPress(win, samples[0]!.x, samples[0]!.y)
+      yield* pointer
+      if (!mayInspect() || signal.aborted || frame !== shot)
+        return yield* new ControlError({ message: 'The pointer path was interrupted. Check for partial strokes.' })
+      // A racing Stop must wait for the native release before ownership can change.
+      yield* dispatch(() => {
+        progress.attempted++
+        return p.pointerPath!(samples, win, signal, guarded ? { surface: surface!, tool: tool! } : undefined)
+      }).pipe(
+        Effect.uninterruptible,
+        Effect.catch((e): Act<void> => {
+          if (/pointer takeover/i.test(e.message)) {
+            paused = true
+            return Effect.fail(new UserTookOver())
+          }
+          return Effect.fail(new ControlError({ message: e.message + ' Check for partial strokes before continuing.' }))
+        })
+      )
+      progress.completed++
+      leftAt = samples.at(-1)!
+    }
+  })
+
+  // Reply abort and the Effect race can finish in either order. Retain
+  // ownership through the native release and invalidation of this frame.
+  const pointerPath = (input: PathInput, cancelled: AbortSignal, progress: PathProgress): Act<void> =>
+    Effect.acquireUseRelease(
+      Effect.suspend(() => {
+        if (pathRelease || cancelled.aborted)
+          return Effect.fail(new ControlError({ message: 'A stroke is still releasing or the request was cancelled.' }))
+        const ready = Promise.withResolvers<void>()
+        pathRelease = ready.promise
+        return Effect.succeed(ready.resolve)
+      }),
+      () => drawPath(input, cancelled, progress),
+      release => Effect.sync(() => {
+        shot = null
+        pathRelease = null
+        release()
+      })
+    )
+
   return {
-    bind: (act: () => boolean, inspect: () => boolean) => {
+    inputCount: () => inputCount,
+    pathRelease: () => pathRelease,
+    releaseTrace: () => { trace = undefined },
+    bind: (act: () => boolean, inspect: () => boolean, approve: Approval, timing?: ComputerTrace) => {
+      trace = timing
+      generation++
+      authorizeInput = makeDispatch(p, approve)
       verified = null
       mayAct = act
       mayInspect = inspect
@@ -183,9 +328,15 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     pointing: () => held,
     interrupt,
     foreground: () => lift(() => p.foreground()),
+    canReadForeground: !!p.actualForeground,
     actualForeground: () => lift(() => p.actualForeground?.() ?? p.foreground()),
     rememberVerified: (check: Recheck) => { verified = check },
-    elementState: (id: number) => p.elementState ? lift(() => p.elementState!(id)) : Effect.succeed(null),
+    stillVerified: (window: WindowInfo) => Effect.gen(function* () {
+      if (verified && mayInspect() && (yield* verified(window))) return true
+      verified = null
+      return false
+    }),
+    elementState: (id: number) => p.controls !== false && p.elementState && mayInspect() ? lift(() => p.elementState!(id)) : Effect.succeed(null),
     checkFrame: () => lift(() => p.foreground()).pipe(Effect.flatMap(checkFrame)),
     checkInput,
     platform: p.name,
@@ -196,7 +347,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     screenshot: (explicit = false): Ctl<Screenshot> =>
       lift((signal) => {
         if (explicit) verified = null
-        return capture(signal, SHOT_WIDTH)
+        return takeShot(signal, SHOT_WIDTH)
       }).pipe(
         Effect.tapError(() => Effect.sync(() => { shot = null })),
         Effect.tap((s) => Effect.sync(() => void (shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window })))
@@ -218,7 +369,10 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
           const region = { x: s.screen.x + a.x * kx, y: s.screen.y + a.y * ky, width: a.width * kx, height: a.height * ky }
           return lift(() => p.foreground()).pipe(
             Effect.flatMap(checkFrame),
-            Effect.andThen(lift((signal) => capture(signal, ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT, ...(compare ? { cursor: false } : {}) }))),
+            Effect.andThen(lift((signal) => {
+              if (compare && !mayInspect()) throw new Error('Screen access changed.')
+              return takeShot(signal, ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT, ...(compare ? { cursor: false } : {}) })
+            })),
             Effect.map((z) => ({ shot: z, area: a, scale: z.imageWidth / a.width }))
           )
         })
@@ -251,9 +405,22 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       }
     },
     click: (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): Act<void> =>
-      act(() => (modifiers.length ? p.click(x, y, button, count, modifiers) : p.click(x, y, button, count)), { x, y }),
+      preflight.pipe(
+        Effect.flatMap(w => guarded(w, { kind: 'click', x, y, button, count, modifiers },
+          () => modifiers.length ? p.click(x, y, button, count, modifiers) : p.click(x, y, button, count))),
+        Effect.tap(() => Effect.sync(() => leave({ x, y })))
+      ),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
-    drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => act(() => p.drag(x1, y1, x2, y2), { x: x2, y: y2 }),
+    pointerPath,
+    drag: (x1: number, y1: number, x2: number, y2: number): Act<void> => Effect.gen(function* () {
+      if (!movedBeyondClick({ x: x1, y: y1 }, { x: x2, y: y2 }))
+        return yield* new ControlError({ message: 'A drag must move at least 8 native pixels. Use a verified click for a button.' })
+      const window = yield* preflight
+      yield* checkPress(window, x1, y1)
+      yield* pointer
+      yield* dispatch(() => p.drag(x1, y1, x2, y2))
+      leave({ x: x2, y: y2 })
+    }),
     scroll: (x: number, y: number, dy: number, dx: number): Act<void> => act(() => p.scroll(x, y, dy, dx), { x, y }),
     type: (text: string, submit = false, target?: string): Act<'typed' | 'already set'> =>
       Effect.gen(function* () {
@@ -274,11 +441,12 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         for (const [i, part] of parts.entries()) {
           if (i) yield* p.checksTypingTarget ? pointer : confirmEntry(window, field)
           yield* checkInput
-          yield* lift(() => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part))
+          const send = () => p.checksTypingTarget ? p.type(part, { window, field }) : p.type(part)
+          yield* /[\r\n]/.test(part) ? guarded(window, { kind: 'entry', text: part }, send) : dispatch(send)
         }
         if (submit) {
           yield* confirmEntry(window, field, target ? text : undefined)
-          yield* lift(() => p.keys('enter'))
+          yield* guarded(window, { kind: 'keys', combo: 'enter' }, () => p.keys('enter'))
         }
         return 'typed' as const
       }),
@@ -288,9 +456,11 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
       if (expected && field && field.name !== expected)
         return yield* new ControlError({ message: 'The intended field does not have focus. Enter was not pressed.' })
       yield* confirmEntry(window, field, expectedText)
-      yield* lift(() => p.keys('enter'))
+      yield* guarded(window, { kind: 'keys', combo: 'enter' }, () => p.keys('enter'))
     }),
-    keys: (combo: string): Act<void> => act(() => p.keys(combo)),
+    keys: (combo: string): Act<void> => activationKey(combo)
+      ? preflight.pipe(Effect.flatMap(w => guarded(w, { kind: 'keys', combo }, () => p.keys(combo))))
+      : act(() => p.keys(combo)),
     uiTree: (max: number, window?: string, name?: string): Ctl<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }> =>
       lift(() => p.uiTree(max, window || name ? { window, name } : undefined)).pipe(
         Effect.tap((t) =>
@@ -302,37 +472,41 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
         )
       ),
     elementName: (id: number): string | undefined => names.get(id),
-    invoke: (id: number, goal?: Pick<UiElement, 'checked' | 'selected' | 'expanded'>): Act<string> =>
+    invoke: (target: ElementTarget, goal?: Pick<UiElement, 'checked' | 'selected' | 'expanded'>): Act<string> =>
       Effect.gen(function* () {
-        yield* preflight
+        const { id, live, window } = yield* resolveElement(target)
         let r: ScreenRect
         if (goal) {
           // A blind second toggle could undo the first. Read the live control
           // after focus restoration, even when the model reuses an older list.
-          const current = mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null
+          const current = live ?? (mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null)
           const keys = (['checked', 'selected', 'expanded'] as const).filter(key => goal[key] != null)
           if (!current || current.id !== id || current.disabled || keys.some(key => typeof current[key] !== 'boolean'))
             return yield* new ControlError({ message: 'Could not confirm the control state. No click was sent. Inspect the control before continuing.' })
           if (keys.every(key => current[key] === goal[key])) return 'already set'
           r = current
-        } else r = yield* lift(() => p.elementRect(id))
+        } else r = live ?? (yield* lift(() => p.elementRect(id)))
         yield* pointer
-        const how = yield* lift(() => p.invoke(id))
+        const how = yield* guarded(window, { kind: 'invoke', id, ...(live && { expected: live }) }, () => p.invoke(id, live ?? undefined))
         // Only a fallback click moves the cursor; UI Automation patterns don't.
         if (how === 'clicked') leave(centre(r))
         return how
       }),
-    setValue: (id: number, text: string, matchValue = false): Act<string> =>
+    setValue: (target: ElementTarget, text: string, matchValue = false): Act<string> =>
       Effect.gen(function* () {
-        yield* preflight
-        const current = matchValue && mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null
+        const { id, live, window } = yield* resolveElement(target)
+        const current = live ?? (matchValue && mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null)
+        if (live && (!/^(Edit|TextField|TextArea|ComboBox)$/i.test(live.type) || live.value == null || live.valueTruncated || live.value.endsWith('…')))
+          return yield* new ControlError({ message: 'Cannot confirm a readable text field. No text was entered.' })
         if (matchValue && (!current || current.id !== id || current.disabled))
           return yield* new ControlError({ message: 'Could not confirm the target field. No text was entered.' })
         if (current && !current.valueTruncated && current.value === text && !text.endsWith('…')) return 'already set'
-        // macOS clicks before entry. This is our cursor move, not a user takeover.
-        const at = p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
+        if (live && live.value !== '')
+          return yield* new ControlError({ message: 'The field has other text. Inspect it before replacing anything.' })
+        // Only legacy macOS entry by id moves the cursor.
+        const at = !live && p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
         if (current || at) yield* pointer
-        const how = yield* lift(() => p.setValue(id, text))
+        const how = yield* guarded(window, { kind: 'entry', id, text, ...(live && { expected: live }) }, () => p.setValue(id, text, live ?? undefined))
         if (at) leave(at)
         return how
       }),
@@ -351,18 +525,18 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     /** The control at a point in screen space, if any (read again while a Show-me step waits). */
     elementAt: (x: number, y: number): Ctl<ScreenRect | null> => lift(() => p.elementAt(x, y)),
     windows: (): Ctl<ReadonlyArray<WindowInfo & { minimized?: boolean }>> => lift(() => p.windows()),
-    focusWindow: (title: string): Act<WindowInfo> => pointer.pipe(Effect.andThen(lift(() => {
+    focusWindow: (title: string): Act<WindowInfo> => pointer.pipe(Effect.andThen(dispatch(() => {
       shot = null
       verified = null
       return p.focusWindow(title)
     }))),
     search: (q: SearchQuery): Ctl<FileHits> => lift(() => p.search(q)),
-    open: (target: string): Act<void> => pointer.pipe(Effect.andThen(lift(() => {
+    open: (target: string): Act<void> => pointer.pipe(Effect.andThen(dispatch(() => {
       shot = null
       verified = null
       return p.open(target)
     }))),
-    reveal: (path: string): Act<void> => pointer.pipe(Effect.andThen(lift(() => {
+    reveal: (path: string): Act<void> => pointer.pipe(Effect.andThen(dispatch(() => {
       shot = null
       verified = null
       return p.reveal(path)
@@ -388,6 +562,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     },
     /** Forget the last screenshot (a new user turn): the screen may have changed since, so coordinates need a fresh look. */
     forgetShot: () => {
+      generation++
       verified = null
       shot = null
     },

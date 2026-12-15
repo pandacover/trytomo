@@ -19,6 +19,8 @@ export interface WindowInfo {
   process: string
   /** Windows: the target runs elevated and the host does not, so input will be dropped. */
   blocked?: boolean
+  /** A modal dialog or sheet blocks normal controls in this window. */
+  modal?: boolean
 }
 
 export interface Screenshot {
@@ -35,6 +37,8 @@ export interface Screenshot {
 }
 
 export interface ShotOptions {
+  /** Optional local timing only. No image or window metadata crosses this callback. */
+  onEncode?: (ms: number) => void
   /** Capture only this rect (input space) instead of the target window's monitor. */
   region?: ScreenRect
   /** Shrink the image to fit this height too (the width always fits `maxWidth`). Never enlarged. */
@@ -115,6 +119,13 @@ export interface PointHit {
   control: (ScreenRect & { type: string; name: string }) | null
 }
 
+export interface PathSample {
+  x: number
+  y: number
+  /** Milliseconds since button down. */
+  ms: number
+}
+
 export interface Platform {
   readonly name: 'windows' | 'macos' | 'linux'
   /** False where controls can't be read (Linux): ui_elements isn't offered there. Absent means true. */
@@ -136,6 +147,10 @@ export interface Platform {
   /** `count` 1-3 (double, triple click); `modifiers` are held down for the clicks and always released. */
   click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>): Promise<void>
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>
+  /** The native adapter checks the exact surface hit and selected toolbar item immediately before each grouped press. */
+  readonly checksPathSurface?: boolean
+  /** One continuous press. Adapter checks the live window and cursor, releasing before settlement even on interruption. */
+  pointerPath?(points: readonly PathSample[], target: WindowInfo, signal: AbortSignal, guard?: { surface: number; tool: number }): Promise<void>
   scroll(x: number, y: number, dy: number, dx: number): Promise<void>
   readonly typeChunkSize?: number
   /** If true, the native helper checks this target inside every typing chunk. */
@@ -154,12 +169,13 @@ export interface Platform {
   readonly otherWindows?: boolean
   /** The control with keyboard focus in the target app, where it's cheap to read (absent: unknown). */
   focused?(): Promise<FocusedControl | null>
-  invoke(id: number): Promise<string>
+  /** For a named action, recheck the resolved control in the native operation. */
+  invoke(id: number, expected?: UiElement): Promise<string>
   /**
    * Put text in an element. A text field's text is replaced: "set" (UI Automation, focus didn't
    * move) or "replaced" (selected all and typed over). Other elements: "typed" at the caret.
    */
-  setValue(id: number, text: string): Promise<string>
+  setValue(id: number, text: string, expectedEmpty?: UiElement): Promise<string>
   /** Refresh one control, keeping the existing id. */
   elementState?(id: number): Promise<UiElement | null>
   elementRect(id: number): Promise<ScreenRect>

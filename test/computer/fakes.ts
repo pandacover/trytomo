@@ -58,7 +58,12 @@ export const fakePlatform = (over: Partial<Platform> = {}) => {
       calls.push(`type ${t}`)
     },
     keys: async (k) => void calls.push(`keys ${k}`),
-    uiTree: async () => ({ window: { title: '', process: '' }, elements: [] }),
+    // Ordinary keyboard and pointer input lands in a live, editable search box.
+    focused: async () => ({ type: 'Edit', name: 'Search' }),
+    elementState: async id => ({ id, type: 'Edit', name: 'Search', x: 100, y: 100, width: 40, height: 20 }),
+    uiTree: async () => ({ window: await p.restoreFocus(), elements: [
+      { id: 7, type: 'Edit', name: 'Search', x: -2048, y: 0, width: 6144, height: 2160 }
+    ] }),
     invoke: async () => 'invoked',
     setValue: async (id, t) => {
       calls.push(`set ${id} ${t}`)
@@ -114,13 +119,13 @@ export const disposeAll = async () => {
   for (const rt of open.splice(0)) await rt.dispose()
 }
 
-export const harness = async (over: Partial<Platform> = {}, opts: { settleMs?: number; protectMs?: number; productionTiming?: boolean } = {}) => {
+export const harness = async (over: Partial<Platform> = {}, opts: { settleMs?: number; protectMs?: number; productionTiming?: boolean; decodeFrame?: typeof import('../../src/main/computer/visual').decodeFrame } = {}) => {
   const { p, calls, moveMouse } = fakePlatform(over)
   const overlay = fakeOverlay()
   const facts: string[] = []
   const rt = ManagedRuntime.make(
     ComputerUse.layer({
-      platform: p, overlay: overlay.port, remember: async (fact) => void facts.push(fact),
+      platform: p, overlay: overlay.port, decodeFrame: opts.decodeFrame, remember: async (fact) => void facts.push(fact),
       ...(opts.productionTiming ? {} : { settleMs: opts.settleMs ?? 5, protectMs: opts.protectMs ?? 0 })
     })
   )

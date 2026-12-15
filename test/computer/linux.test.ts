@@ -1,3 +1,4 @@
+import { samplePath } from '../../src/main/computer/paths'
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
@@ -203,6 +204,33 @@ describe('linux parsers', () => {
     p.dispose()
   })
 
+  for (const cause of ['abort', 'cancel', 'timeout', 'release failed', 'already held', 'missing python']) {
+    test('a pointer path recovers only an outstanding agent press after ' + cause, async () => {
+      const stop = new AbortController()
+      const events: string[] = []
+      const platform = makeLinuxPlatform({ ownerPid: 1, run: async (cmd, args, opts) => {
+        if (cmd === 'python3') {
+          if (cause === 'missing python') throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+          const [, , , marker, cancelled] = JSON.parse(String(opts.input))
+          if (cause === 'already held') throw new Error('Pointer takeover')
+          writeFileSync(marker, '')
+          if (cause === 'abort') stop.abort()
+          if (cause === 'cancel') await platform.cancel!()
+          if (cause === 'abort' || cause === 'cancel') expect(existsSync(cancelled)).toBe(true)
+        } else {
+          events.push([cmd, ...args].join(' '))
+          if (cause === 'release failed') throw new Error('release failed')
+        }
+        return { out: Buffer.alloc(0), err: '', code: 0, timedOut: cmd === 'python3' && cause === 'timeout' }
+      } })
+      const win = { id: '0x1', title: '', process: '', bounds: { x: 0, y: 0, width: 200, height: 200 } }
+      const path = samplePath([{ x: 10, y: 10 }, { x: 40, y: 40 }], 80)
+      await expect(platform.pointerPath!(path, win, stop.signal)).rejects.toThrow(
+        cause === 'missing python' ? 'python3 is not installed' : cause === 'release failed' ? 'release failed' : /./)
+      expect(events).toEqual(cause === 'already held' || cause === 'missing python' ? [] : ['xdotool mouseup 1'])
+    })
+  }
+
   test('unavailable controls direct users to screenshots', async () => {
     const p = makeLinuxPlatform({ ownerPid: 1 })
     expect(p.controls).toBe(false)
@@ -343,6 +371,56 @@ describe.skipIf(!live)('linux platform on a live display', () => {
     expect(s.imageWidth).toBe(Math.min(800, w!))
     expect(Math.abs(s.imageHeight - Math.round((h! * s.imageWidth) / w!))).toBeLessThanOrEqual(1)
     expect(Buffer.from(s.data, 'base64').subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]))
+  })
+
+  test('a continuous curved path finishes at its requested endpoint', async () => {
+    const plat = p()
+    await plat.focusWindow('cu-test-a')
+    const win = await plat.restoreFocus()
+    const path = samplePath([{ x: 120, y: 100 }, { x: 165, y: 145 }, { x: 210, y: 100 }], 240)
+    await plat.pointerPath!(path, win, new AbortController().signal)
+    expect(await plat.cursor()).toEqual({ x: 210, y: 100 })
+  })
+
+  test('a pre-existing drag keeps its position and button, and Stop releases only our own press', async () => {
+    const plat = p()
+    await plat.focusWindow('cu-test-a')
+    const win = await plat.restoreFocus()
+    const path = samplePath([{ x: 120, y: 100 }, { x: 270, y: 170 }], 1200)
+    const play = () => plat.pointerPath!(path, win, new AbortController().signal)
+    spawnSync('xdotool', ['mousemove', '210', '170', 'mousedown', '1'])
+    try {
+      await expect(play()).rejects.toThrow('Pointer takeover')
+      expect(await plat.cursor()).toEqual({ x: 210, y: 170 })
+      // A second request should still see the original press.
+      await expect(play()).rejects.toThrow('Pointer takeover')
+    } finally {
+      spawnSync('xdotool', ['mouseup', '1'])
+    }
+    const stroke = play()
+    await waitFor(async () => (await plat.cursor()).x < 200)
+    await plat.cancel!()
+    await expect(stroke).rejects.toThrow('Cancelled')
+    await plat.pointerPath!(samplePath([{ x: 120, y: 100 }, { x: 200, y: 100 }], 100), win, new AbortController().signal)
+  })
+
+  test('a popup over only the endpoint stops the path before moving into the popup', async () => {
+    const plat = p()
+    const popup = xterm('cu-endpoint')
+    try {
+      await waitFor(() => spawnSync('wmctrl', ['-l']).stdout.toString().includes('cu-endpoint'))
+      spawnSync('wmctrl', ['-r', 'cu-endpoint', '-e', '0,230,80,200,150'])
+      spawnSync('wmctrl', ['-r', 'cu-endpoint', '-b', 'add,above'])
+      await plat.focusWindow('cu-test-a')
+      const win = await plat.restoreFocus()
+      const path = samplePath([{ x: 120, y: 130 }, { x: 300, y: 130 }], 200)
+      await expect(plat.pointerPath!(path, win, new AbortController().signal)).rejects.toThrow('covers the path')
+      const cursor = await plat.cursor()
+      expect(cursor.x).toBeLessThan(230)
+      expect(cursor.x).toBeGreaterThan(120)
+    } finally {
+      popup.kill()
+    }
   })
 
   test('click moves the mouse; type and keys reach the focused app', async () => {

@@ -107,7 +107,7 @@
     })
   })
 
-  // Skip cursor animation delays when the browser is invisible.
+  // Skip cursor events when the browser is invisible and not recording.
   $effect(() => {
     if (!app.browserAlive) return
     const shown = !parked && app.browserOpen && app.activeTab?.kind === 'browser'

@@ -269,7 +269,7 @@ export class Team extends Context.Service<
             step: { tool: 'team_group', label: `Created group “${group.title}”`, detail: nameList(members), ok: true } }
         },
 
-        startJob: (ctx, input) =>
+        startJob: (ctx, input, explicitEffort) =>
           Effect.runPromise(
             Effect.gen(function* () {
               const { me, bots, place } = deps.who(ctx)
@@ -299,16 +299,29 @@ export class Team extends Context.Service<
               // Persist the job and its first *unanswered* turn together. Startup's
               // normal drain can recover even a self-handoff if we exit before launch.
               const created = sync((d) => d.transaction(() => {
-                const prior = d.priorPost(source, 'task', doer.id, task)
+                // Never accept an arbitrary stored file, another turn's attachments
+                // or files a bot sent back in a report. Copy only into this worker.
+                const selected = new Set(input.attachmentIds)
+                const files = user?.sessionId === ctx.sessionId
+                  ? user.attachments.filter((a) => selected.has(a.id)).map((a) => a.id)
+                  : []
+                if (files.length !== selected.size) return { unavailable: true }
+                const prior = d.priorPost(source, 'task', doer.id, task, { files })
                 if (prior) return { prior }
                 const { job } = d.createJob({ title, botId: doer.id, threadBotId: me.id, parentJobId: input.subTask ? (ctx.jobId ?? null) : null })
                 const thread = d.workerThread(job.id, doer.id, true)!
-                d.updateSession(thread.id, { computerMode: mode })
+                // Snapshot the initiating reply's model and explicit effort only for self-handoffs.
+                // Other bots use their own defaults. Existing threads keep their job overrides.
+                const selection = doer.id === me.id ? { model: d.getMessage(ctx.messageId)?.model, effort: explicitEffort } : {}
+                d.updateSession(thread.id, { computerMode: mode, ...selection })
                 const taskPost = { kind: 'task' as const, to: doer.id, state: null }
                 d.appendPost({ threadId: job.threadId!, authorBotId: me.id, text: task, post: taskPost, sourceTurnId: source })
-                d.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: task, status: 'complete', sourceTurnId: source, authorBotId: me.id, post: taskPost })
+                const turn = d.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: task, status: 'complete', sourceTurnId: source, authorBotId: me.id, post: taskPost })
+                if (files.length) d.bindAttachments(files, turn.id)
                 return { job, thread }
               }))
+              if ('unavailable' in created)
+                return fail('A selected attachment is unavailable on this user request. No job was started. Check the current attachment IDs or ask the user to reattach the file.')
               if (created.prior)
                 return { ok: true, text: `Already handed off this task (job id ${created.prior.jobId}). No duplicate job was started.`, step: null }
               const { job, thread } = created
@@ -365,7 +378,7 @@ export class Team extends Context.Service<
                   `No one else is on “${job.title}”, so a message to everyone would reach no one. Name a bot with to to bring it in${me.isPrimary ? ', or hand the work on with start_job' : `, or tell ${primary.name}`}.`
                 )
 
-              const prior = sync((d) => d.priorPost(source, 'message', to?.id ?? null, text, job.threadId!))
+              const prior = sync((d) => d.priorPost(source, 'message', to?.id ?? null, text, { threadId: job.threadId! }))
               if (prior) return prior.post?.state
                 ? fail('That request was already held or refused. It was not sent again.')
                 : { ok: true, text: 'That message was already posted. It was not sent again.', step: null }
@@ -577,8 +590,9 @@ export class Team extends Context.Service<
       }
 
       // The primary always needs delegation tools, even with no other bots.
-      const module = teamModule(deps)
-      chat.provideTools((session: Session) => (session.kind === 'primary' || (session.botId && sync((d) => d.listBots().length) > 1) ? [module] : []))
+      chat.provideTools((session: Session) =>
+        session.kind === 'primary' || (session.botId && sync((d) => d.listBots().length) > 1) ? [teamModule(deps, session.effort)] : []
+      )
 
       /** Report a worker’s reply to the sender, then let Chat drain held turns. */
       const report = (messageId: string, status: MessageStatus, limited = false) =>
@@ -688,7 +702,16 @@ export class Team extends Context.Service<
             return { messageId: turn.messageId, jobId: null, threadId: chatSession.id }
           }
           if (!input.jobId) {
-            const { job } = sync((d) => d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id }))
+            const job = sync((d) => d.transaction(() => {
+              const { job } = d.createJob({ title: titleFrom(input.title?.trim() || input.text), botId: bot.id, threadBotId: primary.id })
+              // A recurring schedule takes the current composer choices each time it creates a job.
+              if (bot.isPrimary && from.id === bot.id) {
+                const composer = d.primarySession()
+                const worker = d.workerThread(job.id, bot.id, true)!
+                d.updateSession(worker.id, { model: composer.model ?? bot.model, effort: composer.effort })
+              }
+              return job
+            }))
             post(job, from, input.text, { kind: 'task', to: bot.id, state: null })
             const thread = yield* deliver(job, from, bot, input.text, { kind: 'task' })
             if (!thread) return yield* fail("The new job's thread couldn't be opened.")
@@ -722,7 +745,9 @@ export class Team extends Context.Service<
         detail: (jobId) =>
           db.require('Job', (d) => {
             const job = d.getJob(jobId)
-            return job ? { job, bots: d.botsOnJob(jobId), notes: d.jobNotes(jobId), schedules: d.listSchedules({ jobId }) } : undefined
+            if (!job) return undefined
+            const bots = d.botsOnJob(jobId).map((b) => b.threadId ? { ...b, worker: d.workerSettings(b.threadId) } : b)
+            return { job, bots, notes: d.jobNotes(jobId), schedules: d.listSchedules({ jobId }) }
           }),
         createBot: (patch) => db.use((d) => d.createBot(patch)).pipe(Effect.andThen(bots), Effect.tap(() => Effect.sync(pushPresence))),
         removeBot: (id) =>

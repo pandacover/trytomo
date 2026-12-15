@@ -4,8 +4,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
+import { toolLogInput } from '../browserActivity'
 import { BUILTINS } from './builtins'
-import { desktopBatch, type PlannedCall } from './batch'
+import { browserAction, desktopAction, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
@@ -337,6 +338,7 @@ interface CallOutcome {
 }
 
 export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): Query => {
+  const trace = o.computerTrace
   const out = new Channel<SDKMessage>()
   const userAbort = o.abortController ?? new AbortController()
   /** Aborted by interrupt() (the reply ends with its work kept) or by the user's abort. */
@@ -403,7 +405,17 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return visible
   }
 
-  const retried = (attempt: number, error: string) => out.push({ type: 'system', subtype: 'api_retry', attempt, error, session_id: sessionId, uuid: randomUUID() })
+  let reconnecting = false
+  const retried = (attempt: number, error: string) => {
+    trace?.retry()
+    reconnecting = true
+    out.push({ type: 'system', subtype: 'api_retry', attempt, error, session_id: sessionId, uuid: randomUUID() })
+  }
+  const connected = () => {
+    if (!reconnecting) return
+    reconnecting = false
+    out.push({ type: 'system', subtype: 'api_reconnected', session_id: sessionId, uuid: randomUUID() })
+  }
   const streamEvent = (event: SDKStreamEvent['event']) => out.push({ type: 'stream_event', event, parent_tool_use_id: null, uuid: randomUUID(), session_id: sessionId })
 
   const clientOptions = (signal: AbortSignal): ClientOptions => {
@@ -414,11 +426,12 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       ...(o.fetch ? { fetch: o.fetch } : {}),
       ...(o.clientApp ? { clientApp: o.clientApp } : {}),
       signal,
-      onRetry: retried
+      onRetry: retried,
+      onOpen: connected
     }
   }
 
-  const levels = modelEfforts(model, o.supportedEfforts)
+  let levels = modelEfforts(model, o.supportedEfforts)
   const reasoning = (quick = false) => {
     const effort = supportedEffort(levels, quick || o.thinking?.type === 'disabled' ? 'none' : o.effort ?? 'medium')
     return effort ? { reasoning: { effort }, include: ['reasoning.encrypted_content'] } : {}
@@ -455,6 +468,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         break
       } catch (e) {
         if (signal.aborted || attempt >= 3 || (e instanceof ApiError && !e.retryable)) throw e
+        retried(attempt + 1, (e as Error)?.message ?? String(e))
         await sleep(backoff(attempt + 1, e instanceof ApiError ? e.retryAfter : null), signal)
       }
     }
@@ -493,7 +507,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return next
   }
 
-  const callTool = async (call: PlannedCall, skip?: string): Promise<CallOutcome> => {
+  const callTool = async (call: PlannedCall, skip?: string, liveDeadline?: number): Promise<CallOutcome> => {
     const finish = (blocks: ContentBlock[], isError: boolean, extra: Partial<CallOutcome> = {}): CallOutcome => ({
       block: { type: 'tool_result', tool_use_id: call.call_id, content: blocks, ...(isError ? { is_error: true } : {}), ...(skip ? { skipped: true } : {}) },
       item: { type: 'function_call_output', call_id: call.call_id, output: outputOf(blocks.length > 0 ? blocks : [{ type: 'text', text: '(no output)' }]) },
@@ -505,20 +519,41 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const def = call.def
     if (!def) return finish([{ type: 'text', text: `<tool_use_error>No such tool: ${call.name}. Load deferred tools with ToolSearch first.</tool_use_error>` }], true)
     let input = call.input
+    let approvalBoundary = false
     if (def.kind !== 'toolsearch' && o.canUseTool) {
       const ask = o.canUseTool
-      const answer = await askInTurn(() => ask(def.name, input, { signal: step.signal, toolUseID: call.call_id }))
-      if (answer.behavior === 'deny') return finish([{ type: 'text', text: answer.message }], true, answer.interrupt ? { stop: true } : {})
+      const answer = await askInTurn(() => {
+        const end = trace?.time('permissionMs')
+        const result = ask(def.name, input, { signal: step.signal, toolUseID: call.call_id })
+        return end ? result.finally(end) : result
+      })
+      if (answer.behavior === 'deny') {
+        trace?.skip(step.signal.aborted || answer.interrupt ? 'stopped' : 'permission')
+        return finish([{ type: 'text', text: answer.message }], true, answer.interrupt ? { stop: true } : {})
+      }
       if (answer.updatedInput) input = answer.updatedInput
+      approvalBoundary = liveDeadline != null && answer.approved === true
     }
     // A correction delivered while waiting for permission must reach the model
     // before this command is journaled or dispatched, even for the first step.
-    if (def.server === 'computer' && !def.readOnly && !step.signal.aborted) {
+    if ((def.server === 'computer' || def.server === 'browser') && !def.readOnly && !step.signal.aborted) {
       const steering = o.beforeDesktopAction?.()
       if (steering) {
+        trace?.skip('steering')
         skip = 'The worker received new instructions.'
         return finish([{ type: 'text', text: `Skipped without running. ${skip}\n\n<system-reminder>\n${steering}\n</system-reminder>` }], true)
       }
+    }
+    // Permission may have waited on a human. Never start an expired plan.
+    if (liveDeadline != null) {
+      const remaining = Math.floor(liveDeadline - performance.now())
+      if (remaining < 100) {
+        skip = 'Named plan deadline reached.'
+        return finish([{ type: 'text', text: `Skipped without running. ${skip}` }], true)
+      }
+      const budget = input.timeout_ms ?? 3000
+      if (typeof budget === 'number' && Number.isInteger(budget) && budget <= 5000 && remaining < budget)
+        input = { ...input, timeout_ms: remaining }
     }
     // Only journal approved actions. If the write fails, the action must never start.
     if (!def.readOnly && writer && !step.signal.aborted) {
@@ -526,6 +561,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       await writer.flush()
     }
     if (step.signal.aborted) return finish([{ type: 'text', text: 'The user stopped the reply before this tool call ran.' }], true)
+    o.onToolStart?.(def.name)
     let blocks: ContentBlock[]
     let isError = false
     let response: unknown
@@ -563,8 +599,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const server = servers.find((s) => s.name === def.server)
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
         const r = await callMcp(server, def, input)
-        if (!server.external && server.name === 'computer') {
-          replan = r._meta?.['tomo/replan'] === true
+        if (!server.external && (server.name === 'computer' || server.name === 'browser')) {
+          replan = approvalBoundary || r._meta?.['tomo/replan'] === true
           verified = r._meta?.['tomo/verified'] === true
         }
         blocks = blocksOfMcp(r)
@@ -580,7 +616,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
             hook_event_name: 'PostToolUseFailure',
             session_id: sessionId,
             tool_name: def.name,
-            tool_input: input,
+            tool_input: toolLogInput(def.name, input),
             tool_use_id: call.call_id,
             error,
             is_interrupt: interrupt
@@ -591,7 +627,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       hook_event_name: 'PostToolUse',
       session_id: sessionId,
       tool_name: def.name,
-      tool_input: input,
+      tool_input: toolLogInput(def.name, input),
       tool_use_id: call.call_id,
       tool_response: response
     })
@@ -647,7 +683,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     id: string
   }
 
+  let onModelRequest = o.onModelRequest
   const modelCall = async (): Promise<CallResult> => {
+    const mainReasoning = reasoning()
     const tools = toolsNow()
     const byApiName = new Map(tools.map((t) => [apiName(t.name), t]))
     const body: Record<string, unknown> = {
@@ -655,7 +693,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       input: fitted(),
       ...(o.systemPrompt?.prompt ? { instructions: o.systemPrompt.prompt } : {}),
       ...(tools.length > 0 ? { tools: tools.map(apiTool), tool_choice: 'auto', parallel_tool_calls: true } : {}),
-      ...reasoning(),
+      ...mainReasoning,
       prompt_cache_key: sessionId,
       // Past the context window, the oldest turns are dropped instead of the call failing. A ChatGPT
       // sign-in refuses this parameter with a 400, so it is only sent with an API key.
@@ -674,12 +712,20 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let pending = ''
     let resumedBlock = false
     let shortened = false
+    trace?.model()
     // The client retries a request that fails before its stream opens. A stream that breaks after
     // opening is tried again here: from scratch before any text was shown, as a continuation after.
     for (let attempt = 0; ; attempt++) {
       let opened = false
       try {
-        for await (const e of streamResponse(body, { ...clientOptions(step.signal), onOpen: () => (opened = true) })) {
+        for await (const e of streamResponse(body, {
+          ...clientOptions(step.signal),
+          onOpen: () => { opened = true; connected() },
+          onRequest: () => {
+            onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
+            onModelRequest = undefined
+          }
+        })) {
           handleEvent(e)
         }
         // A continuation that only repeated what was shown has nothing new to add.
@@ -718,6 +764,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (o.includePartialMessages) streamEvent({ type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } })
     }
     function handleEvent(e: ResponseEvent) {
+      if (trace && e.delta && (e.type === 'response.output_text.delta' || e.type === 'response.function_call_arguments.delta' ||
+        e.type === 'response.reasoning_text.delta' || e.type === 'response.reasoning_summary_text.delta')) trace.token()
       if (e.type === 'response.created') id = String((e.response as { id?: string })?.id ?? id)
       else if (e.type === 'response.content_part.added' && (e.part as { type?: string })?.type === 'output_text') {
         // The first text of a continuation carries on the block already shown.
@@ -780,10 +828,16 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       .filter((i) => i.type === 'function_call')
       .map((i) => {
         const def = byApiName.get(String(i.name)) ?? tools.find((t) => t.name === i.name) ?? allMcp().find((t) => apiName(t.name) === i.name)
+        const name = def?.name ?? String(i.name)
+        const input = parseArgs(i.arguments)
+        // The provider's items become both the journal and the next request.
+        // Retain the original arguments only on the in-memory dispatch plan.
+        const logged = toolLogInput(name, input)
+        if (logged !== input) i.arguments = JSON.stringify(logged)
         return {
           call_id: String(i.call_id),
-          name: def?.name ?? String(i.name),
-          input: parseArgs(i.arguments),
+          name,
+          input,
           def: def && (!def.deferred || loaded.has(def.name)) ? def : undefined
         }
       })
@@ -791,6 +845,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (i.type === 'message')
         for (const p of (i.content as Array<{ type: string; text?: string }>) ?? []) if (p.type === 'output_text') text += (text ? '\n\n' : '') + (p.text ?? '')
     cost += costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
+    trace?.plan(calls.filter(desktopAction).length, calls.filter(browserAction).length)
     return { items: kept, text, calls, usage, incomplete, id }
   }
 
@@ -857,7 +912,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       addUsage(usage, call.usage)
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
       if (call.text) content.push({ type: 'text', text: call.text })
-      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: c.input })
+      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: toolLogInput(c.name, c.input) })
       for (const c of call.calls) seenCalls.add(c.call_id)
       const a = record('assistant', call.items)
       await writer?.flush()
@@ -879,11 +934,21 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         outcomes.push(...(await Promise.all(call.calls.map((c) => callTool(c).then(save)))))
       } else {
         const batch = desktopBatch(call.calls)
+        let stopped = false
         for (const c of call.calls) {
-          const skip = batch?.before(c)
-          const outcome = save(await callTool(c, skip))
+          const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)
+          const browser = browserAction(c)
+          const action = browser || desktopAction(c) ? trace : undefined
+          action?.beginAction(browser ? 'browser' : 'desktop')
+          if (skip && batch) action?.skip(stopped ? 'stopped' : batch.reason)
+          else if (!c.def) action?.skip('unavailable')
+          const outcome = save(await callTool(c, skip, batch?.deadline))
+          action?.skip(step.signal.aborted ? 'stopped' : 'guard')
           outcomes.push(outcome)
-          if (outcome.stop || step.signal.aborted) break
+          if (outcome.stop || step.signal.aborted) {
+            if (!batch) break
+            stopped = true
+          }
           if (!skip) batch?.after(c, { failed: outcome.block.is_error, replan: outcome.replan, verified: outcome.verified })
         }
       }
@@ -900,6 +965,17 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const main = async () => {
     try {
       if (setupError) throw setupError
+      if (o.loadEfforts && !step.signal.aborted) {
+        // The catalog request is shared. Stop this worker without cancelling another worker's lookup.
+        const stopped = Promise.withResolvers<undefined>()
+        const stopWaiting = () => stopped.resolve(undefined)
+        step.signal.addEventListener('abort', stopWaiting, { once: true })
+        try {
+          levels = modelEfforts(model, await Promise.race([o.loadEfforts(), stopped.promise]))
+        } finally {
+          step.signal.removeEventListener('abort', stopWaiting)
+        }
+      }
       out.push({
         type: 'system',
         subtype: 'init',

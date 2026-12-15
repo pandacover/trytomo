@@ -1,15 +1,44 @@
+import { waitForDocument, watchPage } from './pageReadiness'
 // Type-only: the Electron lookup is injected, so this module loads outside Electron (tests).
 import type { WebContents } from 'electron'
-import { Context, Effect, Layer, Schema } from 'effect'
+import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
 import { normalizeUrl } from '@shared/url'
+import { checkPagePrivacy, FIELD_PRIVACY_JS } from './browserPrivacy'
 import { errorMessage } from '../errors'
 import { sleep, within } from '../bounded'
+import { hiddenReads, type CreateReadView } from './HiddenReads'
 import { comboParts } from '../computer/platform/types'
+import { BEGIN_OBSERVATION_JS, INTERACTIVE, OBSERVE_SHOT_JS, TARGET_WORLD, targetJs, type BrowserPoint, type BrowserTarget, type Check } from './browserTargets'
 
-export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String }) {}
+export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String, stale: Schema.optional(Schema.Boolean), refresh: Schema.optional(Schema.Boolean) }) {}
+
+export interface BrowserProposal {
+  action: 'click' | 'type' | 'press'
+  url: string
+  label: string
+  role: string
+  context: string
+  text?: string
+  submit?: boolean
+  submits?: boolean
+  /** Only set for the live, focused editor. */
+  editable?: boolean
+  /** null means a send was recognized but its details could not be established. */
+  send?: { account: string; recipient: string; content: string } | null
+  keys?: string
+}
+
+export interface BrowserGuards {
+  /** Chromium is receiving an input event, past the permission and target checks. */
+  onDispatch?: () => void
+  beforeInput?: () => string | null
+  canObserve?: () => boolean
+  authorize?: (proposal: BrowserProposal, signal: AbortSignal) => Promise<boolean>
+}
 
 export interface PageSnapshot {
+  observation?: string
   url: string
   title: string
   elements: string
@@ -31,6 +60,7 @@ export interface SearchResult {
 }
 
 export interface Shot {
+  observation?: string
   /** JPEG data URL, downscaled for sending to a model. */
   dataUrl: string
   png: Uint8Array<ArrayBuffer>
@@ -50,10 +80,11 @@ export const PAGE_COMMAND_MS = 10_000
 const SHOT_MAX_WIDTH = 1280
 /** Match the recorder’s 30 fps to avoid sending unused JPEGs across IPC twice. */
 export const FRAME_MS = 30
-export const CURSOR_GLIDE_MS = 360
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
 export const SNAPSHOT_JS = `(() => {
+  ${BEGIN_OBSERVATION_JS}
+  ${FIELD_PRIVACY_JS}
   const MAX = 300
   const visible = (el) => {
     const r = el.getBoundingClientRect()
@@ -61,22 +92,23 @@ export const SNAPSHOT_JS = `(() => {
     const s = getComputedStyle(el)
     return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05
   }
-  const sel = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick]'
-  document.querySelectorAll('[data-agent-ref]').forEach((e) => e.removeAttribute('data-agent-ref'))
-  const clip = (s, n) => String(s || '').trim().replace(/\\s+/g, ' ').slice(0, n)
+  const sel = ${JSON.stringify(INTERACTIVE)}
+  const clip = (s, n) => fields.clean(s).trim().replace(/\\s+/g, ' ').slice(0, n)
   let n = 0
   const lines = []
   for (const el of document.querySelectorAll(sel)) {
     if (n >= MAX) break
     if (!visible(el)) continue
-    const ref = 'e' + ++n
-    el.setAttribute('data-agent-ref', ref)
+    const ref = 'e' + observation + '-' + ++n
+    refs.set(ref, remember(el))
     const tag = el.tagName.toLowerCase()
-    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : tag)
-    const name = clip(el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.alt || el.name, 80)
+    const role = fields.clean(el.getAttribute('role')) || (tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : tag)
+    const name = clip(fields.name(el), 80)
     const extra = []
-    if ((tag === 'input' || tag === 'textarea') && el.value) extra.push('value="' + clip(el.value, 40) + '"')
+    if (fields.state.has(el)) extra.push('protected', fields.state.get(el))
+    else if ((tag === 'input' || tag === 'textarea') && el.value) extra.push('value="' + clip(el.value, 40) + '"')
     if (el.placeholder) extra.push('placeholder="' + clip(el.placeholder, 40) + '"')
+    if (el === document.activeElement) extra.push('focused')
     if (el.disabled) extra.push('disabled')
     if (el.checked) extra.push('checked')
     if (tag === 'a') extra.push('href="' + clip(el.getAttribute('href'), 80) + '"')
@@ -85,10 +117,11 @@ export const SNAPSHOT_JS = `(() => {
     lines.push('[' + ref + '] ' + role + ' "' + name + '"' + (extra.length ? ' ' + extra.join(' ') : ''))
   }
   return {
-    url: location.href,
-    title: document.title,
+    observation,
+    url: fields.clean(location.href),
+    title: fields.clean(document.title),
     elements: lines.join('\\n'),
-    text: (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').slice(0, 5000),
+    text: fields.clean(document.body?.innerText).replace(/\\n{3,}/g, '\\n\\n').slice(0, 5000),
     scroll: { y: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight }
   }
 })()`
@@ -99,6 +132,7 @@ export const SNAPSHOT_JS = `(() => {
  * their shape, so steps like "Settings > Controls > Camera" survive.
  */
 export const READ_JS = `(() => {
+  ${FIELD_PRIVACY_JS}
   const SKIP = 'nav,header,footer,aside,script,style,noscript,template,svg,form,iframe,button,select,[role=navigation],[role=banner],[role=contentinfo],[role=complementary],[role=search],[aria-hidden=true],[hidden],.ad,.ads,.advert,[class*=cookie],[id*=cookie],[class*=consent],[class*=newsletter],[class*=related],[class*=share],[class*=comment]'
   const pickRoot = () => {
     const tries = ['article', 'main', '[role=main]', '#mw-content-text', '.mw-parser-output', '#content', '.content', '.post', '.entry-content', '#main']
@@ -113,7 +147,7 @@ export const READ_JS = `(() => {
     return best || document.body
   }
   const root = pickRoot()
-  if (!root) return { url: location.href, title: document.title, text: '' }
+  if (!root) return { url: fields.clean(location.href), title: fields.clean(document.title), text: '' }
   const BLOCK = 'h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,dt,dd,figcaption,tr,caption'
   const clean = (s) => String(s || '').replace(/[ \\t\\u00a0]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim()
   const lines = []
@@ -140,11 +174,12 @@ export const READ_JS = `(() => {
   let text = lines.join('\\n')
   // Pages built from divs alone: fall back to the rendered text of the content area.
   if (text.length < 300) text = clean(root.innerText)
-  return { url: location.href, title: document.title, text }
+  return { url: fields.clean(location.href), title: fields.clean(document.title), text: fields.clean(text) }
 })()`
 
 /** Runs on a search results page (DuckDuckGo's HTML version, or Bing as a fallback). */
 export const RESULTS_JS = `(() => {
+  ${FIELD_PRIVACY_JS}
   const out = []
   const real = (href) => {
     try {
@@ -157,31 +192,14 @@ export const RESULTS_JS = `(() => {
     const a = r.querySelector('.result__a, h2 a')
     if (!a) continue
     const snippet = r.querySelector('.result__snippet, .b_caption p, p')
-    out.push({ title: (a.innerText || '').trim(), url: real(a.getAttribute('href')), snippet: ((snippet && snippet.innerText) || '').trim().replace(/\\s+/g, ' ').slice(0, 300) })
+    out.push({ title: fields.clean(a.innerText).trim(), url: fields.clean(real(a.getAttribute('href'))), snippet: fields.clean(snippet?.innerText).trim().replace(/\\s+/g, ' ').slice(0, 300) })
     if (out.length >= 8) break
   }
   return out
 })()`
 
-/** Scrolls a ref'd element into view and returns its centre in viewport CSS pixels. */
-const centerJs = (ref: string) => `(() => {
-  const el = document.querySelector('[data-agent-ref="${ref.replace(/[^\w-]/g, '')}"]')
-  if (!el) return null
-  el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' })
-  const r = el.getBoundingClientRect()
-  return { x: r.left + r.width / 2, y: r.top + r.height / 2, editable: el.matches('input,textarea,[contenteditable],[contenteditable=true]') }
-})()`
-
-const selectAllJs = (ref: string) => `(() => {
-  const el = document.querySelector('[data-agent-ref="${ref.replace(/[^\w-]/g, '')}"]')
-  if (!el) return false
-  el.focus()
-  if (typeof el.select === 'function') el.select()
-  else document.execCommand('selectAll')
-  return true
-})()`
-
 const elementAtJs = (x: number, y: number) => `(() => {
+  ${FIELD_PRIVACY_JS}
   const el = document.elementFromPoint(${x}, ${y})
   if (!el) return null
   const path = (node) => {
@@ -201,11 +219,12 @@ const elementAtJs = (x: number, y: number) => `(() => {
     return parts.join(' > ')
   }
   const r = el.getBoundingClientRect()
+  const protectedField = fields.touches(el)
   return {
-    selector: path(el),
+    selector: fields.clean(path(el)),
     tag: el.tagName.toLowerCase(),
-    text: (el.innerText || el.value || '').trim().replace(/\\s+/g, ' ').slice(0, 160),
-    html: el.outerHTML.slice(0, 1500),
+    text: fields.clean(protectedField ? fields.name(el) : el.innerText || el.value).trim().replace(/\\s+/g, ' ').slice(0, 160),
+    html: protectedField ? '[protected field]' : fields.clean(el.outerHTML).slice(0, 1500),
     rect: { x: r.left, y: r.top, width: r.width, height: r.height }
   }
 })()`
@@ -282,15 +301,15 @@ type Emit = (event: BrowserEvent) => void
 
 export interface BrowserApi {
   readonly attach: (webContentsId: number) => Effect.Effect<void, BrowserError>
-  readonly navigate: (url: string) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly history: (direction: 'back' | 'forward' | 'reload') => Effect.Effect<PageSnapshot, BrowserError>
+  readonly navigate: (url: string, onDispatch?: () => void) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly history: (direction: 'back' | 'forward' | 'reload', onDispatch?: () => void) => Effect.Effect<PageSnapshot, BrowserError>
   readonly snapshot: Effect.Effect<PageSnapshot, BrowserError>
   readonly search: (query: string) => Effect.Effect<SearchResult[], BrowserError>
   readonly read: (url: string | null) => Effect.Effect<Reading, BrowserError>
-  readonly click: (target: { ref?: string; x?: number; y?: number }) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly type: (ref: string, text: string, submit: boolean) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly press: (keys: string) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly scroll: (dy: number) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly click: (target: BrowserTarget, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly type: (ref: string, text: string, submit: boolean, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly press: (keys: string, observation?: string, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly scroll: (dy: number, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
   readonly screenshot: (rect?: { x: number; y: number; width: number; height: number }) => Effect.Effect<Shot, BrowserError>
   readonly evaluate: (code: string) => Effect.Effect<string, BrowserError>
   readonly elementAt: (x: number, y: number) => Effect.Effect<ElementInfo | null, BrowserError>
@@ -303,27 +322,27 @@ export interface BrowserApi {
   /** The panel answering a `record` event, or reporting an assistant recording that ended on its own. */
   readonly recordReply: (reply: PanelReply) => Effect.Effect<void>
   /** Route the browser panel and step updates to the reply that controls it. */
-  readonly status: (label: string, by?: BrowserOwner) => Effect.Effect<void>
+  readonly status: (label: string, by: BrowserOwner) => Effect.Effect<void, BrowserError>
   /** Hands the browser back to the user, saving a recording the assistant left running. Safe to call when not in control. */
-  readonly release: Effect.Effect<void>
+  readonly release: (by: BrowserOwner) => Effect.Effect<void>
 }
 
 export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Browser') {
   static readonly layer = (
     emit: Emit,
     fromId: (id: number) => WebContents | undefined,
-    limits: { scriptMs?: number; evaluateMs?: number; commandMs?: number } = {}
+    options: { scriptMs?: number; evaluateMs?: number; commandMs?: number; createReadView?: CreateReadView } = {}
   ) =>
     Layer.sync(Browser, () => {
       // A frozen page may never answer. Bound every script, debugger command and capture.
-      const scriptMs = limits.scriptMs ?? PAGE_SCRIPT_MS
-      const evaluateMs = limits.evaluateMs ?? PAGE_EVALUATE_MS
-      const commandMs = limits.commandMs ?? PAGE_COMMAND_MS
+      const scriptMs = options.scriptMs ?? PAGE_SCRIPT_MS
+      const evaluateMs = options.evaluateMs ?? PAGE_EVALUATE_MS
+      const commandMs = options.commandMs ?? PAGE_COMMAND_MS
       let guest: WebContents | null = null
       let waiting: Array<() => void> = []
       let casting = false
-      /** CSS pixels per pixel of the last full screenshot, used to map clicks. */
-      let shotScale = 1
+      // The token is random and lives only as long as the page and its owner.
+      let current: { observation: string; scale?: number } | null = null
       // Coalesce frames but always send the latest.
       let frameAt = 0
       let heldFrame: string | null = null
@@ -349,9 +368,14 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       let unclaimed: Recording | null = null
       let answer: ((reply: PanelReply) => void) | null = null
       let owner: BrowserOwner | null = null
+      // A new reply cannot reuse the previous reply's observations of this panel.
 
       const fail = (message: string) => new BrowserError({ message })
-      const attempt = <A>(what: string, f: () => Promise<A>) =>
+      const hidden = hiddenReads(options.createReadView, fail)
+      // Lock an entire action through its resulting snapshot. Panel lifecycle callbacks
+      // (attach, recording replies and screencast) must still be able to answer it.
+      const onPanel = Semaphore.makeUnsafe(1).withPermits(1)
+      const attempt = <A>(what: string, f: (signal: AbortSignal) => Promise<A>) =>
         Effect.tryPromise({ try: f, catch: (cause) => fail(`${what}: ${errorMessage(cause)}`) })
 
       const live = () => (guest && !guest.isDestroyed() ? guest : null)
@@ -361,14 +385,20 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         const wc = live()
         if (wc) return Effect.succeed(wc)
         emit({ type: 'open', sessionId: owner?.sessionId ?? null })
-        return attempt('Opening the browser', () =>
+        return attempt('Opening the browser', (signal) =>
           new Promise<WebContents>((resolve, reject) => {
             const waiter = () => {
               clearTimeout(timer)
+              signal.removeEventListener('abort', remove)
               resolve(live()!)
             }
-            const timer = setTimeout(() => {
+            const remove = () => {
+              clearTimeout(timer)
               waiting = waiting.filter((w) => w !== waiter)
+            }
+            signal.addEventListener('abort', remove, { once: true })
+            const timer = setTimeout(() => {
+              remove()
               reject(new Error('the browser panel did not open'))
             }, 12000)
             waiting.push(waiter)
@@ -376,109 +406,168 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         )
       })
 
-      const cdp = (wc: WebContents, method: string, params: object = {}) =>
+      const cdp = (wc: WebContents, method: string, params: object = {}, guards?: BrowserGuards, observation?: string) =>
         attempt(method, async () => {
+          const blocked = guards?.beforeInput?.()
+          if (blocked) throw new Error(blocked)
+          if (live() !== wc || (observation && current?.observation !== observation)) throw new Error('Browser tab changed.')
           if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
-          return (await within(wc.debugger.sendCommand(method, params), commandMs, 'The page')) as unknown
+          // A hover can force a fresh target check that prevents the click.
+          if (!('type' in params && params.type === 'mouseMoved')) guards?.onDispatch?.()
+          return (await within(wc.debugger.sendCommand(method, params), method === 'Runtime.evaluate' ? evaluateMs : commandMs, 'The page')) as unknown
         })
 
       // Use the main frame. WebContents.executeJavaScript can block on slow subframes.
-      const run = <A>(wc: WebContents, js: string, ms = scriptMs) => within(wc.mainFrame.executeJavaScript(js, true) as Promise<A>, ms, 'The page')
+      const run = <A>(wc: WebContents, js: string, ms = scriptMs) => within(wc.mainFrame.executeJavaScript(js, wc === guest) as Promise<A>, ms, 'The page')
       const exec = <A>(wc: WebContents, js: string, ms = scriptMs) => attempt('Page script', () => run<A>(wc, js, ms))
 
-      const textSettled = async (wc: WebContents) => {
-        let last = -1
-        const started = Date.now()
-        while (Date.now() - started < 4000) {
-          const size = await run<number>(wc, 'document.body ? document.body.innerText.length : 0').catch(() => 0)
-          if (size > 200 && size === last) break
-          if (!wc.isLoading() && size === last) break
-          last = size
-          await sleep(250)
-        }
+      /** The main document can be ready long before the full page load resolves. */
+      const loadPage = (wc: WebContents, url: string, onDispatch?: () => void) =>
+        attempt('Navigation', async (signal) => {
+          if (!/^https?:\/\//i.test(url)) throw new Error('Expected a web address')
+          let ready!: () => void
+          const parsed = new Promise<void>((resolve) => (ready = resolve))
+          const detach = () => {
+            signal.removeEventListener('abort', stop)
+            if (!wc.isDestroyed()) wc.off('dom-ready', ready)
+          }
+          const stop = () => {
+            // Interruption can release the panel or close a hidden view before
+            // the promise's finally runs. Detach before stopping the load.
+            detach()
+            ready()
+            if (!wc.isDestroyed()) wc.stop()
+          }
+          wc.once('dom-ready', ready)
+          signal.addEventListener('abort', stop, { once: true })
+          try {
+            onDispatch?.()
+            const loaded = wc.loadURL(url).catch((e: Error) => {
+              // A redirect can abort loadURL. Wait for the replacement document,
+              // never extract the previous page or an initial about:blank.
+              if (!/ERR_ABORTED/.test(e.message)) throw e
+              return parsed
+            })
+            await within(Promise.race([parsed, loaded]), 15000, 'Navigation', stop)
+            signal.throwIfAborted()
+            await Promise.race([loaded, sleep(0)])
+          } finally {
+            detach()
+          }
+        }).pipe(Effect.andThen(waitForDocument(wc)))
+
+      const isolated = <A>(wc: WebContents, code: string) =>
+        within(wc.executeJavaScriptInIsolatedWorld(TARGET_WORLD, [{ code }]) as Promise<A>, scriptMs, 'The page')
+      const snapshotOf = (wc: WebContents) =>
+        attempt('Observing page', async () => {
+          const by = owner
+          const snap = await isolated<PageSnapshot>(wc, SNAPSHOT_JS)
+          if (live() !== wc || owner !== by || !snap.observation) throw new Error('Browser tab changed.')
+          current = { observation: snap.observation }
+          return snap
+        })
+
+      // Input permission does not imply permission to read the resulting page.
+      const feedbackSnapshot = (wc: WebContents, guards?: BrowserGuards) => {
+        if (guards?.canObserve?.() !== false) return snapshotOf(wc)
+        current = null
+        return Effect.succeed<PageSnapshot>({ url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } })
       }
 
-      /** Wait for the main document and its text to settle. Ad frames can keep isLoading true indefinitely. */
-      const settle = (wc: WebContents, ms = 500) =>
-        attempt('Waiting for the page', async () => {
-          await sleep(ms)
-          if (!wc.isLoading()) return
-          const started = Date.now()
-          const parsing = async () => wc.isWaitingForResponse() || (await run<string>(wc, 'document.readyState').catch(() => 'loading')) === 'loading'
-          while (Date.now() - started < 12000 && (await parsing())) await sleep(150)
-          if (wc.isLoading()) await textSettled(wc)
-        })
-
-      /** The main document can be ready long before the full page load resolves. */
-      const loadPage = (wc: WebContents, url: string) =>
-        attempt('Navigation', async () => {
-          let ready: () => void = () => {}
-          const parsed = new Promise<void>((resolve) => (ready = resolve))
-          wc.once('dom-ready', ready)
-          const loaded = wc.loadURL(url).then(
-            () => undefined,
-            (e: Error) => {
-              // Redirects abort the first load, and so does moving on to the next page.
-              if (!/ERR_ABORTED/.test(e.message)) throw e
-            }
-          )
-          loaded.catch(() => undefined)
-          let giveUp: ReturnType<typeof setTimeout> | undefined
-          try {
-            await Promise.race([parsed, loaded, new Promise((r) => (giveUp = setTimeout(r, 15000)))])
-          } finally {
-            clearTimeout(giveUp)
-            wc.off('dom-ready', ready)
-          }
-          await Promise.race([loaded, sleep(0)])
-          await textSettled(wc)
-        })
-
-      const snapshotOf = (wc: WebContents) => exec<PageSnapshot>(wc, SNAPSHOT_JS)
-
-      // Skip cursor animation delays when nobody can see or record the panel.
-      const moveCursor = (x: number, y: number) =>
-        Effect.promise(async () => {
-          emit({ type: 'cursor', x, y, click: false })
-          if (onShow || casting || agentRecording) await sleep(CURSOR_GLIDE_MS)
-        })
-
-      const mouseClick = (wc: WebContents, x: number, y: number) =>
+      const stale = (refresh = false) => new BrowserError({ refresh, message: 'The observed browser target changed or is unavailable. Check the current state before continuing.', stale: true })
+      type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits' | 'editable' | 'send'> & { protected?: boolean }
+      const resolve = (wc: WebContents, target: BrowserTarget, check: Check, point?: BrowserPoint, expectedText?: string) =>
         Effect.gen(function* () {
-          yield* moveCursor(x, y)
-          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
-          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
-          emit({ type: 'cursor', x, y, click: true })
-          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+          if (!current || live() !== wc || target.observation !== current.observation) return yield* Effect.fail(stale())
+          const found = yield* attempt('Checking target', () => isolated<Point | null>(wc, targetJs(target, check, point && { x: point.x, y: point.y }, expectedText)))
+          if (current?.observation !== target.observation || live() !== wc) return yield* Effect.fail(stale())
+          if (!found) return yield* Effect.fail(stale(true))
+          return found
         })
 
-      const center = (wc: WebContents, ref: string) =>
-        exec<{ x: number; y: number; editable: boolean } | null>(wc, centerJs(ref)).pipe(
-          Effect.flatMap((c) => (c ? Effect.succeed(c) : Effect.fail(fail(`No element ${ref}. Take a new snapshot.`))))
-        )
+      const authorize = (guards: BrowserGuards | undefined, point: Point, action: Pick<BrowserProposal, 'action' | 'text' | 'keys' | 'submit'>) =>
+        Effect.gen(function* () {
+          const blocked = guards?.beforeInput?.()
+          if (blocked) return yield* Effect.fail(fail(blocked))
+          if (!guards?.authorize) return
+          const { url, label, role, context, submits, editable, send } = point
+          const allowed = yield* Effect.tryPromise({
+            try: (signal) => guards.authorize!({ ...action, text: point.protected ? undefined : action.text, url, label, role, context, submits, editable, send }, signal),
+            catch: () => fail('Could not verify browser authorization.')
+          })
+          if (!allowed) return yield* Effect.fail(fail(send === null
+            ? 'Cannot verify the sender, recipient and message. Pause for the user to complete this send manually.'
+            : 'The browser action was not authorized.'))
+        })
 
-      const pressKeys = (wc: WebContents, combo: string) =>
+      // The renderer animates independently. Never hold input for a CSS transition.
+      const moveCursor = (x: number, y: number, click = false) =>
+        Effect.sync(() => {
+          if (onShow || casting || agentRecording) emit({ type: 'cursor', x, y, click })
+        })
+
+      const mouseClick = (wc: WebContents, target: BrowserTarget, point: Point, check: 'click' | 'type', guards?: BrowserGuards) =>
+        Effect.gen(function* () {
+          const { x, y } = point
+          yield* moveCursor(x, y)
+          yield* resolve(wc, target, check, point)
+          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, guards, target.observation)
+          // Hover handlers can open menus, move the target or replace the field.
+          yield* resolve(wc, target, check, point)
+          // Once the button is down, Stop must not strand it there.
+          yield* Effect.uninterruptible(Effect.gen(function* () {
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, guards, target.observation)
+            // A mousedown handler can change the form before click is fired.
+            // Release off the control if its identity or authorization changed.
+            const release = (x: number, y: number) =>
+              cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
+            yield* resolve(wc, target, check, point).pipe(
+              Effect.flatMap(() => guards?.beforeInput?.() ? Effect.fail(stale()) : Effect.void),
+              Effect.onError(() => release(-1, -1).pipe(Effect.ignore))
+            )
+            yield* release(x, y)
+          }))
+          yield* moveCursor(x, y, true)
+        })
+
+      const pressKeys = (wc: WebContents, combo: string, target: BrowserTarget, guards?: BrowserGuards, point?: BrowserPoint, expectedText?: string) =>
         Effect.gen(function* () {
           const { key, code, vk, modifiers, text } = yield* Effect.try({ try: () => parseKeys(combo), catch: (e) => fail(errorMessage(e)) })
           const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers }
-          yield* cdp(wc, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) })
-          yield* cdp(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+          const check = key === 'Enter' ? 'enter' : 'press'
+          if (!point) {
+            const focus = yield* resolve(wc, target, check)
+            yield* authorize(guards, focus, { action: 'press', keys: combo })
+            yield* resolve(wc, target, check, focus)
+          } else yield* resolve(wc, target, 'submit', point, expectedText)
+          yield* Effect.uninterruptible(Effect.gen(function* () {
+            yield* cdp(wc, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) }, guards, target.observation)
+            yield* cdp(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
+          }))
         })
 
       const shoot = (wc: WebContents, rect?: { x: number; y: number; width: number; height: number }) =>
         attempt('Screenshot', async () => {
           const r = rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) } : undefined
           // Map the viewport to CSS pixels for clicks. Region captures and PNGs keep device resolution.
-          const cssWidth = r ? null : await run<number>(wc, 'innerWidth').catch(() => null)
+          const by = owner
+          await checkPagePrivacy(wc, scriptMs)
+          const shot = r ? null : await isolated<{ observation: string; width: number }>(wc, OBSERVE_SHOT_JS)
+          const cssWidth = shot?.width
           const image = await within(wc.capturePage(r), commandMs, 'The page')
+          await checkPagePrivacy(wc, scriptMs)
           const full = image.getSize().width
           const width = Math.max(1, Math.min(Math.round(cssWidth || full), full, SHOT_MAX_WIDTH))
           // Encode only the requested format. Both encoders block the main process.
           let dataUrl: string | undefined
           let png: Uint8Array<ArrayBuffer> | undefined
+          if (shot) {
+            if (live() !== wc || by !== owner) throw new Error('Browser tab changed.')
+            current = { observation: shot.observation, scale: shot.width / width }
+          }
           return {
+            observation: shot?.observation,
             get dataUrl() {
-              if (cssWidth) shotScale = cssWidth / width
               return (dataUrl ??= `data:image/jpeg;base64,${(width < full ? image.resize({ width }) : image).toJPEG(72).toString('base64')}`)
             },
             get png() {
@@ -528,7 +617,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             if (!wc || wc.getType() !== 'webview') return Effect.fail(fail('Not a browser view'))
             guest = wc
             casting = false
-            shotScale = 1
+            current = null
+            wc.on('did-start-navigation', (event) => {
+              if (guest === wc && event.isMainFrame) current = null
+            })
             agentRecording = false
             wc.debugger.on('message', (_e, method, params) => {
               if (method !== 'Page.screencastFrame') return
@@ -543,100 +635,125 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             return Effect.void
           }),
 
-        navigate: (url) =>
+        navigate: (url, onDispatch) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            yield* loadPage(wc, normalizeUrl(url))
+            yield* loadPage(wc, normalizeUrl(url), onDispatch)
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
-        history: (direction) =>
+        history: (direction, onDispatch) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            if (direction === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
-            else if (direction === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
-            else if (direction === 'reload') wc.reload()
-            yield* settle(wc)
+            const settle = yield* watchPage(wc, { kind: 'navigation' })
+            if (direction === 'back' && wc.navigationHistory.canGoBack()) {
+              onDispatch?.()
+              wc.navigationHistory.goBack()
+            } else if (direction === 'forward' && wc.navigationHistory.canGoForward()) {
+              onDispatch?.()
+              wc.navigationHistory.goForward()
+            } else if (direction === 'reload') {
+              onDispatch?.()
+              wc.reload()
+            }
+            yield* settle
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
-        snapshot: Effect.flatMap(ensure, snapshotOf),
+        snapshot: Effect.flatMap(ensure, snapshotOf).pipe(onPanel),
 
         search: (query) =>
-          Effect.gen(function* () {
-            const wc = yield* ensure
-            const load = (url: string) =>
-              Effect.gen(function* () {
-                yield* loadPage(wc, url)
-                return yield* exec<SearchResult[]>(wc, RESULTS_JS)
-              })
+          hidden((wc) => Effect.gen(function* () {
+            const load = (url: string) => loadPage(wc, url).pipe(Effect.andThen(exec<SearchResult[]>(wc, RESULTS_JS)))
             const results = yield* load(searchUrl(query))
             // DuckDuckGo sometimes answers automated traffic with a challenge page instead.
             if (results.length > 0 || process.env.CHAT_V2_SEARCH_URL) return results
             return yield* load(fallbackSearchUrl(query))
-          }),
+          })),
 
-        read: (url) =>
+        read: (url) => url
+          ? hidden((wc) => loadPage(wc, normalizeUrl(url)).pipe(Effect.andThen(exec<Reading>(wc, READ_JS))))
+          : onPanel(Effect.flatMap(ensure, (wc) => exec<Reading>(wc, READ_JS))),
+
+        click: (input, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            if (url) yield* loadPage(wc, normalizeUrl(url))
-            return yield* exec<Reading>(wc, READ_JS)
-          }),
+            const scale = current?.scale
+            const target = input.ref
+              ? { ref: input.ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(input.ref)?.[1] }
+              : input.x !== undefined && input.y !== undefined && scale
+                ? { observation: input.observation, x: input.x * scale, y: input.y * scale }
+                : yield* Effect.fail(stale())
+            const point = yield* resolve(wc, target, 'click')
+            yield* authorize(guards, point, { action: 'click' })
+            const settle = yield* watchPage(wc, { kind: 'click', ref: target.ref, x: point.x, y: point.y })
+            yield* mouseClick(wc, target, point, 'click', guards)
+            yield* settle
+            return yield* feedbackSnapshot(wc, guards)
+          }).pipe(onPanel),
 
-        click: (target) =>
+        type: (ref, text, submit, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            const point = target.ref
-              ? yield* center(wc, target.ref)
-              : target.x !== undefined && target.y !== undefined
-                ? { x: target.x * shotScale, y: target.y * shotScale }
-                : yield* Effect.fail(fail('click needs a ref or x and y'))
-            yield* mouseClick(wc, point.x, point.y)
-            yield* settle(wc)
-            return yield* snapshotOf(wc)
-          }),
+            const target = { ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(ref)?.[1] }
+            const point = yield* resolve(wc, target, 'type', undefined, submit ? text : undefined)
+            yield* authorize(guards, point, { action: 'type', text, submit })
+            const settle = yield* watchPage(wc, submit ? { kind: 'navigation' } : { kind: 'type', ref, length: text.length }, submit ? 700 : 150)
+            yield* mouseClick(wc, target, point, 'type', guards)
+            yield* resolve(wc, target, 'select', point)
+            yield* resolve(wc, target, 'insert', point)
+            yield* cdp(wc, 'Input.insertText', { text }, guards, target.observation)
+            if (submit) yield* pressKeys(wc, 'Enter', target, guards, point, text)
+            yield* settle
+            return yield* feedbackSnapshot(wc, guards)
+          }).pipe(onPanel),
 
-        type: (ref, text, submit) =>
+        press: (keys, observation, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            const point = yield* center(wc, ref)
-            yield* mouseClick(wc, point.x, point.y)
-            yield* exec(wc, selectAllJs(ref))
-            yield* cdp(wc, 'Input.insertText', { text })
-            if (submit) yield* pressKeys(wc, 'Enter')
-            yield* settle(wc, submit ? 700 : 150)
-            return yield* snapshotOf(wc)
-          }),
+            const settle = yield* watchPage(wc, { kind: /^(shift\+)?tab$/i.test(keys) ? 'tab' : 'navigation' }, 300)
+            yield* pressKeys(wc, keys, { observation }, guards)
+            yield* settle
+            return yield* feedbackSnapshot(wc, guards)
+          }).pipe(onPanel),
 
-        press: (keys) =>
-          Effect.gen(function* () {
-            const wc = yield* ensure
-            yield* pressKeys(wc, keys)
-            yield* settle(wc, 300)
-            return yield* snapshotOf(wc)
-          }),
-
-        scroll: (dy) =>
+        scroll: (dy, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
             const [w, h] = (yield* exec<[number, number]>(wc, '[innerWidth, innerHeight]'))
+            const settle = yield* watchPage(wc, { kind: 'scroll' }, 350)
             yield* moveCursor(w / 2, h / 2)
-            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy })
-            yield* settle(wc, 350)
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards)
+            yield* settle
+            // Scrolling is itself an explicit read. An approved read can include
+            // the new viewport unless permission was revoked during settlement.
+            const blocked = guards?.beforeInput?.()
+            if (blocked) return yield* Effect.fail(fail(blocked))
             return yield* snapshotOf(wc)
-          }),
+          }).pipe(onPanel),
 
-        screenshot: (rect) => Effect.flatMap(ensure, (wc) => shoot(wc, rect)),
+        screenshot: (rect) => Effect.flatMap(ensure, (wc) => shoot(wc, rect)).pipe(onPanel),
 
         evaluate: (code) =>
           Effect.gen(function* () {
             const wc = yield* ensure
-            const result = yield* exec<unknown>(wc, `(async () => { ${code} })()`, evaluateMs)
+            const check = attempt('Page script', () => checkPagePrivacy(wc, scriptMs))
+            yield* check
+            // Don't let a script synthesize an unapproved click or form submission.
+            // V8 refuses operations it can't establish are free of side effects.
+            const response = (yield* cdp(wc, 'Runtime.evaluate', {
+              expression: `(() => { ${code}\n})()`,
+              throwOnSideEffect: true, returnByValue: true, silent: true, timeout: evaluateMs
+            })) as { result?: { value?: unknown }; exceptionDetails?: unknown }
+            yield* check
+            if (response.exceptionDetails || !response.result)
+              return yield* Effect.fail(fail('Could not inspect this page without possible side effects. Use snapshot or the dedicated action tools.'))
+            const result = response.result.value
             const text = typeof result === 'string' ? result : JSON.stringify(result ?? null)
             return text.length > 8000 ? `${text.slice(0, 8000)}…[truncated]` : text
-          }),
+          }).pipe(onPanel),
 
-        elementAt: (x, y) => Effect.flatMap(ensure, (wc) => exec<ElementInfo | null>(wc, elementAtJs(x, y))),
+        elementAt: (x, y) => Effect.flatMap(ensure, (wc) => exec<ElementInfo | null>(wc, elementAtJs(x, y))).pipe(onPanel),
 
         shown: (on) => Effect.sync(() => void (onShow = on)),
 
@@ -655,32 +772,39 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           unclaimed = null
           yield* askPanel(true)
           agentRecording = true
-        }),
+        }).pipe(onPanel),
 
-        stopRecording,
+        stopRecording: onPanel(stopRecording),
 
         recordReply: (reply) =>
           Effect.sync(() => {
             if (answer) return answer(reply)
-            if (reply.ok && reply.path) {
+            if (agentRecording && reply.ok && reply.path) {
               agentRecording = false
               unclaimed = { path: reply.path, seconds: reply.seconds ?? 0 }
             }
           }),
 
         status: (label, by) =>
-          Effect.sync(() => {
-            owner = by ?? owner
-            emit({ type: 'control', active: true, label, by: owner })
+          Effect.suspend(() => {
+            // Each module keeps its own owner object, even when a reply is resumed.
+            if (owner && owner !== by) return Effect.fail(fail('Another reply is using the browser panel. Try again when it finishes.'))
+            if (owner !== by) current = null
+            owner = by
+            emit({ type: 'control', active: true, label, by })
+            return Effect.void
           }),
 
         // A recording left running is stopped without waiting: the panel saves it and says where.
-        release: Effect.sync(() => {
+        release: (by) => Effect.sync(() => {
+          if (owner !== by) return
+          unclaimed = null
           if (agentRecording) {
             agentRecording = false
             emit({ type: 'record', on: false })
           }
           emit({ type: 'control', active: false, label: '', by: owner })
+          current = null
           owner = null
         })
       }

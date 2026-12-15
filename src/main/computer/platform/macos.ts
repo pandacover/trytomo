@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { jpegSize } from './linux'
 import { runProcess } from './proc'
+import { withStroke } from './stroke'
 import { MAC_WINDOWS, MAC_CONTROLS, MAC_RESOLVE } from './macScripts'
 import { type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
@@ -19,7 +20,7 @@ const makeTool = (track?: (p: ChildProcess) => void, typing?: Set<ChildProcess>)
     input, timeoutMs, kill: ['SIGKILL'], graceMs: MAC_KILL_GRACE_MS,
     started: (p) => {
       track?.(p)
-      if (input?.includes('/* text entry */')) typing?.add(p)
+      if (input?.includes('/* text entry */') || input?.includes('/* named action */')) typing?.add(p)
     },
     ended: (p) => typing?.delete(p)
   })
@@ -154,12 +155,14 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     return (out ? JSON.parse(out) : null) as T
   }
 
+  let stopPath: (() => void) | undefined
   let generation = 0
   const checkpoint = (gen: number) => {
     if (gen !== generation) throw Object.assign(new Error('Cancelled'), { name: 'Cancelled' })
   }
   const cancel = () => {
     generation++
+    stopPath?.()
     for (const p of typing) p.kill('SIGKILL')
   }
 
@@ -253,9 +256,11 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     throw new Error(`Couldn't bring "${target.title || target.process}" to the front. Check list_windows.`)
   }
 
-  const live = async (id: number, acting = false): Promise<UiElement> => {
+  const live = async (id: number, acting = false, expected?: UiElement, text?: string): Promise<UiElement> => {
     const { ref } = ids.get(id)
-    const el = await jxa<UiElement | null>(`${MAC_WINDOWS} ${MAC_CONTROLS}
+    if (expected && expected.id !== id) throw new Error('The named control changed.')
+    const el = await jxa<UiElement | null>(`${expected ? '/* named action */' : ''} ${MAC_WINDOWS} ${MAC_CONTROLS}
+      const named = ${JSON.stringify(expected ? { expected, text } : null)};
       const ref = ${JSON.stringify(ref)}, acting = ${acting};
       ${MAC_RESOLVE}`, 5000)
     if (!el) throw new Error(`Element ${id} is stale, disabled or covered. Check ui_elements again.`)
@@ -347,10 +352,13 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         const { width: px, height: py } = await pngSizeOf(png)
         const k = Math.min(1, maxWidth / px, o.maxHeight && py ? o.maxHeight / py : 1)
         // Made a JPEG once, at its final size: a JPEG shrunk and saved again smears small text.
+        const start = o.onEncode && performance.now()
         await tool('sips', ['-s', 'format', 'jpeg', ...(k < 1 ? ['--resampleWidth', String(Math.max(1, Math.round(px * k)))] : []), png, '--out', jpg])
         const image = await readFile(jpg)
         const { width: imageWidth, height: imageHeight } = jpegSize(image)
-        return { data: image.toString('base64'), mime: 'image/jpeg', imageWidth, imageHeight, screen, window }
+        const data = image.toString('base64')
+        if (start != null) o.onEncode?.(performance.now() - start)
+        return { data, mime: 'image/jpeg', imageWidth, imageHeight, screen, window }
       } finally {
         await rm(dir, { recursive: true, force: true })
       }
@@ -363,6 +371,79 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       for (let i = 1; i <= Math.min(3, Math.max(1, count)); i++) evs.push([down, x, y, i], [up, x, y, i])
       // The modifiers ride on the mouse events' flags, so no key is ever left held.
       await mouse(evs, btn, mouseFlags(modifiers))
+    },
+    pointerPath: async (points, _target, signal) => {
+      const gen = generation
+      if (!prepared?.bounds) throw new Error('Unknown window bounds')
+      const path = new AbortController()
+      stopPath = () => path.abort()
+      try {
+        checkpoint(gen)
+        await withStroke(AbortSignal.any([signal, path.signal]), async (marker, cancelled) => {
+          await jxa(`
+          ObjC.import('CoreGraphics'); ObjC.import('AppKit');
+          ${targetCheck(true)}
+          const points = ${JSON.stringify(points)};
+          const marker = ${JSON.stringify(marker)};
+          const files = $.NSFileManager.defaultManager;
+          const cursor = () => $.CGEventGetLocation($.CGEventCreate(null));
+          const post = (type, pt) => $.CGEventPost(0, $.CGEventCreateMouseEvent(null, type, $.CGPointMake(pt.x, pt.y), 0));
+          let number = null;
+          const check = (pt, last) => {
+            const top = visibleWindows().find(w => {
+              const b = w.kCGWindowBounds;
+              if (w.kCGWindowOwnerPID === ${opts.ownerPid} && w.kCGWindowLayer !== 0) return false;
+              return w.kCGWindowAlpha !== 0 && pt.x >= b.X && pt.y >= b.Y && pt.x < b.X+b.Width && pt.y < b.Y+b.Height;
+            });
+            const b = top && top.kCGWindowBounds, r = expected.bounds;
+            if (!top || top.kCGWindowOwnerPID !== expected.pid ||
+                $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== expected.pid ||
+                (number != null && top.kCGWindowNumber !== number) ||
+                b.X !== r.x || b.Y !== r.y || b.Width !== r.width || b.Height !== r.height)
+              throw new Error('The window moved or another window covers the path');
+            number = top.kCGWindowNumber;
+            const pos = cursor();
+            if (last && Math.hypot(pos.x-last.x,pos.y-last.y)>3) throw new Error('Pointer takeover');
+            if (files.fileExistsAtPath(${JSON.stringify(cancelled)})) throw new Error('Cancelled');
+          };
+          checkTarget();
+          check(points[0], null);
+          if ($.CGEventSourceButtonState(0, 0)) throw new Error('Pointer takeover');
+          post(5, points[0]);
+          delay(0.03);
+          check(points[0], points[0]);
+          if ($.CGEventSourceButtonState(0, 0)) throw new Error('Pointer takeover');
+          post(1, points[0]);
+          try {
+            if (!files.createFileAtPathContentsAttributes(marker, null, null)) throw new Error('Could not track pointer press');
+            const start = Date.now();
+            for (let i = 1; i < points.length; i++) {
+              const wait = points[i].ms - (Date.now() - start);
+              if (wait > 0) delay(wait / 1000);
+              check(points[i], points[i-1]);
+              post(6, points[i]);
+            }
+          } finally {
+            post(2, cursor());
+            delay(0.02);
+            if ($.CGEventSourceButtonState(0, 0)) throw new Error('Could not confirm pointer release');
+            files.removeItemAtPathError(marker, null);
+          }
+          return null;`, 5000)
+        }, async () => {
+          await jxa(`
+            ObjC.import('CoreGraphics');
+            if ($.CGEventSourceButtonState(0, 0)) {
+              const pt = $.CGEventGetLocation($.CGEventCreate(null));
+              $.CGEventPost(0, $.CGEventCreateMouseEvent(null, 2, pt, 0));
+              delay(0.03);
+              if ($.CGEventSourceButtonState(0, 0)) throw new Error('Check the mouse button. Could not confirm pointer release.');
+            }
+            return null;`, 1500)
+        })
+      } finally {
+        stopPath = undefined
+      }
     },
     drag: async (x1, y1, x2, y2) => {
       const evs: Array<[number, number, number]> = [
@@ -397,12 +478,12 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     uiTree: async (max, o = {}) => {
       const target = o.window ? await matchWindow(o.window) : await frontApp(true)
       const words = (o.name ?? '').toLowerCase().split(/\s+/).filter(Boolean)
-      const result = await jxa<{ elements: Array<Omit<MacElement, 'id'>>; truncated: boolean }>(`
+      const result = await jxa<{ elements: Array<Omit<MacElement, 'id'>>; truncated: boolean; modal: boolean }>(`
         ${MAC_WINDOWS} ${MAC_CONTROLS}
         const target = ${JSON.stringify(target)};
         const {p,w} = findWindow(target);
         const words = ${JSON.stringify(words)};
-        const out = []; let truncated = false;
+        const out = []; let truncated = false, modal = false;
         const want = new Set(['AXButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText']);
         const all = w.entireContents();
         const t0 = Date.now();
@@ -410,7 +491,9 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
           if (Date.now() - t0 > ${UI_TREE_BUDGET_MS}) { truncated = true; break; }
           try {
             const el = all[index];
-            const role = el.role(); if (!want.has(role)) continue;
+            const role = el.role();
+            if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
+            if (!want.has(role)) continue;
             const name = label(el);
             if (!words.every(word => name.toLowerCase().includes(word))) continue;
             const item = readControl(el,role,name);
@@ -418,21 +501,29 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
             if (out.length >= ${max}) { truncated = true; break; }
             item.ref = { window:target, index, role, name, identifier:attr(el,'AXIdentifier') || null };
             out.push(item);
-          } catch (_) {}
+          } catch (_) { truncated = true; }
         }
-        return { elements:out, truncated };`)
+        return { elements:out, truncated, modal };`)
       const elements = ids.add(result.elements).map(({ ref, ...el }) => el)
-      return { window: target, elements, ...(result.truncated ? { truncated: true } : {}) }
+      return { window: result.modal ? { ...target, modal: true } : target, elements, ...(result.truncated ? { truncated: true } : {}) }
     },
     focused: () => jxa<FocusedControl | null>(`${MAC_WINDOWS} ${MAC_CONTROLS}
       const p = frontProcess();
       return p.unixId() === ${opts.ownerPid} ? null : readFocus(p);`, 5000),
     elementState: (id) => live(id, true),
-    invoke: async (id) => {
+    invoke: async (id, expected) => {
+      if (expected) {
+        await live(id, true, expected)
+        return 'invoked'
+      }
       await clickElement(id, generation)
       return 'clicked'
     },
-    setValue: async (id, text) => {
+    setValue: async (id, text, expected) => {
+      if (expected) {
+        await live(id, true, expected, text)
+        return 'set'
+      }
       const gen = generation
       const el = await clickElement(id, gen)
       const field = MAC_FIELDS.has(el.type)

@@ -13,9 +13,9 @@ export const connectTools = async (make: ToolModuleFactory, jobId?: string) => {
   await inProcess(module).connect(a)
   const client = new Client({ name: 'test', version: '1' })
   await client.connect(b)
-  const call = async (name: string, args: Record<string, unknown>) => {
+  const call = async (name: string, args: Record<string, unknown>, signal?: AbortSignal) => {
     const before = steps.length
-    const out = await client.callTool({ name, arguments: args }) as { content: Array<{ text?: string }>; isError?: boolean }
+    const out = await client.callTool({ name, arguments: args }, undefined, { signal }) as { content: Array<{ text?: string }>; isError?: boolean }
     return { text: out.content.map((c) => c.text ?? '').join(''), isError: out.isError === true, step: steps.length > before ? steps.at(-1) : undefined }
   }
   return { call, steps, module, [Symbol.asyncDispose]: () => client.close() }

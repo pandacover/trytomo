@@ -24,6 +24,8 @@ export interface ClientOptions {
   maxRetries?: number
   /** Called once the response's stream has opened (every retry of the request is behind it). */
   onOpen?: () => void
+  /** Credentials are ready and the request is about to be sent. */
+  onRequest?: () => void
   headersTimeoutMs?: number
   idleTimeoutMs?: number
 }
@@ -201,6 +203,8 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
     let token = ''
     try {
       token = await bearer(o.credentials)
+      if (request.signal.aborted) throw abortError()
+      o.onRequest?.()
       const res = await f(url, {
         method: 'POST',
         headers: {

@@ -32,6 +32,8 @@ describe('taking control', () => {
     await r.tool('click', { x: 2, y: 3, screenshot: false })
     h.moveMouse(800, 450)
     for (let i = 0; i < 3; i++) expect(textOf(await r.tool('press_keys', tab))).toContain('taken over')
+    r.mod.activity!({ kind: 'planning' })
+    expect(h.overlay.last().activity?.text).toBe('You have control')
     expect(h.calls).not.toContain('keys tab')
     expect(r.steps.filter(s => s.tool === 'computer_takeover')).toHaveLength(1)
     await h.run(h.cu.userTurn)
@@ -191,6 +193,34 @@ describe('verified sequences', () => {
     expect(reads).toBe(3)
   })
 
+  test('macOS focus changes can shorten capture without verifying the action', async () => {
+    let reads = 0
+    const h = await harness({
+      name: 'macos',
+      focused: async () => ({ ...entry, id: ++reads === 1 ? 'before' : 'after' })
+    }, { productionTiming: true })
+    const r = await h.reply()
+    const result = await r.tool('press_keys', { combo: 'tab', screenshot: true })
+    expect(reads).toBe(4) // baseline, stable pair, screenshot caption
+    expect(result).not.toHaveProperty('_meta.tomo/verified')
+    expect('content' in result && Array.isArray(result.content) && result.content.some(b => b.type === 'image')).toBe(true)
+  })
+
+  test('a switch waits for two readings of the requested native window, even without a field reader', async () => {
+    const target = { ...fakeShot.window, id: 'requested' }
+    let reads = 0
+    const h = await harness({
+      name: 'linux', controls: false,
+      focusWindow: async () => target,
+      actualForeground: async () => ({ ...target, id: ++reads === 2 ? 'same-title' : target.id }),
+      screenshot: async () => ({ ...fakeShot, window: target })
+    }, { productionTiming: true })
+    const r = await h.reply()
+    const result = await r.tool('focus_window', { title: target.title })
+    expect(reads).toBe(4)
+    expect(result).not.toHaveProperty('_meta.tomo/verified')
+  })
+
   test('a modal outside the requested crop forces a fresh full observation', async () => {
     const modal = { title: 'Confirm', process: 'other' }
     const sizes: string[] = []
@@ -303,7 +333,7 @@ describe('repeating an action with an explicit goal', () => {
   test('button clicks with no matching goal and intentional repeated text still run', async () => {
     let invoked = 0
     const h = await harness({
-      elementState: async () => ({ ...toggle, checked: true }),
+      elementState: async id => id === 10 ? { ...toggle, id, type: 'Button', name: 'Refresh' } : { ...toggle, checked: true },
       invoke: async () => { invoked++; return 'invoked' },
       focused: async () => ({ ...entry, value: 'a' })
     })

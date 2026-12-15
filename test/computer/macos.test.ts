@@ -1,6 +1,6 @@
 // The macOS tools are simulated. Process runner tests launch real child processes.
 import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Effect } from 'effect'
@@ -31,7 +31,7 @@ const mac = (front: { name: string; pid: number; title: string }) => {
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = {
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
-    events: [] as number[], offset: 0, cursorX: 10,
+    held: false, failRelease: false, events: [] as number[], offset: 0, cursorX: 10,
     covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0
   }
 
@@ -56,7 +56,9 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       position: () => [state.x, 30 * i],
       size: () => [80, 24],
       subrole: () => state.secure ? 'AXSecureTextField' : '',
-      value: () => state.fieldValue,
+      get value() { return () => state.fieldValue },
+      set value(next: string | (() => string)) { state.fieldValue = String(next) },
+      actions: { byName: (name: string) => ({ perform: () => { state.strokes.push(name) } }) },
       enabled: () => true
     })
     const win = (title: string) => ({
@@ -94,6 +96,13 @@ const mac = (front: { name: string; pid: number; title: string }) => {
     })
     const frame = (x: number, y: number) => ({ frame: { origin: { x, y }, size: { width: 1440, height: 900 } } })
     const $ = {
+      NSWorkspace: { sharedWorkspace: { frontmostApplication: { processIdentifier: state.front.pid } } },
+      NSFileManager: { defaultManager: {
+        fileExistsAtPath: existsSync,
+        createFileAtPathContentsAttributes: (path: string) => { writeFileSync(path, ''); return true },
+        removeItemAtPathError: (path: string) => { rmSync(path); return true }
+      } },
+      CGEventSourceButtonState: () => state.held,
       CGEventGetLocation: () => ({ x: state.cursorX, y: 10 }),
       CGEventCreate: () => ({}),
       CGPointMake: (x: number, y: number) => ({ x, y }),
@@ -101,6 +110,10 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       CGEventSetIntegerValueField: () => {},
       CGEventPost: (_: number, t: number) => {
         state.events.push(t)
+        if (t === 1) state.held = true
+        if (t === 2 && state.failRelease) { state.failRelease = false; throw new Error('release failed') }
+        if (t === 2) state.held = false
+        if (t === 1 && state.cancelAt === 'press') void p.cancel!()
         if (t === 5 && state.cancelAt === 'move') state.offset++
         if (t === 2 && state.cancelAt === 'click') void p.cancel!()
       },
@@ -118,6 +131,32 @@ const mac = (front: { name: string; pid: number; title: string }) => {
 }
 const notes = { name: 'Notes', pid: 77, title: 'Shopping' }
 const ownApp = { name: 'Tomo', pid: OWN_PID, title: 'Tomo' }
+
+describe('macOS stroke ownership', () => {
+  const points = [{ x: 10, y: 10, ms: 0 }, { x: 30, y: 30, ms: 80 }]
+  test('a user drag blocks even the initial move', async () => {
+    const { p, state } = mac(notes)
+    state.held = true
+    await expect(p.pointerPath!(points, await p.restoreFocus(), new AbortController().signal)).rejects.toThrow('Pointer takeover')
+    expect(state.events).toEqual([])
+    expect(state.held).toBe(true)
+  })
+  test('cancel just after press releases without further motion', async () => {
+    const { p, state } = mac(notes)
+    state.cancelAt = 'press'
+    await expect(p.pointerPath!(points, await p.restoreFocus(), new AbortController().signal)).rejects.toThrow('Cancelled')
+    expect(state.events).toEqual([5, 1, 2])
+    expect(state.held).toBe(false)
+  })
+  test('a failed native release launches an independent release helper', async () => {
+    const { p, state, runs } = mac(notes)
+    state.failRelease = true
+    await expect(p.pointerPath!(points, await p.restoreFocus(), new AbortController().signal)).rejects.toThrow('release failed')
+    expect(runs.length).toBe(3)
+    expect(state.events).toEqual([5, 1, 6, 2, 2])
+    expect(state.held).toBe(false)
+  })
+})
 
 describe('macOS screenshots', () => {
   test('a PNG header gives the size; anything else is refused', () => {
@@ -264,6 +303,26 @@ describe('macOS live state and targeting', () => {
     await expect(p.setValue(id, 'other')).rejects.toThrow('stale')
     expect(runs.filter((r) => r.script.includes('CGEventCreateMouseEvent'))).toHaveLength(1)
     expect(state.strokes).toEqual([])
+  })
+
+  test('named actions recheck the live object inside JXA and never fall back to mouse or keyboard', async () => {
+    const { p, state } = mac(notes)
+    const button = (await p.uiTree(10)).elements[0]!
+    state.x++
+    await expect(p.invoke(button.id, button)).rejects.toThrow('stale')
+    state.x--
+    expect(await p.invoke(button.id, button)).toBe('invoked')
+    state.role = 'AXTextField'
+    state.fieldValue = ''
+    const field = (await p.uiTree(10)).elements[0]!
+    state.fieldValue = 'edited'
+    await expect(p.setValue(field.id, 'draft', field)).rejects.toThrow('stale')
+    expect(state.fieldValue).toBe('edited')
+    state.fieldValue = ''
+    expect(await p.setValue(field.id, 'draft', field)).toBe('set')
+    expect(state.fieldValue).toBe('draft')
+    expect(state.events).toEqual([])
+    expect(state.strokes).toEqual(['AXPress'])
   })
 
   test('live values flag clipping and exclude secure fields', async () => {
