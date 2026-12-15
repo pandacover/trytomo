@@ -114,13 +114,13 @@ export const disposeAll = async () => {
   for (const rt of open.splice(0)) await rt.dispose()
 }
 
-export const harness = async (over: Partial<Platform> = {}, opts: { settleMs?: number; protectMs?: number; productionTiming?: boolean } = {}) => {
+export const harness = async (over: Partial<Platform> = {}, opts: { settleMs?: number; protectMs?: number; productionTiming?: boolean; decodeFrame?: typeof import('../../src/main/computer/visual').decodeFrame } = {}) => {
   const { p, calls, moveMouse } = fakePlatform(over)
   const overlay = fakeOverlay()
   const facts: string[] = []
   const rt = ManagedRuntime.make(
     ComputerUse.layer({
-      platform: p, overlay: overlay.port, remember: async (fact) => void facts.push(fact),
+      platform: p, overlay: overlay.port, decodeFrame: opts.decodeFrame, remember: async (fact) => void facts.push(fact),
       ...(opts.productionTiming ? {} : { settleMs: opts.settleMs ?? 5, protectMs: opts.protectMs ?? 0 })
     })
   )

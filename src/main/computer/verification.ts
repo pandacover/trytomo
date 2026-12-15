@@ -1,6 +1,6 @@
 import { Effect } from 'effect'
 import { z } from 'zod'
-import { type Control, sameField, sameWindow } from './control'
+import { type Control, sameField, sameRect, sameWindow } from './control'
 import type { FocusedControl, UiElement, WindowInfo } from './platform/types'
 
 export const expectation = z.object({
@@ -21,6 +21,12 @@ export type Expectation = z.infer<typeof expectation>
 export type Verdict = 'verified' | 'mismatch' | 'unknown'
 
 const exact = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+
+/** Compact evidence requires an identifiable, unchanged foreground and display. */
+export const sameContext = (a: WindowInfo, b: WindowInfo) =>
+  !!(a.id || a.title) && !a.blocked && !b.blocked && sameWindow(a, b) &&
+  (!a.bounds || (!!b.bounds && sameRect(a.bounds, b.bounds))) &&
+  (!a.screen || (!!b.screen && sameRect(a.screen, b.screen)))
 
 export const compareState = (e: Expectation, w: WindowInfo, f: FocusedControl | null, el: UiElement | null): Verdict => {
   if (e.window && !exact(w.title, e.window) && !exact(w.process, e.window)) return 'mismatch'
@@ -52,10 +58,11 @@ const readState = (c: Control, e: Expectation) => Effect.gen(function* () {
  * Do not retain the observed field contents or the control list. */
 const recheck = (c: Control, e: Expectation, window: WindowInfo, identity: FocusedControl | null) =>
   (fg: WindowInfo) => Effect.gen(function* () {
-    if (!sameWindow(window, fg)) return false
+    if (!sameContext(window, fg)) return false
     const { field, el } = yield* readState(c, e)
     if (identity && (!field || !sameField(identity, field))) return false
-    return compareState(e, fg, field, el) === 'verified'
+    const end = yield* c.actualForeground()
+    return sameContext(fg, end) && compareState(e, end, field, el) === 'verified'
   }).pipe(Effect.timeout(750), Effect.orElseSucceed(() => false))
 
 /** Only live state can authorize the next call. Poll briefly for delayed UI updates.
@@ -66,10 +73,19 @@ export const verify = (c: Control, expected: Expectation, initial: WindowInfo | 
     let delay = 30
     for (;;) {
       const w = yield* c.actualForeground()
-      if (w.blocked || (!expected.window && initial && !sameWindow(initial, w))) return 'mismatch' as const
+      if (w.blocked || !(w.id || w.title)) return 'unknown' as const
+      // A changed owner must be an explicitly requested new destination.
+      // The old process or title could also describe a new dialog.
+      if (initial && !sameContext(initial, w)) {
+        const target = expected.window
+        if (!target || exact(initial.process, target) || exact(initial.title, target) ||
+          !(exact(w.title, target) || exact(w.process, target))) return 'mismatch' as const
+      }
       const { field, el } = yield* readState(c, expected)
       const state = compareState(expected, w, field, el)
       if (state === 'verified') {
+        const end = yield* c.actualForeground()
+        if (!sameContext(w, end) || compareState(expected, end, field, el) !== 'verified') return 'mismatch' as const
         c.rememberVerified(recheck(c, expected, w, field && { id: field.id, type: field.type, name: field.name }))
         return state
       }

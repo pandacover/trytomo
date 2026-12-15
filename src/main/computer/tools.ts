@@ -1,14 +1,14 @@
 import { createSdkMcpServer, tool } from '../agent/runtime'
 import { Cause, Effect } from 'effect'
 import { z } from 'zod'
-import { expectation, ready, verify, type Expectation } from './verification'
 import { pathInput } from './paths'
-import { compareCrops } from './visual'
+import { expectation, ready, sameContext, verify } from './verification'
+import { changedRegion, localArea, stableChange, trackChange, type Feedback } from './observation'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
 import type { Interaction, Owner } from './interaction'
-import { scrubSecrets, shownText, withSecrets } from '../agent/secrets'
+import { hasSecretRef, scrubSecrets, shownText, withSecrets } from '../agent/secrets'
 import type { FocusedControl, ScreenRect, Screenshot, UiElement, WindowInfo } from './platform/types'
 
 type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
@@ -33,6 +33,7 @@ export interface ToolDeps {
   /** Reads have a separate, higher cap to catch loops. */
   readonly count: (kind?: 'act' | 'read') => boolean
   readonly settleMs?: number
+  readonly decodeFrame?: typeof import('./visual').decodeFrame
   /** Hold content protection for at least leadMs before capture, then release it with the returned function. */
   readonly shield?: { readonly leadMs: number; readonly hold: () => () => void }
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
@@ -109,7 +110,7 @@ export const shotText = (s: Screenshot, pointer: { x: number; y: number } | null
 }
 
 export const focusText = (f: FocusedControl | null): string =>
-  f && (f.type || f.name) ? ` Focus: ${f.type || 'control'}${f.name ? ` "${clip(f.name, 50)}"` : ''}${f.value ? ` value="${clip(f.value, 60)}"` : ''}.` : ''
+  f && (f.type || f.name) ? ` Focus: ${f.type || 'control'}${f.name ? ` "${clip(f.name, 50)}"` : ''}${f.value && !f.valueTruncated ? ` value="${clip(scrubSecrets(f.value), 60)}"` : ''}.` : ''
 
 export const zoomText = (z: { shot: Screenshot; area: ScreenRect; scale: number }): string => {
   const k = z.scale
@@ -151,7 +152,6 @@ const allToolDefs = (d: ToolDeps) => {
     return { ...r, content: [...r.content, { type: 'text', text: MODE_SWITCHED[now] }] }
   }
 
-  type Feedback = { screenshot?: boolean; expect?: Expectation; inspect?: ScreenRect; shouldCapture?: () => boolean }
   type ToolEffect = Effect.Effect<CallToolResult, { readonly _tag: string; readonly message?: string }>
   let takeoverReported = false
   // Stop blocks queued calls and interrupts running ones. The saved step replaces the live line.
@@ -277,52 +277,55 @@ const allToolDefs = (d: ToolDeps) => {
   /** The pointer of a full screenshot, in its pixels (call after it became the frame). */
   const pointerIn = (s: Screenshot) => (s.cursor ? d.control.rectToImage({ ...s.cursor, width: 0, height: 0 }) : null)
 
-  // A crop can help the model decide what changed, but cannot authorize more input.
   const observe = (name: string, o: Feedback, action: ToolEffect): ToolEffect => Effect.gen(function* () {
     const c = d.control
-    const observationAllowed = d.canObserve() || name === 'wait' || name === 'teach_step'
-    if ((o.expect || o.inspect) && !observationAllowed)
-      return text('This step needs screen access to verify it. Request a separate authorized observation first. No input was sent.', true)
+    // Wait and lesson calls have their own explicit screen permission check.
+    const allowed = () => name === 'wait' || name === 'teach_step' || d.canObserve()
+    if (!allowed()) {
+      if (o.expect || o.inspect)
+        return text('This step needs screen access to verify it. Request a separate authorized observation first. No input was sent.', true)
+      return yield* action
+    }
     if (o.expect && o.inspect) return text('Choose a local expectation or an inspection region, not both.', true)
     const before = c.lastWindow()
-    const initial = o.expect && !before && !o.expect.window ? yield* c.foreground() : before
+    const initial = o.expect && !before ? yield* c.foreground() : before
     const focus = name === 'press_keys' || name === 'click' || name === 'type_text'
-    const previous = focus && c.platform === 'windows' && observationAllowed && o.screenshot !== false && !o.expect && !o.inspect && d.settleMs == null
+    const secret = name === 'type_text' && hasSecretRef(o.text ?? '')
+    const auto = o.screenshot == null && !o.expect && !o.inspect
+    const watch = auto && focus ? yield* trackChange(c, name, o) : null
+    const previous = !watch && focus && c.platform === 'windows' && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
       ? yield* c.focused().pipe(Effect.timeout(100), Effect.orElseSucceed(() => null)) : null
-    const first = o.inspect ? yield* c.zoom(o.inspect, true) : null
+    const area = auto && before ? localArea(name, o) : undefined
+    const first = o.inspect && !secret ? yield* c.zoom(o.inspect, true) : area
+      ? yield* c.zoom(area, true).pipe(Effect.timeout(1100), Effect.orElseSucceed(() => null)) : null
     const r = yield* action
-    if (r.isError || !observationAllowed) return r
+    if (r.isError) return r
+    const review = { 'tomo/replan': true }
     // The user's answer can supersede the entire plan, including actions that
     // were disallowed before they handed over. Always replan after a lesson.
-    if (o.shouldCapture?.() === false) return { ...r, _meta: { 'tomo/replan': true } }
+    if (o.shouldCapture?.() === false || !allowed()) return { ...r, _meta: review }
     const did = r.content[0]?.type === 'text' ? r.content[0].text : ''
     if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
-    const verdict = o.expect ? yield* verify(c, o.expect, initial) : null
-    const summary = did + (verdict ? ` Local check: ${verdict}.` : '')
-    const verified = verdict === 'verified'
-    const meta = verified ? { 'tomo/verified': true } : { 'tomo/replan': true }
+    let verdict = o.expect ? yield* verify(c, o.expect, initial) : null
+    const summary = () => scrubSecrets(did + (verdict ? ` Local check: ${verdict}.` : ''))
     if (o.screenshot === false && !first && !verdict) return r
-    if (verified && o.screenshot === false) return { ...text(summary), _meta: meta }
-    if (first && o.inspect) {
-      // Require two similar post-action samples before using the small region.
-      // If a new window appeared, zoom fails and we expand to the full screen.
-      const samples = yield* Effect.gen(function* () {
-        yield* Effect.sleep(65)
-        const second = yield* c.zoom(first.area, true)
-        yield* Effect.sleep(60)
-        const last = yield* c.zoom(first.area, true)
-        return { second, last }
-      }).pipe(Effect.timeout(1100), Effect.orElseSucceed(() => null))
-      if (samples) {
-        const { second, last } = samples
-        const change = compareCrops(first.shot.data, second.shot.data, last.shot.data)
-        if (change !== 'unknown') {
-          const changed = change === 'changed'
-          return { _meta: meta, content: [
-            { type: 'text', text: `${did} ${changed ? 'Region changed' : 'No stable change detected'}. Check the before and after crops before continuing. ${zoomText(last)}` },
-            image(first.shot), image(last.shot)
-          ] }
-        }
+    if (verdict === 'verified' && (o.screenshot !== true || secret) && allowed())
+      return { ...text(summary()), _meta: { 'tomo/verified': true } }
+    if (watch) {
+      const change = yield* stableChange(c, watch)
+      if (change && allowed()) return { ...text(scrubSecrets(`${did} ${change} Review before continuing.`)), _meta: review }
+    }
+    // A saved secret could be echoed in an ordinary text field. Text
+    // scrubbing cannot remove that value from pixels.
+    if (secret) return { ...text(`${summary()} Screen capture withheld after secret entry.`), _meta: review }
+    if (first && before) {
+      const last = yield* changedRegion(c, before, first, d.decodeFrame)
+      if (last && allowed()) {
+        const label = o.inspect ? 'Before and after' : 'After'
+        return { _meta: review, content: [
+          { type: 'text', text: `${summary()} Region changed. Review before continuing. ${label}: ${zoomText(last)}` },
+          ...(o.inspect ? [image(first.shot)] : []), image(last.shot)
+        ] }
       }
     }
     // Verification and explicit waits have already waited for the UI. Overlap
@@ -330,29 +333,40 @@ const allToolDefs = (d: ToolDeps) => {
     const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : d.settleMs ?? SETTLE_MS
     const lead = Math.min(settle, d.shield?.leadMs ?? 0)
     yield* ready(c, previous, settle - lead)
+    if (!allowed()) return { ...r, _meta: review }
     const s = yield* Effect.acquireUseRelease(
       Effect.sync(() => d.shield?.hold() ?? (() => {})),
-      () => Effect.sleep(lead).pipe(Effect.andThen(c.screenshot()), Effect.timeout(5000), Effect.catch((e) => {
-        c.forgetShot()
-        return Effect.succeed(e instanceof ControlError ? e : new ControlError({ message: 'Capture timed out.' }))
-      })),
+      () => Effect.sleep(lead).pipe(
+        Effect.flatMap(() => allowed() ? c.screenshot() : Effect.fail(new ControlError({ message: 'Screen access changed.' }))),
+        Effect.timeout(5000),
+        Effect.catch((e) => {
+          c.forgetShot()
+          return Effect.succeed(e instanceof ControlError ? e : new ControlError({ message: 'Capture timed out.' }))
+        })
+      ),
       (letGo) => Effect.sync(letGo)
     )
-    const f = focus ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
-    const note = scrubSecrets(summary + f)
-    if (s instanceof ControlError) return { ...text(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`), _meta: { 'tomo/replan': true } }
+    if (!allowed()) {
+      c.forgetShot()
+      return { ...r, _meta: review }
+    }
+    if (verdict === 'verified' && (s instanceof ControlError || !(yield* c.stillVerified(s.window)))) verdict = 'unknown'
+    const f = focus && !verdict ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
+    const note = scrubSecrets(summary() + f)
+    if (s instanceof ControlError) return { ...text(scrubSecrets(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`)), _meta: review }
+    const replan = verdict || first || watch || name === 'teach_step' || (before && !sameContext(before, s.window))
     return {
-      ...(verdict || name === 'teach_step' ? { _meta: meta } : {}),
+      ...(verdict === 'verified' ? { _meta: { 'tomo/verified': true } } : replan ? { _meta: review } : {}),
       content: [
         { type: 'text', text: note },
         image(s),
-        { type: 'text', text: `${shotText(s, pointerIn(s), before)} This is now the frame for coordinates.` }
+        { type: 'text', text: scrubSecrets(`${shotText(s, pointerIn(s), before)} This is now the frame for coordinates.`) }
       ]
     }
   })
 
   const mod = d.control.platform === 'macos' ? 'cmd' : 'ctrl'
-  const look = z.boolean().optional().describe('Return a screenshot taken just after (default true). For intermediate actions set false with an explicit expect check. Unverified actions stop subsequent input.')
+  const look = z.boolean().optional().describe('Omit for automatic feedback. True requests a full screenshot, false skips the image unless a check fails. Only a verified expect permits queued input.')
   const pointerDrawn = d.control.platform !== 'linux'
   const zoomArea = z
     .object({ x: z.number(), y: z.number(), width: z.number().positive(), height: z.number().positive() })
@@ -361,13 +375,13 @@ const allToolDefs = (d: ToolDeps) => {
   const feedback = {
     screenshot: look,
     expect: expectation.optional(),
-    inspect: zoomArea.optional().describe('Return a stable before/after crop at these full-frame coordinates for visual review instead of a full screenshot. Ends a batch.')
+    inspect: zoomArea.optional().describe('Review a stable change here with before/after crops in full-frame coordinates. Falls back to a full frame. Ends a batch.')
   }
 
   return [
     tool(
       'look_at_screen',
-      "Take a screenshot of the screen the user is working on (Tomo's own windows are left out on Windows and macOS). Call this first in any task that involves the screen. The acting tools (click, type_text, press_keys, scroll, drag, move_mouse) already answer with a fresh screenshot, so you don't need this after them. Coordinates you pass to the computer tools are pixels in the latest full screenshot, from this tool or an action." +
+      "Take a screenshot of the screen the user is working on (Tomo's own windows are left out on Windows and macOS). Call this first in any task that involves the screen. Actions return local checks, control changes, regions or full screenshots. Request another look only when you need more context. Coordinates you pass to the computer tools are pixels in the latest full screenshot, from this tool or an action." +
         (pointerDrawn ? ' The mouse pointer is drawn in.' : '') +
         ' To read small text or icons, pass region (a rect in the latest full screenshot\'s pixels): you get that part at up to the screen\'s full resolution. A zoom is only for looking and never changes the frame: keep giving coordinates in the full screenshot (the answer says how its pixels map back).',
       { region: zoomArea.optional() },
@@ -488,7 +502,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'click',
-      `Click in the active app on the user's computer. Give an element id from ui_elements (preferred), or x/y pixels in the latest full screenshot. double / triple click (triple selects a line or paragraph); modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}). Answers with a screenshot taken just after.`,
+      `Click in the active app on the user's computer. Give an element id from ui_elements (preferred), or x/y pixels in the latest full screenshot. double / triple click (triple selects a line or paragraph); modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}).`,
       {
         element: z.number().int().optional(),
         x: z.number().optional(),
@@ -535,7 +549,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'move_mouse',
-      'Move the mouse pointer without clicking, to hover: show a tooltip, open a hover menu, reveal controls that appear on hover. Give an element id from ui_elements, or x/y pixels in the latest full screenshot. Answers with a screenshot taken just after.',
+      'Move the mouse pointer without clicking, to hover: show a tooltip, open a hover menu, reveal controls that appear on hover. Give an element id from ui_elements, or x/y pixels in the latest full screenshot.',
       { element: z.number().int().optional(), x: z.number().optional(), y: z.number().optional(), ...feedback },
       (a) =>
         run(
@@ -559,7 +573,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'type_text',
-      "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed. Answers with a screenshot taken just after and, where it can be read, the control that has focus.",
+      "Type text in the active app. Without element, it's typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed.",
       { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), ...feedback },
       (a) => {
         // {{secret:name}} becomes the saved value only here: the step line and the overlay show the name.
@@ -599,7 +613,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'press_keys',
-      `Press a key or chord in the active app, e.g. "enter", "${mod}+s", "${d.control.platform === 'macos' ? 'cmd+tab' : 'alt+tab'}", "${mod}+/", "${mod}+plus". ${KEY_NAMES[d.control.platform]} Answers with a screenshot taken just after.`,
+      `Press a key or chord in the active app, e.g. "enter", "${mod}+s", "${d.control.platform === 'macos' ? 'cmd+tab' : 'alt+tab'}", "${mod}+/", "${mod}+plus". ${KEY_NAMES[d.control.platform]}`,
       { combo: z.string(), ...feedback },
       (a) =>
         run(
@@ -614,7 +628,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'scroll',
-      'Scroll at a point in the latest full screenshot. Positive amount scrolls down / right. Answers with a screenshot taken just after.',
+      'Scroll at a point in the latest full screenshot. Positive amount scrolls down / right.',
       { x: z.number(), y: z.number(), amount: z.number().describe('Notches, e.g. 3 or -5'), horizontal: z.boolean().optional(), ...feedback },
       (a) =>
         run(
@@ -647,7 +661,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'drag',
-      'Drag with the left button between two points in the latest full screenshot. Answers with a screenshot taken just after.',
+      'Drag with the left button between two points in the latest full screenshot.',
       { from_x: z.number(), from_y: z.number(), to_x: z.number(), to_y: z.number(), ...feedback },
       (a) =>
         run(

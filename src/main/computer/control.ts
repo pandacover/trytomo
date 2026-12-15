@@ -58,7 +58,7 @@ export const sameWindow = (a: WindowInfo, b: WindowInfo) =>
 export const sameField = (a: FocusedControl, b: FocusedControl) =>
   a.id || b.id ? a.id === b.id : a.type === b.type && a.name === b.name
 
-const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+export const sameRect = (a: ScreenRect, b: ScreenRect) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
 
 /** Shared input checks and coordinate mapping for a platform. */
 type Capture = (signal: AbortSignal, ...args: Parameters<Platform['screenshot']>) => Promise<Screenshot>
@@ -123,7 +123,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     return Effect.void
   })
 
-  const focused = () => p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
+  const focused = () => p.controls !== false && p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
   const preflight = Effect.gen(function* () {
     yield* pointer
     const fg = yield* lift(() => p.restoreFocus())
@@ -243,7 +243,12 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     foreground: () => lift(() => p.foreground()),
     actualForeground: () => lift(() => p.actualForeground?.() ?? p.foreground()),
     rememberVerified: (check: Recheck) => { verified = check },
-    elementState: (id: number) => p.elementState ? lift(() => p.elementState!(id)) : Effect.succeed(null),
+    stillVerified: (window: WindowInfo) => Effect.gen(function* () {
+      if (verified && mayInspect() && (yield* verified(window))) return true
+      verified = null
+      return false
+    }),
+    elementState: (id: number) => p.controls !== false && p.elementState && mayInspect() ? lift(() => p.elementState!(id)) : Effect.succeed(null),
     checkFrame: () => lift(() => p.foreground()).pipe(Effect.flatMap(checkFrame)),
     checkInput,
     platform: p.name,
@@ -276,7 +281,10 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
           const region = { x: s.screen.x + a.x * kx, y: s.screen.y + a.y * ky, width: a.width * kx, height: a.height * ky }
           return lift(() => p.foreground()).pipe(
             Effect.flatMap(checkFrame),
-            Effect.andThen(lift((signal) => capture(signal, ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT, ...(compare ? { cursor: false } : {}) }))),
+            Effect.andThen(lift((signal) => {
+              if (compare && !mayInspect()) throw new Error('Screen access changed.')
+              return capture(signal, ZOOM_WIDTH, { region, maxHeight: ZOOM_HEIGHT, ...(compare ? { cursor: false } : {}) })
+            })),
             Effect.map((z) => ({ shot: z, area: a, scale: z.imageWidth / a.width }))
           )
         })

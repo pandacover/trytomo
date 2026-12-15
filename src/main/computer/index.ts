@@ -67,6 +67,8 @@ export interface ComputerUseOptions {
   readonly remember: (fact: string, ctx: RunContext) => Promise<void>
   /** How long an action gets to show its effect before the screenshot after it (tests shorten it). */
   readonly settleMs?: number
+  /** Simulated desktops can supply decoded fixtures outside Electron. */
+  readonly decodeFrame?: typeof import('./visual').decodeFrame
   /** How long content protection gets to reach the screen before a screenshot is taken (tests shorten it). */
   readonly protectMs?: number
 }
@@ -410,6 +412,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         signal: ctx.signal,
         count,
         ...(o.settleMs != null ? { settleMs: o.settleMs } : {}),
+        decodeFrame: o.decodeFrame,
         shield: { leadMs: protectMs, hold: shield },
         claim
       }),

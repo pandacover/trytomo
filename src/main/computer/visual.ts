@@ -36,10 +36,10 @@ export function visualChange(a: Bitmap, b: Bitmap): boolean {
 }
 
 /** A stable pair is safe to show as a crop. Ambiguity requires the full context. */
-export function compareCrops(before: string, after: string, settled: string): 'changed' | 'unchanged' | 'unknown' {
-  const a = decodeFrame(before)
-  const b = decodeFrame(after)
-  const c = decodeFrame(settled)
+export function compareCrops(before: string, after: string, settled: string, decode = decodeFrame): 'changed' | 'unchanged' | 'unknown' {
+  const a = decode(before)
+  const b = decode(after)
+  const c = decode(settled)
   if (!a || !b || !c || a.width !== c.width || a.height !== c.height || visualChange(b, c)) return 'unknown'
   return visualChange(a, c) ? 'changed' : 'unchanged'
 }
