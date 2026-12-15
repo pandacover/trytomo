@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
-import { browserAuthorization } from '../src/main/agent/browserApproval'
-import type { BrowserProposal } from '../src/main/services/Browser'
+import { Effect } from 'effect'
+import { browserAuthorization, guardedBrowser } from '../src/main/agent/browserApproval'
+import type { Verdict } from '../src/shared/rules'
+import { connectTools } from './toolKit'
+import type { BrowserApi, BrowserGuards, BrowserProposal } from '../src/main/services/Browser'
 
 const send: BrowserProposal = {
   action: 'click', label: 'Send', role: 'button', url: 'https://mail.test/draft?token=sensitive', submits: true,
@@ -50,4 +53,91 @@ test('a late answer, Stop or incomplete destination cannot release a send', asyn
   expect(await unknown({ ...send, context: '' }, signal)).toBe(false)
   expect(await unknown({ ...send, context: 'x'.repeat(2000) }, signal)).toBe(false)
   expect(await unknown({ ...send, label: '' }, signal)).toBe(false)
+})
+
+const fixture = async (ttlMs?: number) => {
+  const state = {
+    canSubmit: true, act: 'allow' as Verdict, read: 'allow' as Verdict, interrupted: null as string | null,
+    intervention: new AbortController(), prompts: 0, dispatched: 0, approved: false,
+    afterCard: async () => {}
+  }
+  const attempt = (guards?: BrowserGuards, proposal?: BrowserProposal) => Effect.gen(function* () {
+    if (proposal) {
+      state.approved = yield* Effect.promise(async signal => await guards!.authorize!(proposal, signal))
+      if (!state.approved) return yield* Effect.fail({ message: 'Rejected.' })
+    }
+    yield* Effect.promise(state.afterCard)
+    const reason = guards!.beforeInput!()
+    if (reason) return yield* Effect.fail({ message: reason })
+    state.dispatched++
+    return { title: 'Private page', url: 'https://private.test/', elements: '', text: 'Private contents', scroll: { y: 0, height: 1, viewport: 1 } }
+  })
+  const api = {
+    status: () => Effect.void,
+    release: () => Effect.void,
+    click: (_: unknown, guards?: BrowserGuards) => attempt(guards, send),
+    scroll: (_: number, guards?: BrowserGuards) => attempt(guards),
+    press: (_: string, __: string, guards?: BrowserGuards) => attempt(guards, enter)
+  } as unknown as BrowserApi
+  const tools = await connectTools(guardedBrowser(api, {
+    gate: {
+      decide: tool => {
+        const read = tool.endsWith('__scroll') || tool.endsWith('__snapshot')
+        return { rule: read ? 'browser.read' : 'browser.act', verdict: read ? state.read : state.act, title: 'Check', detail: '' }
+      },
+      ask: async () => { state.prompts++; return true }
+    },
+    allowsSubmission: () => state.canSubmit,
+    interrupted: () => state.interrupted,
+    intervention: () => state.intervention.signal
+  }, ttlMs))
+  const call = async (tool: string, args: Record<string, unknown>) => {
+    const decision = await tools.module.canUseTool!('mcp__browser__' + tool, args, signal)
+    expect(decision?.behavior).toBe('allow')
+    return tools.call(tool, args)
+  }
+  return { state, call, [Symbol.asyncDispose]: tools[Symbol.asyncDispose] }
+}
+
+for (const change of ['block', 'ask', 'revoked', 'takeover', 'correction', 'expired']) {
+  test('dispatch rechecks browser approval after the card and glide: ' + change, async () => {
+    await using t = await fixture(change === 'expired' ? 10 : undefined)
+    t.state.afterCard = async () => {
+      if (change === 'block' || change === 'ask') t.state.act = change
+      if (change === 'revoked') t.state.canSubmit = false
+      if (change === 'correction') t.state.interrupted = 'New instructions arrived.'
+      if (change === 'takeover') {
+        t.state.intervention.abort()
+        t.state.intervention = new AbortController()
+      }
+      if (change === 'expired') await Bun.sleep(25)
+    }
+    const result = await t.call('press', { keys: 'Ctrl+Enter', observation: 'first' })
+    expect(t.state.approved).toBe(true)
+    expect(result.isError).toBe(true)
+    expect(t.state.dispatched).toBe(0)
+  })
+}
+
+test('scroll checks the explicit read permission, independent of click permission', async () => {
+  await using t = await fixture()
+  t.state.act = 'block'
+  t.state.read = 'ask'
+  expect((await t.call('scroll', { direction: 'down' })).text).toContain('Private contents')
+  expect(t.state.prompts).toBe(1)
+  t.state.afterCard = async () => { t.state.read = 'block' }
+  expect((await t.call('scroll', { direction: 'down' })).isError).toBe(true)
+  expect(t.state.dispatched).toBe(1)
+})
+
+test('allowed browser actions do not grant a page read', async () => {
+  for (const verdict of ['ask', 'block'] as const) {
+    await using t = await fixture()
+    t.state.read = verdict
+    const result = await t.call('click', { ref: 'e1' })
+    expect(result.isError).toBe(false)
+    expect(result.text).not.toContain('Private')
+    expect(result.text).toContain('separate authorized observation')
+    expect(t.state.dispatched).toBe(1)
+  }
 })

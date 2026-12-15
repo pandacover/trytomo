@@ -20,7 +20,7 @@ const fixture = async () => {
   const panel = {
     getType: () => 'webview', isDestroyed: () => false, on: () => {}, once: () => {},
     debugger: { on: () => {}, isAttached: () => true, sendCommand: async (_: string, p: { type: string }) => panelCalls.push(p.type) },
-    isLoading: () => false,
+    isLoading: () => false, isWaitingForResponse: () => false,
     capturePage: async () => ({ getSize: () => ({ width: 800, height: 800 }) }),
     executeJavaScriptInIsolatedWorld: async (id: number, [{ code }]: [{ code: string }]) => {
       if (code === PRIVATE_CONTENT_JS) return false
@@ -58,7 +58,7 @@ const fixture = async () => {
       expect(webPreferences).toMatchObject({ partition: 'persist:browser', sandbox: true, nodeIntegration: false, contextIsolation: true, disableDialogs: true })
       let url = ''
       const wc = Object.assign(new EventEmitter(), {
-        setWindowOpenHandler: () => {}, setAudioMuted: () => {}, isDestroyed: () => false, isLoading: () => false,
+        setWindowOpenHandler: () => {}, setAudioMuted: () => {}, isDestroyed: () => false, isLoading: () => false, isWaitingForResponse: () => false,
         loadURL: async (to: string) => {
           url = to
           loads.push(url)
@@ -70,10 +70,11 @@ const fixture = async () => {
         close: () => closed.push(url),
         mainFrame: {
           executeJavaScript: async (js: string, userGesture: boolean) => {
+            if (js.includes('document.readyState')) return { key: url, size: 300 }
             expect(userGesture).toBe(false)
             if (js === READ_JS) return { url, title: url, text: 'body of ' + url }
             if (js === RESULTS_JS) return [{ title: 'Result', url, snippet: 'fixture' }]
-            return 300
+            throw new Error('Unexpected background script')
           }
         }
       })

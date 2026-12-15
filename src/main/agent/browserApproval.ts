@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto'
-import { parseKeys, type BrowserProposal } from '../services/Browser'
+import { parseKeys, type BrowserApi, type BrowserGuards, type BrowserProposal } from '../services/Browser'
 import { scrubSecrets } from './secrets'
+import { browserModule } from './browser'
+import type { ToolModuleFactory } from './module'
+import { ruled, type Gate } from './rules'
 
 const consequence = /\b(send|submit|publish|post|share|invite|delete|remove|erase|pay|buy|purchase|checkout|place order|confirm|transfer|install|authorize|grant|subscribe|unsubscribe|change password|save changes|sign (?:in|out)|log (?:in|out))\b/i
 const activation = (keys: string) => {
@@ -26,7 +29,7 @@ type Confirm = (title: string, detail: string, signal: AbortSignal) => Promise<b
  */
 export const browserAuthorization = (confirm: Confirm, ttlMs = 90_000) => {
   const attempted = new Set<string>()
-  return async (p: BrowserProposal, signal: AbortSignal) => {
+  return async (p: BrowserProposal, signal: AbortSignal, retain?: (expiry: AbortSignal) => void) => {
     if (signal.aborted) return false
     if (!needsBrowserConfirmation(p)) return true
     if (!URL.canParse(p.url) || !p.label.trim() || p.label.length >= 240 || p.context.length >= 2000) return false
@@ -46,6 +49,76 @@ export const browserAuthorization = (confirm: Confirm, ttlMs = 90_000) => {
     ].filter(Boolean).join('\n'))
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(ttlMs)])
     const ok = await confirm('Approve this browser action?', detail, deadline).catch(() => false)
-    return ok && !deadline.aborted
+    if (!ok || deadline.aborted) return false
+    retain?.(deadline)
+    return true
+  }
+}
+
+interface BrowserPolicy {
+  readonly gate: Gate
+  readonly interrupted: () => string | null
+  readonly intervention: () => AbortSignal
+  readonly allowsSubmission: () => boolean
+}
+
+/**
+ * Only one physical input runs at a time. Consume the preflight decision when
+ * that tool starts, then recheck it at each dispatch, including after a card.
+ * Background reads neither consume a decision nor inherit its permission.
+ */
+export const guardedBrowser = (browser: BrowserApi, policy: BrowserPolicy, ttlMs?: number): ToolModuleFactory => ctx => {
+  const { gate, interrupted, intervention, allowsSubmission } = policy
+  // No deputy for a potentially irreversible operation.
+  const approve = browserAuthorization((title, detail, signal) => gate.ask(ctx, title, detail, signal), ttlMs)
+  const canObserve = () => gate.decide('mcp__browser__snapshot', {}).verdict === 'allow'
+  let pending: { tool: string; guards: BrowserGuards } | undefined
+  const module = ruled(browserModule(browser, {
+    canObserve, beforeInput: interrupted,
+    forInput: tool => {
+      const permission = pending
+      pending = undefined
+      if (permission?.tool !== 'mcp__browser__' + tool)
+        return { beforeInput: () => 'This operation needs a new permission check.' }
+      return permission.guards
+    }
+  }), gate)(ctx)
+  return {
+    ...module,
+    canUseTool: async (tool, input, signal) => {
+      if (!/^mcp__browser__(?:click|type|press|scroll)$/.test(tool)) return module.canUseTool!(tool, input, signal)
+      pending = undefined
+      const initial = gate.decide(tool, input)
+      const stop = AbortSignal.any([ctx.signal, signal, intervention()])
+      const answer = await module.canUseTool!(tool, input, signal)
+      if (answer?.behavior !== 'allow') return answer
+
+      let expiry: AbortSignal | undefined
+      const beforeInput = () => {
+        const reason = interrupted()
+        if (reason) return reason
+        if (stop.aborted) return 'The user interrupted this action. Check the current state before continuing.'
+        const current = gate.decide(tool, input)
+        if (current.verdict === 'block') return current.reason ?? 'Browser input was blocked.'
+        if (current.verdict === 'ask' && initial.verdict !== 'ask')
+          return 'Browser permissions changed. Review the next step again.'
+        if (expiry && (expiry.aborted || !allowsSubmission())) return 'Approval expired or was revoked. Check the result before continuing.'
+        return null
+      }
+      // beforeDesktopAction consumes a pending correction and reports it to
+      // the model before the runtime journals the call. A denial here would
+      // bypass that hook. Dispatch still checks for later corrections.
+      const reason = interrupted() ? null : beforeInput()
+      if (reason) return { behavior: 'deny', message: reason }
+      pending = { tool, guards: {
+        beforeInput, canObserve,
+        authorize: async (proposal, request) => {
+          if (beforeInput() || (needsBrowserConfirmation(proposal) && !allowsSubmission())) return false
+          const ok = await approve(proposal, AbortSignal.any([request, stop]), deadline => { expiry = deadline })
+          return ok && !beforeInput()
+        }
+      } }
+      return answer
+    }
   }
 }

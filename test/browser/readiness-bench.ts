@@ -28,9 +28,11 @@ const measure = async (name: keyof typeof fixtures, wc: WebContents, browser: Br
     await wc.loadFile(path)
     wc.focus()
     await wc.mainFrame.executeJavaScript("window.name = ''")
-    await Effect.runPromise(browser.snapshot)
+    const snapBefore = await Effect.runPromise(browser.snapshot)
+    const ref = /^\[([^\]]+)\]/m.exec(snapBefore.elements)?.[1]
+    if (!ref) throw new Error("Expected the first fixture control")
     const start = performance.now()
-    const snap = await Effect.runPromise(name === 'Fast input' ? browser.type('e1', 'sample', false) : browser.click({ ref: 'e1' }))
+    const snap = await Effect.runPromise(name === 'Fast input' ? browser.type(ref, 'sample', false) : browser.click({ ref }))
     times.push(performance.now() - start)
     if (await wc.mainFrame.executeJavaScript('window.name') !== 'target') wrong++
     if (name === 'Fast input' ? !snap.elements.includes('value="sample"') :

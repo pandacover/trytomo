@@ -312,9 +312,10 @@ describe('the browser service', () => {
     const { rt, b } = await browserOn(p.wc)
     const abort = new AbortController()
     const listeners = new Set<() => void>()
+    const listenersAtStop: number[] = []
     Object.assign(p.wc, {
       once: (_: string, f: () => void) => listeners.add(f),
-      stop: () => {},
+      stop: () => listenersAtStop.push(listeners.size),
       off: (_: string, f: () => void) => listeners.delete(f),
       loadURL: () => {
         setTimeout(() => abort.abort(), 1)
@@ -323,6 +324,7 @@ describe('the browser service', () => {
     })
     const result = await rt.runPromiseExit(b.navigate('https://example.com/'), { signal: abort.signal })
     expect(result._tag).toBe('Failure')
+    expect(listenersAtStop).toEqual([0])
     expect(listeners.size).toBe(0)
   })
 

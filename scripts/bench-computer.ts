@@ -80,6 +80,8 @@ async function simulate(name: Scenario) {
     ...target, id, type: labels ? 'Edit' : 'Button',
     name: labels ? labels[id - 1]! : 'Save', value: values.get(id)
   })
+  const newDraft = { ...target, id: 3, type: 'Button', name: 'New draft' }
+  const document = { ...fakeShot.screen, type: 'Document', name: 'Page 0' }
   const h = await harness({
     foreground: async () => front,
     restoreFocus: async () => front,
@@ -115,7 +117,8 @@ async function simulate(name: Scenario) {
     },
     uiTree: async () => ({
       window: front,
-      elements: name === 'Create draft' && !composing ? [{ ...element(3), type: 'Button', name: 'New draft' }]
+      elements: name === 'Create draft' && !composing ? [newDraft]
+        : name === 'Mouse takeover' ? [{ ...document, id: 1 }]
         : labels ? labels.map((_, i) => element(i + 1))
         : [{ ...element(1), x: name === 'Small moving target' ? target.x - 40 : target.x }]
     }),
@@ -124,7 +127,13 @@ async function simulate(name: Scenario) {
       if (id !== (name === 'Create draft' ? 3 : 1)) throw new Error('Unknown control')
       return target
     },
-    elementState: async id => element(id),
+    elementState: async id => name === 'Create draft' && !composing && id === newDraft.id ? newDraft : element(id),
+    // Hit testing sees the current location even when the original control list is stale.
+    pointAt: async (x, y) => {
+      const control = name === 'Mouse takeover' ? document : element(1)
+      if (x < control.x || x >= control.x + control.width || y < control.y || y >= control.y + control.height) return null
+      return { window: front, control }
+    },
     setValue: async (id, value) => {
       input()
       if (id !== (name === 'Create draft' ? compose : samples).indexOf(value) + 1) wrongTargets++

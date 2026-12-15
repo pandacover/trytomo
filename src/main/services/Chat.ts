@@ -11,8 +11,7 @@ import { WRITING_GUIDELINES } from '../guidelines'
 import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
 import { playbookBlock } from '../reconciler'
-import { browserModule } from '../agent/browser'
-import { browserAuthorization } from '../agent/browserApproval'
+import { guardedBrowser } from '../agent/browserApproval'
 import { ruleValue } from '@shared/rules'
 import { Agent, type Auth, type PromptBlock, type ReplyHooks, SessionGone } from '../agent/driver'
 import { type PrimaryContext, judgeModel, primaryJudge, smallModelJudge } from '../agent/judge'
@@ -269,12 +268,20 @@ export class Chat extends Context.Service<
         Effect.runSync(db.use((d) => d.getSession(sessionId)?.computerMode ?? 'do').pipe(Effect.orElseSucceed(() => 'do' as const)))
       const saveMode = (sessionId: string, mode: Mode) =>
         Effect.runSync(db.use((d) => d.updateSession(sessionId, { computerMode: mode })).pipe(Effect.ignore))
+      // A transition to Show me invalidates outstanding browser input even
+      // if the user hands control back before a pending card or glide ends.
+      const browserInputs = new Map<string, AbortController>()
+      const revokeBrowser = (messageId: string) => {
+        browserInputs.get(messageId)?.abort()
+        browserInputs.delete(messageId)
+      }
       /** Tracked by message so Stop and mode changes reach the running computer task. */
       const switchMode = (sessionId: string, messageId: string, mode: Mode, inherited = false) => {
         const run = computerReplies.get(messageId)
         if (!run || run.sessionId !== sessionId) return false
         if (run.mode === mode) return true
         run.mode = mode
+        if (mode === 'teach') revokeBrowser(messageId)
         computer.modeChanged(messageId, mode)
         if (groupStops.has(messageId)) Effect.runSync(db.use((d) => d.setGroupComputerMode(sessionId, mode)).pipe(Effect.ignore))
         else Effect.runSync(db.use((d) => d.transaction(() => {
@@ -299,27 +306,20 @@ export class Chat extends Context.Service<
         return [
           ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
-          ...(moduleOn(session, bot, 'browser') ? [ruled((ctx) => {
-            const beforeInput = () => {
-              if (ctx.signal.aborted || stopRequested.has(messageId)) return 'The user stopped this reply.'
-              if (inbox.get(session.id)?.length) return 'The worker received new instructions.'
-              const current = gate.decide('mcp__browser__click', {})
-              if (current.verdict === 'block') return current.reason ?? 'Browser input was blocked.'
-              if (current.verdict === 'ask' && ruleValue(bot.rules, 'browser.act') !== 'ask')
-                return 'Browser permissions changed. Review the next step again.'
-              return null
-            }
-            const authorize = browserAuthorization((title, detail, signal) => {
-              // Use the user's own card, even when a deputy can answer ordinary prompts.
+          ...(moduleOn(session, bot, 'browser') ? [guardedBrowser(browser, {
+            gate,
+            interrupted: () => stopRequested.has(messageId) ? 'The user stopped this reply.'
+              : inbox.get(session.id)?.length ? 'The worker received new instructions.' : null,
+            intervention: () => {
+              const controller = browserInputs.get(messageId) ?? new AbortController()
+              browserInputs.set(messageId, controller)
+              return controller.signal
+            },
+            allowsSubmission: () => {
               const current = Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
-              if (!current || ruleValue(current.rules, 'computer.irreversible') === 'block') return Promise.resolve(false)
-              return gate.ask(ctx, title, detail, signal)
-            })
-            return browserModule(browser, {
-              beforeInput, authorize,
-              canObserve: () => gate.decide('mcp__browser__snapshot', {}).verdict === 'allow'
-            })(ctx)
-          }, gate)] : []),
+              return !!current && ruleValue(current.rules, 'computer.irreversible') !== 'block'
+            }
+          })] : []),
           ...(computerOn(session, bot)
             ? [
                 (ctx: Parameters<ToolModuleFactory>[0]) =>
@@ -374,6 +374,7 @@ export class Chat extends Context.Service<
         }
       }
       const endActivity = (messageId: string) => {
+        revokeBrowser(messageId)
         groupStops.delete(messageId)
         computerReplies.delete(messageId)
         if (runningReplies.delete(messageId)) active()
@@ -894,7 +895,10 @@ export class Chat extends Context.Service<
         })
         const busy = !turn.started
         const steering = busy && session.kind === 'worker'
-        if (steering) inbox.set(session.id, [...(inbox.get(session.id) ?? []), turn.userId])
+        if (steering) {
+          inbox.set(session.id, [...(inbox.get(session.id) ?? []), turn.userId])
+          for (const reply of runningReplies.values()) if (reply.sessionId === session.id) revokeBrowser(reply.messageId)
+        }
         // Held, but the reply may have ended since `busy` was read (its drain saw nothing then): answer it now.
         if (busy && (yield* drain(session.id).pipe(Effect.orElseSucceed(() => false)))) return { messageId: turn.userId, started: true, steering: false }
         return { messageId: turn.userId, started: turn.started, steering }

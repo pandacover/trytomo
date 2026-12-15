@@ -419,7 +419,14 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           if (!/^https?:\/\//i.test(url)) throw new Error('Expected a web address')
           let ready!: () => void
           const parsed = new Promise<void>((resolve) => (ready = resolve))
+          const detach = () => {
+            signal.removeEventListener('abort', stop)
+            if (!wc.isDestroyed()) wc.off('dom-ready', ready)
+          }
           const stop = () => {
+            // Interruption can release the panel or close a hidden view before
+            // the promise's finally runs. Detach before stopping the load.
+            detach()
             ready()
             if (!wc.isDestroyed()) wc.stop()
           }
@@ -436,8 +443,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             signal.throwIfAborted()
             await Promise.race([loaded, sleep(0)])
           } finally {
-            signal.removeEventListener('abort', stop)
-            if (!wc.isDestroyed()) wc.off('dom-ready', ready)
+            detach()
           }
         }).pipe(Effect.andThen(waitForDocument(wc)))
 
@@ -451,6 +457,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           current = { observation: snap.observation }
           return snap
         })
+
+      // Input permission does not imply permission to read the resulting page.
+      const feedbackSnapshot = (wc: WebContents, guards?: BrowserGuards) => {
+        if (guards?.canObserve?.() !== false) return snapshotOf(wc)
+        current = null
+        return Effect.succeed<PageSnapshot>({ url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } })
+      }
 
       const stale = (refresh = false) => new BrowserError({ refresh, message: 'The observed browser target changed or is unavailable. Check the current state before continuing.', stale: true })
       type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits'> & { protected?: boolean }
@@ -658,11 +671,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const settle = yield* watchPage(wc, { kind: 'click', ref: target.ref, x: point.x, y: point.y })
             yield* mouseClick(wc, target, point, 'click', guards)
             yield* settle
-            if (guards?.canObserve?.() === false) {
-              current = null
-              return { url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } }
-            }
-            return yield* snapshotOf(wc)
+            return yield* feedbackSnapshot(wc, guards)
           }).pipe(onPanel),
 
         type: (ref, text, submit, guards) =>
@@ -678,11 +687,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             yield* cdp(wc, 'Input.insertText', { text }, guards, target.observation)
             if (submit) yield* pressKeys(wc, 'Enter', target, guards, point, text)
             yield* settle
-            if (guards?.canObserve?.() === false) {
-              current = null
-              return { url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } }
-            }
-            return yield* snapshotOf(wc)
+            return yield* feedbackSnapshot(wc, guards)
           }).pipe(onPanel),
 
         press: (keys, observation, guards) =>
@@ -691,11 +696,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const settle = yield* watchPage(wc, { kind: /^(shift\+)?tab$/i.test(keys) ? 'tab' : 'navigation' }, 300)
             yield* pressKeys(wc, keys, { observation }, guards)
             yield* settle
-            if (guards?.canObserve?.() === false) {
-              current = null
-              return { url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } }
-            }
-            return yield* snapshotOf(wc)
+            return yield* feedbackSnapshot(wc, guards)
           }).pipe(onPanel),
 
         scroll: (dy, guards) =>
