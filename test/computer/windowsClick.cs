@@ -727,7 +727,8 @@ public static class ClickFixture
         var document = root.children[0];
         var bounds = document.BoundingRectangle;
         var mount = new AutomationElement(ControlType.Group, "", bounds, document) { invoke = true };
-        var editor = new AutomationElement(ControlType.Group, "Workspace", bounds, mount) { IsKeyboardFocusable = true };
+        // The document-wide group's name combines unrelated controls and links.
+        var editor = new AutomationElement(ControlType.Group, "Shapes Share Library Blog post", bounds, mount) { IsKeyboardFocusable = true };
         var group = new AutomationElement(ControlType.Group, "Drawing tools", new Rect(80, 80, 200, 60), editor);
         hit = new AutomationElement(ControlType.Button, "Draw", hit.BoundingRectangle, group) { toggle = true };
         switch (change)

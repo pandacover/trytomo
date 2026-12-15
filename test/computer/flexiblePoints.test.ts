@@ -21,12 +21,17 @@ for (const os of ['windows', 'macos', 'linux'] as const) {
     ancestors: [{ type: 'ToolBar', name: 'Workspace' }]
   }
 
+  const group = (name: string) => ({ type: 'Group', name })
+  const summary = 'Selected shape actions Shapes Share Library Canvas actions Blog post'
+  const workspace = [group(summary), group(''), { type: 'Document', name: 'Workspace' }]
+  const palette = [group(''), group(''), group('Shapes'), group(''), group(''), group(''), ...workspace]
+
   async function run(control: DesktopTarget | null, input: Input = click, elements: UiElement[] = [], hovered = control?.hitId) {
     const decisions: Decision[] = []
     const sent: Delivery[] = []
     let scans = 0
     const { p } = fakePlatform({
-      name: os, foreground: async () => window, elementState: async () => button,
+      name: os, foreground: async () => window, elementState: async id => elements.find(e => e.id === id) ?? button,
       focused: async () => ({ id: button.nativeId, type: button.type, name: button.name }),
       pointAt: async () => ({ window, control }),
       uiTree: async () => { scans++; return { window, elements } }
@@ -43,6 +48,35 @@ for (const os of ['windows', 'macos', 'linux'] as const) {
     if (decision.outcome === 'blocked' && hovered === control?.hitId) expect(sent).toEqual([])
     return { decision, sent, scans }
   }
+
+  for (const kind of ['click', 'invoke'] as const) {
+    test(os + ' a document summary cannot turn a tool selection into a submission by ' + kind, async () => {
+      const tool = { ...button, name: 'Draw', checked: false }
+      const target = { ...toolbar, ...tool, actions: [os === 'macos' ? 'Press' : 'toggle'],
+        documentMount: true, panel: os === 'linux' ? undefined : 'Shapes', ancestors: palette }
+      const input = kind === 'click' ? click : { kind, id: tool.id } as const
+      const { decision, sent } = await run(target, input, [tool])
+      expect(decision).toMatchObject({ outcome: 'allowed', reason: 'routine' })
+      expect(sent).toHaveLength(1)
+      expect(sent[0]?.hitId).toBe(target.hitId)
+      for (const ancestor of [group('Send message'), group(summary), group('Payment')]) {
+        const nested = { ...target, ancestors: [ancestor, ...palette] }
+        expect((await run(nested, input, [tool])).decision.outcome).toBe('blocked')
+      }
+      const submit = { ...tool, name: 'Share' }
+      expect((await run({ ...target, ...submit }, input, [submit])).decision.outcome).toBe('blocked')
+    })
+  }
+
+  test(os + ' a page-wide label may also be the reported panel on an unnamed surface', async () => {
+    const surface = { ...pixel, documentMount: true, panel: summary, ancestors: workspace }
+    expect((await run(surface)).decision.outcome).toBe('allowed')
+    for (const change of [
+      { documentMount: false }, { ancestors: [group(summary)] }, { name: 'Share' },
+      { panel: 'Payment' }, { ancestors: [group('Send message'), ...workspace] },
+      { ancestors: [group(summary), group('Submit'), { type: 'Document', name: 'Workspace' }] }
+    ]) expect((await run({ ...surface, ...change })).decision.outcome).toBe('blocked')
+  })
 
   test(os + ' a passive pixel needs no control ID or tree scan for plain or compound clicks', async () => {
     for (const change of [{}, { modifiers: ['shift'] }, { count: 2 }, { count: 3 }, { button: 'right' }]) {

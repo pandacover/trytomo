@@ -30,10 +30,23 @@ const localEntry = (c: FocusedControl | UiElement, w: WindowInfo) => field(c) &&
 const button = (e: { type: string }) => /^(button|togglebutton|splitbutton|menuitem|link|hyperlink)$/i.test(e.type)
 // Familiar navigation does not need an inspection of surrounding form fields.
 const navigation = /^(back|forward|home|refresh|reload|search|find|find next|find previous|filter|compose|new (draft|message|email|tab|window)|zoom (in|out)|show more|show less|expand|collapse|help|settings|preferences|menu|cancel)$/i
-const sensitivePanel = (t: DesktopTarget) =>
-  // Window and document titles describe the work, not the clicked action.
-  [t.panel, ...(t.ancestors ?? []).filter(a => !/^(window|document|webarea)$/i.test(a.type)).map(a => a.name)].some(s =>
-    s && (isConsequential(s) || /^(account|payment|checkout|security|permissions|purchase|billing)$/i.test(clean(s))))
+const sensitivePanel = (t: DesktopTarget) => {
+  const parents = t.ancestors ?? []
+  // All three adapters verify this structure and matching document bounds
+  // before setting documentMount. The passive workspace can be named after
+  // every control on the page, including actions unrelated to the hit.
+  const doc = t.documentMount ? parents.findIndex(a => a.type === 'Document') : -1
+  const wrapper = parents[doc - 1]
+  const workspace = doc >= 2 && wrapper?.type === 'Group' && !wrapper.name && parents[doc - 2]?.type === 'Group'
+    ? parents[doc - 2] : undefined
+  const risky = (name: string, summary: boolean) =>
+    /^(account|payment|checkout|security|permissions|purchase|billing)$/i.test(clean(name)) ||
+    (!summary && isConsequential(name))
+  // Some providers also copy the first named group into panel. Check each
+  // local ancestor independently, even if it shares the workspace's name.
+  if (t.panel && risky(t.panel, t.panel === workspace?.name)) return true
+  return parents.some(a => a.name && !/^(window|document|webarea)$/i.test(a.type) && risky(a.name, a === workspace))
+}
 const complete = (s: string) => s.trim() && !/(?:…|\.\.\.)$/.test(s) && !/[\u202a-\u202e\u2066-\u2069]/.test(s) && scrubSecrets(s) === s
 
 // A key sequence must not prepare one target and then activate a different one.
