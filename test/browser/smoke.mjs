@@ -46,8 +46,7 @@ try {
   const tomo = bots.find((b) => b.isPrimary)
   await page.evaluate((id) => window.api.bots.update(id, { modules: ['browser'] }), tomo.id)
   ok(true, `Tomo (${tomo.id}) may use the browser`)
-  // What the panel tells the browser about being on show (off show, the assistant's cursor doesn't
-  // wait to glide): the call's handler is wrapped to listen in.
+  // Listen for panel visibility changes, which control cursor feedback.
   await app.evaluate(({ ipcMain }) => {
     const real = ipcMain._invokeHandlers.get('browser:shown')
     globalThis.shownSaid = []

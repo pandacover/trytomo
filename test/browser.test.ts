@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { createContext, runInContext } from 'node:vm'
 import { Effect, ManagedRuntime } from 'effect'
 import type { BrowserEvent } from '../src/shared/types'
-import { Browser, CURSOR_GLIDE_MS, FRAME_MS, parseKeys } from '../src/main/services/Browser'
+import { Browser, FRAME_MS, parseKeys } from '../src/main/services/Browser'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -286,28 +286,44 @@ describe('the browser service', () => {
     expect(p.commands).toEqual([])
   })
 
-  test('a click waits for the cursor to glide only when someone can see it', async () => {
+  test('visible and recorded clicks give cursor feedback without holding input for a glide', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b, events } = await browserOn(p.wc)
+    for (const mode of ['visible', 'hidden', 'recorded']) {
+      if (mode === 'hidden') await rt.runPromise(b.shown(false))
+      if (mode === 'recorded') await rt.runPromise(b.screencast(true))
+      const signal = new AbortController()
+      events.length = p.commands.length = 0
+      const { observation } = await rt.runPromise(b.screenshot())
+      const click = rt.runPromiseExit(b.click({ x: 10, y: 12, observation }), { signal: signal.signal })
+      await sleep(100)
+      signal.abort()
+      expect((await click)._tag).toBe('Failure')
+      expect(pressedAt(p.commands)).toEqual({ x: 10, y: 12 })
+      expect(events).toEqual(mode === 'hidden' ? [] : [
+        { type: 'cursor', x: 10, y: 12, click: false },
+        { type: 'cursor', x: 10, y: 12, click: true }
+      ])
+    }
+  })
+
+  test('Stop during navigation detaches the DOM listener before a slow load answers', async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    const click = async () => {
-      const { observation } = await rt.runPromise(b.screenshot())
-      const t0 = performance.now()
-      await rt.runPromise(b.click({ x: 10, y: 10, observation }))
-      return performance.now() - t0
-    }
-    // Until the panel says otherwise it is on show. (A click also waits for the page to settle,
-    // seen or not, so the glide is the difference between the two.)
-    const seen = await click()
-    await rt.runPromise(b.shown(false))
-    const unseen = await click()
-    expect(seen - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
-    // Off show but recorded: the video shows the glide.
-    await rt.runPromise(b.screencast(true))
-    expect((await click()) - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
-    await rt.runPromise(b.screencast(false))
-    expect((await click()) - unseen).toBeLessThan(CURSOR_GLIDE_MS / 2)
-    await rt.runPromise(b.shown(true))
-    expect((await click()) - unseen).toBeGreaterThan(CURSOR_GLIDE_MS / 2)
+    const abort = new AbortController()
+    const listeners = new Set<() => void>()
+    Object.assign(p.wc, {
+      once: (_: string, f: () => void) => listeners.add(f),
+      stop: () => {},
+      off: (_: string, f: () => void) => listeners.delete(f),
+      loadURL: () => {
+        setTimeout(() => abort.abort(), 1)
+        return new Promise(() => {})
+      }
+    })
+    const result = await rt.runPromiseExit(b.navigate('https://example.com/'), { signal: abort.signal })
+    expect(result._tag).toBe('Failure')
+    expect(listeners.size).toBe(0)
   })
 
   test('screencast frames are thinned by time, every one is acknowledged, and the last one always arrives', async () => {

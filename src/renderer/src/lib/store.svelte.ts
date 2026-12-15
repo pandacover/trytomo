@@ -314,8 +314,8 @@ class AppState {
   browsingFor(messageId: string): string | null {
     return this.control.active && this.control.by?.messageId === messageId ? this.control.label || 'Working' : null
   }
-  /** Where the agent's pointer is, in page pixels; `clicks` increments per click for the ripple. */
-  cursor = $state({ x: 0, y: 0, visible: false, clicks: 0 })
+  /** Pointer and last click positions in page pixels. A new click restarts the ripple. */
+  cursor = $state({ x: 0, y: 0, visible: false, click: null as { x: number; y: number } | null })
 
   computerSupported = $state(false)
   // Deliberately transient. Never restore a grant when reopening a draft, retrying, or continuing.
@@ -666,12 +666,15 @@ class AppState {
     else if (e.type === 'control') {
       this.control = { active: e.active, label: e.label, by: e.by }
       if (e.active) this.placeBrowser(e.by?.sessionId ?? this.view?.session.id ?? '')
-      else this.cursor.visible = false
+      else {
+        this.cursor.visible = false
+        this.cursor.click = null
+      }
     } else if (e.type === 'cursor') {
       this.cursor.x = e.x
       this.cursor.y = e.y
       this.cursor.visible = true
-      if (e.click) this.cursor.clicks += 1
+      if (e.click) this.cursor.click = { x: e.x, y: e.y }
     }
   }
 

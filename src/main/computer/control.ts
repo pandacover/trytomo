@@ -307,6 +307,7 @@ export const makeControl = (p: Platform, capture: Capture = (_, ...args) => p.sc
     pointing: () => held,
     interrupt,
     foreground: () => lift(() => p.foreground()),
+    canReadForeground: !!p.actualForeground,
     actualForeground: () => lift(() => p.actualForeground?.() ?? p.foreground()),
     rememberVerified: (check: Recheck) => { verified = check },
     stillVerified: (window: WindowInfo) => Effect.gen(function* () {

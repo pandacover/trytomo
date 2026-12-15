@@ -327,12 +327,12 @@ const allToolDefs = (d: ToolDeps) => {
     }
     if (o.expect && o.inspect) return text('Choose a local expectation or an inspection region, not both.', true)
     const before = c.lastWindow()
-    const initial = o.expect && !o.expect.target && !before && !o.expect.window ? yield* c.foreground() : before
+    const initial = o.expect && !o.expect.target && !before ? yield* c.foreground() : before
     const focus = name === 'press_keys' || name === 'click' || name === 'type_text'
     const secret = name === 'type_text' && hasSecretRef(o.text ?? '')
     const auto = o.screenshot == null && !o.expect && !o.inspect
     const watch = auto && focus ? yield* trackChange(c, name, o) : null
-    const previous = !watch && focus && c.platform === 'windows' && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
+    const previous = !watch && focus && c.controls && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
       ? yield* c.focused().pipe(Effect.timeout(100), Effect.orElseSucceed(() => null)) : null
     const area = auto && before ? localArea(name, o) : undefined
     const first = o.inspect && !secret ? yield* c.zoom(o.inspect, true) : area
@@ -377,7 +377,7 @@ const allToolDefs = (d: ToolDeps) => {
     const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : d.settleMs ?? SETTLE_MS
     if (settle > 0) update('waiting', 'Waiting for the app')
     const lead = Math.min(settle, d.shield?.leadMs ?? 0)
-    yield* timed('settleMs', ready(c, previous, settle - lead))
+    yield* timed('settleMs', ready(c, previous, settle - lead, d.settleMs == null ? o.scope : undefined))
     if (!allowed()) return { ...r, _meta: review }
     if (!verdict || verdict === 'verified') update('verification', 'Checking the screen')
     const s = yield* Effect.acquireUseRelease(
@@ -799,7 +799,7 @@ const allToolDefs = (d: ToolDeps) => {
           'Switch to',
           a.title,
           (o.expect?.target ? switchTarget(d.control, a.title, o.expect.target) : d.control.focusWindow(a.title)).pipe(Effect.map((w) => {
-            if (o.expect?.target) o.scope = w
+            o.scope = w
             return text(`Now in "${w.title}" (${w.process}).`)
           })),
           { acting: true, feedback: o }

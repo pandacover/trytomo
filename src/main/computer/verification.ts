@@ -1,3 +1,5 @@
+import { waitForStable } from '../readiness'
+import { exact, findTarget, liveTarget } from './targets'
 import { Effect } from 'effect'
 import { z } from 'zod'
 import { type Control, sameField, sameRect, sameWindow } from './control'
@@ -24,7 +26,6 @@ export const liveExpectation = checks.extend({
 export type Expectation = z.infer<typeof checks> & { target?: z.infer<typeof liveTarget> }
 export type Verdict = 'verified' | 'mismatch' | 'unknown'
 
-import { exact, findTarget, liveTarget } from './targets'
 
 /** Compact evidence requires an identifiable, unchanged foreground and display. */
 export const sameContext = (a: WindowInfo, b: WindowInfo) =>
@@ -102,19 +103,22 @@ export const verify = (c: Control, expected: Expectation, initial: WindowInfo | 
     }
   }).pipe(Effect.timeout(budget), Effect.orElseSucceed(() => 'unknown' as const))
 
-/** A changed, stable focus is useful evidence of readiness, never evidence of success.
- * Missing or unchanged focus falls back to the original settle budget. */
-export const ready = (c: Control, previous: FocusedControl | null, budget: number) => {
-  if (!previous || budget <= 60) return Effect.sleep(Math.max(0, budget))
-  return Effect.gen(function* () {
-    const deadline = Date.now() + budget
-    let changed: FocusedControl | null = null
-    const matches = (a: FocusedControl, b: FocusedControl) => a.id === b.id && a.type === b.type && a.name === b.name && a.value === b.value
-    while (Date.now() < deadline) {
-      yield* Effect.sleep(Math.min(45, Math.max(0, deadline - Date.now())))
-      const now = yield* c.focused()
-      if (now && changed && matches(now, changed)) return
-      changed = now && !matches(previous, now) ? now : null
-    }
-  }).pipe(Effect.timeout(budget), Effect.ignore)
+const sameFocus = (a: FocusedControl, b: FocusedControl) =>
+  a.id === b.id && a.type === b.type && a.name === b.name && a.value === b.value && a.valueTruncated === b.valueTruncated
+
+/** A window switch has a known destination. Wait for that native window, even
+ * on platforms with no field reader. Otherwise require a stable focus change. */
+export const ready = (c: Control, previous: FocusedControl | null, budget: number, target?: WindowInfo) => {
+  if (target?.id && !target.blocked && c.canReadForeground) {
+    const window = c.actualForeground().pipe(
+      Effect.map(w => !w.blocked && sameWindow(target, w) ? w.id ?? null : null),
+      Effect.orElseSucceed(() => null)
+    )
+    return waitForStable(window, budget)
+  }
+  if (!previous) return Effect.sleep(Math.max(0, budget))
+  const field = Effect.suspend(c.focused).pipe(
+    Effect.map(f => f && (f.id || f.name) && !sameFocus(previous, f) ? f : null)
+  )
+  return waitForStable(field, budget, sameFocus)
 }

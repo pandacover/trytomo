@@ -1,3 +1,4 @@
+import { waitForDocument, watchPage } from './pageReadiness'
 // Type-only: the Electron lookup is injected, so this module loads outside Electron (tests).
 import type { WebContents } from 'electron'
 import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
@@ -73,7 +74,6 @@ export const PAGE_COMMAND_MS = 10_000
 const SHOT_MAX_WIDTH = 1280
 /** Match the recorder’s 30 fps to avoid sending unused JPEGs across IPC twice. */
 export const FRAME_MS = 30
-export const CURSOR_GLIDE_MS = 360
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
 export const SNAPSHOT_JS = `(() => {
@@ -413,32 +413,6 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const run = <A>(wc: WebContents, js: string, ms = scriptMs) => within(wc.mainFrame.executeJavaScript(js, wc === guest) as Promise<A>, ms, 'The page')
       const exec = <A>(wc: WebContents, js: string, ms = scriptMs) => attempt('Page script', () => run<A>(wc, js, ms))
 
-      const textSettled = async (wc: WebContents, signal: AbortSignal) => {
-        let last = -1
-        const started = Date.now()
-        while (Date.now() - started < 4000) {
-          signal.throwIfAborted()
-          const size = await run<number>(wc, 'document.body ? document.body.innerText.length : 0').catch(() => 0)
-          signal.throwIfAborted()
-          if (size > 200 && size === last) break
-          if (!wc.isLoading() && size === last) break
-          last = size
-          await sleep(250)
-        }
-      }
-
-      /** Wait for the main document and its text to settle. Ad frames can keep isLoading true indefinitely. */
-      const settle = (wc: WebContents, ms = 500) =>
-        attempt('Waiting for the page', async (signal) => {
-          await sleep(ms)
-          signal.throwIfAborted()
-          if (!wc.isLoading()) return
-          const started = Date.now()
-          const parsing = async () => wc.isWaitingForResponse() || (await run<string>(wc, 'document.readyState').catch(() => 'loading')) === 'loading'
-          while (!signal.aborted && Date.now() - started < 12000 && (await parsing())) await sleep(150)
-          if (wc.isLoading()) await textSettled(wc, signal)
-        })
-
       /** The main document can be ready long before the full page load resolves. */
       const loadPage = (wc: WebContents, url: string) =>
         attempt('Navigation', async (signal) => {
@@ -461,12 +435,11 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             await within(Promise.race([parsed, loaded]), 15000, 'Navigation', stop)
             signal.throwIfAborted()
             await Promise.race([loaded, sleep(0)])
-            await textSettled(wc, signal)
           } finally {
             signal.removeEventListener('abort', stop)
             if (!wc.isDestroyed()) wc.off('dom-ready', ready)
           }
-        })
+        }).pipe(Effect.andThen(waitForDocument(wc)))
 
       const isolated = <A>(wc: WebContents, code: string) =>
         within(wc.executeJavaScriptInIsolatedWorld(TARGET_WORLD, [{ code }]) as Promise<A>, scriptMs, 'The page')
@@ -503,11 +476,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           if (!allowed) return yield* Effect.fail(fail('The browser action was not authorized.'))
         })
 
-      // Skip cursor animation delays when nobody can see or record the panel.
-      const moveCursor = (x: number, y: number) =>
-        Effect.promise(async () => {
-          emit({ type: 'cursor', x, y, click: false })
-          if (onShow || casting || agentRecording) await sleep(CURSOR_GLIDE_MS)
+      // The renderer animates independently. Never hold input for a CSS transition.
+      const moveCursor = (x: number, y: number, click = false) =>
+        Effect.sync(() => {
+          if (onShow || casting || agentRecording) emit({ type: 'cursor', x, y, click })
         })
 
       const mouseClick = (wc: WebContents, target: BrowserTarget, point: Point, check: 'click' | 'type', guards?: BrowserGuards) =>
@@ -531,7 +503,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             )
             yield* release(x, y)
           }))
-          emit({ type: 'cursor', x, y, click: true })
+          yield* moveCursor(x, y, true)
         })
 
       const pressKeys = (wc: WebContents, combo: string, target: BrowserTarget, guards?: BrowserGuards, point?: BrowserPoint, expectedText?: string) =>
@@ -649,10 +621,11 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         history: (direction) =>
           Effect.gen(function* () {
             const wc = yield* ensure
+            const settle = yield* watchPage(wc, { kind: 'navigation' })
             if (direction === 'back' && wc.navigationHistory.canGoBack()) wc.navigationHistory.goBack()
             else if (direction === 'forward' && wc.navigationHistory.canGoForward()) wc.navigationHistory.goForward()
             else if (direction === 'reload') wc.reload()
-            yield* settle(wc)
+            yield* settle
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
 
@@ -682,8 +655,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
                 : yield* Effect.fail(stale())
             const point = yield* resolve(wc, target, 'click')
             yield* authorize(guards, point, { action: 'click' })
+            const settle = yield* watchPage(wc, { kind: 'click', ref: target.ref, x: point.x, y: point.y })
             yield* mouseClick(wc, target, point, 'click', guards)
-            yield* settle(wc)
+            yield* settle
+            if (guards?.canObserve?.() === false) {
+              current = null
+              return { url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } }
+            }
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
 
@@ -693,20 +671,30 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const target = { ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(ref)?.[1] }
             const point = yield* resolve(wc, target, 'type')
             yield* authorize(guards, point, { action: 'type', text, submit })
+            const settle = yield* watchPage(wc, submit ? { kind: 'navigation' } : { kind: 'type', ref, length: text.length }, submit ? 700 : 150)
             yield* mouseClick(wc, target, point, 'type', guards)
             yield* resolve(wc, target, 'select', point)
             yield* resolve(wc, target, 'insert', point)
             yield* cdp(wc, 'Input.insertText', { text }, guards, target.observation)
             if (submit) yield* pressKeys(wc, 'Enter', target, guards, point, text)
-            yield* settle(wc, submit ? 700 : 150)
+            yield* settle
+            if (guards?.canObserve?.() === false) {
+              current = null
+              return { url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } }
+            }
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
 
         press: (keys, observation, guards) =>
           Effect.gen(function* () {
             const wc = yield* ensure
+            const settle = yield* watchPage(wc, { kind: /^(shift\+)?tab$/i.test(keys) ? 'tab' : 'navigation' }, 300)
             yield* pressKeys(wc, keys, { observation }, guards)
-            yield* settle(wc, 300)
+            yield* settle
+            if (guards?.canObserve?.() === false) {
+              current = null
+              return { url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } }
+            }
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
 
@@ -714,9 +702,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           Effect.gen(function* () {
             const wc = yield* ensure
             const [w, h] = (yield* exec<[number, number]>(wc, '[innerWidth, innerHeight]'))
+            const settle = yield* watchPage(wc, { kind: 'scroll' }, 350)
             yield* moveCursor(w / 2, h / 2)
             yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards)
-            yield* settle(wc, 350)
+            yield* settle
             return yield* snapshotOf(wc)
           }).pipe(onPanel),
 
