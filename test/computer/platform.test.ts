@@ -42,6 +42,15 @@ describe('file search queries', () => {
 })
 
 describe('host channel', () => {
+  test('absent click verification arguments stay off the wire', async () => {
+    const { ch, lines } = sent()
+    const pending = [ch.call('pointAt', { x: 4, purpose: undefined }), ch.call('click', { x: 4, hitId: undefined, expectedForm: undefined })]
+    await tick()
+    expect(lines.map(l => l.params)).toEqual([{ x: 4 }, { x: 4 }])
+    for (const { id } of lines) ch.onLine(JSON.stringify({ id, ok: true, result: null }))
+    await Promise.all(pending)
+  })
+
   test('matches out-of-order responses to their requests by id', async () => {
     const { ch, lines } = sent()
     const slow = ch.call('uiTree', { max: 10 })

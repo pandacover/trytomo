@@ -1,10 +1,11 @@
 import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
-import { activationKey, makeDispatch, type Approval, type Input } from './dispatch'
+import { activationKey, makeDispatch, type Approval, type Input, type Delivery, type DispatchFailure } from './dispatch'
+import { DesktopInputError } from './platform/types'
 import type { FileHits, FocusedControl, Modifier, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
 
-export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string }> {}
+export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string; readonly decision?: DispatchFailure }> {}
 
 export class UserTookOver extends Data.TaggedError('UserTookOver')<{}> {}
 
@@ -95,14 +96,37 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     generation++
     void p.cancel?.().catch(() => undefined)
   }
-  const guarded = <A>(window: WindowInfo, op: Input, send: (hitId?: string) => Promise<A>): Act<A> => {
+  const guarded = <A>(window: WindowInfo, op: Input, send: (delivery: Delivery) => Promise<A>): Act<A> => {
     const start = generation
     const active = () => generation === start && mayInspect() && mayAct() && !gate.signal.aborted && !held && !paused
-    return authorizeInput(window, op, active, hitId => {
+    return authorizeInput(window, op, active, async delivery => {
+      const initial = leftAt
+      if (initial) {
+        const now = await p.cursor()
+        if (Math.hypot(now.x - initial.x, now.y - initial.y) > TAKEOVER_PX) {
+          paused = true
+          shot = null
+          throw new DesktopInputError('target_changed')
+        }
+      }
+      if (!active()) throw new DesktopInputError('target_changed')
       inputCount++
-      trace?.input(gate.signal.aborted)
-      return send(hitId)
-    }).pipe(Effect.mapError(message => new ControlError({ message })))
+      try {
+        const result = await send(delivery)
+        trace?.input(false)
+        return result
+      } catch (e) {
+        if (e instanceof DesktopInputError) {
+          inputCount--
+          shot = null
+          const at = op.kind === 'click' ? op : delivery.point
+          if (active() && at && e.moved?.x === at.x && e.moved.y === at.y) leave(e.moved)
+        } else trace?.input(false)
+        throw e
+      }
+    }).pipe(Effect.mapError((decision): ControlError | UserTookOver => paused
+      ? new UserTookOver()
+      : new ControlError({ message: decision.message, decision })))
   }
   const names = new Map<number, string>()
   let gate = new AbortController()
@@ -219,7 +243,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     if (p.controls === false) return
     if (!mayInspect()) return yield* new ControlError({ message: 'Screen access required to check the gesture.' })
     const activator = (el: { type: string }) => /^(button|splitbutton|menuitem|link|hyperlink|popupbutton|menubutton|togglebutton|checkbox|radiobutton)$/i.test(el.type)
-    if (p.pointAt) {
+    if (p.pointAt && p.name !== 'macos') {
       const hit = yield* lift(() => p.pointAt!(x, y))
       if (hit && sameWindow(w, hit.window) && (!hit.control || !activator(hit.control))) return
     } else {
@@ -317,7 +341,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     bind: (act: () => boolean, inspect: () => boolean, approve: Approval, timing?: ComputerTrace) => {
       trace = timing
       generation++
-      authorizeInput = makeDispatch(p, approve)
+      authorizeInput = makeDispatch(p, approve, Date.now, d => trace?.decision(d))
       verified = null
       mayAct = act
       mayInspect = inspect
@@ -407,7 +431,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     click: (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): Act<void> =>
       preflight.pipe(
         Effect.flatMap(w => guarded(w, { kind: 'click', x, y, button, count, modifiers },
-          hitId => p.click(x, y, button, count, modifiers.length ? modifiers : undefined, hitId))),
+          ({ hitId, expectedForm }) => p.click(x, y, button, count, modifiers.length ? modifiers : undefined, hitId, expectedForm))),
         Effect.tap(() => Effect.sync(() => leave({ x, y })))
       ),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
@@ -446,7 +470,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         }
         if (submit) {
           yield* confirmEntry(window, field, target ? text : undefined)
-          yield* guarded(window, { kind: 'keys', combo: 'enter' }, () => p.keys('enter'))
+          yield* guarded(window, { kind: 'keys', combo: 'enter' }, ({ keyCheck }) => p.keys('enter', keyCheck))
         }
         return 'typed' as const
       }),
@@ -456,10 +480,10 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       if (expected && field && field.name !== expected)
         return yield* new ControlError({ message: 'The intended field does not have focus. Enter was not pressed.' })
       yield* confirmEntry(window, field, expectedText)
-      yield* guarded(window, { kind: 'keys', combo: 'enter' }, () => p.keys('enter'))
+      yield* guarded(window, { kind: 'keys', combo: 'enter' }, ({ keyCheck }) => p.keys('enter', keyCheck))
     }),
     keys: (combo: string): Act<void> => activationKey(combo)
-      ? preflight.pipe(Effect.flatMap(w => guarded(w, { kind: 'keys', combo }, () => p.keys(combo))))
+      ? preflight.pipe(Effect.flatMap(w => guarded(w, { kind: 'keys', combo }, ({ keyCheck }) => p.keys(combo, keyCheck))))
       : act(() => p.keys(combo)),
     uiTree: (max: number, window?: string, name?: string): Ctl<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }> =>
       lift(() => p.uiTree(max, window || name ? { window, name } : undefined)).pipe(
@@ -487,7 +511,11 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
           r = current
         } else r = live ?? (yield* lift(() => p.elementRect(id)))
         yield* pointer
-        const how = yield* guarded(window, { kind: 'invoke', id, ...(live && { expected: live }) }, () => p.invoke(id, live ?? undefined))
+        const how = yield* guarded(window, { kind: 'invoke', id, ...(live && { expected: live }) }, async ({ point, hitId, expectedForm }) => {
+          if (!point) return p.invoke(id, live ?? undefined)
+          await p.click(point.x, point.y, 'left', 1, undefined, hitId, expectedForm)
+          return 'clicked'
+        })
         // Only a fallback click moves the cursor; UI Automation patterns don't.
         if (how === 'clicked') leave(centre(r))
         return how

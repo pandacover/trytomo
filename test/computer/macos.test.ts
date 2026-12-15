@@ -30,6 +30,8 @@ const jpeg = (width: number, height: number) => {
 const mac = (front: { name: string; pid: number; title: string }) => {
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = {
+    hitRole: 'AXSlider', hitName: 'Zoom', hitId: 'zoom-control', hitCost: 0, hitError: 0,
+    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, swapped: false, afterHover: () => {},
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
     held: false, failRelease: false, events: [] as number[], offset: 0, cursorX: 10,
     covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0
@@ -49,7 +51,7 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       return ''
     }
     if (cmd !== 'osascript') throw new Error(`unexpected tool ${cmd}`)
-    let clock = 0
+    let clock = Date.now()
     const button = (i: number) => ({
       role: () => { clock += state.ui.costMs; return state.role },
       name: () => state.changed ? 'different' : `Button ${i}`,
@@ -65,7 +67,12 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       name: () => title,
       position: () => (state.secondary ? [-1400, -800] : [state.offset, 0]),
       size: () => [1200, 700],
-      entireContents: () => Array.from({ length: state.ui.count }, (_, i) => button(i)),
+      sheets: () => state.sheet ? [{}] : [],
+      entireContents: () => {
+        state.enumerated++
+        clock += state.enumerationMs
+        return Array.from({ length: state.ui.count }, (_, i) => button(i))
+      },
       actions: { byName: () => ({ perform: () => {
         if (state.refuse) return
         state.front = { ...notes, title }
@@ -95,7 +102,38 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       }
     })
     const frame = (x: number, y: number) => ({ frame: { origin: { x, y }, size: { width: 1440, height: 900 } } })
+    // Fake the native AX boundary, leaving the production lookup, ancestor
+    // walk, budget, hover, cancellation marker and press logic intact.
+    const axWindow = {AXPosition: {x: 0, y: 0}, AXSize: {width: 1200, height: 700}}
+    const panel = {AXRole: 'AXGroup', AXTitle: 'Inspector', AXParent: axWindow}
+    const row = {AXRole: 'AXRow', AXTitle: 'Transform', AXParent: panel}
+    const hit = {
+      AXRole: state.hitRole, AXTitle: state.hitName, AXEnabled: true, AXWindow: axWindow, AXIdentifier: state.hitId,
+      AXPosition: {x: 0, y: 0}, AXSize: {width: 100, height: 20}, AXParent: row
+    }
+    type Out = {0?: unknown}
     const $ = {
+      AXUIElementCreateSystemWide: () => ({}),
+      AXUIElementCreateApplication: () => ({AXFocusedWindow: axWindow}),
+      AXUIElementCopyElementAtPosition: (_: unknown, _x: number, _y: number, out: Out) => {
+        clock += state.hitCost
+        state.hitMs += state.hitCost
+        out[0] = state.swapped ? {...hit} : hit
+        return state.hitError
+      },
+      AXUIElementCopyAttributeValue: (el: Record<string, unknown>, key: string, out: Out) => {
+        if (!(key in el)) return -25205
+        out[0] = el[key]
+        return 0
+      },
+      AXUIElementCopyActionNames: (_: unknown, out: Out) => { out[0] = ['AXIncrement','AXDecrement']; return 0 },
+      AXUIElementGetPid: (_: unknown, out: Out) => { out[0] = 77; return 0 },
+      NSMutableData: { dataWithLength: (length: number) => ({mutableBytes: new Uint8Array(length)}) },
+      AXValueGetValue: (value: Record<string, number>, _type: number, out: Uint8Array) => {
+        out.set(new Uint8Array(new Float64Array(Object.values(value)).buffer))
+        return true
+      },
+      CFEqual: (a: unknown, b: unknown) => a === b,
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { processIdentifier: state.front.pid } } },
       NSFileManager: { defaultManager: {
         fileExistsAtPath: existsSync,
@@ -110,6 +148,7 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       CGEventSetIntegerValueField: () => {},
       CGEventPost: (_: number, t: number) => {
         state.events.push(t)
+        if (t === 5) state.afterHover()
         if (t === 1) state.held = true
         if (t === 2 && state.failRelease) { state.failRelease = false; throw new Error('release failed') }
         if (t === 2) state.held = false
@@ -119,18 +158,105 @@ const mac = (front: { name: string; pid: number; title: string }) => {
       },
       NSScreen: { screens: { count: 2, objectAtIndex: (i: number) => i ? frame(-1440, 900) : frame(0, 0) } },
       CGWindowListCopyWindowInfo: () => [{
-        kCGWindowOwnerPID: state.covered ? 99 : 77, kCGWindowName: 'Shopping', kCGWindowLayer: 0,
+        kCGWindowNumber: 13, kCGWindowOwnerPID: state.covered ? 99 : 77, kCGWindowName: 'Shopping', kCGWindowLayer: 0,
         kCGWindowBounds: { X: 0, Y: 0, Width: 1200, Height: 700 }
       }]
     }
-    const ObjC = { import: () => {}, castRefToObject: (x: unknown) => x, deepUnwrap: (x: unknown) => x }
-    return new Function('Application', 'Date', 'ObjC', '$', 'delay', `${script}; return run()`)(Application, { now: () => clock }, ObjC, $, () => {})
+    const ObjC = { import: () => {}, bindFunction: () => {}, unwrap: (x: unknown) => x, castRefToObject: (x: unknown) => x, deepUnwrap: (x: unknown) => x }
+    return new Function('Application', 'Date', 'ObjC', '$', 'delay', 'Ref', `${script}; return run()`)(Application, { now: () => clock }, ObjC, $, () => {}, () => ({}))
   }
   const p = makeMacPlatform({ ownerPid: OWN_PID, run })
   return { p, runs, state }
 }
 const notes = { name: 'Notes', pid: 77, title: 'Shopping' }
 const ownApp = { name: 'Tomo', pid: OWN_PID, title: 'Tomo' }
+
+describe('macOS native point lookup', () => {
+  test('a slider inside a row among 650 controls is selected by AX without a tree walk', async () => {
+    const {p, state} = mac(notes)
+    state.ui.count = 650
+    state.hitCost = 4
+    expect(await p.pointAt!(10,10)).toBeNull()
+    const hit = await p.pointAt!(10,10,200,'click')
+    expect(hit?.control).toMatchObject({
+      type: 'Slider', name: 'Zoom', nativeId: 'zoom-control', enabled: true, actions: ['Decrement','Increment'],
+      ancestors: [{type: 'Row', name: 'Transform'}, {type: 'Group', name: 'Inspector'}], panel: 'Inspector'
+    })
+    expect(state.hitMs).toBe(8)
+    expect(state.enumerated).toBe(0)
+    expect(hit?.control?.hitId).toHaveLength(64)
+    await p.click(10,10,'left',1,[],hit!.control!.hitId)
+    expect(state.events).toEqual([5,1,2])
+    expect(state.enumerated).toBe(0)
+    await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow('stale_hit')
+  })
+  test('custom surfaces and groups retain their AX roles in point and tree results', async () => {
+    const {p, state} = mac(notes)
+    for (const role of ['AXGroup','AXImage']) {
+      state.hitRole = state.role = role
+      state.hitName = 'Timeline'
+      expect((await p.pointAt!(10,10,500,'click'))?.control).toMatchObject({type: role.slice(2), name: 'Timeline'})
+      expect((await p.uiTree(1)).elements[0]?.type).toBe(role.slice(2))
+    }
+    state.hitId = ''
+    expect(await p.pointAt!(10,10,500,'click')).toMatchObject({control:null, reason:'missing_identity'})
+  })
+  for (const change of ['sheet','foreground','covered','swapped','stop']) {
+    test('blocks Undo when hover changes ' + change, async () => {
+      const {p, state} = mac(notes)
+      state.hitRole = 'AXButton'
+      state.hitName = 'Undo'
+      const hit = await p.pointAt!(10,10,500,'click')
+      state.afterHover = () => {
+        if (change === 'foreground') state.front = ownApp
+        else if (change === 'stop') void p.cancel!()
+        else state[change as 'covered' | 'sheet' | 'swapped'] = true
+      }
+      await expect(p.click(10,10,'left',1,[],hit!.control!.hitId)).rejects.toThrow()
+      expect(state.events).toEqual([5])
+    })
+  }
+  test('a guarded shortcut checks live focus, the hit and the approved form before pressing', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.role = 'AXTextField'
+    const form = await p.uiTree(400)
+    const focus = await p.focused!()
+    const hit = await p.pointAt!(10, 10, 500, 'click')
+    const check = { focusId: focus!.id!, expectedForm: form.elements, point: { x: 10, y: 10 }, hitId: hit!.control!.hitId }
+    await p.keys('cmd+z', check)
+    expect(state.strokes).toHaveLength(1)
+    state.fieldValue = 'changed'
+    await expect(p.keys('cmd+z', { focusId: check.focusId, expectedForm: form.elements })).rejects.toThrow('target_changed')
+    state.focused = 1
+    await expect(p.keys('cmd+z', { focusId: check.focusId })).rejects.toThrow('target_changed')
+    expect(state.strokes).toHaveLength(1)
+  })
+  test('a changed form after hover prevents submission', async () => {
+    const {p, state} = mac(notes)
+    state.role = 'AXTextField'
+    const form = await p.uiTree(400)
+    const hit = await p.pointAt!(10,10,500,'click')
+    state.afterHover = () => { state.fieldValue = 'changed' }
+    await expect(p.click(10,10,'left',1,[],hit!.control!.hitId,form.elements)).rejects.toThrow('target_changed')
+    expect(state.events).toEqual([5])
+  })
+  test('budget starts before AX or enumeration and no failed hit falls back to rectangles', async () => {
+    const {p, state} = mac(notes)
+    state.hitCost = 60
+    expect(await p.pointAt!(10,10,50,'click')).toMatchObject({reason:'budget_exhausted', control:null})
+    expect(state.hitMs).toBe(60)
+    state.hitCost = 0
+    state.hitError = -25204
+    expect(await p.pointAt!(10,10,500,'click')).toMatchObject({reason:'provider_failed', control:null})
+    state.hitError = -25202
+    expect(await p.pointAt!(10,10,500,'click')).toMatchObject({reason:'stale_hit', control:null})
+    expect(state.enumerated).toBe(0)
+    state.enumerationMs = 3000
+    expect(await p.uiTree(400)).toMatchObject({elements:[], truncated:true})
+    expect(state.events).toEqual([])
+  })
+})
 
 describe('macOS stroke ownership', () => {
   const points = [{ x: 10, y: 10, ms: 0 }, { x: 30, y: 30, ms: 80 }]

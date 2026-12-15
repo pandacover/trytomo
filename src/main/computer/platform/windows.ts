@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { HOST_CS, HOST_PS1 } from './hostSource'
 import { runProcess } from './proc'
 import { withStroke } from './stroke'
-import { type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
+import { DesktopInputError, type LookupReason, type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
 
 interface HostWindow {
   hwnd?: number
@@ -308,7 +308,12 @@ export const makeWindowsPlatform = (opts: {
     cursor: () => call('cursor'),
     pressed: () => call<{ x: number; y: number } | null>('pressed'),
     move: async (x, y) => void (await call('move', { x: Math.round(x), y: Math.round(y) })),
-    click: async (x, y, button, count, modifiers = [], hitId) => void (await call('click', { x, y, button, count, hitId, ...(modifiers.length ? { mods: modifiers.join(',') } : {}) })),
+    click: async (x, y, button, count, modifiers = [], hitId, expectedForm) => {
+      const result = await call<{ reason?: LookupReason; moved?: { x: number; y: number } } | null>('click', {
+        x, y, button, count, hitId, expectedForm, ...(modifiers.length ? { mods: modifiers.join(',') } : {})
+      })
+      if (result?.reason) throw new DesktopInputError(result.reason, result.moved)
+    },
     checksPathSurface: true,
     pointerPath: async (points, _target, signal, guard) => {
       signal.throwIfAborted()
@@ -329,7 +334,10 @@ export const makeWindowsPlatform = (opts: {
     drag: async (x1, y1, x2, y2) => void (await call('drag', { x1, y1, x2, y2 })),
     scroll: async (x, y, dy, dx) => void (await call('scroll', { x, y, dy, dx })),
     type: async (text) => void (await call('type', { text })),
-    keys: async (combo) => void (await call('keys', { combo })),
+    keys: async (combo, check) => {
+      const result = await call<{reason?: LookupReason} | null>('keys', { combo, ...check, ...check?.point })
+      if (result?.reason) throw new DesktopInputError(result.reason)
+    },
     otherWindows: true,
     focused: () => call<FocusedControl | null>('focused'),
     uiTree: async (max, o = {}) => {
@@ -348,8 +356,8 @@ export const makeWindowsPlatform = (opts: {
     elementRect: (id) => call<ScreenRect>('elementRect', { id }),
     elementAt: (x, y) => call<ScreenRect | null>('elementAt', { x: Math.round(x), y: Math.round(y) }),
     pointAt: async (x, y, budgetMs = 1500, purpose) => {
-      const r = await call<{ window: HostWindow; control: PointHit['control'] } | null>('pointAt', { x: Math.round(x), y: Math.round(y), budgetMs: Math.round(budgetMs), purpose })
-      return r && { window: toWindow(r.window), control: r.control }
+      const r = await call<Omit<PointHit, 'window'> & { window: HostWindow } | null>('pointAt', { x: Math.round(x), y: Math.round(y), budgetMs: Math.round(budgetMs), purpose })
+      return r && { ...r, window: toWindow(r.window) }
     },
     search: async (q) => {
       const rows = await call<Array<Record<string, unknown>>>('sql', { query: buildSearchSql(q) })

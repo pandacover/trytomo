@@ -284,6 +284,14 @@ const allToolDefs = (d: ToolDeps) => {
                 true
               )
             }
+            if (e instanceof ControlError && e.decision) {
+              const { reason, inspections } = e.decision
+              const inputSent = reason === 'uncertain_delivery' ? 'unknown' : inputCount === d.control.inputCount() ? 'no' : 'yes'
+              return {
+                ...text((feedback?.expect?.target ? outcome() : '') + e.message + ' [' + reason + ', input sent=' + inputSent + ']', true),
+                _meta: { 'tomo/decision': { reason, inputSent, inspections } }
+              }
+            }
             return text((feedback?.expect?.target ? outcome() : '') + (e.message ?? String(e)), true)
           })
         ),
@@ -434,9 +442,15 @@ const allToolDefs = (d: ToolDeps) => {
       return { ...r, _meta: review }
     }
     if (verdict === 'verified' && (s instanceof ControlError || !(yield* c.stillVerified(s.window)))) verdict = 'unknown'
+    const f = focus && !verdict ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
+    // Either final focus read can outlive screen permission. Discard the
+    // captured coordinate frame along with its pixels and focus description.
+    if (!allowed()) {
+      c.forgetShot()
+      return { ...r, _meta: review }
+    }
     if (o.expect?.target && verdict !== 'verified')
       return { ...text('Uncertain. ' + summary() + ' Inspect the current state before retrying.', true), _meta: review }
-    const f = focus && !verdict ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
     const note = scrubSecrets(summary() + f)
     if (s instanceof ControlError) update('recovery', 'Screen unavailable · Replanning')
     if (s instanceof ControlError) return { ...text(scrubSecrets(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`)), _meta: review }

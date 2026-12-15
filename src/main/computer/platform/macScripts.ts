@@ -18,6 +18,7 @@ export const MAC_WINDOWS = `
   const describe = (p,w) => {
     const info = windowRef(p,w);
     if (attr(w,'AXModal') === true || ['AXDialog','AXSystemDialog'].includes(attr(w,'AXSubrole'))) info.modal = true;
+    try { if (w.sheets().length) info.modal = true } catch (_) {}
     ObjC.import('AppKit');
     const screens = $.NSScreen.screens;
     const top = screens.objectAtIndex(0).frame.size.height;
@@ -54,6 +55,8 @@ export const MAC_CONTROLS = `
     const [x,y] = el.position(), [width,height] = el.size();
     if (width < 2 || height < 2) return null;
     const e = { type:role.replace('AX',''), name, x, y, width, height };
+    const nativeId = attr(el,'AXIdentifier');
+    if (nativeId && typeof nativeId === 'string') e.nativeId = nativeId;
     if (role !== 'AXStaticText') {
       try { e.disabled = el.enabled() === false } catch (_) {}
       try {
@@ -84,7 +87,8 @@ export const MAC_CONTROLS = `
     })();
     if (!e) return null;
     const identifier = attr(el,'AXIdentifier');
-    e.id = JSON.stringify([p.unixId(),e.type,identifier || [e.name,e.x,e.y]]);
+    e.id = typeof identifier === 'string' && identifier ? identifier :
+      JSON.stringify([p.unixId(),e.type,e.name,e.x,e.y]);
     return e;
   };
 `
@@ -124,4 +128,31 @@ export const MAC_RESOLVE = `
     } else el.actions.byName('AXPress').perform();
   }
   return current;
+`
+
+/** Keep form revalidation and ui_elements on exactly the same projection. The
+ * deadline must already be running when System Events enumerates the window. */
+export const MAC_TREE = `
+  const enumerate = (w, target, words, max, deadline) => {
+    const out = []; let truncated = false, modal = !!target.modal;
+    const want = new Set(['AXButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar']);
+    const all = w.entireContents();
+    for (let index = 0; index < all.length; index++) {
+      if (Date.now() >= deadline) { truncated = true; break; }
+      try {
+        const el = all[index];
+        const role = el.role();
+        if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
+        if (!want.has(role)) continue;
+        const name = label(el);
+        if (!words.every(word => name.toLowerCase().includes(word))) continue;
+        const item = readControl(el,role,name);
+        if (!item) continue;
+        if (out.length >= max) { truncated = true; break; }
+        item.ref = { window:target, index, role, name, identifier:item.nativeId || null };
+        out.push(item);
+      } catch (_) { truncated = true; }
+    }
+    return { elements:out, truncated:truncated || Date.now() >= deadline, modal };
+  };
 `

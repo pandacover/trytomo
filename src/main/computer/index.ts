@@ -344,7 +344,10 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const step = (s: Step) => { void ctx.step(s).catch(() => undefined) }
     const progress = replyActivity(
       (doing) => {
-        if (!ended && !ctx.signal.aborted && !revoked.has(owner.messageId) && !control.stopped()) publish(owner, doing)
+        if (!ended && !ctx.signal.aborted && !revoked.has(owner.messageId) && !control.stopped()) {
+          trace?.activity()
+          publish(owner, doing)
+        }
       },
       () => holder === owner && control.paused()
     )

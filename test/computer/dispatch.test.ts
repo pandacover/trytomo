@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { makeDispatch } from '../../src/main/computer/dispatch'
-import type { UiElement } from '../../src/main/computer/platform/types'
+import type { DesktopTarget, UiElement } from '../../src/main/computer/platform/types'
 import { disposeAll, fakePlatform, fakeShot, harness, textOf, until } from './fakes'
 
 afterEach(disposeAll)
@@ -9,7 +9,7 @@ afterEach(disposeAll)
 const compose = (payment = false) => {
   const window = { process: 'example', title: 'Compose', id: 'window-1' }
   const control = (id: number, name: string, value?: string): UiElement => ({
-    id, name, type: value == null ? 'Button' : 'Edit', x: 10, y: id * 30, width: 90, height: 20,
+    id, nativeId: String(id), name, type: value == null ? 'Button' : 'Edit', x: 10, y: id * 30, width: 90, height: 20,
     ...(value != null ? { value } : {})
   })
   const account = control(1, 'Account', 'work@example.test')
@@ -30,13 +30,16 @@ const compose = (payment = false) => {
     focused: async () => ({ ...state.focus, id: String(state.focus.id) }),
     elementState: async (id: number) => fields.find(f => f.id === id) ?? null,
     elementRect: async (id: number) => fields.find(f => f.id === id)!,
-    pointAt: async () => ({ window: { ...window }, control: { ...state.hit } }),
+    pointAt: async () => ({ window: { ...window }, control: { ...state.hit, hitId: 'live', enabled: true } }),
     uiTree: async () => {
       const offset = 10 * ++state.scans
       return { window: { ...window }, elements: fields.map(f => ({ ...f, id: offset + f.id })), truncated: state.truncated }
     },
     invoke: async (id: number) => { await deliver('invoke ' + id); return 'invoked' },
-    click: async () => deliver('click'),
+    click: async (x: number, _y: number, _button: string, _count: number, _mods?: readonly string[], hitId?: string, form?: readonly UiElement[]) => {
+      if (hitId !== 'live' || !form?.length) throw Error('Missing verified form')
+      return deliver(x === 55 ? 'guarded click 4' : 'click')
+    },
     keys: deliver,
     type: async (t: string) => { body.value = (body.value ?? '') + t }
   }
@@ -100,13 +103,21 @@ describe('desktop submission approval', () => {
       expect(f.sent).toEqual([])
       await f.answer()
       expect(await result).not.toHaveProperty('isError')
-      expect(f.sent).toEqual([gesture === 'click' ? 'invoke 4' : gesture === 'pixel' ? 'click' : gesture === 'type' ? 'enter' : gesture])
+      expect(f.sent).toEqual([gesture === 'click' ? 'guarded click 4' : gesture === 'pixel' ? 'click' : gesture === 'type' ? 'enter' : gesture])
       expect(JSON.stringify(f.r.steps)).not.toContain('Private draft')
       expect(textOf(await f.r.tool('click', click))).toContain('Do not retry')
       expect(textOf(await f.r.tool('press_keys', enter))).toContain('Do not retry')
       expect(f.sent).toHaveLength(1)
     })
   }
+
+  test('an element with no native identity cannot fall back to an unguarded invocation', async () => {
+    const f = await start()
+    delete f.send.nativeId
+    expect(textOf(await f.r.tool('click', click))).toContain('missing_identity')
+    expect(f.sent).toEqual([])
+    expect(f.h.cu.waiting()).toBeNull()
+  })
 
   test('a separate model-authored approval cannot authorize a payment', async () => {
     const f = await start(true)
@@ -122,7 +133,7 @@ describe('desktop submission approval', () => {
     expect(f.sent).toEqual([])
     await f.answer()
     await payment
-    expect(f.sent).toEqual(['invoke 4'])
+    expect(f.sent).toEqual(['guarded click 4'])
   })
 
   test('unreadable and unlabelled controls never trigger an input', async () => {
@@ -148,7 +159,7 @@ describe('desktop submission approval', () => {
     f.state.timeout = false
     f.to.value = 'elsewhere'
     expect(textOf(await f.r.tool('press_keys', enter))).toContain('Do not retry')
-    expect(f.sent).toEqual(['invoke 4'])
+    expect(f.sent).toEqual(['guarded click 4'])
   })
 
   for (const cancel of ['deny', 'stop', 'abort', 'steer', 'teach']) test(cancel + ' invalidates the pending decision', async () => {
@@ -199,7 +210,7 @@ describe('desktop submission approval', () => {
     expect(f.h.cu.waiting()).toEqual(card)
     await f.answer()
     await result
-    expect(f.sent).toEqual(['invoke 4'])
+    expect(f.sent).toEqual(['guarded click 4'])
   })
 
   test('pauses on incomplete controls and compound submissions', async () => {
@@ -257,10 +268,13 @@ describe('desktop drawing clicks', () => {
   const window = { process: 'chrome', title: 'Whiteboard', id: 'editor' }
   const rectangle = { type: 'RadioButton', name: 'Rectangle — R or 2', x: 729, y: 95, width: 36, height: 36, hitId: 'label' }
   const canvas = { type: 'Canvas', name: 'Drawing canvas', x: 208, y: 75, width: 1318, height: 732, hitId: 'surface' }
-  const swatch = { type: 'Button', name: '#1971c2', x: 314, y: 188, width: 22, height: 22 }
+  const swatch = {
+    type: 'Button', name: '#1971c2', x: 314, y: 188, width: 22, height: 22, hitId: 'blue',
+    enabled: true, actions: ['invoke'], panel: 'Whiteboard', ancestors: [{ type: 'ToolBar', name: 'Stroke' }]
+  }
   const setup = async () => {
     let current = { x: 0, y: 0 }
-    const state = { front: window, hit: { ...rectangle } as typeof swatch & { hitId?: string } }
+    const state = { front: window, hit: { ...rectangle } as DesktopTarget }
     const sent: unknown[] = []
     const h = await harness({
       restoreFocus: async () => window,
@@ -287,7 +301,7 @@ describe('desktop drawing clicks', () => {
     expect(await click(400, 200)).not.toHaveProperty('isError')
     state.hit = swatch
     expect(await click(162, 99)).not.toHaveProperty('isError')
-    expect(sent).toEqual([[750, 112, 'label'], [800, 400, 'surface'], [324, 198, undefined]])
+    expect(sent).toEqual([[750, 112, 'label'], [800, 400, 'surface'], [324, 198, 'blue']])
     expect(h.cu.waiting()).toBeNull()
   })
 

@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto'
 import { Effect } from 'effect'
 import { sameControl } from './paths'
 import { scrubSecrets } from '../agent/secrets'
-import type { FocusedControl, Platform, PointHit, ScreenRect, UiElement, WindowInfo } from './platform/types'
+import { editorCommand, editorTarget, historyShortcut, type Decision, type DecisionReason } from './decision'
+import { DesktopInputError, lookupReasons, type DesktopTarget, type FocusedControl, type KeyCheck, type Platform, type ScreenRect, type UiElement, type WindowInfo } from './platform/types'
 
 export type Approval = (title: string, detail: string) => Effect.Effect<boolean>
 export type Input =
@@ -30,7 +31,6 @@ const button = (e: { type: string }) => /^(button|splitbutton|menuitem|link|hype
 // An unfamiliar label (including a localized submission verb) is not proof
 // of a harmless click. Recognize navigation and editing explicitly.
 const navigation = /^(back|forward|home|refresh|reload|search|find|find next|find previous|filter|compose|new (draft|message|email|tab|window)|zoom (in|out)|show more|show less|expand|collapse|help|settings|preferences|menu|cancel)$/i
-const editing = /^(undo|redo|stroke|background|transparent|#[\da-f]{6}|more tools)$/i
 const clean = (name: string) => name.normalize('NFKC').replace(/[&\u200b-\u200f]/g, '').trim()
 const complete = (s: string) => s.trim() && !/(?:…|\.\.\.)$/.test(s) && !/[\u202a-\u202e\u2066-\u2069]/.test(s) && scrubSecrets(s) === s
 
@@ -38,9 +38,16 @@ const complete = (s: string) => s.trim() && !/(?:…|\.\.\.)$/.test(s) && !/[\u2
 export const activationKey = (combo: string) => {
   const raw = combo.toLowerCase().trim().replace(/\s*\+\s*/g, '+')
   const compact = raw.replace(/\s/g, '')
+  if (historyShortcut.test(raw)) return raw
+  // Native parsers discard whitespace and empty parts, and accept modifiers
+  // in any order. Only the canonical history chords above can be verified.
+  const parts = compact.split('+')
+  if (parts.some(k => /^(ctrl|control|cmd|command|meta|super|win|windows)$/.test(k)) &&
+      parts.some(k => k === 'z' || k === 'y')) return 'ambiguous'
   if (!/(^|[+\s])(enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp)(?=$|[+\s])/.test(raw) &&
       !/(^|\+)(enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp)(?=$|\+)/.test(compact) &&
-      !/(alt|option)\+s|shift\+d/.test(compact)) return null
+      !(parts.some(k => k === 'alt' || k === 'option') && parts.includes('s')) &&
+      !(parts.includes('shift') && parts.includes('d'))) return null
   if (/\s/.test(raw) || !/^(?:(?:ctrl|control|cmd|command|meta|shift|alt|option|super|win)\+)*(?:enter|return|kp_enter|space(bar)?|del(ete)?|backspace|bksp|s|d)$/.test(raw))
     return 'ambiguous'
   return compact
@@ -48,9 +55,9 @@ export const activationKey = (combo: string) => {
 
 const labels = {
   account: /^(from|sender|account|from account|sending account|pay from|signed in as)$/i,
-  destination: /^(to|recipient(s)?|send to|payee|pay to|to account|destination|merchant|audience|channel)$/i,
+  destination: /^(to|recipient(s)?|send to|payee|pay to|to account|destination|merchant|audience|channel|file path|target file|target path)$/i,
   amount: /^(amount|total|payment amount|transfer amount|order total)$/i,
-  body: /^(message|body|message body|email body|content|post|comment|compose message)$/i,
+  body: /^(message|body|message body|email body|content|post|comment|compose message|new content|replacement content)$/i,
   extra: /^(subject|cc|bcc|attachments?|currency|fee|memo|note|reference|description|date|time|item|quantity)$/i
 }
 
@@ -79,8 +86,13 @@ const form = (elements: readonly UiElement[], submit: UiElement) => {
     fields.push(name + '  ' + JSON.stringify(value))
   }
   const verb = clean(submit.name)
-  if (!values.has('account') || !values.has('destination')) throw Error()
-  if (/\b(pay|transfer|buy|purchase|checkout|order|donate)\b/i.test(verb)) {
+  if (!values.has('destination')) throw Error()
+  if (/^(delete|overwrite|replace)( file)?$/i.test(verb)) {
+    // Do not infer a file from the active document title or a generic "OK".
+    if (!fields.some(f => /^(file path|target file|target path)  /i.test(f)) ||
+        (!/^delete/i.test(verb) && !values.has('body'))) throw Error()
+  } else if (!values.has('account')) throw Error()
+  else if (/\b(pay|transfer|buy|purchase|checkout|order|donate)\b/i.test(verb)) {
     if (!values.has('amount')) throw Error()
   } else if (/\b(send|post|publish|share|submit)\b/i.test(verb)) {
     if (!values.has('body') && !values.has('amount')) throw Error()
@@ -88,148 +100,283 @@ const form = (elements: readonly UiElement[], submit: UiElement) => {
   return { fields, effect: digest([verb, [...values].sort()]) }
 }
 
-const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean) => {
-  let tree: Awaited<ReturnType<Platform['uiTree']>> | undefined
+const INSPECTION_MS = 750
+const reasons: Record<DecisionReason, string> = {
+  routine: 'Routine action.',
+  ambiguous: UNVERIFIED,
+  approval_required: 'An exact approval is required. The destination or content could not be verified. Pause for the user.',
+  access_denied: 'Screen or control access is unavailable. Pause for the user.',
+  approval_denied: 'Approval denied or expired. Do not retry. Pause for the user.',
+  stopped: 'The request was interrupted. Do not retry.',
+  stale_hit: 'The control is no longer available. Check the screen again.',
+  target_changed: CHANGED,
+  missing_identity: 'The control has no stable identity. Pause for the user.',
+  provider_failed: 'The accessibility provider did not respond reliably. Pause for the user.',
+  budget_exhausted: 'The lookup reached its limit. Pause for the user.',
+  unsafe_ancestor: 'A dialog or enclosing action prevents verification. Pause for the user.',
+  uncertain_delivery: REPEAT,
+  repeat_blocked: REPEAT
+}
+export class DispatchFailure extends Error {
+  constructor(readonly reason: DecisionReason, readonly inspections: 0 | 1 = 0) {
+    super(reasons[reason])
+  }
+}
+const reject = (reason: DecisionReason): never => { throw new DispatchFailure(reason) }
+type ApprovalRequest = { title: string; detail: string; effect: string; exact: string }
+export type Delivery = { keyCheck?: KeyCheck; hitId?: string; point?: { x: number; y: number }; expectedForm?: readonly UiElement[] }
+type Proposal = Delivery & { approval?: ApprovalRequest }
+
+const proposal = async (p: Platform, w: WindowInfo, op: Input, recheck: boolean,
+  active: () => boolean, inspect: () => void): Promise<Proposal> => {
+  const guard = () => { if (!active()) reject('stopped') }
+  let inspected: readonly UiElement[] | undefined
   const controls = async () => {
-    tree ??= await p.uiTree(400)
-    if (tree.truncated || !sameWindow(w, tree.window)) throw Error()
-    return tree.elements
+    guard()
+    if (inspected) return inspected
+    const tree = await p.uiTree(400)
+    if (!sameWindow(w, tree.window)) reject('target_changed')
+    if (tree.window.modal) reject('unsafe_ancestor')
+    if (tree.truncated) reject('budget_exhausted')
+    inspected = tree.elements
+    return inspected
   }
   const byId = async (id: number) => {
     const el = await p.elementState?.(id)
-    if (!el || el.id !== id || el.disabled) throw Error()
+    if (!el || el.id !== id || el.disabled) return reject('stale_hit')
     if ((op.kind === 'entry' || op.kind === 'invoke') && op.expected) {
-      if (!sameControl(op.expected, el) || (op.kind === 'entry' && (el.value !== '' || el.valueTruncated))) throw Error()
+      if (!sameControl(op.expected, el) || (op.kind === 'entry' && (el.value !== '' || el.valueTruncated))) reject('target_changed')
     }
     return el
   }
+  const hitAt = async (x: number, y: number, budget?: number) => {
+    guard()
+    const hit = await p.pointAt?.(x, y, budget, 'click')
+    if (!hit) return reject('ambiguous')
+    if (hit.reason) reject(lookupReasons.includes(hit.reason) ? hit.reason : 'provider_failed')
+    if (!sameWindow(w, hit.window)) reject('target_changed')
+    if (hit.window.modal || hit.control?.modal || hit.control?.ancestors?.some(a =>
+      /^(?:link|hyperlink|button|splitbutton|menuitem|sheet|dialog|systemdialog)$/i.test(a.type))) reject('unsafe_ancestor')
+    if (!hit.control || !contains(hit.control, x, y)) return reject('ambiguous')
+    if (hit.control.enabled === false) reject('stale_hit')
+    return hit.control
+  }
+  if (w.modal) reject('unsafe_ancestor')
   if (op.kind === 'entry') {
-    // setValue can click its target or fall back to native keystrokes. A
-    // newline can itself become Enter, independently of the submit flag.
     const target = op.id != null ? await byId(op.id) : await p.focused?.()
-    if (!target || !field(target)) throw Error()
-    if (/[\r\n]/.test(op.text) && (!localEntry(target, w) || op.text.includes('\t'))) throw Error()
-    return null
+    if (!target || !field(target)) return reject('ambiguous')
+    if (/[\r\n]/.test(op.text) && (!localEntry(target, w) || op.text.includes('\t'))) reject('ambiguous')
+    return {}
   }
 
-  // Read the whole form first on the final pass. A slow accessibility scan
-  // must not leave us acting on the focus or hit test from before the scan.
-  if (recheck) await controls()
-  let target: FocusedControl | UiElement | PointHit['control']
+  // Re-read the form before the final hit/focus check, not after it.
+  const formBefore = recheck ? await controls() : undefined
+  let target: FocusedControl | UiElement | DesktopTarget
   let gesture: string
   let chord: string | null = null
+  const delivery: Delivery = {}
   if (op.kind === 'keys') {
     chord = activationKey(op.combo)
-    if (!chord || chord === 'ambiguous') throw Error()
-    target = await p.focused?.() ?? null
-    if (!target) throw Error()
-    if (field(target) && (/space|del|backspace|bksp/.test(chord) || (localEntry(target, w) && /^(enter|return)$/.test(chord)))) return null
-    if (/del|backspace|bksp/.test(chord)) throw Error()
+    if (!chord || chord === 'ambiguous') return reject('ambiguous')
+    guard()
+    target = await p.focused?.() ?? reject('ambiguous')
+    if (field(target) && (/space|del|backspace|bksp/.test(chord) || (localEntry(target, w) && /^(enter|return)$/.test(chord)))) return {}
+    if (/del|backspace|bksp/.test(chord)) reject('ambiguous')
     gesture = 'Press ' + chord
   } else if (op.kind === 'invoke') {
     target = await byId(op.id)
     gesture = 'Click element ' + op.id
   } else {
     if (p.pointAt) {
-      const hit = await p.pointAt(op.x, op.y, undefined, 'click')
-      if (!hit || !sameWindow(w, hit.window)) throw Error()
-      target = hit.control
+      const hit = await hitAt(op.x, op.y)
+      target = hit
+      delivery.hitId = hit.hitId
     } else {
       const hits = (await controls()).filter(e => contains(e, op.x, op.y) && !/^(statictext|text)$/i.test(e.type))
-      target = hits.length === 1 ? hits[0]! : null
+      if (hits.length !== 1 || !field(hits[0]!)) return reject('ambiguous')
+      target = hits[0]!
     }
-    if (!target || !('x' in target) || !contains(target, op.x, op.y)) throw Error()
     gesture = 'Left click at screen point (' + op.x + ', ' + op.y + ')'
   }
-
   const name = clean(target.name)
-  if ('disabled' in target && target.disabled) throw Error()
-  // A label or drawing surface is a larger hit area than the small controls
-  // used for pointing. Bind this one click to the native hit, even after hover.
-  if ('hitId' in target && target.hitId) {
-    if (op.kind !== 'click' || op.count !== 1 || op.button !== 'left' || op.modifiers.length || w.modal || !w.id) throw Error()
-    const canvas = target.type === 'Canvas' && /^drawing canvas$/i.test(name)
-    const choice = /^(RadioButton|CheckBox)$/.test(target.type) && complete(name) && !action.test(name)
-    if (!canvas && !choice) throw Error()
-    return { hitId: target.hitId }
+  if ('disabled' in target && target.disabled) reject('stale_hit')
+  const single = op.kind !== 'click' || (op.button === 'left' && op.count === 1 && !op.modifiers.length)
+  const editing = editorCommand.test(name)
+  const custom = /^(canvas|custom|image|group)$/i.test(target.type)
+  if (chord && historyShortcut.test(chord)) {
+    const redo = chord.endsWith('+y') || chord.includes('shift+')
+    if (!(redo ? /^redo$/i : /^undo$/i).test(name)) reject('ambiguous')
   }
-  if (field(target) && op.kind !== 'keys') return null
+  if ((editing || custom) && !action.test(name)) {
+    if (!single || !p.pointAt || (chord && !historyShortcut.test(chord) && !/^(enter|return|space)$/.test(chord))) return reject('ambiguous')
+    let t: DesktopTarget
+    let at: { x: number; y: number }
+    if (op.kind === 'click') {
+      at = { x: op.x, y: op.y }
+      t = target as DesktopTarget
+    } else {
+      // Resolve an editor control by its retained identity, never its label alone.
+      const candidates = 'x' in target ? [target] : (await controls()).filter(e => e.nativeId && e.nativeId === target.id)
+      const el = candidates.length === 1 ? candidates[0] : null
+      if (!el || !el.nativeId || el.name !== target.name || el.type !== target.type) return reject('missing_identity')
+      at = { x: Math.round(el.x + el.width / 2), y: Math.round(el.y + el.height / 2) }
+      t = await hitAt(at.x, at.y)
+      if (el.nativeId !== t.nativeId || el.name !== t.name || el.type !== t.type ||
+          !rect(el).every((v, i) => v === rect(t)[i])) reject('target_changed')
+      if (op.kind === 'invoke') delivery.point = at
+    }
+    if (!t.hitId || !w.id) return reject('missing_identity')
+    if (t.type === 'Canvas' && /^drawing canvas$/i.test(name)) return { ...delivery, hitId: t.hitId }
+    const needsEvidence = !editorTarget(w, t)
+    // Sheets can be siblings of the toolbar. A history or palette shortcut
+    // also requires a complete modal check, including on the hover pass.
+    if (needsEvidence || editing) {
+      if (needsEvidence) inspect()
+      const context = await controls()
+      if (!editorTarget(w, t, context)) reject('ambiguous')
+      delivery.expectedForm = context
+      const live = await hitAt(at.x, at.y, needsEvidence ? INSPECTION_MS : undefined)
+      if (live.hitId !== t.hitId || !editorTarget(w, live, context)) reject('target_changed')
+    }
+    if (op.kind === 'keys') {
+      const focus = await p.focused?.()
+      if (!focus?.id || focus.id !== t.nativeId || focus.type !== t.type || focus.name !== t.name) return reject('target_changed')
+      delivery.keyCheck = { focusId: focus.id, point: at, hitId: t.hitId, expectedForm: delivery.expectedForm }
+    }
+    return { ...delivery, hitId: t.hitId }
+  }
+  if (field(target) && op.kind !== 'keys') return delivery
   if (!field(target) && !action.test(name)) {
-    if (!name || (chord && !/^(enter|return|space)$/.test(chord))) throw Error()
+    if (!name || (chord && !/^(enter|return|space)$/.test(chord))) reject('ambiguous')
     if (button(target)) {
-      if (!navigation.test(name) && !(target.type === 'Button' && editing.test(name))) throw Error()
-    } else if (!/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|tabitem|tab|row|cell|popupbutton|menubutton)$/i.test(target.type)) throw Error()
-    return null
+      if (!navigation.test(name)) reject('ambiguous')
+    } else if (!/^(checkbox|radiobutton|slider|spinner|listitem|treeitem|dataitem|tabitem|tab|row|cell|popupbutton|menubutton)$/i.test(target.type)) reject('ambiguous')
+    if (delivery.hitId && /^(checkbox|radiobutton)$/i.test(target.type) && (!w.id || !complete(name) || !single)) reject('ambiguous')
+    return delivery
   }
-  if (op.kind === 'click' && (!p.pointAt || op.count !== 1 || op.button !== 'left' || op.modifiers.length)) throw Error()
-  if (!complete(name) || name.length >= 120 || !w.id || !w.process || !w.title) throw Error()
+  if (!single || !complete(name) || name.length >= 120 || !w.id || !w.process || !w.title) return reject('approval_required')
 
-  const elements = await controls()
+  const elements = formBefore ?? await controls()
   const candidates = elements.filter(e => button(e) && !e.disabled && action.test(clean(e.name)))
   const matches = candidates.filter(e => field(target) || (e.name === target.name && e.type === target.type &&
     (!('x' in target) || rect(e).every((v, i) => v === rect(target)[i]))))
   const submit = matches[0]
-  if (!submit || matches.length !== 1 || !complete(submit.name) || submit.name.length >= 120) throw Error()
+  if (!submit || matches.length !== 1 || !complete(submit.name) || submit.name.length >= 120) return reject('approval_required')
   if (field(target)) {
     const fields = elements.filter(e => e.name === target.name && e.type === target.type)
-    if (!labels.body.test(name.replace(/:$/, '')) && !labels.amount.test(name.replace(/:$/, ''))) throw Error()
-    if (fields.length !== 1 || !('value' in target) || target.valueTruncated || target.value == null || fields[0]!.value !== target.value) throw Error()
+    if (!labels.body.test(name.replace(/:$/, '')) && !labels.amount.test(name.replace(/:$/, ''))) reject('approval_required')
+    if (fields.length !== 1 || !('value' in target) || target.valueTruncated || target.value == null || fields[0]!.value !== target.value) reject('approval_required')
   }
-  const { fields, effect } = form(elements, submit)
-  const detail = [w.process + ' · ' + JSON.stringify(w.title), gesture + ' · ' + JSON.stringify(target.name), ...fields].join('\n')
-  if (scrubSecrets(detail) !== detail) throw Error()
+  if (op.kind === 'click' && !delivery.hitId) reject('missing_identity')
+  if (op.kind === 'invoke' && p.pointAt) {
+    if (!('nativeId' in target) || !target.nativeId) return reject('missing_identity')
+    const x = Math.round(submit.x + submit.width / 2), y = Math.round(submit.y + submit.height / 2)
+    const hit = await hitAt(x, y)
+    if (!hit.hitId || hit.nativeId !== target.nativeId || hit.type !== target.type || hit.name !== target.name ||
+        !rect(hit).every((v, i) => v === rect(submit)[i])) reject('target_changed')
+    delivery.hitId = hit.hitId
+    delivery.point = { x, y }
+  }
+  if (op.kind === 'keys') {
+    if (!('id' in target) || typeof target.id !== 'string' || !target.id) return reject('missing_identity')
+    delivery.keyCheck = { focusId: target.id, expectedForm: elements }
+  }
+  let details
+  try { details = form(elements, submit) } catch { return reject('approval_required') }
+  const detail = [w.process + ' · ' + JSON.stringify(w.title), gesture + ' · ' + JSON.stringify(target.name), ...details.fields].join('\n')
+  if (scrubSecrets(detail) !== detail) reject('approval_required')
   return {
-    title: 'Approve “' + submit.name + '”?', detail, effect,
-    exact: digest([windowKey(w), op, target, elements.map(({ id: _, ...e }) => e)])
+    ...delivery, expectedForm: elements,
+    approval: {
+      title: 'Approve “' + submit.name + '”?', detail, effect: details.effect,
+      exact: digest([windowKey(w), op, target, delivery.hitId, delivery.point, elements.map(({ id: _, ...e }) => e)])
+    }
   }
 }
 
-// A decision exists only inside this invocation. Consume before starting native
-// I/O, including when it times out or the caller is interrupted. Equivalent
-// gestures share a replay key, but never share the right to dispatch.
-export const makeDispatch = (p: Platform, approve: Approval, now = Date.now) => {
+// Reserve a single-use effect before prompting. A rejected pre-press check can
+// reconcile the pointer, but it never restores a spent grant or retries input.
+export const makeDispatch = (p: Platform, approve: Approval, now = Date.now, record?: (d: Decision) => void) => {
   const attempted = new Set<string>()
   let uncertain = false
-  return <A>(w: WindowInfo, op: Input, active: () => boolean, send: (hitId?: string) => Promise<A>) => Effect.gen(function* () {
+  return <A>(w: WindowInfo, op: Input, active: () => boolean, send: (delivery: Delivery) => Promise<A>) => Effect.gen(function* () {
+    const start = now()
+    let waiting = 0
+    let inspections: 0 | 1 = 0
+    let approved = false
+    const finish = (reason: DecisionReason, outcome: Decision['outcome']) => {
+      record?.({ reason, outcome, platform: p.name, inspections, elapsedMs: Math.max(0, now() - start - waiting) })
+    }
+    const fail = (reason: DecisionReason) => {
+      finish(reason, reason === 'uncertain_delivery' ? 'uncertain' : 'blocked')
+      return Effect.fail(new DispatchFailure(reason, inspections))
+    }
     const read = (restore: boolean) => Effect.tryPromise({
-      try: async () => {
-        if (!active() || p.controls === false) throw Error()
-        if (restore && !sameWindow(w, await p.restoreFocus())) throw Error()
-        const result = await proposal(p, w, op, restore)
-        if (result || ('expected' in op && op.expected)) {
-          const front = await (p.actualForeground?.() ?? p.foreground())
-          if (!sameWindow(w, front) || front.modal) throw Error()
-        }
-        return result
+      try: async signal => {
+        const allowed = () => active() && !signal.aborted
+        if (!allowed() || p.controls === false) return reject('access_denied')
+        if (restore && !sameWindow(w, await p.restoreFocus())) reject('target_changed')
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let expired = false
+        const timeout = Promise.withResolvers<never>()
+        try {
+          const result = await Promise.race([
+            proposal(p, w, op, restore, () => !expired && allowed(), () => {
+              if (inspections || restore) reject('ambiguous')
+              inspections = 1
+              timer = setTimeout(() => {
+                expired = true
+                timeout.reject(new DispatchFailure('budget_exhausted'))
+              }, INSPECTION_MS)
+            }),
+            timeout.promise
+          ])
+          if (!allowed()) reject('stopped')
+          if (result.approval || result.hitId || ('expected' in op && op.expected)) {
+            const front = await Promise.race([p.actualForeground?.() ?? p.foreground(), timeout.promise])
+            if (!sameWindow(w, front) || front.modal) reject('target_changed')
+          }
+          return result
+        } finally { clearTimeout(timer) }
       },
-      catch: () => restore ? CHANGED : UNVERIFIED
-    })
-    const result = yield* read(false)
-    const before = result?.hitId != null ? null : result
+      catch: e => e instanceof DispatchFailure ? e.reason : 'provider_failed' as const
+    }).pipe(Effect.catch(fail))
+    if (uncertain) return yield* fail('repeat_blocked')
+    let delivery = yield* read(false)
+    const before = delivery.approval
     const deadline = now() + EXPIRES_MS
     if (before) {
-      if (uncertain || attempted.has(before.effect)) return yield* Effect.fail(REPEAT)
-      if (!active()) return yield* Effect.fail(CHANGED)
-      // Reserve before showing a card so racing requests cannot replace it.
+      if (attempted.has(before.effect)) return yield* fail('repeat_blocked')
+      if (!active()) return yield* fail('stopped')
       attempted.add(before.effect)
+      const question = now()
       const ok = yield* approve(before.title, before.detail).pipe(Effect.timeout(EXPIRES_MS), Effect.orElseSucceed(() => false))
-      if (!ok) return yield* Effect.fail('Approval denied or expired. Do not retry. Pause for the user.')
-      if (now() >= deadline) return yield* Effect.fail(CHANGED)
-      const after = yield* read(true)
-      if (before.exact !== after?.exact) return yield* Effect.fail(CHANGED)
+      waiting = now() - question
+      if (!ok || now() >= deadline) return yield* fail('approval_denied')
+      delivery = yield* read(true)
+      if (before.exact !== delivery.approval?.exact) return yield* fail('target_changed')
+      approved = true
     }
-    return yield* Effect.tryPromise({
+    if (!active() || now() >= deadline) return yield* fail('target_changed')
+    if (uncertain) return yield* fail('repeat_blocked')
+    const sent = yield* Effect.tryPromise({
       try: async () => {
-        if (!active() || now() >= deadline) throw Error(CHANGED)
-        if (before) {
-          if (uncertain) throw Error(REPEAT)
-          uncertain = true
-        }
-        const sent = await send(result?.hitId)
+        if (!active() || now() >= deadline) throw new DesktopInputError('target_changed')
+        if (before) uncertain = true
+        const result = await send(delivery)
         if (before) uncertain = false
-        return sent
+        return result
       },
-      catch: (e) => before ? REPEAT : e instanceof Error ? e.message : UNVERIFIED
-    })
+      catch: e => {
+        if (e instanceof DesktopInputError && lookupReasons.includes(e.reason)) {
+          if (before) uncertain = false
+          return e.reason
+        }
+        uncertain = true
+        return 'uncertain_delivery' as const
+      }
+    }).pipe(Effect.catch(fail))
+    finish(approved ? 'approval_required' : 'routine', approved ? 'approved' : 'allowed')
+    return sent
   })
 }

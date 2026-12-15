@@ -2,6 +2,7 @@
 import { appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { decisionReasons, type Decision } from './decision'
 
 export const task = z.enum(['draft', 'form', 'switch', 'search', 'document'])
 const skip = z.enum(['pixels', 'unverified', 'failed', 'replan', 'permission', 'steering', 'unavailable', 'guard', 'alreadySet', 'stopped', 'incomplete'])
@@ -14,7 +15,15 @@ const actions = z.strictObject({
 })
 export type ActionCounts = z.infer<typeof actions>
 const emptyActions = () => ({ proposed: 0, executed: 0, verified: 0, skipped: 0, skipReasons: {} })
+export const desktopDecision = z.strictObject({
+  reason: z.enum(decisionReasons),
+  platform: z.enum(['windows', 'macos', 'linux']),
+  outcome: z.enum(['allowed', 'approved', 'blocked', 'uncertain']),
+  inspections: z.union([z.literal(0), z.literal(1)]),
+  elapsedMs: ms
+})
 const response = z.strictObject({
+  decisions: z.array(desktopDecision).optional(),
   firstTokenMs: ms.nullable(), planMs: ms.nullable(),
   permissionMs: ms, userWaitMs: ms, executionMs: ms, verificationMs: ms, settleMs: ms,
   captureMs: ms, encodingMs: ms.nullable(),
@@ -64,6 +73,12 @@ export class ComputerTrace {
     this.row.planMs = performance.now() - this.modelStart
     this.row.proposed = proposed
     this.row.browser.proposed = browser
+  }
+  decision(value: Decision) {
+    const row = this.row
+    if (!row) return
+    const parsed = desktopDecision.safeParse(value)
+    if (parsed.success) (row.decisions ??= []).push(parsed.data)
   }
   retry() { if (this.row) this.row.retries++ }
   stale() { if (this.row) this.row.staleGuards++ }
