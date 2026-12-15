@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
+import { browserLogInput } from '../browserActivity'
 import { BUILTINS } from './builtins'
 import { desktopAction, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
@@ -592,7 +593,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
             hook_event_name: 'PostToolUseFailure',
             session_id: sessionId,
             tool_name: def.name,
-            tool_input: input,
+            tool_input: browserLogInput(def.name, input),
             tool_use_id: call.call_id,
             error,
             is_interrupt: interrupt
@@ -603,7 +604,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       hook_event_name: 'PostToolUse',
       session_id: sessionId,
       tool_name: def.name,
-      tool_input: input,
+      tool_input: browserLogInput(def.name, input),
       tool_use_id: call.call_id,
       tool_response: response
     })
@@ -804,10 +805,16 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       .filter((i) => i.type === 'function_call')
       .map((i) => {
         const def = byApiName.get(String(i.name)) ?? tools.find((t) => t.name === i.name) ?? allMcp().find((t) => apiName(t.name) === i.name)
+        const name = def?.name ?? String(i.name)
+        const input = parseArgs(i.arguments)
+        // The provider's items become both the journal and the next request.
+        // Retain the original arguments only on the in-memory dispatch plan.
+        const logged = browserLogInput(name, input)
+        if (logged !== input) i.arguments = JSON.stringify(logged)
         return {
           call_id: String(i.call_id),
-          name: def?.name ?? String(i.name),
-          input: parseArgs(i.arguments),
+          name,
+          input,
           def: def && (!def.deferred || loaded.has(def.name)) ? def : undefined
         }
       })
@@ -882,7 +889,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       addUsage(usage, call.usage)
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
       if (call.text) content.push({ type: 'text', text: call.text })
-      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: c.input })
+      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: browserLogInput(c.name, c.input) })
       for (const c of call.calls) seenCalls.add(c.call_id)
       const a = record('assistant', call.items)
       await writer?.flush()

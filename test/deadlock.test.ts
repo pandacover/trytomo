@@ -414,7 +414,8 @@ describe('the browser panel', () => {
       isLoading: () => false,
       isWaitingForResponse: () => false,
       once: () => {},
-      mainFrame: { executeJavaScript: () => new Promise(() => {}) },
+      executeJavaScriptInIsolatedWorld: () => new Promise(() => {}),
+      mainFrame: { get framesInSubtree() { return [this] }, executeJavaScript: () => new Promise(() => {}) },
       capturePage: () => new Promise(() => {}),
       debugger: { on: () => {}, isAttached: () => true, attach: () => {}, sendCommand: () => new Promise(() => {}) }
     }) as unknown as import('electron').WebContents

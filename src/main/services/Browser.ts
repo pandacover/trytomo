@@ -3,6 +3,7 @@ import type { WebContents } from 'electron'
 import { Context, Effect, Layer, Schema } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
 import { normalizeUrl } from '@shared/url'
+import { checkPagePrivacy, FIELD_PRIVACY_JS } from './browserPrivacy'
 import { errorMessage } from '../errors'
 import { sleep, within } from '../bounded'
 import { comboParts } from '../computer/platform/types'
@@ -76,6 +77,7 @@ export const CURSOR_GLIDE_MS = 360
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
 export const SNAPSHOT_JS = `(() => {
   ${BEGIN_OBSERVATION_JS}
+  ${FIELD_PRIVACY_JS}
   const MAX = 300
   const visible = (el) => {
     const r = el.getBoundingClientRect()
@@ -84,7 +86,7 @@ export const SNAPSHOT_JS = `(() => {
     return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05
   }
   const sel = ${JSON.stringify(INTERACTIVE)}
-  const clip = (s, n) => String(s || '').trim().replace(/\\s+/g, ' ').slice(0, n)
+  const clip = (s, n) => fields.clean(s).trim().replace(/\\s+/g, ' ').slice(0, n)
   let n = 0
   const lines = []
   for (const el of document.querySelectorAll(sel)) {
@@ -93,10 +95,11 @@ export const SNAPSHOT_JS = `(() => {
     const ref = 'e' + observation + '-' + ++n
     refs.set(ref, remember(el))
     const tag = el.tagName.toLowerCase()
-    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : tag)
-    const name = clip(el.getAttribute('aria-label') || el.innerText || el.value || el.placeholder || el.title || el.alt || el.name, 80)
+    const role = fields.clean(el.getAttribute('role')) || (tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : tag)
+    const name = clip(fields.name(el), 80)
     const extra = []
-    if ((tag === 'input' || tag === 'textarea') && el.value) extra.push('value="' + clip(el.value, 40) + '"')
+    if (fields.state.has(el)) extra.push('protected', fields.state.get(el))
+    else if ((tag === 'input' || tag === 'textarea') && el.value) extra.push('value="' + clip(el.value, 40) + '"')
     if (el.placeholder) extra.push('placeholder="' + clip(el.placeholder, 40) + '"')
     if (el === document.activeElement) extra.push('focused')
     if (el.disabled) extra.push('disabled')
@@ -108,10 +111,10 @@ export const SNAPSHOT_JS = `(() => {
   }
   return {
     observation,
-    url: location.href,
-    title: document.title,
+    url: fields.clean(location.href),
+    title: fields.clean(document.title),
     elements: lines.join('\\n'),
-    text: (document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').slice(0, 5000),
+    text: fields.clean(document.body?.innerText).replace(/\\n{3,}/g, '\\n\\n').slice(0, 5000),
     scroll: { y: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight }
   }
 })()`
@@ -122,6 +125,7 @@ export const SNAPSHOT_JS = `(() => {
  * their shape, so steps like "Settings > Controls > Camera" survive.
  */
 export const READ_JS = `(() => {
+  ${FIELD_PRIVACY_JS}
   const SKIP = 'nav,header,footer,aside,script,style,noscript,template,svg,form,iframe,button,select,[role=navigation],[role=banner],[role=contentinfo],[role=complementary],[role=search],[aria-hidden=true],[hidden],.ad,.ads,.advert,[class*=cookie],[id*=cookie],[class*=consent],[class*=newsletter],[class*=related],[class*=share],[class*=comment]'
   const pickRoot = () => {
     const tries = ['article', 'main', '[role=main]', '#mw-content-text', '.mw-parser-output', '#content', '.content', '.post', '.entry-content', '#main']
@@ -136,7 +140,7 @@ export const READ_JS = `(() => {
     return best || document.body
   }
   const root = pickRoot()
-  if (!root) return { url: location.href, title: document.title, text: '' }
+  if (!root) return { url: fields.clean(location.href), title: fields.clean(document.title), text: '' }
   const BLOCK = 'h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,dt,dd,figcaption,tr,caption'
   const clean = (s) => String(s || '').replace(/[ \\t\\u00a0]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n').trim()
   const lines = []
@@ -163,11 +167,12 @@ export const READ_JS = `(() => {
   let text = lines.join('\\n')
   // Pages built from divs alone: fall back to the rendered text of the content area.
   if (text.length < 300) text = clean(root.innerText)
-  return { url: location.href, title: document.title, text }
+  return { url: fields.clean(location.href), title: fields.clean(document.title), text: fields.clean(text) }
 })()`
 
 /** Runs on a search results page (DuckDuckGo's HTML version, or Bing as a fallback). */
 export const RESULTS_JS = `(() => {
+  ${FIELD_PRIVACY_JS}
   const out = []
   const real = (href) => {
     try {
@@ -180,13 +185,14 @@ export const RESULTS_JS = `(() => {
     const a = r.querySelector('.result__a, h2 a')
     if (!a) continue
     const snippet = r.querySelector('.result__snippet, .b_caption p, p')
-    out.push({ title: (a.innerText || '').trim(), url: real(a.getAttribute('href')), snippet: ((snippet && snippet.innerText) || '').trim().replace(/\\s+/g, ' ').slice(0, 300) })
+    out.push({ title: fields.clean(a.innerText).trim(), url: fields.clean(real(a.getAttribute('href'))), snippet: fields.clean(snippet?.innerText).trim().replace(/\\s+/g, ' ').slice(0, 300) })
     if (out.length >= 8) break
   }
   return out
 })()`
 
 const elementAtJs = (x: number, y: number) => `(() => {
+  ${FIELD_PRIVACY_JS}
   const el = document.elementFromPoint(${x}, ${y})
   if (!el) return null
   const path = (node) => {
@@ -206,11 +212,12 @@ const elementAtJs = (x: number, y: number) => `(() => {
     return parts.join(' > ')
   }
   const r = el.getBoundingClientRect()
+  const protectedField = fields.touches(el)
   return {
-    selector: path(el),
+    selector: fields.clean(path(el)),
     tag: el.tagName.toLowerCase(),
-    text: (el.innerText || el.value || '').trim().replace(/\\s+/g, ' ').slice(0, 160),
-    html: el.outerHTML.slice(0, 1500),
+    text: fields.clean(protectedField ? fields.name(el) : el.innerText || el.value).trim().replace(/\\s+/g, ' ').slice(0, 160),
+    html: protectedField ? '[protected field]' : fields.clean(el.outerHTML).slice(0, 1500),
     rect: { x: r.left, y: r.top, width: r.width, height: r.height }
   }
 })()`
@@ -529,9 +536,11 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           const r = rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) } : undefined
           // Map the viewport to CSS pixels for clicks. Region captures and PNGs keep device resolution.
           const by = owner
+          await checkPagePrivacy(wc, scriptMs)
           const shot = r ? null : await isolated<{ observation: string; width: number }>(wc, OBSERVE_SHOT_JS)
           const cssWidth = shot?.width
           const image = await within(wc.capturePage(r), commandMs, 'The page')
+          await checkPagePrivacy(wc, scriptMs)
           const full = image.getSize().width
           const width = Math.max(1, Math.min(Math.round(cssWidth || full), full, SHOT_MAX_WIDTH))
           // Encode only the requested format. Both encoders block the main process.
@@ -705,12 +714,15 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         evaluate: (code) =>
           Effect.gen(function* () {
             const wc = yield* ensure
+            const check = attempt('Page script', () => checkPagePrivacy(wc, scriptMs))
+            yield* check
             // Don't let a script synthesize an unapproved click or form submission.
             // V8 refuses operations it can't establish are free of side effects.
             const response = (yield* cdp(wc, 'Runtime.evaluate', {
               expression: `(() => { ${code}\n})()`,
               throwOnSideEffect: true, returnByValue: true, silent: true, timeout: evaluateMs
             })) as { result?: { value?: unknown }; exceptionDetails?: unknown }
+            yield* check
             if (response.exceptionDetails || !response.result)
               return yield* Effect.fail(fail('Could not inspect this page without possible side effects. Use snapshot or the dedicated action tools.'))
             const result = response.result.value

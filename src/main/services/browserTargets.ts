@@ -1,14 +1,10 @@
+import { FIELD_PRIVACY_JS } from './browserPrivacy'
+
 // Run these scripts in a dedicated isolated world. The page shares the DOM, but cannot
 // read or replace the object holding the actual nodes or forge refs with DOM attributes.
 export const TARGET_WORLD = 1009
 
 export const INTERACTIVE = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[contenteditable=""],[contenteditable=true],[onclick]'
-
-export const PROTECTED_FIELD_JS = `
-  const protectedField = el => el.type === 'password' ||
-    /password|cc-|one-time-code|otp|cvc|cvv|card.?number|security.?code|verification.?code/i.test(
-      [el.autocomplete, el.name, el.id, el.placeholder, el.getAttribute('aria-label')].join(' '))
-`
 
 /** Shared by snapshots and viewport captures. Only the most recent observation is usable. */
 export const BEGIN_OBSERVATION_JS = `
@@ -124,18 +120,19 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const control = hit.closest(${JSON.stringify(INTERACTIVE)})
   if (control && control !== el && el.contains(control)) return null
 
-  ${PROTECTED_FIELD_JS}
+  ${FIELD_PRIVACY_JS}
+  const protectedField = el => fields.state.has(el)
   const subject = control || el
   const form = subject.form || subject.closest('form')
-  const scope = form || subject.closest('[role=dialog],dialog,fieldset,section,article,main') || document.body
+  const scope = form || subject.closest('[role=dialog],dialog,relatedet,section,article,main') || document.body
   const name = field => field.getAttribute('aria-label') || field.labels?.[0]?.innerText ||
     (!field.isContentEditable && !protectedField(field) && field.innerText) ||
     (field.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(field.type) && (field.value || field.alt)) || field.placeholder || field.title || field.name || ''
   const value = field => field.isContentEditable ? field.innerText : field.value
-  const fields = [...new Set([...(form?.elements || []), ...scope.querySelectorAll('input,textarea,select,[contenteditable=true],[contenteditable=""]')])]
+  const related = [...new Set([...(form?.elements || []), ...scope.querySelectorAll('input,textarea,select,[contenteditable=true],[contenteditable=""]')])]
   const submitControl = field => field.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]')
   const submits = !!form && submitControl(subject)
-  const submitter = submits ? subject : form && (editing || check === 'enter') ? fields.find(submitControl) : null
+  const submitter = submits ? subject : form && (editing || check === 'enter') ? related.find(submitControl) : null
   if (submitter?.disabled && (check === 'enter' || check === 'submit')) return null
   const account = document.querySelector('[data-account]') || document.querySelector('[aria-label*=account i],[aria-label*=profile i]')
   const accountName = account && [account.getAttribute('data-account'), name(account)].filter(Boolean).join(' · ')
@@ -144,20 +141,19 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const label = pageKey ? document.title : name(subject)
   const role = subject.matches('input:is([type=button],[type=submit],[type=reset],[type=image])') ? 'button' :
     subject.getAttribute('role') || subject.tagName.toLowerCase()
-  const privateValues = fields.filter(protectedField).map(value).filter(Boolean)
-  const redact = text => privateValues.reduce((out, secret) => out.replaceAll(secret, '[protected]'), text)
+  const redact = fields.clean
   const summary = [
     accountName && 'Account: ' + accountName,
     submitter && 'Submit: ' + name(submitter),
     destination && 'Destination: ' + destination,
-    ...fields.filter(field => field.type !== 'hidden').map(field =>
+    ...related.filter(field => field.type !== 'hidden').map(field =>
       name(field) + ': ' + (protectedField(field) ? '[protected]' : value(field))),
     scope !== document.body && !scope.querySelector('textarea,[contenteditable]') && scope.innerText
   ].filter(Boolean).join(' · ')
   // Keep the complete comparison inside this world. A field being filled is the only
   // allowed change, and only after the actual insert has happened.
   const seal = JSON.stringify([label, role, submits, accountName, destination, form?.action, subject.href,
-    subject.formAction, submitter?.formAction, submitter && name(submitter), fields.map(field =>
+    subject.formAction, submitter?.formAction, submitter && name(submitter), related.map(field =>
       [name(field), field === el && editing ? null : value(field), field.checked])])
   if (!point) {
     record.seal = seal

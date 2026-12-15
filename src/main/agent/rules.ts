@@ -4,6 +4,7 @@ import { MODULES, RULE_IDS, RULE_ITEMS, type ModuleId, type RuleId, type Rules, 
 import type { Bot } from '@shared/types'
 import { isReadOnlyCommand } from '../computer/policy'
 import { DENIED, ownsTool, type RunContext, type ToolModuleFactory } from './module'
+import { pressedLabel, typedLabel } from './browserActivity'
 import { scrubSecrets, shownText } from './secrets'
 
 export type AccessBot = Pick<Bot, 'name' | 'modules' | 'rules' | 'isPrimary'>
@@ -149,6 +150,8 @@ const computerDetail = (tool: string, a: Record<string, unknown>, target: Comput
 
 /** What the call will act on, for the card: its main arguments. */
 export const callDetail = (input: Record<string, unknown>, tool = '', target: ComputerTarget = {}): string => {
+  if (tool === 'mcp__browser__type') return `Type ${typedLabel(String(input.text ?? ''))} into ${input.ref}${input.submit ? ' and press Enter' : ''}`
+  if (tool === 'mcp__browser__press') return `Press ${pressedLabel(String(input.keys ?? ''))}`
   if (TOOL_RULES.get(tool) === 'computer.act') return computerDetail(tool.slice('mcp__computer__'.length), input, target)
   return DETAIL_KEYS.flatMap((k) => {
     const v = input[k]

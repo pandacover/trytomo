@@ -1323,7 +1323,7 @@ describe('rules', () => {
     await t.run(ComputerUse.use((c) => c.approve(first.id, true)))
     await settle(() => waitsOf(t).at(-1)?.kind === 'approval' && waitsOf(t).at(-1)!.id !== first.id)
     const second = waitsOf(t).at(-1)!
-    expect(second).toMatchObject({ title: 'Act on a web page', detail: 'hello · e2' })
+    expect(second).toMatchObject({ title: 'Act on a web page', detail: 'Type [text hidden] into e2' })
     await t.run(ComputerUse.use((c) => c.approve(second.id, false)))
     await t.waitForDone(1)
     expect(log).toContain('click e1')

@@ -64,7 +64,7 @@ describe('decide', () => {
   test('the card says what will be done and to what', () => {
     expect(decide(bot(), 'Bash', { command: 'del report.txt', description: 'Delete it' })).toMatchObject({ title: 'Run a command on your computer', detail: 'del report.txt' })
     expect(decide(bot(), 'Write', { file_path: 'C:\\a.txt', content: 'long' })).toMatchObject({ title: 'Create or overwrite a file', detail: 'C:\\a.txt' })
-    expect(decide(bot(), 'mcp__browser__type', { ref: 'e2', text: 'hi' })).toMatchObject({ title: 'Act on a web page', detail: 'hi · e2' })
+    expect(decide(bot(), 'mcp__browser__type', { ref: 'e2', text: 'hi' })).toMatchObject({ title: 'Act on a web page', detail: 'Type [text hidden] into e2' })
   })
 
   test('shell commands: read-only, irreversible (deleting, accounts, passwords, elevation), or other', () => {

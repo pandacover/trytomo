@@ -55,6 +55,7 @@ describe('the browser service', () => {
   const page = (css: { width: number; height: number }, scale: number) => {
     const commands: Array<{ method: string; params: Record<string, unknown> }> = []
     const resized: number[] = []
+    const privacy = { main: () => false, children: [] as Array<{ executeJavaScript: () => Promise<boolean> }>, captures: 0 }
     let onMessage: (e: unknown, method: string, params: Record<string, unknown>) => void = () => {}
     const image = (width: number, height: number) => ({
       getSize: () => ({ width, height }),
@@ -97,11 +98,15 @@ describe('the browser service', () => {
       isWaitingForResponse: () => false,
       once: () => {},
       on: (_: string, callback: (event: { isMainFrame: boolean }) => void) => { navigate = () => callback({ isMainFrame: true }) },
-      executeJavaScriptInIsolatedWorld: async (_: number, [{ code }]: [{ code: string }]) => runInContext(code, world),
+      executeJavaScriptInIsolatedWorld: async (id: number, [{ code }]: [{ code: string }]) => id === 1002 ? privacy.main() : runInContext(code, world),
       mainFrame: {
+        get framesInSubtree(): unknown[] { return [this, ...privacy.children] },
         executeJavaScript: async (js: string) => (js === 'innerWidth' ? css.width : js.startsWith('[innerWidth') ? [css.width, css.height] : { url: 'https://example.com/', title: 'Example', elements: '', text: '', scroll: { y: 0, height: css.height, viewport: css.height } })
       },
-      capturePage: async (r?: { width: number; height: number }) => (r ? image(Math.round(r.width * scale), Math.round(r.height * scale)) : image(Math.round(css.width * scale), Math.round(css.height * scale))),
+      capturePage: async (r?: { width: number; height: number }) => {
+        privacy.captures++
+        return r ? image(Math.round(r.width * scale), Math.round(r.height * scale)) : image(Math.round(css.width * scale), Math.round(css.height * scale))
+      },
       debugger: {
         on: (_: string, f: typeof onMessage) => void (onMessage = f),
         isAttached: () => true,
@@ -109,7 +114,7 @@ describe('the browser service', () => {
         sendCommand: async (method: string, params: Record<string, unknown> = {}) => void commands.push({ method, params })
       }
     } as unknown as import('electron').WebContents
-    return { wc, commands, resized, document, world, field, navigate: () => navigate(), frame: (data: string) => onMessage(null, 'Page.screencastFrame', { data, sessionId: 1 }) }
+    return { wc, commands, resized, privacy, document, world, field, navigate: () => navigate(), frame: (data: string) => onMessage(null, 'Page.screencastFrame', { data, sessionId: 1 }) }
   }
 
   const browserOn = async (wc: import('electron').WebContents) => {
@@ -158,6 +163,25 @@ describe('the browser service', () => {
     expect(p.resized).toEqual([])
     await rt.runPromise(b.click({ observation: shot.observation, x: 300, y: 200 }))
     expect(pressedAt(p.commands)).toEqual({ x: 300, y: 200 })
+  })
+
+  test('protected fields block screenshots, region captures and script extraction, including in child frames', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    p.privacy.main = () => true
+    expect((await rt.runPromise(Effect.flip(b.screenshot()))).message).toContain('protected field')
+    expect((await rt.runPromise(Effect.flip(b.evaluate('return document.activeElement.value')))).message).toContain('protected field')
+    p.privacy.main = () => false
+    p.privacy.children.push({ executeJavaScript: async () => true })
+    expect((await rt.runPromise(Effect.flip(b.screenshot({ x: 0, y: 0, width: 30, height: 10 })))).message).toContain('protected field')
+    expect(p.privacy.captures).toBe(0)
+    p.privacy.children.length = 0
+    p.privacy.main = () => p.privacy.captures > 0
+    expect((await rt.runPromise(Effect.flip(b.screenshot()))).message).toContain('protected field')
+    expect(p.privacy.captures).toBe(1)
+    p.privacy.main = () => { throw new Error('private page error') }
+    expect((await rt.runPromise(Effect.flip(b.screenshot()))).message).toContain('Could not check')
+    expect(p.privacy.captures).toBe(1)
   })
 
   test('an unknown key fails and sends nothing; a known one is pressed', async () => {
