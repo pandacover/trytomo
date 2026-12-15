@@ -790,7 +790,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'pointer_path',
-      'Draw a continuous left-button path in the latest full screenshot. Give 2–64 points per stroke and 80–2000 ms. Group strokes only if the platform can verify the drawing surface and selected drawing tool. Maximum 4 strokes, 128 points and 4000 ms total. Ends the batch. Inspect the result before continuing.',
+      'Draw a continuous left-button path in the latest full screenshot. Give 2–64 points per stroke and 80–2000 ms. A stroke can return to its starting point. Group strokes only if the platform can verify the drawing surface and selected drawing tool. Maximum 4 strokes, 128 points and 4000 ms total. Ends the batch. Inspect the result before continuing.',
       pathInput,
       async (a) => {
         const progress = { attempted: 0, completed: 0 }

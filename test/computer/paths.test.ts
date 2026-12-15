@@ -47,6 +47,64 @@ const setup = async (checksPathSurface = true) => {
     hook: (f: typeof run) => { run = f }, move: () => { cursor = { x: 800, y: 800 } } }
 }
 
+// A closed outline from the reported failure. A fresh screenshot is 1024×576
+// while the native screen is 1920×1080. The last vertex returns to the first.
+const outline = {
+  duration_ms: 1800,
+  points: [[421,290], [400,260], [399,225], [403,182], [432,208], [459,198], [486,208],
+    [516,182], [520,225], [517,260], [497,290], [470,302], [444,301], [421,290]].map(([x,y]) => ({ x: x!, y: y! }))
+}
+
+for (const name of ['windows', 'macos', 'linux'] as const) {
+  test(name + ' single strokes can close or nearly close on a canvas without classifying the selected tool', async () => {
+    const screen = { x: 0, y: 0, width: 1920, height: 1080 }
+    const window = { ...fakeShot.window, id: 'editor', bounds: { x: 4, y: 36, width: 1873, height: 993 }, screen }
+    const canvas = { ...window.bounds, type: 'Canvas', name: 'Drawing canvas', enabled: true, modal: false,
+      hitId: 'canvas', nativeId: 'image', actions: [name === 'macos' ? 'Press' : 'invoke'],
+      ancestors: [{ type: 'Document', name: 'Page' }] }
+    const sent: PathSample[][] = []
+    let cursor = { x: 0, y: 0 }, scans = 0
+    const h = await harness({
+      name, screenshot: async () => ({ ...fakeShot, screen, window }), cursor: async () => cursor,
+      restoreFocus: async () => window, foreground: async () => window,
+      checksPathSurface: name === 'windows',
+      verifyCanvasStroke: name === 'windows' ? async () => { throw Error('unexpected tool lookup') } : undefined,
+      pointAt: async () => ({ window, control: canvas }),
+      uiTree: async () => { scans++; return { window, elements: [], truncated: true } },
+      pointerPath: async (points, _, __, guard) => {
+        if (name === 'windows') expect(guard).toEqual({ hitId: 'canvas' })
+        sent.push([...points])
+        cursor = points.at(-1)!
+      }
+    })
+    const r = await h.reply()
+    for (const offset of [0, 1]) {
+      const points = [...outline.points.slice(0, -1), { x: 421 + offset, y: 290 }]
+      await r.tool('look_at_screen')
+      const result = await r.tool('pointer_path', { paths: [{ ...outline, points }] })
+      expect(textOf(result)).toContain('finished')
+      expect(sent).toHaveLength(offset + 1)
+      const actual = sent[offset]!
+      for (const pt of points)
+        expect(actual.some(p => p.x === Math.round(pt.x * 1.875) && p.y === Math.round(pt.y * 1.875))).toBeTrue()
+      expect(actual.at(-1)?.ms).toBe(1800)
+    }
+    expect(scans).toBe(0)
+  })
+}
+
+test('a tiny loop and an intermediate point outside the window have distinct errors before input', async () => {
+  const { r, sent } = await setup()
+  for (const [x, reason] of [[11, '8 native pixels'], [700, 'outside the active window']] as const) {
+    await r.tool('look_at_screen')
+    const points = [{ x: 10, y: 50 }, { x, y: 50 }, { x: 10, y: 50 }]
+    const result = await r.tool('pointer_path', { paths: [{ points, duration_ms: 200 }] })
+    expect(result).toMatchObject({ isError: true })
+    expect(textOf(result)).toContain(reason)
+  }
+  expect(sent).toHaveLength(0)
+})
+
 test('a continuous curve retains every vertex and its requested endpoint time', () => {
   const { points, duration_ms } = stroke()
   const path = samplePath(points, duration_ms)
@@ -268,7 +326,7 @@ for (const [name, action] of [['macos', 'Press'], ['linux', 'invoke']] as const)
   })
 }
 
-test('a Windows web canvas with a click handler needs native stroke verification and one selected drawing tool', async () => {
+test('Windows only needs a selected tool for a grouped request or an indirect canvas lookup', async () => {
   const window = { ...fakeShot.window, id: 'editor', bounds: fakeShot.screen }
   const area = { ...fakeShot.screen, type: 'Document', name: 'Page', id: 2, nativeId: 'doc' }
   const brush = { ...fakeShot.screen, type: 'Button', name: 'Draw', id: 4, checked: true, nativeId: 'tool' }
@@ -288,7 +346,8 @@ test('a Windows web canvas with a click handler needs native stroke verification
       return proof
     },
     pointerPath: async (_, __, ___, guard) => {
-      expect(guard).toEqual({surface: 2, tool: 4, canvas: {hitId:'canvas', brush}})
+      if (lookup.control) expect(guard).toEqual({hitId:'canvas'})
+      else expect(guard).toEqual({surface: 2, tool: 4, canvas: {hitId:'canvas', brush}})
       sent++
     }
   })
@@ -307,6 +366,7 @@ test('a Windows web canvas with a click handler needs native stroke verification
   elements = [area, {...brush, name: 'Rectangle'}]
   expect((await Effect.runPromise(Effect.result(makeControl(p).drag(20,100,100,100))))._tag).toBe('Success')
   expect(drags).toBe(1)
+  lookup = { window, control: null, reason: 'unsafe_ancestor' }
   elements = [area, brush]
   proof = null
   expect((await draw())._tag).toBe('Failure')
@@ -318,7 +378,7 @@ test('a Windows web canvas with a click handler needs native stroke verification
     [area, brush, {...area,id:3}], [{...area,width:40},brush], [area,{...brush,name:'Share'}]]) {
     expect((await draw())._tag).toBe('Failure')
   }
-  expect(verified).toBe(4)
+  expect(verified).toBe(3)
   expect(sent).toBe(3)
 })
 
@@ -358,8 +418,8 @@ test('drags and unverified paths cannot substitute for a button click', async ()
     expect(await r.tool('drag', { from_x: 10, from_y: 10, to_x, to_y: 10 })).toMatchObject({ isError: true })
   }
   await path([start, { x: 11, y: 10 }])
-  await path([start, { x: 40, y: 10 }, start])
   hit = true
+  await path([start, { x: 40, y: 10 }, start])
   await path([start, { x: 60, y: 10 }])
   await r.tool('look_at_screen')
   expect(await r.tool('drag', { from_x: 10, from_y: 10, to_x: 60, to_y: 10 })).toMatchObject({ isError: true })

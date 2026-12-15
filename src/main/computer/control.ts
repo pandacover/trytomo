@@ -256,24 +256,23 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       const hit = yield* lift(() => p.pointAt!(x, y, 1500, 'click'))
       const target = hit?.control
       const owned = hit && current(hit.window) && !hit.window.modal
-      let canvas = false
       if (owned && !hit.reason) {
         if (!target) return
         if (target.enabled !== false && !target.modal && containsPath(target, [{ x, y }]) &&
             !activator(target) && !target.ancestors?.some(activator) && !isConsequential(target.name)) {
           if (!target.actions?.length || (target.type !== 'Canvas' &&
               !target.actions.some(a => /^(?:ax)?(?:press|invoke|click|open|toggle|activate|confirm|other)$/i.test(a) || isConsequential(a)))) return
-          // AX and AT-SPI verify the canvas label and document ancestry in
-          // the point lookup. Windows verifies strokes separately below.
+          // A direct canvas hit is enough for one gesture. A toolbar lookup
+          // is only needed for grouped paths or the fallback below.
           const inDocument = w.bounds && hit.window.bounds && target.ancestors?.some(a => a.type === 'Document')
-          canvas = !!(w.id && target.hitId && target.nativeId && target.enabled && target.modal === false &&
+          const canvas = !!(w.id && target.hitId && target.nativeId && target.enabled && target.modal === false &&
             target.type === 'Canvas' && canvasPattern.test(target.name) && containsPath(target, points) &&
             inDocument && target.actions.length === 1 && /^(invoke|press)$/i.test(target.actions[0]!))
-          if (canvas && (!stroke || !p.verifyCanvasStroke)) return
+          if (canvas) return stroke && p.checksPathSurface ? { hitId: target.hitId! } : undefined
         }
       }
       if (stroke && p.verifyCanvasStroke && p.checksPathSurface && w.id && owned &&
-          (canvas || (!target && hit.reason === 'unsafe_ancestor'))) {
+          !target && hit.reason === 'unsafe_ancestor') {
         const tree = yield* lift(() => p.uiTree(400))
         // A tree-wide modal flag can come from an inline color row. Only
         // the native verifier can rule out a dialog over the actual hit.
@@ -312,9 +311,13 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     const strokes = []
     for (const { points, duration_ms } of paths) {
       const mapped = yield* Effect.forEach(points, ({ x, y }) => toScreen(x, y))
+      // Segments are straight and the frame is convex. Check every vertex,
+      // then let samplePath measure movement over the whole stroke, including loops.
+      if (!containsPath(frame.window.bounds, mapped))
+        return yield* new ControlError({ message: 'A path point is outside the active window. Check the screenshot coordinates.' })
       const samples = samplePath(mapped, duration_ms)
-      if (!samples.length || (!guarded && !movedBeyondClick(samples[0]!, samples.at(-1)!)) || !containsPath(frame.window.bounds, samples))
-        return yield* new ControlError({ message: 'Each path must move inside the active window.' })
+      if (!samples.length)
+        return yield* new ControlError({ message: 'A stroke must move at least 8 native pixels from its start. It may return to the starting point.' })
       strokes.push(samples)
     }
     const signal = AbortSignal.any([cancelled, gate.signal, AbortSignal.timeout(6500)])

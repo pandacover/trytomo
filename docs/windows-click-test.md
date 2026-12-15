@@ -46,7 +46,7 @@ For a live check, start a blank drawing, select Rectangle and ask Tomo to click 
 
 ## Freehand strokes on a web canvas
 
-Windows may report a web canvas as an unnamed image that supports Invoke. A click handler alone does not establish a drawing surface. For a stroke, the adapter checks the image's accessible fallback text, its enclosing document and a selected drawing tool in that same document. The tool may be one of several toggles in a group. The native check runs again at the start of the stroke after moving the pointer. A single click or a drag within the verified canvas does not need the selected brush check.
+Windows may report a web canvas as an unnamed image that supports Invoke. A click handler alone does not establish a drawing surface. For one stroke, the adapter checks the image's accessible fallback text, its enclosing document and the bounds of the entire path. It rechecks the same canvas after moving the pointer. A closed outline can finish where it started. Grouped strokes and the fallback for an indirect canvas hit also require a selected drawing tool in that document.
 
 The click fixture covers a selected Draw toggle, a canvas with a click handler and a full-size event delegation wrapper. A changed tool, different document, popup, link, extra control or changed canvas must prevent the press. Every sampled point must stay inside the canvas, even when both endpoints fit. The stroke fixture checks that the host passes the full path to the verifier, leaves an existing user drag alone and recovers a failed release.
 

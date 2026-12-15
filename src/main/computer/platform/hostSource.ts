@@ -299,7 +299,7 @@ public static class ChatV2Host
                 catch { return null; } // Never return provider errors or an incomplete history scope.
             case "verifyCanvasStroke": return VerifyCanvasStroke(Int(p, "surface"), ExpectedBrush(p), Int(p,"x"), Int(p,"y"));
             case "pointerPath": return PointerPath(p["points"] as object[], Int(p, "surface"), Int(p, "tool"), Str(p, "marker"),
-                p.ContainsKey("canvas") ? (Dictionary<string, object>)p["canvas"] : null);
+                p.ContainsKey("canvas") ? (Dictionary<string, object>)p["canvas"] : null, Str(p, "hitId"));
             case "drag": return Drag(Int(p, "x1"), Int(p, "y1"), Int(p, "x2"), Int(p, "y2"));
             case "scroll": return Scroll(Int(p, "x"), Int(p, "y"), Int(p, "dy", 0), Int(p, "dx", 0));
             case "type": TypeText(Str(p, "text")); return true;
@@ -835,7 +835,7 @@ public static class ChatV2Host
 
     // Keep the press and its release in one serial request. A cancel invalidates
     // queued requests, so a separate "release" could itself be dropped.
-    static object PointerPath(object[] points, int surface, int tool, string marker, Dictionary<string, object> canvas = null)
+    static object PointerPath(object[] points, int surface, int tool, string marker, Dictionary<string, object> canvas = null, string hitId = "")
     {
         if (points == null || points.Length < 2 || points.Length > 192 || inputWindow == IntPtr.Zero || !haveBounds)
             throw new Exception("No prepared path or window");
@@ -864,7 +864,15 @@ public static class ChatV2Host
                 if (!held)
                 {
                     System.Threading.Thread.Sleep(30);
-                    if (canvas != null)
+                    if (hitId.Length > 0)
+                    {
+                        // A direct hit binds the canvas, its bounds, document and
+                        // native owner. Recheck it after hover before pressing.
+                        if (surface != 0 || tool != 0 || canvas != null ||
+                            Str(LabelledHit(inputWindow, next.X, next.Y, 1500), "hitId") != hitId)
+                            throw new Exception("The drawing surface changed before the press");
+                    }
+                    else if (canvas != null)
                     {
                         var brush = ExpectedBrush(canvas);
                         if (Int(brush, "id") != tool || Str(canvas, "hitId").Length == 0 ||

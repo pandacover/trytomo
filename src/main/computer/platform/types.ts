@@ -174,7 +174,9 @@ export interface PathSample {
   ms: number
 }
 
-export interface PathGuard {
+/** One direct surface hit or a retained surface and tool for grouped paths. */
+export type PathGuard = { hitId: string; surface?: never; tool?: never; canvas?: never } | {
+  hitId?: never
   surface: number
   tool: number
   /** Bind a nested canvas and the selected tool to the native pre-press check. */

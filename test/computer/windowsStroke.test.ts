@@ -32,6 +32,11 @@ public static class StrokeTest {
     static void CheckPathSurface(int s, int t, int x, int y) {}
     static Dictionary<string,object> ExpectedBrush(Dictionary<string,object> canvas) { return canvas; }
     static string Str(Dictionary<string,object> p, string key) { return "canvas"; }
+    static int rechecks;
+    static Dictionary<string,object> LabelledHit(IntPtr win, int x, int y, int budget) {
+        rechecks++;
+        return new Dictionary<string,object>();
+    }
     static object[] verified;
     static string VerifyCanvasStroke(int s, Dictionary<string,object> brush, int x, int y, object[] points) {
         verified = points;
@@ -62,6 +67,11 @@ ${methods}
         try { PointerPath(points, 1, 0, marker, new Dictionary<string,object>()); } catch (Exception) {}
         if (verified != points) throw new Exception("lost path during canvas verification");
         if (releases != 0 || held || File.Exists(marker)) throw new Exception("pressed a changed canvas");
+        try { PointerPath(points, 0, 0, marker, null, "stale"); } catch (Exception) {}
+        if (rechecks != 1 || releases != 0 || held || File.Exists(marker)) throw new Exception("pressed a replaced surface");
+        PointerPath(points, 0, 0, marker, null, "canvas");
+        if (rechecks != 2 || held || releases != 1 || File.Exists(marker)) throw new Exception("direct surface was not released");
+        releases = 0;
         refusePress = true;
         try { PointerPath(points, 0, 0, marker); } catch (Exception) {}
         if (releases != 0 || File.Exists(marker)) throw new Exception("released without ownership");
