@@ -4,6 +4,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
+import { startObservation } from '../initialObservation'
 import { toolLogInput } from '../browserActivity'
 import { BUILTINS } from './builtins'
 import { browserAction, desktopAction, desktopBatch, type BrowserDraft, type PlannedCall } from './batch'
@@ -373,6 +374,7 @@ interface CallOutcome {
 export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): Query => {
   const trace = o.computerTrace
   let socket = computerSocket(o)
+  let initial: ReturnType<typeof startObservation> | undefined
   const out = new Channel<SDKMessage>()
   const userAbort = o.abortController ?? new AbortController()
   /** Aborted by interrupt() (the reply ends with its work kept) or by the user's abort. */
@@ -762,6 +764,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const client: ClientOptions = {
           ...clientOptions(step.signal),
           timing: trace,
+          initialInput: attempt === 0 ? initial?.take : undefined,
           onOpen: () => { opened = true; connected() },
           onRequest: () => {
             onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
@@ -1036,6 +1039,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const main = async () => {
     try {
       if (setupError) throw setupError
+      // The pilot uses HTTP. Never put temporary context into socket continuation state.
+      if (!socket && o.initialObservation && !step.signal.aborted && !userAbort.signal.aborted)
+        initial = startObservation(o.initialObservation, step.signal, trace)
       if (o.loadEfforts && !step.signal.aborted) {
         // The catalog request is shared. Stop this worker without cancelling another worker's lookup.
         const stopped = Promise.withResolvers<undefined>()
@@ -1076,6 +1082,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const shutdown = () =>
     (shut ??= (async () => {
       closed = true
+      initial?.close()
       socket?.close()
       userAbort.signal.removeEventListener('abort', onAbort)
       await Promise.allSettled(servers.map((s) => s.ready.then(() => s.close())))

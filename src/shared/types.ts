@@ -823,6 +823,8 @@ export type RecordReply = { ok: true; data?: ArrayBuffer; seconds?: number } | {
 
 export interface BrowserApi {
   attach(webContentsId: number): Promise<void>
+  /** The single panel may move between chats without replacing its guest. */
+  setPanelSession(webContentsId: number, sessionId: string | null): Promise<void>
   /** Saves a screenshot of the page (or a region, in page CSS pixels) as a pending attachment. */
   screenshot(rect?: { x: number; y: number; width: number; height: number }): Promise<Attachment>
   /** PNG data URL of a page region, for compositing annotations. */

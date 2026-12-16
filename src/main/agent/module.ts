@@ -21,6 +21,11 @@ export type ReplyActivity =
   | { kind: 'tool'; name: string }
 
 export interface ToolModule {
+  /** A transient, authorized read for this reply only. Revalidate at the send boundary. */
+  readonly initialObservation?: (signal: AbortSignal) => Promise<{
+    read: () => Promise<string | null>
+    discard?: () => void
+  } | null>
   /** Transient runtime state, separate from the saved steps and the model's context. */
   readonly activity?: (event: ReplyActivity) => void
   /** The MCP server name; the model sees its tools as `mcp__<name>__<tool>`. */

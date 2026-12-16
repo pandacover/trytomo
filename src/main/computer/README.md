@@ -109,9 +109,13 @@ The Windows host (`host.ps1` and `host.cs`) is inlined in `platform/hostSource.t
 - `bun test test/chat.test.ts -t "computer use"`: computer replies through the chat, with a fake `query` and platform.
 - `node test/computer/e2e.mjs <playwright-core dir> [out dir]`, after `bun run build`: the hidden app with a scripted model and a fake platform (`CHAT_V2_FAKE_COMPUTER`). It clicks Approve and Deny (in the chat and in the notch), Show-me Done, Can't find it and Do it for me, the mode chip, a click inside a moving spotlight, drags the callout, checks the live step line, uses the notch and its Stop, and Stop, and captures the cards. Then Point: hover, Esc, a second start, a click on a control and a box, with the fake platform's `pointAt` and `capture`; the note reaches the scripted model. With a stand-in pointer it checks the overlay takes the mouse only over its controls.
 
+## One-time initial observation
+
+The [Phase 2 pilot](../../../docs/phase2-observation.md) uses `TOMO_INITIAL_OBSERVATION=1` on the HTTP worker path. This opt-in experiment supplies a fresh authorized page or compact desktop control list to the first request. Continuous capture remains off. See the [independent visibility replay](../../../docs/phase2-visibility.md) for hidden-panel input delays.
+
 ## Local worker timings
 
-Tracing is off by default. To measure one kind of task, start Tomo with `TOMO_COMPUTER_TRACE` set to exactly `browser`, `review`, `excalidraw`, `resolve`, `draft`, `form`, `switch`, `search` or `document`. The setting labels **every reply with the built-in computer or browser module** in that process. Use a dedicated session, repeat the same task from a reset starting state, and restart without the setting to stop. This only instruments work you initiate. Normal worker requests still use your model account.
+Tracing is off by default. To measure one kind of task, start Tomo with `TOMO_COMPUTER_TRACE` set to exactly `browser`, `review`, `nonvisual`, `excalidraw`, `resolve`, `draft`, `form`, `switch`, `search` or `document`. The setting labels **every reply with the built-in computer or browser module** in that process. Use a dedicated session, repeat the same task from a reset starting state, and restart without the setting to stop. This only instruments work you initiate. Normal worker requests still use your model account.
 
 Each reply appends one line to `computer-traces.jsonl` in Tomo's user data directory, beside `sessions`. Delete the file when finished. The collector accepts only fixed categories, counts and elapsed times. It never saves prompts, inputs, titles, images, error text, timestamps or session, request and tool IDs. It has no upload path.
 

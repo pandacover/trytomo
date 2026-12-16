@@ -92,7 +92,7 @@ describe('the browser service', () => {
       if (immediate) deliver(pending.splice(0))
     }
     const world = createContext({
-      crypto, document, location: { href: 'https://example.com/' },
+      crypto, URLSearchParams, document, location: { href: 'https://example.com/' },
       innerWidth: css.width, innerHeight: css.height, scrollX: 0, scrollY: 0, devicePixelRatio: scale, visualViewport: null,
       getComputedStyle: () => ({ opacity: '1' }),
       addEventListener() {}, removeEventListener() {},
@@ -210,6 +210,107 @@ describe('the browser service', () => {
       ['Input.dispatchKeyEvent', 'keyUp', 'Enter', 13]
     ])
   })
+
+  test('a quiet startup read needs the current guest and session, then provides a usable first action ref', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b, events } = await browserOn(p.wc)
+    const by = { sessionId: 'job', messageId: 'reply' }
+    const read = () => b.initialSnapshot!(by, new AbortController().signal)
+    let focused = false
+    p.wc.focus = () => { focused = true }
+    expect(await read()).toBeNull()
+    await rt.runPromise(b.setPanelSession!(2, by.sessionId))
+    expect(await read()).toBeNull()
+    await rt.runPromise(b.setPanelSession!(1, 'another'))
+    expect(await read()).toBeNull()
+    await rt.runPromise(b.setPanelSession!(1, by.sessionId))
+    const initial = (await read())!
+    expect(await b.initialSnapshot!({ ...by, messageId: 'other' }, new AbortController().signal)).toBeNull()
+    expect(await initial.valid()).toBe(true)
+    expect(focused).toBe(false)
+    expect(events).toEqual([])
+    expect(p.commands).toEqual([])
+    const ref = initial.snapshot.elements.match(/^\[(.*?)\]/)![1]!
+    await rt.runPromise(b.status('Clicking', by))
+    await rt.runPromise(b.click({ ref }))
+    expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
+    await rt.runPromise(b.release(by))
+  })
+
+  for (const stage of ['before input', 'approval', 'hover'])
+    test('promoted startup references expire when the panel changes sessions during ' + stage, async () => {
+      const p = page({ width: 800, height: 600 }, 1)
+      const { rt, b } = await browserOn(p.wc)
+      const by = { sessionId: 'job', messageId: 'reply' }
+      await rt.runPromise(b.setPanelSession!(1, by.sessionId))
+      const initial = (await b.initialSnapshot!(by, new AbortController().signal))!
+      expect(await initial.valid()).toBe(true)
+      const ref = initial.snapshot.elements.match(/^\[(.*?)\]/)![1]!
+      await rt.runPromise(b.status('Clicking', by))
+      const switchPanel = async () => {
+        await rt.runPromise(b.setPanelSession!(1, 'another'))
+        // Switching back must not revive old references.
+        await rt.runPromise(b.setPanelSession!(1, by.sessionId))
+      }
+      if (stage === 'before input') await switchPanel()
+      const send = p.wc.debugger.sendCommand.bind(p.wc.debugger)
+      p.wc.debugger.sendCommand = async (method, params) => {
+        const result = await send(method, params)
+        if (stage === 'hover' && p.commands.at(-1)?.params.type === 'mouseMoved') await switchPanel()
+        return result
+      }
+      const error = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async () => {
+        if (stage === 'approval') await switchPanel()
+        return true
+      } })))
+      expect(error.stale).toBe(true)
+      expect(p.commands.map(c => c.params.type)).toEqual(stage === 'hover' ? ['mouseMoved'] : [])
+      const fresh = await rt.runPromise(b.snapshot)
+      await rt.runPromise(b.click({ ref: fresh.elements.match(/^\[(.*?)\]/)![1]! }))
+      expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
+      await rt.runPromise(b.release(by))
+    })
+
+  test('startup observation redacts sensitive values and their echoes without capturing pixels', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const by = { sessionId: 'job', messageId: 'reply' }
+    p.field.type = 'password'
+    p.field.value = 'private-canary'
+    p.document.body.innerText = 'Echo ' + p.field.value
+    await rt.runPromise(b.setPanelSession!(1, by.sessionId))
+    const initial = (await b.initialSnapshot!(by, new AbortController().signal))!
+    expect(await initial.valid()).toBe(true)
+    expect(initial.snapshot.elements).toContain('protected filled')
+    expect(JSON.stringify(initial.snapshot)).not.toContain(p.field.value)
+    expect(p.privacy.captures).toBe(0)
+    await rt.runPromise(b.release(by))
+  })
+
+  for (const change of ['abort', 'session', 'tab', 'navigation', 'dialog', 'focus', 'field', 'discard', 'release'])
+    test('startup reads fail silently and release ownership on ' + change, async () => {
+      const p = page({ width: 800, height: 600 }, 1)
+      const { rt, b, events } = await browserOn(p.wc)
+      const by = { sessionId: 'job', messageId: 'reply' }
+      const stop = new AbortController()
+      await rt.runPromise(b.setPanelSession!(1, by.sessionId))
+      const initial = (await b.initialSnapshot!(by, stop.signal))!
+      if (change === 'abort') stop.abort()
+      if (change === 'session') await rt.runPromise(b.setPanelSession!(1, 'other'))
+      if (change === 'tab') await rt.runPromise(b.attach(2))
+      if (change === 'navigation') p.navigate()
+      if (change === 'dialog') p.mutate({ tagName: 'DIALOG', open: true, parentNode: p.document.body }, false)
+      if (change === 'focus') p.document.activeElement = {}
+      if (change === 'field') p.field.value = 'edited'
+      if (change === 'discard') initial.discard()
+      if (change === 'release') await rt.runPromise(b.release(by))
+      expect(await initial.valid()).toBe(false)
+      expect(events).toEqual([])
+      expect(p.commands).toEqual([])
+      const next = { ...by, messageId: 'next' }
+      await rt.runPromise(b.status('Reading', next))
+      await rt.runPromise(b.release(next))
+    })
 
   test('refs cannot migrate across revisions, tab changes, navigation or replies', async () => {
     const p = page({ width: 800, height: 600 }, 1)

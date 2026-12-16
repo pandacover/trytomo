@@ -712,6 +712,8 @@ export class Chat extends Context.Service<
                 messageId: assistant.id,
                 model: runOn,
                 effort: requested,
+                initialTask: opening && session.kind === 'worker' && asked?.role === 'user' && (!asked.authorBotId || asked.post?.kind === 'task') &&
+                  !browserLesson && mode !== 'teach' ? asked.content : undefined,
                 adaptiveCeiling: process.env.TOMO_COMPUTER_ADAPTIVE === '1' && !session.effort &&
                   (usesComputer || moduleOn(session, bot, 'browser')) ? preferred : undefined,
                 instructions,
@@ -1130,6 +1132,7 @@ export class Chat extends Context.Service<
           const running = [...runningReplies.values()].find((r) => r.sessionId === sessionId)
           if (running) {
             inbox.set(sessionId, [...(inbox.get(sessionId) ?? []), turn.id])
+            revokeInput(running.messageId)
             if (mode) yield* setComputerMode({ ...running, mode, inherited: true })
           }
           return yield* drain(sessionId)

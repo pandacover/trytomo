@@ -1,5 +1,5 @@
-// bun scripts/bench-desktop.ts --native search|form [--separate]
-// bun scripts/bench-desktop.ts --native editor BUILT_EDITOR_DIR [--path]
+// bun scripts/bench-desktop.ts --native search|form [--separate] [--initial|--observe-first]
+// bun scripts/bench-desktop.ts --native editor BUILT_EDITOR_DIR [--path] [--initial|--observe-first]
 // Run on a dedicated desktop. Sends real input to a fresh standalone window.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -7,10 +7,16 @@ import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { makePlatform } from '../src/main/computer/platform'
+import { ComputerTrace } from '../src/main/computer/trace'
+import { startObservation } from '../src/main/agent/initialObservation'
 import { disposeAll, harness, textOf } from '../test/computer/fakes'
 import { calls, fakeApi, opts, run, text, toolResults } from '../test/fakeResponses'
 
 const [, , flag, scenario, assets] = process.argv
+const initial = process.argv.includes('--initial')
+const observeFirst = process.argv.includes('--observe-first')
+if (initial && observeFirst) throw Error('Choose --initial or --observe-first')
+const pilot = initial || observeFirst
 if (flag !== '--native' || !['win32', 'darwin'].includes(process.platform) ||
     (scenario !== 'search' && scenario !== 'form' && !(scenario === 'editor' && assets)))
   throw Error('Use --native search, --native form or --native editor BUILT_EDITOR_DIR on a dedicated Windows or macOS desktop')
@@ -42,8 +48,10 @@ try {
     }
     const w = await check()
     stage = 'native controls'
-    const tree = await platform.uiTree(400)
-    if (tree.window.id !== w.id) throw Error()
+    // Only the original harness reads controls before the timer. The pilot
+    // must obtain them through the module under test.
+    const tree = pilot ? null : await platform.uiTree(400)
+    if (tree && tree.window.id !== w.id) throw Error()
     let frame: { width: number; height: number } | undefined
     const h = await harness({
       ...platform,
@@ -69,10 +77,29 @@ try {
         }
       }
       try {
+        let rectangle = tree?.elements.find(e => e.name === 'Rectangle' && /radio/i.test(e.type))?.id
+        if (pilot) {
+          stage = 'observe editor'
+          const trace = new ComputerTrace()
+          const observation = initial && startObservation({ source: 'computer', prepare: r.mod.initialObservation! }, r.ctx.signal, trace)
+          const id = (content: string) => Number(/^(\d+) \S*radio\S* "Rectangle"/im.exec(content)?.[1]) || undefined
+          const first = observation ? await observation.take() : undefined
+          if (observation) observation.close()
+          rectangle = first?.includes(title) ? id(first) : undefined
+          const usable = !!rectangle
+          if (!usable) {
+            await check()
+            const read = await r.tool('ui_elements', { name: 'Rectangle' })
+            if ('denied' in read || read.isError || !textOf(read).includes(title)) throw Error()
+            rectangle = id(textOf(read))
+          }
+          const timing = trace.finish()
+          console.log('Editor observation', JSON.stringify({ mode: initial ? 'initial' : 'observe-first',
+            usable, explicitReads: usable ? 0 : 1, elapsedMs: timing.totalMs, initialRead: timing.initialRead }))
+        }
         stage = 'select rectangle'
-        const tool = tree.elements.find(e => e.name === 'Rectangle' && /radio/i.test(e.type))
-        if (!tool) throw Error()
-        await action('click', { element: tool.id, screenshot: false })
+        if (!rectangle) throw Error()
+        await action('click', { element: rectangle, screenshot: false })
         await sleep(350)
         stage = 'select stroke'
         await check()
@@ -97,7 +124,9 @@ try {
     }
     if (scenario === 'search' || scenario === 'form') {
       stage = 'keyboard sequence'
+      const trace = pilot ? new ComputerTrace() : undefined
       const mod = h.cu.module({
+        computerTrace: trace,
         sessionId: 'search', messageId: 'trial', signal: AbortSignal.timeout(10000),
         step: async () => {}, attach: async () => {}
       }, { mode: h.mode })
@@ -110,10 +139,28 @@ try {
         ? [fill('Subject', 'Spring'), key('tab', 'City'), fill('City', 'Paris')]
         : [key(process.platform === 'win32' ? 'ctrl+f' : 'cmd+f', 'Find'), fill('Find', 'paragraph')]
       const plans = process.argv.includes('--separate') ? actions.map(action => calls([action])) : [calls(actions)]
-      const api = fakeApi(...plans, text('Done'))
+      // Inspect the actual outgoing payload before allowing a scripted input.
+      // Find starts closed, so Replace identifies its untouched document.
+      const expected = scenario === 'search' ? ['Replace'] : ['Subject', 'City']
+      const usable = (value: unknown) => {
+        const data = JSON.stringify(value)
+        return data.includes(title) && expected.every(label => data.includes(label))
+      }
+      let explicitRead = false
+      const next = () => plans.shift() ?? text('Done')
+      const api = pilot ? fakeApi(({ body }) => {
+        if (initial && usable(body.input)) return next()
+        explicitRead = true
+        return calls([{ name: 'mcp__computer__ui_elements', id: 'read' }])
+      }, ({ body }) => {
+        if (explicitRead && !usable(body.input.at(-1)?.output)) return text('No matching observation')
+        return next()
+      }, ...Array.from({ length: plans.length }, () => next)) : fakeApi(...plans, text('Done'))
       const before = performance.now()
       try {
         const results = toolResults(await run(scenario === 'search' ? 'Find paragraph' : 'Fill the draft', opts(api.fetch, {
+          computerTrace: trace,
+          initialObservation: initial ? { source: 'computer', prepare: mod.initialObservation! } : undefined,
           mcpServers: { computer: mod.server },
           canUseTool: async (name, input, o) => {
             await check()
@@ -121,6 +168,16 @@ try {
           }
         })))
         console.log('Sequence ms', Math.round(performance.now() - before))
+        if (trace) {
+          const m = trace.finish()
+          const first = m.responses.findIndex(row => row.executed > 0)
+          console.log('Scripted observation', JSON.stringify({ mode: initial ? 'initial' : 'observe-first',
+            initialRead: m.initialRead, explicitReads: Number(explicitRead), calls: api.requests.length,
+            callsThroughInput: first < 0 ? null : first + 1, firstActionMs: m.firstActionMs, totalMs: m.totalMs }))
+          if (explicitRead && results.shift()?.is_error) process.exitCode = 1
+          if (first !== Number(explicitRead) || api.requests.length !== (process.argv.includes('--separate') ? actions.length : 1) + Number(explicitRead) + 1)
+            process.exitCode = 1
+        }
         if (results.length !== (scenario === 'form' ? 3 : 2) || results.some(r => r.is_error || r.skipped || !textOf(r).includes('Local check: verified')))
           process.exitCode = 1
       } finally { await mod.end?.() }

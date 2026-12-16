@@ -144,6 +144,7 @@ export const CHANNELS: Record<string, Allowed | Refused> = {
   'updates:install': atComputer('Install the update on the computer: Tomo restarts there.'),
 
   'browser:attach': atComputer('The built-in browser is on the computer.'),
+  'browser:setPanelSession': atComputer('The built-in browser is on the computer.'),
   'browser:screenshot': atComputer('The built-in browser is on the computer.'),
   'browser:capture': atComputer('The built-in browser is on the computer.'),
   'browser:elementAt': atComputer('The built-in browser is on the computer.'),

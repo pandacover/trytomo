@@ -86,9 +86,7 @@ const SHOT_MAX_WIDTH = 1280
 /** Match the recorder’s 30 fps to avoid sending unused JPEGs across IPC twice. */
 export const FRAME_MS = 30
 
-/** Runs in the page: tags visible interactive elements with refs and summarises the page. */
-export const SNAPSHOT_JS = `(() => {
-  ${BEGIN_OBSERVATION_JS}
+const snapshotContent = `
   ${FIELD_PRIVACY_JS}
   const MAX = 300
   const visible = (el) => {
@@ -132,6 +130,24 @@ export const SNAPSHOT_JS = `(() => {
     text: fields.clean(document.body?.innerText).replace(/\\n{3,}/g, '\\n\\n').slice(0, 5000),
     scroll: { y: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight }
   }
+`
+
+/** Runs in the page: tags visible interactive elements with refs and summarises the page. */
+export const SNAPSHOT_JS = `(() => {
+  ${BEGIN_OBSERVATION_JS}
+  ${snapshotContent}
+})()`
+
+// Check the original observation without replacing the refs. A form value or
+// checked state can change without a DOM mutation, so compare the redacted
+// snapshot as well. Never interpolate page text into a script.
+const CHECK_INITIAL_JS = `(() => {
+  const state = globalThis[Symbol.for('tomo.observation')]
+  if (!state?.valid() || state.position() !== state.scroll ||
+      state.focus?.el !== document.activeElement || document.readyState === 'loading') return null
+  const { observation, remember } = state
+  const refs = new Map()
+  ${snapshotContent}
 })()`
 
 /**
@@ -309,6 +325,12 @@ type Emit = (event: BrowserEvent) => void
 
 export interface BrowserApi {
   readonly attach: (webContentsId: number) => Effect.Effect<void, BrowserError>
+  readonly setPanelSession?: (webContentsId: number, sessionId: string | null) => Effect.Effect<void>
+  readonly initialSnapshot?: (by: BrowserOwner, signal: AbortSignal) => Promise<{
+    snapshot: PageSnapshot
+    valid: () => Promise<boolean>
+    discard: () => void
+  } | null>
   readonly navigate: (url: string, onDispatch?: () => void) => Effect.Effect<PageSnapshot, BrowserError>
   readonly history: (direction: 'back' | 'forward' | 'reload', onDispatch?: () => void) => Effect.Effect<PageSnapshot, BrowserError>
   readonly snapshot: Effect.Effect<PageSnapshot, BrowserError>
@@ -347,10 +369,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const evaluateMs = options.evaluateMs ?? PAGE_EVALUATE_MS
       const commandMs = options.commandMs ?? PAGE_COMMAND_MS
       let guest: WebContents | null = null
+      let guestId: number | null = null
+      let panelSession: string | null = null
+      let discardInitial: (() => void) | null = null
       let waiting: Array<() => void> = []
       let casting = false
       // The token is random and lives only as long as the page and its owner.
-      let current: { observation: string; scale?: number } | null = null
+      let current: { observation: string; scale?: number; initialSession?: string } | null = null
       // Coalesce frames but always send the latest.
       let frameAt = 0
       let heldFrame: string | null = null
@@ -382,7 +407,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const hidden = hiddenReads(options.createReadView, fail)
       // Lock an entire action through its resulting snapshot. Panel lifecycle callbacks
       // (attach, recording replies and screencast) must still be able to answer it.
-      const onPanel = Semaphore.makeUnsafe(1).withPermits(1)
+      const panel = Semaphore.makeUnsafe(1)
+      const onPanel = panel.withPermits(1)
       const attempt = <A>(what: string, f: (signal: AbortSignal) => Promise<A>) =>
         Effect.tryPromise({ try: f, catch: (cause) => fail(`${what}: ${errorMessage(cause)}`) })
 
@@ -625,11 +651,17 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           Effect.suspend(() => {
             const wc = fromId(id)
             if (!wc || wc.getType() !== 'webview') return Effect.fail(fail('Not a browser view'))
+            discardInitial?.()
+            panelSession = null
+            guestId = id
             guest = wc
             casting = false
             current = null
             wc.on('did-start-navigation', (event) => {
-              if (guest === wc && event.isMainFrame) current = null
+              if (guest === wc && event.isMainFrame) {
+                discardInitial?.()
+                current = null
+              }
             })
             agentRecording = false
             wc.debugger.on('message', (_e, method, params) => {
@@ -639,11 +671,70 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
               sendFrame(params.data as string)
             })
             wc.once('destroyed', () => {
-              if (guest === wc) guest = null
+              if (guest === wc) {
+                discardInitial?.()
+                guest = null
+              }
             })
             for (const resolve of waiting.splice(0)) resolve()
             return Effect.void
           }),
+
+        setPanelSession: (id, sessionId) => Effect.sync(() => {
+          if (id !== guestId || panelSession === sessionId) return
+          discardInitial?.()
+          // status() promotes a quiet reservation before authorization and
+          // hover. Its references still belong to the original panel session.
+          if (current?.initialSession !== undefined && current.initialSession !== sessionId) current = null
+          panelSession = sessionId
+        }),
+
+        // No ensure(), focus or control events for a speculative read. Skip
+        // a busy panel instead of queuing behind another reply's operation.
+        initialSnapshot: async (by, signal) => {
+          const wc = live()
+          if (!wc || owner || panelSession !== by.sessionId || signal.aborted || wc.isLoadingMainFrame?.()) return null
+          const discard = () => {
+            signal.removeEventListener('abort', discard)
+            if (discardInitial !== discard) return
+            discardInitial = null
+            current = null
+            owner = null
+          }
+          const active = () => discardInitial === discard && !signal.aborted && live() === wc && !wc.isLoadingMainFrame?.()
+          discardInitial = discard
+          owner = by
+          signal.addEventListener('abort', discard, { once: true })
+          try {
+            const result = await Effect.runPromise(
+              Effect.promise(() => active() ? isolated<PageSnapshot>(wc, SNAPSHOT_JS) : Promise.resolve(null))
+                .pipe(panel.withPermitsIfAvailable(1)), { signal })
+            const snapshot = result._tag === 'Some' ? result.value : null
+            if (!snapshot?.observation || !active()) {
+              discard()
+              return null
+            }
+            current = { observation: snapshot.observation, initialSession: by.sessionId }
+            const valid = async () => {
+              try {
+                if (active()) {
+                  const check = await isolated<PageSnapshot | null>(wc, CHECK_INITIAL_JS)
+                  if (active() && current?.observation === snapshot.observation &&
+                      JSON.stringify(check) === JSON.stringify(snapshot)) {
+                    signal.removeEventListener('abort', discard)
+                    return true
+                  }
+                }
+              } catch { /* Fall back to a normal observation. */ }
+              discard()
+              return false
+            }
+            return { snapshot, valid, discard }
+          } catch {
+            discard()
+            return null
+          }
+        },
 
         navigate: (url, onDispatch) =>
           Effect.gen(function* () {
@@ -817,6 +908,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             // Each module keeps its own owner object, even when a reply is resumed.
             if (owner && owner !== by) return Effect.fail(fail('Another reply is using the browser panel. Try again when it finishes.'))
             if (owner !== by) current = null
+            discardInitial = null
             owner = by
             emit({ type: 'control', active: true, label, by })
             return Effect.void
@@ -825,6 +917,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         // A recording left running is stopped without waiting: the panel saves it and says where.
         release: (by) => Effect.sync(() => {
           if (owner !== by) return
+          if (discardInitial) return discardInitial()
           unclaimed = null
           if (agentRecording) {
             agentRecording = false

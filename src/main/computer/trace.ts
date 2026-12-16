@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { EFFORTS, type Effort } from '@shared/models'
 import { decisionReasons, type Decision } from './decision'
 
-export const task = z.enum(['draft', 'form', 'switch', 'search', 'document', 'browser', 'review', 'excalidraw', 'resolve'])
+export const task = z.enum(['draft', 'form', 'switch', 'search', 'document', 'nonvisual', 'browser', 'review', 'excalidraw', 'resolve'])
 const platform = z.enum(['windows', 'macos', 'linux'])
 const transport = z.enum(['http', 'websocket', 'incremental', 'fallback'])
 const skip = z.enum(['pixels', 'unverified', 'failed', 'replan', 'permission', 'steering', 'unavailable', 'guard', 'alreadySet', 'stopped', 'incomplete'])
@@ -48,9 +48,15 @@ const response = z.strictObject({
 type Response = z.infer<typeof response>
 type Phase = 'permissionMs' | 'executionMs' | 'verificationMs' | 'settleMs' | 'captureMs' | 'browserCaptureMs'
 
+const initialRead = z.strictObject({
+  source: z.enum(['browser', 'computer']),
+  result: z.enum(['included', 'unavailable', 'timeout', 'stale']),
+  captureMs: ms.optional(), elapsedMs: ms
+})
 export const liveRun = z.strictObject({
   source: z.literal('live'), task,
   platform: platform.optional(),
+  initialRead: initialRead.optional(),
   toolWaitMs: ms.optional(),
   firstActionMs: ms.nullable().optional(), betweenActionsMs: z.array(ms).optional(),
   firstActivityMs: ms.nullable(), firstObservationMs: ms.nullable(), firstVerifiedMs: ms.nullable(), totalMs: ms,
@@ -66,6 +72,10 @@ export type RunMetrics = Omit<z.infer<typeof liveRun>, 'source' | 'task' | 'revi
 export class ComputerTrace {
   private readonly start = performance.now()
   private modelStart = 0
+  private initialRead?: z.infer<typeof initialRead>
+  initial(source: 'browser' | 'computer', result: z.infer<typeof initialRead>['result'], captureMs: number | undefined, elapsedMs: number) {
+    this.initialRead = { source, result, captureMs, elapsedMs }
+  }
   private toolWaitMs?: number
   private waiting: number | null = null
   private firstActivityMs: number | null = null
@@ -225,7 +235,7 @@ export class ComputerTrace {
   finish(stopped = false): RunMetrics {
     this.closePlan(stopped ? 'stopped' : 'incomplete')
     return {
-      toolWaitMs: this.toolWaitMs, firstActionMs: this.firstActionMs, betweenActionsMs: this.betweenActionsMs,
+      initialRead: this.initialRead, toolWaitMs: this.toolWaitMs, firstActionMs: this.firstActionMs, betweenActionsMs: this.betweenActionsMs,
       firstActivityMs: this.firstActivityMs, firstObservationMs: this.firstObservationMs,
       firstVerifiedMs: this.firstVerifiedMs, totalMs: performance.now() - this.start, responses: this.responses
     }

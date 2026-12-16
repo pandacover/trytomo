@@ -102,7 +102,7 @@ export const guardedBrowser = (browser: BrowserApi, policy: BrowserPolicy, ttlMs
   const canObserve = () => gate.decide('mcp__browser__snapshot', {}).verdict === 'allow'
   let pending: { tool: string; guards: BrowserGuards } | undefined
   const module = ruled(browserModule(browser, {
-    canObserve, beforeInput: interrupted,
+    canObserve, beforeInput: interrupted, initialSignal: intervention,
     forInput: tool => {
       const permission = pending
       pending = undefined

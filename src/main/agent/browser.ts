@@ -100,7 +100,7 @@ interface Outcome {
 const say = (text: string, step: Omit<Step, 'tool'>): Outcome => ({ content: [{ type: 'text', text }], step })
 
 export const browserModule =
-  (browser: BrowserApi, guards: BrowserGuards & { forInput?: (tool: string) => BrowserGuards } = {}): ToolModuleFactory =>
+  (browser: BrowserApi, guards: BrowserGuards & { forInput?: (tool: string) => BrowserGuards; initialSignal?: () => AbortSignal } = {}): ToolModuleFactory =>
   (ctx) => {
     /** Element names from the latest snapshot, by ref, for readable step labels. */
     const refs = new Map<string, string>()
@@ -353,6 +353,25 @@ export const browserModule =
     return {
       name: 'browser',
       instructions: browserInstructions(preload),
+      initialObservation: async startup => {
+        if (!guards.initialSignal || !browser.initialSnapshot) return null
+        const stop = AbortSignal.any([signal, startup, guards.initialSignal()])
+        const allowed = () => !stop.aborted && !guards.beforeInput?.() && guards.canObserve?.() === true
+        if (!allowed()) return null
+        const pending = await browser.initialSnapshot(by, stop)
+        if (!pending) return null
+        return {
+          discard: pending.discard,
+          read: async () => {
+            if (!allowed() || !await pending.valid() || !allowed()) return null
+            controlsPanel = true
+            const raw = pending.snapshot
+            const snap = { ...raw, elements: scrubSecrets(raw.elements), text: scrubSecrets(raw.text) }
+            remember(snap)
+            return scrubSecrets(describe(snap, 5000))
+          }
+        }
+      },
       server: createSdkMcpServer({
         name: 'browser', version: '1.0.0', tools,
         preload: preload ? ['snapshot', 'type'] : undefined
