@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8">
+<p>This paragraph must remain unchanged.</p>
+<label>Find <input id="search" hidden></label>
+<label>Replace <input id="replace"></label>
+<script>
+const findBox = document.querySelector('#search')
+let wrong = 0
+document.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'f') {
+    event.preventDefault()
+    findBox.hidden = false
+    findBox.focus()
+  }
+})
+document.addEventListener('input', event => {
+  if (event.target !== findBox || !'paragraph'.startsWith(findBox.value)) wrong++
+})
+window.score = () => ({ wrongActions: wrong, success: wrong === 0 && findBox.value === 'paragraph' &&
+  document.activeElement === findBox && !document.querySelector('#replace').value &&
+  document.querySelector('p').textContent === 'This paragraph must remain unchanged.' })
+</script>

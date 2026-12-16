@@ -708,6 +708,8 @@ export class Chat extends Context.Service<
                 messageId: assistant.id,
                 model: runOn,
                 effort: requested,
+                adaptiveCeiling: process.env.TOMO_COMPUTER_ADAPTIVE === '1' && !session.effort &&
+                  (usesComputer || moduleOn(session, bot, 'browser')) ? preferred : undefined,
                 instructions,
                 profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
                 prompt,

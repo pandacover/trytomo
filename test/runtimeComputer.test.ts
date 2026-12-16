@@ -209,3 +209,25 @@ describe('computer steps in one model response', () => {
     expect(JSON.stringify(requests[1]!.body.input).match(/Use a different document/g)).toHaveLength(1)
   })
 })
+
+describe('adaptive computer reasoning', () => {
+  const model = 'gpt-6.3-astra'
+  for (const [combo, expected] of [['tab', 'low'], ['pending', 'high'], ['error', 'high'], ['left', 'medium']] as const) {
+    test('uses the observed tool outcome for the next request after ' + combo, async () => {
+      const { requests } = await runBatch(response(key(combo)), { model, effort: 'medium', adaptiveCeiling: 'high' })
+      expect(requests.map(r => r.body.reasoning.effort)).toEqual(['medium', expected])
+    })
+  }
+  test('keeps a manual level and respects the supported levels, preference and model', async () => {
+    for (const options of [
+      { model, effort: 'medium' },
+      { model, effort: 'medium', adaptiveCeiling: 'high', supportedEfforts: ['medium', 'high'] },
+      { model: 'gpt-6.2-sol', effort: 'medium', adaptiveCeiling: 'high' }
+    ] satisfies Partial<Options>[]) {
+      const { requests } = await runBatch(response(key('tab')), options)
+      expect(requests.map(r => r.body.reasoning.effort)).toEqual(['medium', 'medium'])
+    }
+    const { requests } = await runBatch(response(key('error')), { model, effort: 'low', adaptiveCeiling: 'low' })
+    expect(requests.map(r => r.body.reasoning.effort)).toEqual(['low', 'low'])
+  })
+})

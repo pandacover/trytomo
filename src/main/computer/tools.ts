@@ -6,7 +6,7 @@ import { planning, recovery } from './activity'
 import { pathInput } from './paths'
 import { exact, liveTarget, resolveInput, sameTarget, switchTarget, type LiveTarget } from './targets'
 import { expectation, liveExpectation, ready, sameContext, verify, type Expectation } from './verification'
-import { changedRegion, localArea, stableChange, trackChange, type Feedback } from './observation'
+import { changedRegion, localArea, stableChange, trackChange, withShield, type CaptureShield, type Feedback } from './observation'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
@@ -39,7 +39,7 @@ export interface ToolDeps {
   readonly settleMs?: number
   readonly decodeFrame?: typeof import('./visual').decodeFrame
   /** Hold content protection for at least leadMs before capture, then release it with the returned function. */
-  readonly shield?: { readonly leadMs: number; readonly hold: () => () => void }
+  readonly shield?: CaptureShield
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
   readonly claim: () => string | null
 }
@@ -370,8 +370,11 @@ const allToolDefs = (d: ToolDeps) => {
     const focus = name === 'press_keys' || name === 'click' || name === 'type_text'
     const secret = sensitiveEntry || name === 'type_text' && hasSecretRef(o.text ?? '')
     const auto = o.screenshot == null && !o.expect && !o.inspect
-    const watch = auto && focus ? yield* trackChange(c, name, o) : null
-    const previous = !watch && focus && c.controls && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
+    // Setting a value or toggling a control by id need not move focus. Use
+    // the control's own state even when a full screenshot was requested.
+    const fullElement = o.screenshot === true && o.element != null && !o.expect && !o.inspect && !secret
+    const watch = (auto || fullElement) && focus ? yield* trackChange(c, name, o) : null
+    const previous = !watch && focus && !secret && c.controls && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
       ? yield* c.focused().pipe(Effect.timeout(100), Effect.orElseSucceed(() => null)) : null
     const area = !secret && auto && before ? localArea(name, o) : undefined
     const first = o.inspect && !secret ? yield* c.zoom(o.inspect, true) : area
@@ -394,18 +397,24 @@ const allToolDefs = (d: ToolDeps) => {
     if (o.screenshot === false && !first && !verdict) return r
     if (verdict === 'verified' && (o.screenshot !== true || secret) && allowed())
       return { ...text(summary()), _meta: { 'tomo/verified': true } }
+    let remaining = d.settleMs ?? SETTLE_MS
     if (watch) {
-      const change = yield* timed('verificationMs', stableChange(c, watch))
-      if (change && allowed()) {
+      const start = performance.now()
+      const budget = Math.max(0, SETTLE_MS - (d.shield?.leadMs ?? 0))
+      const change = yield* timed('verificationMs', stableChange(c, watch, budget))
+      if (!allowed()) return { ...r, _meta: review }
+      if (change && auto) {
         trace?.observation()
         return { ...text(scrubSecrets(`${did} ${change} Review before continuing.`)), _meta: review }
       }
+      // An inconclusive check has already spent part of the settle budget.
+      remaining = change ? 0 : Math.max(0, remaining - (performance.now() - start))
     }
     // A saved secret could be echoed in an ordinary text field. Text
     // scrubbing cannot remove that value from pixels.
     if (secret || sensitiveEntry) return { ...text(`${summary()} ${withheld}`), _meta: review }
     if (first && before) {
-      const last = yield* timed('verificationMs', changedRegion(c, before, first, d.decodeFrame))
+      const last = yield* timed('verificationMs', changedRegion(c, before, first, d.decodeFrame, d.shield))
       if (last && allowed()) {
         const label = o.inspect ? 'Before and after' : 'After'
         return { _meta: review, content: [
@@ -416,23 +425,21 @@ const allToolDefs = (d: ToolDeps) => {
     }
     // Verification and explicit waits have already waited for the UI. Overlap
     // protection with the end of a normal settle, including its fast path.
-    const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : d.settleMs ?? SETTLE_MS
+    const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : remaining
     if (settle > 0) update('waiting', 'Waiting for the app')
     const lead = Math.min(settle, d.shield?.leadMs ?? 0)
     yield* timed('settleMs', ready(c, previous, settle - lead, d.settleMs == null ? o.scope : undefined))
     if (!allowed()) return { ...r, _meta: review }
     if (!verdict || verdict === 'verified') update('verification', 'Checking the screen')
-    const s = yield* Effect.acquireUseRelease(
-      Effect.sync(() => d.shield?.hold() ?? (() => {})),
-      () => timed('settleMs', Effect.sleep(lead)).pipe(
+    const s = yield* withShield(d.shield,
+      timed('settleMs', Effect.sleep(lead)).pipe(
         Effect.flatMap(() => allowed() ? c.screenshot() : Effect.fail(new ControlError({ message: 'Screen access changed.' }))),
         Effect.timeout(5000),
         Effect.catch((e) => {
           c.forgetShot()
           return Effect.succeed(e instanceof ControlError ? e : new ControlError({ message: 'Capture timed out.' }))
         })
-      ),
-      (letGo) => Effect.sync(letGo)
+      )
     )
     if (!allowed()) {
       c.forgetShot()
@@ -451,7 +458,7 @@ const allToolDefs = (d: ToolDeps) => {
     const note = scrubSecrets(summary() + f)
     if (s instanceof ControlError) update('recovery', 'Screen unavailable · Replanning')
     if (s instanceof ControlError) return { ...text(scrubSecrets(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`)), _meta: review }
-    const replan = verdict || first || watch || name === 'teach_step' || (before && !sameContext(before, s.window))
+    const replan = verdict || first || (auto && watch) || name === 'teach_step' || (before && !sameContext(before, s.window))
     return {
       ...(verdict === 'verified' ? { _meta: { 'tomo/verified': true } } : replan ? { _meta: review } : {}),
       content: [
@@ -821,7 +828,7 @@ const allToolDefs = (d: ToolDeps) => {
           Effect.gen(function* () {
             const p1 = yield* d.control.toScreen(a.from_x, a.from_y)
             const p2 = yield* d.control.toScreen(a.to_x, a.to_y)
-            yield* d.control.drag(p1.x, p1.y, p2.x, p2.y)
+            yield* d.control.drag(p1.x, p1.y, p2.x, p2.y, AbortSignal.any([d.signal, d.inputSignal()]))
             return text('Dragged.')
           }),
           { acting: true, feedback: a }

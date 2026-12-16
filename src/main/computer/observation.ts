@@ -52,6 +52,10 @@ export const trackChange = (c: Control, name: string, o: Feedback) => Effect.gen
   if (id != null) {
     const before = yield* c.elementState(id)
     if (!before || before.disabled || before.id !== id) return null
+    // A stateless button has no local delta to wait for. Let the caller
+    // watch for a focus change instead.
+    if (!(typing && complete(before)) &&
+      ![before.checked, before.selected, before.expanded].some(state => typeof state === 'boolean')) return null
     return {
       window,
       sample: () => Effect.gen(function* () {
@@ -63,12 +67,12 @@ export const trackChange = (c: Control, name: string, o: Feedback) => Effect.gen
             changes.push(`${key}: ${before[key]} → ${now[key]}`)
         }
         if (typing && complete(before) && complete(now) && before.value !== now.value) changes.push('value changed')
-        return changes.length ? { text: `Control ${id}: ${changes.join(', ')}.`, value: now.value } : null
+        return changes.length ? { text: `Control ${id}: ${changes.join(', ')}.`, value: now.value } : 'unchanged' as const
       })
     }
   }
   const before = yield* c.focused()
-  if (!before?.id) return null
+  if (!before?.id || (typing && !complete(before))) return null
   return {
     window,
     sample: () => Effect.gen(function* () {
@@ -76,34 +80,54 @@ export const trackChange = (c: Control, name: string, o: Feedback) => Effect.gen
       if (!now?.id) return null
       if (tab && !sameField(before, now) && now.name)
         return { text: `Focus moved to ${now.type} "${now.name}".`, value: now.id }
-      if (typing && sameField(before, now) && before.type === now.type && before.name === now.name && complete(before) && complete(now) && before.value !== now.value)
-        return { text: 'Focused field value changed.', value: now.value }
-      return null
+      if (!sameField(before, now) || before.type !== now.type || before.name !== now.name || (typing && !complete(now))) return null
+      if (typing && before.value !== now.value) return { text: 'Focused field value changed.', value: now.value }
+      return 'unchanged' as const
     })
   }
 }).pipe(Effect.timeout(250), Effect.orElseSucceed(() => null))
 
-export const stableChange = (c: Control, watch: NonNullable<Effect.Success<ReturnType<typeof trackChange>>>) =>
+/** Poll an unchanged control within the settle budget. Once a change appears,
+ * a disappearing target or a second transition requires the full context. */
+export const stableChange = (c: Control, watch: NonNullable<Effect.Success<ReturnType<typeof trackChange>>>, budget: number) =>
   Effect.gen(function* () {
-    yield* Effect.sleep(45)
-    const first = yield* watch.sample()
+    let first = yield* watch.sample()
+    while (first === 'unchanged') {
+      yield* Effect.sleep(45)
+      first = yield* watch.sample()
+    }
     if (!first) return null
     yield* Effect.sleep(45)
     const last = yield* watch.sample()
-    if (!last || last.text !== first.text || last.value !== first.value) return null
+    if (!last || last === 'unchanged' || last.text !== first.text || last.value !== first.value) return null
     return sameContext(watch.window, yield* c.actualForeground()) ? last.text : null
-  }).pipe(Effect.timeout(650), Effect.orElseSucceed(() => null))
+  }).pipe(Effect.timeout(budget), Effect.orElseSucceed(() => null))
 
 type Zoom = Effect.Success<ReturnType<Control['zoom']>>
 
+export interface CaptureShield {
+  readonly leadMs: number
+  readonly hold: () => () => void
+}
+
+export const withShield = <A, E>(shield: CaptureShield | undefined, capture: Effect.Effect<A, E>) =>
+  shield ? Effect.acquireUseRelease(Effect.sync(shield.hold), () => capture, release => Effect.sync(release)) : capture
+
 /** Check the owner both in the samples and after capture. A dialog can appear
  * outside the crop or while the host is encoding the final sample. */
-export const changedRegion = (c: Control, window: WindowInfo, first: Zoom, decode?: typeof decodeFrame) =>
+export const changedRegion = (c: Control, window: WindowInfo, first: Zoom, decode?: typeof decodeFrame, shield?: CaptureShield) =>
   Effect.gen(function* () {
-    yield* Effect.sleep(65)
-    const second = yield* c.zoom(first.area, true)
-    yield* Effect.sleep(60)
-    const last = yield* c.zoom(first.area, true)
+    // Overlap protection with the sample interval. zoom still checks the
+    // frame and permissions and awaits the compositor before each capture.
+    const sample = (interval: number) => Effect.gen(function* () {
+      const lead = Math.min(shield?.leadMs ?? 0, interval)
+      if (lead < interval) yield* Effect.sleep(interval - lead)
+      const capture = c.zoom(first.area, true)
+      if (!lead) return yield* capture
+      return yield* withShield(shield, Effect.andThen(Effect.sleep(lead), capture))
+    })
+    const second = yield* sample(65)
+    const last = yield* sample(60)
     if (![first, second, last].every(z => sameContext(window, z.shot.window) && sameRect(first.shot.screen, z.shot.screen))) return null
     if (compareCrops(first.shot.data, second.shot.data, last.shot.data, decode) !== 'changed') return null
     return sameContext(window, yield* c.actualForeground()) ? last : null

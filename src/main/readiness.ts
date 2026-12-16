@@ -1,6 +1,7 @@
 import { Effect } from 'effect'
 
-/** Shorten an observation delay only after two consecutive matching samples.
+/** Probe as soon as input returns. Only the gap between samples needs a
+ * delay. Shorten an observation wait only after two matching samples.
  * null means inconclusive and resets the pair. The deadline also bounds a
  * stalled probe. Stop interrupts both the sleeps and the probe, and no result
  * from this wait can authorize input or stand in for a verification. */
@@ -14,10 +15,10 @@ export const waitForStable = <A>(
   return Effect.gen(function* () {
     let last: A | null = null
     for (;;) {
-      yield* Effect.sleep(interval)
       const next = yield* sample
       if (next != null && last != null && matches(last, next)) return
       last = next
+      yield* Effect.sleep(interval)
     }
   }).pipe(Effect.timeout(budget), Effect.ignore)
 }

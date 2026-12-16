@@ -5,7 +5,8 @@ import { Browser, SNAPSHOT_JS } from '../../src/main/services/Browser'
 import { browserModule } from '../../src/main/agent/browser'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { liveReport, report, summary } from '../../scripts/computer-report'
+import { compareRuns, compareTransports, liveReport, report, summary } from '../../scripts/computer-report'
+import { firstAction, splitCall } from '../../scripts/latency-report'
 import { makeAgent } from '../../src/main/agent/driver'
 import { query } from '../../src/main/agent/runtime'
 import { ComputerTrace, liveRun, liveTrace } from '../../src/main/computer/trace'
@@ -120,6 +121,7 @@ test('worker through query, approvals, platform input and feedback writes only n
   const metrics = liveRun.parse(JSON.parse(file))
   expect(metrics.responses.length).toBe(3)
   const [look, act] = metrics.responses
+  expect(look!.tokens).toEqual({ input: 1000, cached: 200, output: 50, reasoning: 10 })
   expect(look).toMatchObject({ proposed: 0, captures: 1, retries: 1 })
   expect(look!.firstTokenMs).toBeGreaterThan(0)
   expect(look!.planMs).toBeGreaterThanOrEqual(look!.firstTokenMs!)
@@ -130,6 +132,11 @@ test('worker through query, approvals, platform input and feedback writes only n
   expect(act!.permissionMs).toBeLessThan(act!.userWaitMs)
   expect(act!.verificationMs).toBeGreaterThan(0)
   expect(act!.executionMs).toBeGreaterThan(0)
+  expect(act!.localStepMs).toHaveLength(1)
+  expect(act!.localStepMs![0]).toBeLessThanOrEqual(metrics.totalMs - act!.userWaitMs)
+  expect(metrics.firstActionMs).toBeGreaterThanOrEqual(act!.userWaitMs)
+  expect(metrics.betweenActionsMs).toEqual([])
+  expect(act).toMatchObject({ model: 'other', effort: 'medium', transport: 'http' })
   expect(metrics.firstVerifiedMs).toBeGreaterThan(0)
   expect(metrics.firstActivityMs).toBeLessThanOrEqual(metrics.firstObservationMs!)
   expect(liveReport(file)[0]?.metrics).toMatchObject({ reviewed: 0, success: 'n/a', wrongTargets: 'n/a' })
@@ -204,6 +211,8 @@ test('denial and a failed preceding action are separate skips, and empty reads a
     }))
     const metrics = trace.finish()
     expect(metrics.firstObservationMs).toBeNull()
+    expect(metrics.firstActionMs).toBeNull()
+    expect(metrics.betweenActionsMs).toEqual([])
     expect(metrics.responses[0]!.firstTokenMs).toBeNull()
     expect(metrics.responses[1]).toMatchObject({ proposed: 2, skipped: 2, executed: 0, skipReasons: { permission: 1, failed: 1 } })
     expect(metrics.responses[2]!.firstTokenMs).toBeGreaterThan(0)
@@ -303,6 +312,10 @@ for (const mixed of [false, true]) test('opted-in worker counts native and Chrom
   const report = liveReport(file)[0]!.metrics
   expect(metrics.firstObservationMs).toBeGreaterThan(0)
   expect(metrics.responses[2]!.executionMs).toBeGreaterThan(0)
+  expect(metrics.firstActionMs).toBeGreaterThan(0)
+  expect(metrics.betweenActionsMs).toHaveLength(1)
+  expect(metrics.betweenActionsMs![0]).toBeGreaterThan(0)
+  expect(metrics.responses.flatMap(r => r.localStepMs ?? [])).toHaveLength(2)
   const clicked = ['mouseMoved', 'mousePressed', 'mouseReleased']
   if (mixed) {
     expect(events).toEqual(clicked)
@@ -324,4 +337,139 @@ for (const mixed of [false, true]) test('opted-in worker counts native and Chrom
     expect(report.browser.perActionResponse.executed).toBe('1.00 / 1.00')
     expect(report.browser.skipReasons).toEqual({ guard: 1 })
   }
+})
+
+test('action latency uses the dispatch clock once per logical input across responses', () => {
+  const trace = new ComputerTrace()
+  trace.model()
+  trace.plan(2, 1)
+  trace.beginAction()
+  trace.skip('alreadySet')
+  const start = performance.now()
+  trace.beginAction()
+  trace.input(false, 'desktop', start)
+  trace.input(false, 'desktop', start + 1)
+  trace.beginAction('browser')
+  trace.input(false, 'browser', start + 20)
+  trace.verdict('verified', 'browser')
+  trace.model()
+  trace.plan(1)
+  trace.beginAction()
+  trace.input(false, 'desktop', start + 60)
+  const metrics = trace.finish()
+  expect(metrics.responses[0]).toMatchObject({ verified: 0, browser: { verified: 1 } })
+  expect(metrics.betweenActionsMs).toEqual([20, 40])
+  expect(report([metrics]).betweenActionsMs).toBe('30.00 / 40.00')
+})
+
+const live = (effort: 'low' | 'medium' | 'high', totalMs: number, success = true) => {
+  const trace = new ComputerTrace()
+  trace.model('gpt-6.3-astra', effort)
+  trace.transport('http')
+  trace.plan(0)
+  return {
+    source: 'live', task: 'browser', platform: 'windows', ...trace.finish(), totalMs,
+    review: { success, wrongTargets: 0, wrongActions: success ? 0 : 1, falsePauses: 2, inputAfterStop: 0, staleObservations: 0 }
+  }
+}
+const lines = (...rows: unknown[]) => rows.map(row => JSON.stringify(row)).join('\n')
+
+test('first dispatch accounts for two complete plans without double counting upgrade, headers or reads', () => {
+  const row = liveRun.parse(live('high', 180))
+  const read = { ...row.responses[0]!, startMs: 5, sentMs: 12, upgradeMs: 10,
+    firstEventMs: 20, firstTokenMs: 40, completedMs: 53, planMs: 55 }
+  const act = { ...read, startMs: 75, sentMs: 2, upgradeMs: undefined, headersMs: 17,
+    browser: { ...read.browser, executed: 1 } }
+  const trial = { ...row, firstActionMs: 140, responses: [read, act] }
+  const parts = firstAction(trial)!
+  expect(parts).toEqual({ setup: 5, preparation: 4, upgrade: 10, sendToEvent: 26,
+    eventToDelta: 40, streaming: 26, validation: 4, between: 15, beforeDispatch: 10 })
+  expect(Object.values(parts).reduce((n, x) => n + x, 0)).toBe(trial.firstActionMs)
+  expect(firstAction({ ...trial, firstActionMs: 120 })).toBeUndefined()
+  expect(firstAction({ ...trial, responses: [{ ...read, retries: 1 }, act] })).toBeUndefined()
+  expect(splitCall({ ...read, firstEventMs: undefined })).toBeUndefined()
+  expect(splitCall({ ...read, transport: 'fallback' })).toBeUndefined()
+  expect(splitCall({ ...read, firstTokenMs: 19 })).toBeUndefined()
+})
+
+test('compare equal workloads with all safety counts and separate successful timings', () => {
+  const ok = live('medium', 100)
+  const failed = live('medium', 10, false)
+  const candidate = lines(failed, ok)
+  const result = compareRuns(candidate, lines(ok, ok))
+  expect(result[0]?.results[1]).toMatchObject({
+    arm: 'candidate', metrics: {
+      success: '1/2', wrongActions: 1, falsePauses: 4, endToEndMs: '55.00 / 100.00',
+      successful: { endToEndMs: '100.00 / 100.00' }, transports: { http: 2 }
+    }
+  })
+  for (const bad of [{ platform: 'macos' }, { platform: undefined }, { task: 'resolve' }])
+    expect(() => compareRuns(lines(ok), lines({ ...ok, ...bad }))).toThrow()
+  expect(() => compareRuns(candidate, lines(ok))).toThrow()
+  const older = { ...ok, review: { ...ok.review, wrongActions: undefined, falsePauses: undefined } }
+  expect(liveReport(lines(ok, older))[0]?.metrics).toMatchObject({ wrongActions: 'n/a', falsePauses: 'n/a' })
+  expect(() => liveReport(lines({ ...ok, review: { ...ok.review, falsePauses: -1 } }))).toThrow()
+})
+
+test('compare actual Astra effort by platform, task and transport without dropping unsupported levels', async () => {
+  const low = live('low', 3)
+  const medium = live('medium', 5)
+  const high = live('high', 9)
+  const rows = [low, medium, high]
+  const other = rows.map(r => ({ ...r, platform: 'macos', task: 'excalidraw' }))
+  const groups = compareRuns(lines(high, medium, low, ...other))
+  expect(groups.map(r => r.name)).toEqual(['windows/browser/http', 'macos/excalidraw/http'])
+  expect(groups[0]!.results.map(r => r.arm)).toEqual(['low', 'medium', 'high'])
+  expect(() => compareRuns(lines(...rows, low))).toThrow()
+  expect(() => compareRuns(lines(...rows, ...other.slice(1)))).toThrow()
+  for (const change of [{ model: 'other' }, { effort: 'max' }, { transport: 'fallback' }])
+    expect(() => compareRuns(lines(low, medium, { ...high, responses: [{ ...high.responses[0], ...change }] }))).toThrow()
+  const trace = new ComputerTrace()
+  const api = fakeApi(text('Done'))
+  await run('test', opts(api.fetch, {
+    model: 'gpt-6.3-astra', effort: 'high', supportedEfforts: ['low', 'medium'], computerTrace: trace
+  }))
+  expect(api.requests[0]!.body.reasoning.effort).toBe('medium')
+  expect(trace.finish().responses[0]).toMatchObject({ model: 'gpt-6.3-astra', effort: 'medium', transport: 'http' })
+})
+
+test('token usage includes cache and reasoning once, with explicit coverage for unknown usage', () => {
+  const trace = new ComputerTrace()
+  for (const input of [10, 30]) {
+    trace.model()
+    trace.usage({ input_tokens: input, input_tokens_details: { cached_tokens: 5 }, output_tokens: 3,
+      output_tokens_details: { reasoning_tokens: 2 }, private: secret })
+  }
+  const metrics = trace.finish()
+  expect(JSON.stringify(metrics)).not.toContain(secret)
+  expect(report([metrics]).tokens).toEqual({ meteredRuns: 1, input: '40.00 / 40.00', output: '6.00 / 6.00',
+    cached: '10.00 / 10.00', reasoning: '4.00 / 4.00', total: '46.00 / 46.00', allTokens: 46 })
+  const missing = new ComputerTrace()
+  missing.model()
+  missing.usage({ input_tokens: -1, output_tokens: 0 })
+  expect(report([metrics, missing.finish()]).tokens).toMatchObject({ meteredRuns: 1, allTokens: 'n/a' })
+})
+
+test('transport comparisons retain failed upgrades and reject mixed effort or unequal attempts', () => {
+  const h = live('high', 5)
+  const fallback = live('high', 10, false)
+  fallback.responses[0]!.transport = 'fallback'
+  const results = compareTransports(lines(h, fallback))[0]!.results
+  expect(results[1]!.metrics).toMatchObject({ fallbackRuns: 1, completionPercent: 0, endToEndMs: '10.00 / 10.00' })
+  expect(() => compareTransports(lines(h, h, fallback))).toThrow()
+  expect(() => compareTransports(lines(live('medium', 2), fallback))).toThrow()
+})
+
+test('Terra trace measures request, headers, stream and validation without recording contents', async () => {
+  const trace = new ComputerTrace()
+  const api = fakeApi(text(secret))
+  await run(secret, opts(api.fetch, { model: 'gpt-6.1-terra', effort: 'low', computerTrace: trace }))
+  const metrics = trace.finish()
+  const row = metrics.responses[0]!
+  expect(row).toMatchObject({ model: 'gpt-6.1-terra', effort: 'low', transport: 'http' })
+  expect(row.startMs).toBeGreaterThanOrEqual(metrics.toolWaitMs!)
+  const times = [row.sentMs, row.headersMs, row.firstEventMs, row.firstTokenMs, row.completedMs, row.planMs]
+  for (const [i, time] of times.entries()) expect(time!).toBeGreaterThanOrEqual(times[i - 1] ?? 0)
+  expect(JSON.stringify(metrics)).not.toContain(secret)
+  expect(row.upgradeMs).toBeUndefined()
 })
