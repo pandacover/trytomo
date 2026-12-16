@@ -30,6 +30,7 @@ export type Verdict = 'verified' | 'mismatch' | 'unknown'
 /** Compact evidence requires an identifiable, unchanged foreground and display. */
 export const sameContext = (a: WindowInfo, b: WindowInfo) =>
   !!(a.id || a.title) && !a.blocked && !b.blocked && sameWindow(a, b) &&
+  (a.displayId == null || a.displayId === b.displayId) &&
   (!a.bounds || (!!b.bounds && sameRect(a.bounds, b.bounds))) &&
   (!a.screen || (!!b.screen && sameRect(a.screen, b.screen)))
 

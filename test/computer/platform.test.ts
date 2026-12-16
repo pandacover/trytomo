@@ -134,6 +134,24 @@ describe('host channel', () => {
     expect(hostTimeout('setValue', { id: 3, text: 'x'.repeat(1000) })).toBe(35_000)
   })
 
+  test('a late passive capture does not restart the host or invalidate pending control operations', async () => {
+    const writes: number[] = []
+    let restarts = 0
+    const ch = makeHostChannel(line => writes.push(JSON.parse(line).id), {
+      timeout: method => method === 'screenshot' ? 10 : 1000,
+      onTimeout: () => restarts++
+    })
+    ch.onLine('{"ready":true}')
+    const before = ch.call('elementState', { id: 1 })
+    await expect(ch.call('screenshot', { observation: { id: '123:1' } })).rejects.toThrow('Window observation timed out')
+    expect(restarts).toBe(0)
+    ch.onLine(JSON.stringify({ id: writes[1], ok: true, result: { data: 'discard' } }))
+    expect(ch.pending()).toBe(1)
+    ch.onLine(JSON.stringify({ id: writes[0], ok: true, result: { id: 1 } }))
+    expect(await before).toEqual({ id: 1 })
+    expect(ch.pending()).toBe(0)
+  })
+
   test('a dead host fails waiting and later calls', async () => {
     const { ch } = sent()
     const p = ch.call('screenshot').catch((x: Error) => x)

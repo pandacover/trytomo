@@ -1,3 +1,4 @@
+import { WATCH_PAGE_JS } from './pageSignals'
 import { FIELD_PRIVACY_JS } from './browserPrivacy'
 import type { BrowserDraft } from '../agent/runtime/batch'
 
@@ -42,6 +43,7 @@ export const BEGIN_OBSERVATION_JS = `
   const noteChanges = records => {
     for (const change of records) {
       changed = true
+      state.direct?.add(change.target.nodeType === 3 ? change.target.parentElement || change.target : change.target)
       for (let node = change.target; node && !touched.has(node); node = node.parentNode) touched.add(node)
       // A form-associated control can be outside the form's subtree.
       if (change.target.form) touched.add(change.target.form)
@@ -78,8 +80,9 @@ export const BEGIN_OBSERVATION_JS = `
 
 // A coordinate identifies a pixel, not a node. Record the geometry of potential hit
 // targets before capture so movement while the model was thinking can't retarget it.
-export const OBSERVE_SHOT_JS = `(() => {
+export const observeShotJs = (watch: boolean) => `(() => {
   ${BEGIN_OBSERVATION_JS}
+  ${watch ? WATCH_PAGE_JS : ''}
   const nodes = document.getElementsByTagName('*')
   if (nodes.length <= 10000) {
     const layout = el => {
@@ -90,9 +93,35 @@ export const OBSERVE_SHOT_JS = `(() => {
     // have identical geometry to when it was covered by a different control.
     const geometry = Array.from(nodes, el => [el, layout(el)])
     state.sameLayout = () => geometry.every(([el, before]) => layout(el) === before)
+    if (state.changes) {
+      // Keep a bounded set of original controls. Coordinates can survive a
+      // clock or animation elsewhere only when we can also verify the node.
+      state.direct = new WeakSet()
+      const candidates = new Map()
+      for (const [el] of geometry) {
+        if (!el.matches(${JSON.stringify(INTERACTIVE)})) continue
+        candidates.set(el, { ...remember(el), attributes: state.attributes(el) })
+        if (candidates.size >= 300) break
+      }
+      state.candidates = candidates
+      state.sameHitLayout = (x, y) => {
+        const covers = signature => {
+          const [left, top, width, height] = signature.split('|', 4).map(Number)
+          return left <= x && x < left + width && top <= y && y < top + height
+        }
+        return nodes.length === geometry.length && geometry.every(([el, before], i) => {
+          if (nodes[i] !== el) return false
+          const after = layout(el)
+          if (before === after && !state.direct.has(el)) return true
+          return !covers(before) && !covers(after) && !['STYLE', 'LINK', 'SCRIPT'].includes(el.tagName)
+        })
+      }
+    }
   }
   return { observation, width: innerWidth }
 })()`
+
+export const OBSERVE_SHOT_JS = observeShotJs(false)
 
 export interface BrowserPoint {
   x: number
@@ -123,15 +152,15 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   if (s.draft && !draft) return null
   const keyboard = check === 'press' || check === 'enter'
   let record = keyboard ? s.focus : s.refs.get(ref)
-  if (!s.valid(record)) return null
   if (!keyboard && !ref && s.sameLayout && Number.isFinite(x) && Number.isFinite(y)) {
     const under = document.elementFromPoint(x, y)
-    if (!under || !s.sameLayout()) return null
-    if (!point) s.hit = s.remember(under)
+    const known = s.candidates?.get(under)
+    if (!under || !s.valid(known) || !(known ? s.sameHitLayout(x, y) : s.sameLayout())) return null
+    if (!point) s.hit = known || s.remember(under)
     record = s.hit
     if (record?.el !== under) return null
-  }
-  if (!record) return null
+  } else if (!s.valid(record)) return null
+  if (!record || s.stale?.(record, check === 'verify' || check === 'submit')) return null
   const { el } = record
   if (!el.isConnected || el.ownerDocument !== document || s.identity(el) !== record.identity ||
       s.rect(el) !== record.rect || el.closest('iframe,frame,[inert],[aria-disabled=true],:disabled') ||

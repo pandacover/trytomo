@@ -1,5 +1,7 @@
 # Phase 2 · First observation pilot
 
+For the follow-up on new worker handoff, visual desktop context, selective recovery and measured capture costs, see [Continuous screen observation](phase2-continuous.md). The results below describe the earlier pilot.
+
 The [Tomo milestone](https://linear.app/pandacover-labs/project/tomo-4dbe0b8f36f0) starts with [one authorized observation](https://linear.app/pandacover-labs/issue/LUV-109) and [a matched comparison](https://linear.app/pandacover-labs/issue/LUV-110). The checkpoint is Phase 1 commit `616d57704136ab3de76a553251af005bfabfb187`. The pilot ran from the local changes on that branch. Phase 1 remains open. Continuous observation and automatic rollout remain off.
 
 ## Implementation

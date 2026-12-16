@@ -10,7 +10,7 @@ export interface InitialProvider {
 
 // Only the current user task may select a surface. A previous turn, a list of
 // enabled modules or a forwarded attachment alone grants no such context.
-export function initialSource(task: string): InitialSource | undefined {
+function intent(task: string, selected?: InitialSource): InitialSource | undefined {
   const text = task.trim().replaceAll('’', "'")
   if (decideMode(text, 'do') === 'teach' ||
       /\b(?:new (?:browser )?(?:tab|window)|(?:do not|don't|never) (?:click|type|enter|press|select|scroll|draw|fill))\b/i.test(text) ||
@@ -19,8 +19,21 @@ export function initialSource(task: string): InitialSource | undefined {
   // mentioning a keyboard key doesn't need the current page.
   const browser = /\b(?:the|my|this|that|current|active|open|selected) (?:browser(?: tab)?|webview|web ?page|web form|page|tab|website)\b/i.test(text)
   const desktop = /\b(?:(?:the|my|this|current|active) (?:desktop|screen)|(?:active|current|focused|open|foreground) (?:window|app|application|document))\b/i.test(text)
+  if (browser && desktop) return
+  if (selected) return browser && selected !== 'browser' || desktop && selected !== 'computer' ? undefined : selected
   if (browser === desktop || !/\b(click|type|enter|fill|select|draw|scroll|press|read|inspect|find|check|look|locate|change|edit|set|summarize|showing|visible|what(?:'s| is) on)\b/i.test(text)) return
   return browser ? 'browser' : 'computer'
+}
+
+export const initialSource = (task: string) => intent(task)
+
+// The coordinator can classify intent in any language for an explicit Do it
+// request. In Auto the user's own words must independently select that surface.
+// A second, unrelated job on this same turn cannot inherit the first job's read.
+export function delegatedSource(user: { content: string; requestedMode?: 'do' | 'teach' }, task: string, selected?: InitialSource) {
+  if (user.requestedMode === 'teach' || !user.content.trim()) return
+  const source = intent(user.content, user.requestedMode === 'do' ? selected : undefined)
+  if (source && (!selected || selected === source) && intent(task, selected) === source) return source
 }
 
 // A one-use read. Preparation overlaps server and account startup. The source

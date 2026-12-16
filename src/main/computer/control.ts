@@ -81,6 +81,8 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   // Recheck the last verified postcondition after any intervening approval.
   type Recheck = (window: WindowInfo) => Effect.Effect<boolean>
   let verified: Recheck | null = null
+  type KeyboardCheck = (window: WindowInfo, field: FocusedControl | null) => boolean
+  let keyboardCheck: KeyboardCheck | undefined
   let leftAt: { x: number; y: number } | null = null
   let graceUntil = 0
   const leave = (at: { x: number; y: number }) => {
@@ -175,7 +177,8 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   })
   const checkFrame = (fg: WindowInfo) => Effect.suspend(() => {
     if (shot && (!sameWindow(shot.window, fg) ||
-      (fg.screen && !sameRect(shot.screen, fg.screen)) ||
+      (shot.window.displayId != null && shot.window.displayId !== fg.displayId) ||
+      (fg.screen && !sameRect(shot.window.screen ?? shot.screen, fg.screen)) ||
       (shot.window.bounds && fg.bounds && !sameRect(shot.window.bounds, fg.bounds)))) {
       shot = null
       trace?.stale()
@@ -202,6 +205,19 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     yield* checkInput
     return fg
   })
+  const recheckKeyboard = (window: WindowInfo) => Effect.gen(function* () {
+    const check = keyboardCheck
+    if (!check) return null
+    const field = yield* focused()
+    if (check !== keyboardCheck || !check(window, field)) {
+      trace?.stale()
+      shot = null
+      return yield* new ControlError({ message: 'Keyboard focus or screen access changed. No input was sent. Inspect the field again.' })
+    }
+    yield* checkInput
+    return field
+  })
+  const keyPreflight = preflight.pipe(Effect.tap(recheckKeyboard))
   const confirmEntry = (window: WindowInfo, field: FocusedControl | null, expectedText?: string) => Effect.gen(function* () {
     yield* pointer
     const current = yield* lift(() => p.actualForeground?.() ?? p.foreground())
@@ -394,8 +410,9 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   return {
     inputCount: () => inputCount,
     pathRelease: () => pathRelease,
-    releaseTrace: () => { trace = undefined },
-    bind: (act: () => boolean, inspect: () => boolean, approve: Approval, timing?: ComputerTrace) => {
+    releaseTrace: () => { trace = undefined; keyboardCheck = undefined },
+    bind: (act: () => boolean, inspect: () => boolean, approve: Approval, timing?: ComputerTrace, keyboard?: KeyboardCheck) => {
+      keyboardCheck = keyboard
       trace = timing
       generation++
       authorizeInput = makeDispatch(p, approve, Date.now, d => trace?.decision(d))
@@ -433,6 +450,10 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         Effect.tapError(() => Effect.sync(() => { shot = null })),
         Effect.tap((s) => Effect.sync(() => void (shot = { imageWidth: s.imageWidth, imageHeight: s.imageHeight, screen: s.screen, window: s.window })))
       ),
+    // Only the image selected for a model request can change pixel mapping.
+    adopt: ({ imageWidth, imageHeight, screen, window }: Screenshot) => {
+      shot = { imageWidth, imageHeight, screen, window }
+    },
     lastWindow: (): WindowInfo | null => shot?.window ?? null,
     /** Clip to the last full screenshot and return zoom pixels per screenshot pixel. Zoom never replaces the frame. */
     zoom: (area: ScreenRect, compare = false): Ctl<{ shot: Screenshot; area: ScreenRect; scale: number }> =>
@@ -520,7 +541,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         const window = yield* preflight
         const parts = typeChunks(text, p.typeChunkSize, p.name === 'windows')
         const monitor = parts.length > 1 || submit
-        const field = monitor || target ? yield* focused() : null
+        const field = !target && keyboardCheck ? yield* recheckKeyboard(window) : monitor || target ? yield* focused() : null
         if (target) {
           if (!field || field.name.trim().toLowerCase() !== target.trim().toLowerCase())
             return yield* new ControlError({ message: 'The requested field does not have focus. No text was entered.' })
@@ -552,8 +573,8 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       yield* guarded(window, { kind: 'keys', combo: 'enter' }, ({ keyCheck }) => p.keys('enter', keyCheck))
     }),
     keys: (combo: string): Act<void> => activationKey(combo)
-      ? preflight.pipe(Effect.flatMap(w => guarded(w, { kind: 'keys', combo }, ({ keyCheck }) => p.keys(combo, keyCheck))))
-      : act(() => p.keys(combo)),
+      ? keyPreflight.pipe(Effect.flatMap(w => guarded(w, { kind: 'keys', combo }, ({ keyCheck }) => p.keys(combo, keyCheck))))
+      : keyPreflight.pipe(Effect.andThen(dispatch(() => p.keys(combo)))),
     uiTree: (max: number, window?: string, name?: string): Ctl<{ window: WindowInfo; elements: ReadonlyArray<UiElement>; truncated?: boolean }> =>
       lift(() => p.uiTree(max, window || name ? { window, name } : undefined)).pipe(
         Effect.tap((t) =>

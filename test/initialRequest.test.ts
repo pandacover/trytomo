@@ -76,3 +76,23 @@ test('stale observation is discarded after credentials resolve and ordinary inpu
   expect(JSON.stringify(api.requests)).not.toContain(canary)
   expect(trace.finish().initialRead?.result).toBe('stale')
 })
+
+test('a retry discards the selected visual reference and never journals or resends its pixels', async () => {
+  const api = fakeApi(httpError(401, { type: 'authentication_error', code: 'invalid_api_key', message: 'Expired' }), text('Done'))
+  const trace = new ComputerTrace()
+  const dir = tempDir()
+  let credential = 'old', dropped = 0
+  const pixels = Buffer.from(canary).toString('base64')
+  const messages = await run('Observe this window', opts(api.fetch, {
+    credentials: { kind: 'chatgpt', token: async () => credential, refresh: async () => credential = 'new' },
+    persistSession: true, sessionId: 'visual', sessionsDir: dir, computerTrace: trace,
+    initialObservation: { source: 'computer', prepare: async () => ({
+      read: async () => ({ text: 'Local window', image: { data: pixels, mime: 'image/jpeg' }, discard: () => { dropped++ } })
+    }) }
+  }))
+  expect(dropped).toBe(1)
+  expect(api.requests).toHaveLength(2)
+  expect(JSON.stringify(api.requests[0]!.body.input)).toContain(pixels)
+  expect(JSON.stringify({ request: api.requests[1], messages, trace: trace.finish() })).not.toContain(pixels)
+  expect(readFileSync(sessionFile(dir, 'visual'), 'utf8')).not.toContain(pixels)
+})

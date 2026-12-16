@@ -1,5 +1,5 @@
 // bun scripts/bench-desktop.ts --native search|form [--separate] [--initial|--observe-first]
-// bun scripts/bench-desktop.ts --native editor BUILT_EDITOR_DIR [--path] [--initial|--observe-first]
+// bun scripts/bench-desktop.ts --native editor BUILT_EDITOR_DIR [--window-only] [--path] [--initial|--observe-first]
 // Run on a dedicated desktop. Sends real input to a fresh standalone window.
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -52,14 +52,28 @@ try {
     // must obtain them through the module under test.
     const tree = pilot ? null : await platform.uiTree(400)
     if (tree && tree.window.id !== w.id) throw Error()
-    let frame: { width: number; height: number } | undefined
+    let passiveFrames = 0
+    const windowOnly = process.argv.includes('--window-only')
+    let frame: { width: number; height: number; screen: NonNullable<typeof w.screen>; bytes: number } | undefined
+    // In window-only runs both the explicit read and the sampler use
+    // the same single-flight native lane. Serialize those fixture reads.
+    let tail = Promise.resolve()
     const h = await harness({
       ...platform,
       screenshot: async (width, options) => {
-        await check()
-        const shot = await platform.screenshot(width, options)
+        if (windowOnly && options?.region) throw Error('A regional desktop read is outside this fixture')
+        const capture = async () => {
+          await check()
+          return platform.screenshot(width, windowOnly
+            ? { ...options, observation: options?.observation ?? w, cursor: false } : options)
+        }
+        const pending = windowOnly ? tail.then(capture) : capture()
+        if (windowOnly) tail = pending.then(() => {}, () => {})
+        const shot = await pending
         if (shot.window.id !== w.id) throw Error()
-        frame = { width: shot.imageWidth, height: shot.imageHeight }
+        if (options?.observation) passiveFrames++
+        else frame = { width: shot.imageWidth, height: shot.imageHeight, screen: shot.screen,
+          bytes: Buffer.byteLength(shot.data, 'base64') }
         return shot
       }
     }, { productionTiming: true })
@@ -72,7 +86,7 @@ try {
         const failed = 'denied' in result || !!result.isError
         console.log(stage, Math.round(performance.now() - start), failed ? 'failed' : 'ok')
         if (failed) {
-          console.log(textOf(result).match(/Cannot rule out activating a control|window or display changed|requires approval|permission|Cannot verify|not available|partial strokes|interrupted|blocked|stopped/i)?.[0] ?? 'Unclassified')
+          console.log(textOf(result).match(/Window observation busy|Window observation unavailable|Cannot rule out activating a control|window or display changed|requires approval|permission|Cannot verify|not available|partial strokes|interrupted|blocked|stopped/i)?.[0] ?? 'Unclassified')
           throw Error()
         }
       }
@@ -85,7 +99,7 @@ try {
           const id = (content: string) => Number(/^(\d+) \S*radio\S* "Rectangle"/im.exec(content)?.[1]) || undefined
           const first = observation ? await observation.take() : undefined
           if (observation) observation.close()
-          rectangle = first?.includes(title) ? id(first) : undefined
+          rectangle = typeof first === 'string' && first.includes(title) ? id(first) : undefined
           const usable = !!rectangle
           if (!usable) {
             await check()
@@ -111,7 +125,9 @@ try {
         stage = 'capture'
         await action('look_at_screen', {})
         if (!frame || !w.bounds || !w.screen) throw Error()
-        const { bounds, screen } = w
+        const { bounds } = w
+        const { screen, bytes } = frame
+        console.log('Coordinate frame', JSON.stringify({ windowOnly, bytes, passiveFrames }))
         const x = (bounds.x + bounds.width / 2 - screen.x) * frame.width / screen.width
         const y = (bounds.y + bounds.height / 2 - screen.y) * frame.height / screen.height
         stage = 'draw rectangle'
@@ -172,6 +188,7 @@ try {
           const m = trace.finish()
           const first = m.responses.findIndex(row => row.executed > 0)
           console.log('Scripted observation', JSON.stringify({ mode: initial ? 'initial' : 'observe-first',
+            passiveFrames, observationAgeMs: m.responses.flatMap(row => row.observationAgeMs ?? []),
             initialRead: m.initialRead, explicitReads: Number(explicitRead), calls: api.requests.length,
             callsThroughInput: first < 0 ? null : first + 1, firstActionMs: m.firstActionMs, totalMs: m.totalMs }))
           if (explicitRead && results.shift()?.is_error) process.exitCode = 1

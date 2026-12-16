@@ -25,7 +25,10 @@ export const desktopDecision = z.strictObject({
   inspections: z.union([z.literal(0), z.literal(1)]),
   elapsedMs: ms
 })
+const signal = z.enum(['loaded', 'dialog', 'focus', 'target'])
 const response = z.strictObject({
+  observationAgeMs: z.array(ms).optional(),
+  changes: z.partialRecord(signal, count).optional(),
   model: z.enum(['gpt-6.3-astra', 'gpt-6.1-terra', 'other']).optional(),
   // Start is relative to reply setup. Other milestones are offsets from this
   // model call's start. A retry invalidates the single-attempt breakdown.
@@ -88,6 +91,15 @@ export class ComputerTrace {
   private pending: 'desktop' | 'browser' | null = null
   private get row() { return this.responses.at(-1) }
 
+  private readonly observed: Partial<Record<'desktop' | 'browser', number>> = {}
+  boundary(kind: 'desktop' | 'browser', at = performance.now()) {
+    this.observed[kind] = at
+  }
+  change(reason: z.infer<typeof signal>) {
+    if (!this.row) return
+    const changes = this.row.changes ??= {}
+    changes[reason] = (changes[reason] ?? 0) + 1
+  }
   activity() { this.firstActivityMs ??= performance.now() - this.start }
   observation() { this.firstObservationMs ??= performance.now() - this.start }
 
@@ -175,6 +187,8 @@ export class ComputerTrace {
     if (!row) return
     if (stopped) row.inputAfterStop++
     if (this.pending !== kind) return
+    const observed = this.observed[kind]
+    if (observed != null && dispatched >= observed) (row.observationAgeMs ??= []).push(dispatched - observed)
     this.firstActionMs ??= dispatched - this.start
     if (this.lastAction !== null) this.betweenActionsMs.push(dispatched - this.lastAction)
     this.lastAction = dispatched

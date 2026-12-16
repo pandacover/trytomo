@@ -10,7 +10,7 @@ import { runProcess } from './proc'
 import { withStroke } from './stroke'
 import { MAC_WINDOWS, MAC_CONTROLS, MAC_HISTORY, MAC_RESOLVE, MAC_TREE } from './macScripts'
 import { MAC_HIT, MAC_HIT_CLICK } from './macHit'
-import { DesktopInputError, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
+import { DesktopInputError, type PointHit, type LookupReason, type ScreenRect, type Screenshot, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit, observationRect } from './types'
 
 /** A command that runs longer than this is killed and fails (an Accessibility call can hang on a busy app). */
 export const MAC_TIMEOUT_MS = 20_000
@@ -161,6 +161,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       const now = ${pointer ? 'describe' : 'windowRef'}(p, p.windows[0]);
       if (expected.id !== now.id || (${pointer} && (
           JSON.stringify(expected.bounds) !== JSON.stringify(now.bounds) ||
+          (expected.displayId != null && expected.displayId !== now.displayId) ||
           JSON.stringify(expected.screen) !== JSON.stringify(now.screen))))
         throw new Error('The active window moved or changed. Call look_at_screen again before acting.');
     };` : 'const checkTarget = () => {};'
@@ -402,6 +403,59 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       return activate(await matchWindow(title), gen)
     },
     screenshot: async (maxWidth, o = {}) => {
+      if (o.observation) {
+        // The ordinary screencapture + sips path stages files. A passive
+        // observation must stay in memory even when the window is covered.
+        const gen = generation
+        const area = observationRect(o.observation)
+        const scale = Math.min(1, maxWidth / area.width, (o.maxHeight ?? area.height) / area.height)
+        const imageWidth = Math.max(1, Math.round(area.width * scale))
+        const imageHeight = Math.max(1, Math.round(area.height * scale))
+        const result = await jxa<Pick<Screenshot, 'window' | 'data'> | null>(`/* read AX */
+          ${MAC_WINDOWS}
+          ObjC.import('AppKit');
+          ObjC.import('CoreGraphics');
+          const expected = ${JSON.stringify(o.observation)}, owner = ${opts.ownerPid};
+          const same = (a,b) => a && b && ['x','y','width','height'].every(k => a[k] === b[k]);
+          const check = () => {
+            if (!$.CGPreflightScreenCaptureAccess()) return null;
+            const front = frontProcess().unixId();
+            const top = visibleWindows().find(v => v.kCGWindowLayer === 0 && v.kCGWindowOwnerPID !== owner);
+            if (!top || !top.kCGWindowSharingState || top.kCGWindowOwnerPID !== expected.pid ||
+                (front !== owner && front !== expected.pid)) return null;
+            const {p,w} = findWindow(expected), win = describe(p,w), b = top.kCGWindowBounds;
+            const number = attr(w, 'AXWindowNumber');
+            if (number ? top.kCGWindowNumber !== number : !win.title || win.title !== top.kCGWindowName) return null;
+            if ((expected.displayId != null && expected.displayId !== win.displayId) ||
+                !same(win.screen, expected.screen) || !same(win.bounds, expected.bounds) ||
+                !same(win.bounds, {x:b.X,y:b.Y,width:b.Width,height:b.Height})) return null;
+            win.busy = attr(w,'AXBusy') === true;
+            for (const el of w.entireContents()) {
+              const role = el.role();
+              if (el.subrole() === 'AXSecureTextField') return null;
+              if (role === 'AXProgressIndicator' && attr(el,'AXHidden') !== true) win.busy = true;
+              if (['AXSheet','AXDialog','AXSystemDialog'].includes(role)) win.modal = true;
+            }
+            return {win, number:top.kCGWindowNumber};
+          };
+          const before = check();
+          if (!before || !before.number) return null;
+          const r = ${JSON.stringify(area)};
+          // Include just this window, without its shadow, at nominal resolution.
+          const image = $.CGWindowListCreateImage($.CGRectMake(r.x,r.y,r.width,r.height),8,before.number,1|16);
+          if (!image || $.CGImageGetWidth(image) !== r.width || $.CGImageGetHeight(image) !== r.height) return null;
+          const width = ${imageWidth}, height = ${imageHeight};
+          const ctx = $.CGBitmapContextCreate(null,width,height,8,width*4,$.CGColorSpaceCreateDeviceRGB(),5);
+          $.CGContextDrawImage(ctx, $.CGRectMake(0,0,width,height), image);
+          const rep = $.NSBitmapImageRep.alloc.initWithCGImage($.CGBitmapContextCreateImage(ctx));
+          const jpeg = rep.representationUsingTypeProperties(3,$.NSDictionary.dictionary);
+          const after = check();
+          if (!after || before.number !== after.number) return null;
+          return {window:after.win,data:ObjC.unwrap(jpeg.base64EncodedStringWithOptions(0))};`, 2000)
+        checkpoint(gen)
+        if (!result?.data) throw new Error('Window observation unavailable')
+        return { ...result, mime: 'image/jpeg', imageWidth, imageHeight, screen: area }
+      }
       const window = await frontApp(true)
       const screen = o.region ?? window.screen
       const dir = await mkdtemp(join(tmpdir(), 'chat-v2-shot-'))

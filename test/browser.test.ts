@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test'
 import { createContext, runInContext } from 'node:vm'
 import { Effect, ManagedRuntime } from 'effect'
 import type { BrowserEvent } from '../src/shared/types'
+import { pageChanges } from '../src/main/services/pageSignals'
 import { Browser, FRAME_MS, parseKeys } from '../src/main/services/Browser'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -138,6 +139,15 @@ describe('the browser service', () => {
     await rt.runPromise(b.attach(1))
     return { rt, b, events }
   }
+  const monitored = async (wc: import('electron').WebContents) => {
+    const old = process.env.TOMO_CONTINUOUS_OBSERVATION
+    process.env.TOMO_CONTINUOUS_OBSERVATION = '1'
+    try { return await browserOn(wc) }
+    finally {
+      if (old === undefined) delete process.env.TOMO_CONTINUOUS_OBSERVATION
+      else process.env.TOMO_CONTINUOUS_OBSERVATION = old
+    }
+  }
   const pressedAt = (commands: Array<{ method: string; params: Record<string, unknown> }>) => {
     const p = commands.find((c) => c.method === 'Input.dispatchMouseEvent' && c.params.type === 'mousePressed')!.params
     return { x: p.x, y: p.y }
@@ -270,6 +280,152 @@ describe('the browser service', () => {
       expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
       await rt.runPromise(b.release(by))
     })
+
+  test('a delegated view is bound to one reply, guest and assignment without taking focus', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { b, rt, events } = await browserOn(p.wc)
+    const by = { sessionId: 'worker', messageId: 'first' }
+    const read = (generation: symbol, who = by) => b.initialSnapshot!(who, new AbortController().signal, { generation, recipient: by })
+    await rt.runPromise(b.setPanelSession!(1, 'primary'))
+    expect(b.panelGeneration!('other')).toBeUndefined()
+    const first = b.panelGeneration!('primary')!
+    p.navigate()
+    expect(await read(first)).toBeNull()
+    const current = b.panelGeneration!('primary')!
+    expect(await read(current, { ...by, messageId: 'different' })).toBeNull()
+    expect(await read(current, { ...by, sessionId: 'other' })).toBeNull()
+    const initial = (await read(current))!
+    expect(await initial.valid()).toBe(true)
+    expect(events).toEqual([])
+    expect(p.commands).toEqual([])
+    await rt.runPromise(b.status('Clicking', by))
+    await rt.runPromise(b.setPanelSession!(1, by.sessionId))
+    const ref = initial.snapshot.elements.match(/^\[(.*?)\]/)![1]!
+    const error = await rt.runPromise(Effect.flip(b.click({ ref }, { canObserve: () => false })))
+    expect(error.message).toContain('Read access')
+    expect(p.commands).toEqual([])
+    await rt.runPromise(b.click({ ref }, { canObserve: () => true }))
+    expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
+    await rt.runPromise(b.release(by))
+    expect(await read(current)).toBeNull()
+  })
+
+  test('isolated browser signals detect load, dialog, focus and target transitions without mutating refs or exposing values', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { b, rt } = await monitored(p.wc)
+    let busy = true
+    let dialog = false
+    p.document.querySelector = selector => {
+      if (selector.startsWith('[aria-busy') && busy || selector.startsWith('[role=alertdialog') && dialog) return p.field
+      return null
+    }
+    p.field.type = 'password'
+    p.field.value = 'private-canary'
+    const by = { sessionId: 'worker', messageId: 'first' }
+    await rt.runPromise(b.status('Reading', by))
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    const poll = async () => (await b.pageSignals!(by, snap.observation!))!
+    expect(await b.pageSignals!({ ...by }, snap.observation!)).toBeNull()
+    expect(await b.pageSignals!(by, 'other')).toBeNull()
+    const first = await poll()
+    expect(first.busy).toBe(true)
+    expect(JSON.stringify(first)).not.toContain(p.field.value)
+    for (const noise of ['clock', 'caret', 'mouse']) {
+      p.mutate({ parentNode: p.document.body, textContent: noise })
+      expect(pageChanges(first, await poll())).toEqual([])
+    }
+    busy = false
+    const done = await poll()
+    expect(pageChanges(first, done)).toEqual(['loaded'])
+    dialog = true
+    p.document.activeElement = {}
+    const opened = await poll()
+    expect(pageChanges(done, opened)).toEqual(['dialog', 'focus'])
+    expect(pageChanges(opened, await poll())).toEqual([])
+    dialog = false
+    p.document.activeElement = p.field
+    const rect = p.field.getBoundingClientRect
+    p.field.getBoundingClientRect = () => ({ ...rect(), top: 25 })
+    const changed = await poll()
+    expect(pageChanges(opened, changed)).toEqual(['target'])
+    expect(changed.targets).toEqual([ref])
+    p.field.getBoundingClientRect = rect
+    expect(p.commands).toEqual([])
+    await rt.runPromise(b.click({ ref }))
+    expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
+    expect(await poll()).toBeNull()
+    await rt.runPromise(b.release(by))
+  })
+
+  test('a clock update during startup supplies fresh text and the same usable refs', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { b, rt } = await monitored(p.wc)
+    const by = { sessionId: 'worker', messageId: 'reply' }
+    await rt.runPromise(b.setPanelSession!(1, by.sessionId))
+    p.document.body.innerText = '12:00'
+    const first = (await b.initialSnapshot!(by, new AbortController().signal))!
+    p.document.body.innerText = '12:01'
+    p.mutate({ parentNode: p.document.body })
+    expect(await first.valid()).toBe(true)
+    expect(first.snapshot.text).toBe('12:01')
+    await rt.runPromise(b.release(by))
+    expect(runInContext("globalThis[Symbol.for('tomo.observation')]", p.world)).toBeUndefined()
+  })
+
+  for (const change of ['import', 'modal', 'move', 'background load']) test('recheck the specific field after ' + change, async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { b, rt } = await monitored(p.wc)
+    let busy = true
+    let modal = false
+    const notice = { matches: () => true, closest: () => null, checkVisibility: () => true, contains: () => false }
+    p.document.querySelector = selector => {
+      if (selector.startsWith('[role=alertdialog') && modal) return notice
+      if (selector.startsWith('[aria-busy') && busy) return p.field
+      return null
+    }
+    const snap = await rt.runPromise(b.snapshot)
+    const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+    if (change === 'modal') modal = true
+    if (change === 'import') p.field.value = 'Spring'
+    if (change === 'move') {
+      const old = p.field.getBoundingClientRect
+      p.field.getBoundingClientRect = () => ({ ...old(), top: 15 })
+    }
+    busy = false
+    const input = b.type(ref, 'Spring', false)
+    if (change === 'background load') {
+      await rt.runPromise(input)
+      expect(p.commands.filter(c => c.method === 'Input.insertText')).toHaveLength(1)
+    } else {
+      expect(await rt.runPromise(Effect.flip(input))).toMatchObject({ stale: true, refresh: true })
+      expect(p.commands).toEqual([])
+    }
+  })
+
+  test('a known screenshot control survives unrelated movement, never an overlay moving off the point', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { b, rt } = await monitored(p.wc)
+    let left = 10
+    const clock = { ...p.field, matches: () => false, getBoundingClientRect: () => ({
+      left, top: 0, width: 40, height: 20, right: left + 40, bottom: 20
+    }) }
+    p.document.getElementsByTagName = () => [p.field, clock]
+    for (const x of [20, 300]) {
+      left = 10
+      const shot = await rt.runPromise(b.screenshot())
+      left = 100
+      p.mutate(clock)
+      const click = b.click({ x, y: 10, observation: shot.observation })
+      if (x === 20) {
+        expect((await rt.runPromise(Effect.flip(click))).stale).toBe(true)
+        expect(p.commands).toEqual([])
+      } else {
+        await rt.runPromise(click)
+        expect(pressedAt(p.commands)).toEqual({ x: 300, y: 10 })
+      }
+    }
+  })
 
   test('startup observation redacts sensitive values and their echoes without capturing pixels', async () => {
     const p = page({ width: 800, height: 600 }, 1)

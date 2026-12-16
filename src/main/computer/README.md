@@ -111,7 +111,7 @@ The Windows host (`host.ps1` and `host.cs`) is inlined in `platform/hostSource.t
 
 ## One-time initial observation
 
-The [Phase 2 pilot](../../../docs/phase2-observation.md) uses `TOMO_INITIAL_OBSERVATION=1` on the HTTP worker path. This opt-in experiment supplies a fresh authorized page or compact desktop control list to the first request. Continuous capture remains off. See the [independent visibility replay](../../../docs/phase2-visibility.md) for hidden-panel input delays.
+The [Phase 2 pilot](../../../docs/phase2-observation.md) uses `TOMO_INITIAL_OBSERVATION=1` on the HTTP worker path. This opt-in experiment supplies a fresh authorized page or compact desktop control list to the first request. Continuous capture remains off by default. The [continuous observation experiment](../../../docs/phase2-continuous.md) uses `TOMO_CONTINUOUS_OBSERVATION=1` for a bounded window buffer, delegated context and pending target checks. See the [independent visibility replay](../../../docs/phase2-visibility.md) for hidden-panel input delays.
 
 ## Local worker timings
 

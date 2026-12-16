@@ -1,5 +1,6 @@
 // Only the primary opens jobs. Workers post in their assigned shared thread.
 // Each post becomes a new turn, queued if the recipient is already replying.
+import type { InitialSource } from './initialObservation'
 import { createSdkMcpServer, tool } from './runtime'
 import { z } from 'zod'
 import type { Bot, BotPatch, Effort } from '@shared/types'
@@ -14,7 +15,7 @@ export interface TeamDeps {
   readonly who: (ctx: RunContext) => { me: Bot; primary: Bot; bots: Bot[]; place: TeamPlace; connections?: Connections | undefined }
   readonly startJob: (
     ctx: RunContext,
-    input: { bot: string; task: string; title?: string | undefined; subTask?: boolean | undefined; mode?: 'do' | 'teach' | undefined; attachmentIds?: string[] },
+    input: { bot: string; task: string; currentSurface?: InitialSource; title?: string | undefined; subTask?: boolean | undefined; mode?: 'do' | 'teach' | undefined; attachmentIds?: string[] },
     explicitEffort: Effort | null
   ) => Promise<TeamResult>
   readonly message: (ctx: RunContext, input: { text: string; to?: string | undefined; thread?: string | undefined }, signal: AbortSignal) => Promise<TeamResult>
@@ -207,6 +208,11 @@ export const teamModule =
       {
         bot: z.string().describe(`The bot's name, or "yourself" to do the work yourself in the job's own thread`),
         task: z.string().describe("The whole task, self-contained. The worker sees this and the selected attachments."),
+        ...(process.env.TOMO_CONTINUOUS_OBSERVATION === '1' && place === 'chat' ? {
+          current_surface: z.enum(['browser', 'computer']).optional().describe(
+            'Only if this task needs to inspect the user’s existing view now. Use browser for their open Tomo panel or computer for the active desktop app. Omit for new pages, general research, explanations, Show me, ambiguous tasks or requests to avoid reading the screen.'
+          )
+        } : {}),
         attachment_ids: z.array(z.string().min(1)).optional().describe("IDs of the current user request's attachments needed for this task, in source order. Omit to share none."),
         title: z.string().optional().describe('2 to 6 words naming the job'),
         sub_task: z.boolean().optional().describe('Make it a sub-task of the job this conversation is in, rather than a job of its own'),
@@ -217,7 +223,7 @@ export const teamModule =
             'For work on the computer: "teach" when the user wants to be shown how (the thread guides them on screen, step by step, and they do it themselves), "do" when they want it done. Left out, it follows how the user\'s message reads'
           )
       },
-      (a) => guarded(ctx, () => deps.startJob(ctx, { bot: a.bot, task: a.task, title: a.title, subTask: a.sub_task, mode: a.mode, attachmentIds: a.attachment_ids }, explicitEffort)),
+      (a) => guarded(ctx, () => deps.startJob(ctx, { bot: a.bot, task: a.task, currentSurface: a.current_surface, title: a.title, subTask: a.sub_task, mode: a.mode, attachmentIds: a.attachment_ids }, explicitEffort)),
       { searchHint: 'start_job: delegate, hand off work to a bot or to yourself, open a job, do something that takes steps' }
     )
     const message = tool(

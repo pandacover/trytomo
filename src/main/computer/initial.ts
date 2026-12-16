@@ -1,5 +1,6 @@
 import { Effect } from 'effect'
 import { scrubSecrets } from '../agent/secrets'
+import type { RecentFrames } from './recentFrames'
 import type { Control } from './control'
 import type { FocusedControl, UiElement, WindowInfo } from './platform/types'
 import { formatElements } from './tools'
@@ -21,9 +22,10 @@ const publicControl = (e: UiElement) =>
   !/^(text|statictext|document|webarea)$/i.test(e.type) &&
   !(e.value && e.name.includes(e.value))
 
-// Only the active application's accessibility controls. No focus restoration,
-// pixel frame or remembered screenshot is needed for a named action.
-export const prepareDesktop = async (control: Control, signal: AbortSignal, allowed: () => boolean) => {
+// Prefer named controls. A missing or truncated tree may need a visual
+// observation of this window. Never fall back from a failed identity check.
+export const prepareDesktop = async (control: Control, signal: AbortSignal, allowed: () => boolean,
+  matches?: (window: WindowInfo, front: WindowInfo | null) => boolean, frames?: RecentFrames) => {
   const context = async () => {
     const [window, field, front] = await Promise.all([
       Effect.runPromise(control.foreground(), { signal }),
@@ -36,9 +38,11 @@ export const prepareDesktop = async (control: Control, signal: AbortSignal, allo
   }
   const before = await context()
   const w = before.window
-  if (!allowed() || !w.id || !w.screen || w.blocked || w.modal || before.front?.modal) return null
+  if (!allowed() || (matches && !matches(w, before.front)) || !w.id || !w.screen || w.blocked || w.modal || before.front?.modal) return null
+  let protectedTree = false
   const read = async () => {
-    const tree = await Effect.runPromise(control.uiTree(120), { signal })
+    const tree = control.controls ? await Effect.runPromise(control.uiTree(120), { signal }).catch(() => null) : null
+    if (!tree) return frames && allowed() ? '' : null
     if (!allowed() || !sameTarget(w, tree.window) ||
         tree.elements.some(e => /^(?:alert)?dialog$|^sheet$/i.test(e.type))) return null
     // A label or window title can repeat another field's text. Remove those
@@ -48,6 +52,12 @@ export const prepareDesktop = async (control: Control, signal: AbortSignal, allo
     const safe = (text: string) => values.reduce((s, v) => s.replaceAll(v, '••••'), scrubSecrets(text, 1))
     const controls = tree.elements.filter(publicControl).map(e => ({ ...e, name: safe(e.name), value: undefined }))
     const { lines } = formatElements(controls, () => null, { max: 60 })
+    const sensitive = tree.elements.some(e => e.sensitive || /password|securetext/i.test(e.type))
+    if (sensitive) {
+      protectedTree = true
+      frames?.clear()
+    }
+    if (frames && !protectedTree && (!lines.length || tree.truncated || !controls.some(e => e.name.trim()))) return ''
     if (!lines.length) return null
     return [
       'Initial desktop observation. Active window ' + JSON.stringify(safe(w.title)) + ' in ' + safe(w.process) + '.',
@@ -59,14 +69,17 @@ export const prepareDesktop = async (control: Control, signal: AbortSignal, allo
   // without those IDs and supply the freshest handles for the first action.
   const semantics = (text: string) => text.replace(/^\d+ /gm, '')
   const initial = await read()
-  if (!initial) return null
+  if (initial == null) return null
+  if (frames && !protectedTree) frames.start(w, signal)
   return async () => {
     if (!allowed()) return null
     const current = await read()
-    if (!current || semantics(initial) !== semantics(current)) return null
+    if (current == null || semantics(initial) !== semantics(current)) return null
+    const frame = !current && frames ? frames.latest(150) ?? await frames.sample() : undefined
     const now = await context()
     if (!allowed() || !sameTarget(w, now.window) || !sameFocus(before.field, now.field)) return null
     if (before.front && (!now.front || !sameTarget(before.front, now.front))) return null
-    return scrubSecrets(current, 1)
+    if (!current && (!frame || frames?.latest() !== frame)) return null
+    return { text: scrubSecrets(current, 1), frame, window: w, field: now.field }
   }
 }

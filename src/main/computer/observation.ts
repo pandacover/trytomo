@@ -16,6 +16,7 @@ export interface Feedback {
   submit?: boolean
   text?: string
   combo?: string
+  paths?: Array<{ points: Array<{ x: number; y: number }> }>
   x?: number
   y?: number
   double?: boolean

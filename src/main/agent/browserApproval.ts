@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { parseKeys, type BrowserApi, type BrowserGuards, type BrowserProposal } from '../services/Browser'
+import { parseKeys, type BrowserApi, type BrowserGuards, type BrowserProposal, type PanelHandoff } from '../services/Browser'
 import { REPLACE_LABEL, SEND_LABEL } from '../services/browserTargets'
 import { scrubSecrets } from './secrets'
 import { browserModule } from './browser'
@@ -84,6 +84,8 @@ export const browserAuthorization = (confirm: Confirm, ttlMs = 90_000) => {
 }
 
 interface BrowserPolicy {
+  readonly handoff?: PanelHandoff
+  readonly canMonitor?: () => boolean
   readonly gate: Gate
   readonly interrupted: () => string | null
   readonly intervention: () => AbortSignal
@@ -102,7 +104,7 @@ export const guardedBrowser = (browser: BrowserApi, policy: BrowserPolicy, ttlMs
   const canObserve = () => gate.decide('mcp__browser__snapshot', {}).verdict === 'allow'
   let pending: { tool: string; guards: BrowserGuards } | undefined
   const module = ruled(browserModule(browser, {
-    canObserve, beforeInput: interrupted, initialSignal: intervention,
+    canObserve, canMonitor: policy.canMonitor, beforeInput: interrupted, initialSignal: intervention, handoff: policy.handoff,
     forInput: tool => {
       const permission = pending
       pending = undefined

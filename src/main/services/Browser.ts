@@ -1,3 +1,4 @@
+import { changeProbeJs, dropObservationJs, WATCH_PAGE_JS, type PageSignals } from './pageSignals'
 import { waitForDocument, watchPage } from './pageReadiness'
 // Type-only: the Electron lookup is injected, so this module loads outside Electron (tests).
 import type { WebContents } from 'electron'
@@ -10,7 +11,7 @@ import { errorMessage } from '../errors'
 import { sleep, within } from '../bounded'
 import { hiddenReads, type CreateReadView } from './HiddenReads'
 import { comboParts } from '../computer/platform/types'
-import { BEGIN_OBSERVATION_JS, INTERACTIVE, OBSERVE_SHOT_JS, TARGET_WORLD, targetJs, type BrowserPoint, type BrowserTarget, type Check } from './browserTargets'
+import { BEGIN_OBSERVATION_JS, INTERACTIVE, observeShotJs, TARGET_WORLD, targetJs, type BrowserPoint, type BrowserTarget, type Check } from './browserTargets'
 
 export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String, stale: Schema.optional(Schema.Boolean), refresh: Schema.optional(Schema.Boolean) }) {}
 
@@ -33,6 +34,8 @@ export interface BrowserProposal {
 }
 
 export interface BrowserGuards {
+  /** The observation this pending action was planned against. */
+  observation?: string
   /** Chromium is receiving an input event, past the permission and target checks. */
   onDispatch?: () => void
   beforeInput?: () => string | null
@@ -98,15 +101,19 @@ const snapshotContent = `
   const sel = ${JSON.stringify(INTERACTIVE)}
   const clip = (s, n) => fields.clean(s).trim().replace(/\\s+/g, ' ').slice(0, n)
   let n = 0
-  const lines = []
-  for (const el of document.querySelectorAll(sel)) {
+  // Native modal dialogs make the rest of the document inert. A refreshed
+  // observation should only offer controls the user can interact with.
+  const modal = state.changes && (document.activeElement?.closest('dialog:modal') || document.querySelector('dialog:modal'))
+  const lines = modal ? ['Active modal dialog. Other page controls are blocked.'] : []
+  for (const el of (modal || document).querySelectorAll(sel)) {
     if (n >= MAX) break
     if (!visible(el)) continue
     const ref = 'e' + observation + '-' + ++n
     const emptyEditor = el.form && (el.tagName === 'TEXTAREA' ||
       el.tagName === 'INPUT' && ['text', 'search', 'url', 'email', 'tel'].includes(el.type)) &&
       !fields.state.has(el) && !el.disabled && !el.readOnly && el.value === ''
-    refs.set(ref, { ...remember(el), emptyEditor })
+    refs.set(ref, { ...remember(el), emptyEditor, attributes: state.attributes?.(el),
+      wasBlank: !!state.attributes && !fields.state.has(el) && el.value === '' })
     const tag = el.tagName.toLowerCase()
     const role = fields.clean(el.getAttribute('role')) || (tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : tag)
     const name = clip(fields.name(el), 80)
@@ -127,24 +134,33 @@ const snapshotContent = `
     url: fields.clean(location.href),
     title: fields.clean(document.title),
     elements: lines.join('\\n'),
-    text: fields.clean(document.body?.innerText).replace(/\\n{3,}/g, '\\n\\n').slice(0, 5000),
+    text: fields.clean((modal || document.body)?.innerText).replace(/\\n{3,}/g, '\\n\\n').slice(0, 5000),
     scroll: { y: Math.round(scrollY), height: document.documentElement.scrollHeight, viewport: innerHeight }
   }
 `
 
 /** Runs in the page: tags visible interactive elements with refs and summarises the page. */
-export const SNAPSHOT_JS = `(() => {
+const snapshotScript = (watch: boolean) => `(() => {
   ${BEGIN_OBSERVATION_JS}
+  ${watch ? WATCH_PAGE_JS : ''}
   ${snapshotContent}
 })()`
+
+export const SNAPSHOT_JS = snapshotScript(false)
+const WATCHED_SNAPSHOT_JS = snapshotScript(true)
 
 // Check the original observation without replacing the refs. A form value or
 // checked state can change without a DOM mutation, so compare the redacted
 // snapshot as well. Never interpolate page text into a script.
 const CHECK_INITIAL_JS = `(() => {
   const state = globalThis[Symbol.for('tomo.observation')]
-  if (!state?.valid() || state.position() !== state.scroll ||
+  if (!state || state.position() !== state.scroll ||
       state.focus?.el !== document.activeElement || document.readyState === 'loading') return null
+  if (!state.valid()) {
+    const signals = state.changes?.()
+    if (!signals || signals.dialog || signals.targets.length || !state.refs.size ||
+        !state.valid(state.refs.values().next().value)) return null
+  }
   const { observation, remember } = state
   const refs = new Map()
   ${snapshotContent}
@@ -323,10 +339,21 @@ const fallbackSearchUrl = (query: string) => `https://www.bing.com/search?q=${en
 
 type Emit = (event: BrowserEvent) => void
 
+// Never crosses IPC. The generation changes on every guest, navigation,
+// ownership or assignment change, including switches away and back.
+export interface PanelHandoff {
+  generation: symbol
+  recipient: BrowserOwner
+}
+
 export interface BrowserApi {
   readonly attach: (webContentsId: number) => Effect.Effect<void, BrowserError>
   readonly setPanelSession?: (webContentsId: number, sessionId: string | null) => Effect.Effect<void>
-  readonly initialSnapshot?: (by: BrowserOwner, signal: AbortSignal) => Promise<{
+  readonly forgetObservation?: (by: BrowserOwner, observation: string) => void
+  readonly refreshObservation?: (by: BrowserOwner, observation: string) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly pageSignals?: (by: BrowserOwner, observation: string) => Promise<PageSignals | null>
+  readonly panelGeneration?: (sessionId: string) => symbol | undefined
+  readonly initialSnapshot?: (by: BrowserOwner, signal: AbortSignal, handoff?: PanelHandoff) => Promise<{
     snapshot: PageSnapshot
     valid: () => Promise<boolean>
     discard: () => void
@@ -365,17 +392,21 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
   ) =>
     Layer.sync(Browser, () => {
       // A frozen page may never answer. Bound every script, debugger command and capture.
+      const continuous = process.env.TOMO_CONTINUOUS_OBSERVATION === '1'
+      const shotJs = observeShotJs(continuous)
+      const snapshotJs = continuous ? WATCHED_SNAPSHOT_JS : SNAPSHOT_JS
       const scriptMs = options.scriptMs ?? PAGE_SCRIPT_MS
       const evaluateMs = options.evaluateMs ?? PAGE_EVALUATE_MS
       const commandMs = options.commandMs ?? PAGE_COMMAND_MS
       let guest: WebContents | null = null
       let guestId: number | null = null
       let panelSession: string | null = null
+      let generation = Symbol()
       let discardInitial: (() => void) | null = null
       let waiting: Array<() => void> = []
       let casting = false
       // The token is random and lives only as long as the page and its owner.
-      let current: { observation: string; scale?: number; initialSession?: string } | null = null
+      let current: { observation: string; scale?: number; boundSession?: string; delegated?: boolean } | null = null
       // Coalesce frames but always send the latest.
       let frameAt = 0
       let heldFrame: string | null = null
@@ -444,7 +475,9 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         attempt(method, async () => {
           const blocked = guards?.beforeInput?.()
           if (blocked) throw new Error(blocked)
-          if (live() !== wc || (observation && current?.observation !== observation)) throw new Error('Browser tab changed.')
+          if (observation && current?.delegated && guards?.canObserve?.() === false)
+            throw new Error('Read access to the observed page changed. Check the current state before continuing.')
+          if (live() !== wc || (observation && current?.observation !== observation) || (guards?.observation && guards.observation !== observation)) throw new Error('Browser tab changed.')
           if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
           // A hover can force a fresh target check that prevents the click.
           if (!('type' in params && params.type === 'mouseMoved')) guards?.onDispatch?.()
@@ -492,19 +525,30 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
       const isolated = <A>(wc: WebContents, code: string) =>
         within(wc.executeJavaScriptInIsolatedWorld(TARGET_WORLD, [{ code }]) as Promise<A>, scriptMs, 'The page')
+      const drop = (wc: WebContents, observation: string) => {
+        if (continuous && !wc.isDestroyed())
+          void Promise.resolve().then(() => isolated(wc, dropObservationJs(observation))).catch(() => {})
+      }
+      const forget = () => {
+        if (current && guest) drop(guest, current.observation)
+        current = null
+      }
       const snapshotOf = (wc: WebContents) =>
-        attempt('Observing page', async () => {
-          const by = owner
-          const snap = await isolated<PageSnapshot>(wc, SNAPSHOT_JS)
-          if (live() !== wc || owner !== by || !snap.observation) throw new Error('Browser tab changed.')
-          current = { observation: snap.observation }
+        attempt('Observing page', async signal => {
+          const by = owner, started = generation
+          const snap = await isolated<PageSnapshot>(wc, snapshotJs)
+          if (live() !== wc || owner !== by || !snap.observation || (continuous && (started !== generation || signal.aborted))) {
+            if (snap.observation) drop(wc, snap.observation)
+            throw new Error('Browser tab changed.')
+          }
+          current = { observation: snap.observation, boundSession: continuous ? by?.sessionId : undefined }
           return snap
         })
 
       // Input permission does not imply permission to read the resulting page.
       const feedbackSnapshot = (wc: WebContents, guards?: BrowserGuards) => {
         if (guards?.canObserve?.() !== false) return snapshotOf(wc)
-        current = null
+        forget()
         return Effect.succeed(emptySnapshot())
       }
 
@@ -583,15 +627,27 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         })
 
       const shoot = (wc: WebContents, rect?: { x: number; y: number; width: number; height: number }) =>
-        attempt('Screenshot', async () => {
+        attempt('Screenshot', async signal => {
           const r = rect ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) } : undefined
           // Map the viewport to CSS pixels for clicks. Region captures and PNGs keep device resolution.
-          const by = owner
+          const by = owner, started = generation
+          const checkOwner = () => {
+            if (continuous && (live() !== wc || by !== owner || started !== generation || signal.aborted)) throw new Error('Browser tab changed.')
+          }
           await checkPagePrivacy(wc, scriptMs)
-          const shot = r ? null : await isolated<{ observation: string; width: number }>(wc, OBSERVE_SHOT_JS)
+          checkOwner()
+          const shot = r ? null : await isolated<{ observation: string; width: number }>(wc, shotJs)
           const cssWidth = shot?.width
-          const image = await within(wc.capturePage(r), commandMs, 'The page')
-          await checkPagePrivacy(wc, scriptMs)
+          let image: Electron.NativeImage
+          try {
+            checkOwner()
+            image = await within(wc.capturePage(r), commandMs, 'The page')
+            await checkPagePrivacy(wc, scriptMs)
+            checkOwner()
+          } catch (e) {
+            if (shot) drop(wc, shot.observation)
+            throw e
+          }
           const full = image.getSize().width
           const width = Math.max(1, Math.min(Math.round(cssWidth || full), full, SHOT_MAX_WIDTH))
           // Encode only the requested format. Both encoders block the main process.
@@ -599,7 +655,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           let png: Uint8Array<ArrayBuffer> | undefined
           if (shot) {
             if (live() !== wc || by !== owner) throw new Error('Browser tab changed.')
-            current = { observation: shot.observation, scale: shot.width / width }
+            current = { observation: shot.observation, scale: shot.width / width, boundSession: continuous ? by?.sessionId : undefined }
           }
           return {
             observation: shot?.observation,
@@ -652,15 +708,17 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const wc = fromId(id)
             if (!wc || wc.getType() !== 'webview') return Effect.fail(fail('Not a browser view'))
             discardInitial?.()
+            forget()
+            generation = Symbol()
             panelSession = null
             guestId = id
             guest = wc
             casting = false
-            current = null
             wc.on('did-start-navigation', (event) => {
               if (guest === wc && event.isMainFrame) {
+                generation = Symbol()
                 discardInitial?.()
-                current = null
+                forget()
               }
             })
             agentRecording = false
@@ -673,6 +731,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             wc.once('destroyed', () => {
               if (guest === wc) {
                 discardInitial?.()
+                current = null
                 guest = null
               }
             })
@@ -685,20 +744,46 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           discardInitial?.()
           // status() promotes a quiet reservation before authorization and
           // hover. Its references still belong to the original panel session.
-          if (current?.initialSession !== undefined && current.initialSession !== sessionId) current = null
+          if (current?.boundSession !== undefined && current.boundSession !== sessionId) forget()
+          // The first explicit action promotes the reservation. Its renderer
+          // acknowledgment can arrive while reading post-action feedback.
+          if (sessionId !== owner?.sessionId) generation = Symbol()
           panelSession = sessionId
         }),
 
         // No ensure(), focus or control events for a speculative read. Skip
         // a busy panel instead of queuing behind another reply's operation.
-        initialSnapshot: async (by, signal) => {
+        forgetObservation: (by, observation) => {
+          if (owner !== by || current?.observation !== observation) return
+          if (discardInitial) discardInitial()
+          else forget()
+        },
+        refreshObservation: (by, observation) => onPanel(Effect.suspend(() => {
           const wc = live()
-          if (!wc || owner || panelSession !== by.sessionId || signal.aborted || wc.isLoadingMainFrame?.()) return null
+          return wc && owner === by && current?.observation === observation
+            ? snapshotOf(wc) : Effect.fail(stale())
+        })),
+        pageSignals: continuous ? async (by, observation) => {
+          const wc = live()
+          const valid = () => owner === by && current?.observation === observation && live() === wc
+          if (!wc || !valid()) return null
+          const result = await isolated<PageSignals | null>(wc, changeProbeJs(observation)).catch(() => null)
+          return valid() ? result : null
+        } : undefined,
+        panelGeneration: sessionId => live() && !owner && panelSession === sessionId ? generation : undefined,
+        initialSnapshot: async (by, signal, handoff) => {
+          const wc = live()
+          if (!wc || owner || signal.aborted || wc.isLoadingMainFrame?.()) return null
+          if (handoff) {
+            const { recipient } = handoff
+            if (handoff.generation !== generation || recipient.sessionId !== by.sessionId || recipient.messageId !== by.messageId) return null
+          } else if (panelSession !== by.sessionId) return null
+          generation = Symbol()
           const discard = () => {
             signal.removeEventListener('abort', discard)
             if (discardInitial !== discard) return
             discardInitial = null
-            current = null
+            forget()
             owner = null
           }
           const active = () => discardInitial === discard && !signal.aborted && live() === wc && !wc.isLoadingMainFrame?.()
@@ -707,20 +792,27 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           signal.addEventListener('abort', discard, { once: true })
           try {
             const result = await Effect.runPromise(
-              Effect.promise(() => active() ? isolated<PageSnapshot>(wc, SNAPSHOT_JS) : Promise.resolve(null))
-                .pipe(panel.withPermitsIfAvailable(1)), { signal })
+              Effect.promise(async () => {
+                if (!active()) return null
+                const snap = await isolated<PageSnapshot>(wc, snapshotJs)
+                if (snap?.observation && !active()) drop(wc, snap.observation)
+                return snap
+              }).pipe(panel.withPermitsIfAvailable(1)), { signal })
             const snapshot = result._tag === 'Some' ? result.value : null
             if (!snapshot?.observation || !active()) {
               discard()
               return null
             }
-            current = { observation: snapshot.observation, initialSession: by.sessionId }
+            current = { observation: snapshot.observation, boundSession: by.sessionId, delegated: !!handoff }
             const valid = async () => {
               try {
                 if (active()) {
                   const check = await isolated<PageSnapshot | null>(wc, CHECK_INITIAL_JS)
-                  if (active() && current?.observation === snapshot.observation &&
-                      JSON.stringify(check) === JSON.stringify(snapshot)) {
+                  // A ticking clock can change body text while the target refs
+                  // and layout remain intact. Send the latest redacted text.
+                  if (active() && check && current?.observation === snapshot.observation &&
+                      JSON.stringify(check) === JSON.stringify(continuous ? { ...snapshot, text: check.text } : snapshot)) {
+                    snapshot.text = check.text
                     signal.removeEventListener('abort', discard)
                     return true
                   }
@@ -841,7 +933,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             const [w, h] = (yield* exec<[number, number]>(wc, '[innerWidth, innerHeight]'))
             const settle = yield* watchPage(wc, { kind: 'scroll' }, 350)
             yield* moveCursor(w / 2, h / 2)
-            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards)
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards, guards?.observation)
             yield* settle
             // Scrolling is itself an explicit read. An approved read can include
             // the new viewport unless permission was revoked during settlement.
@@ -907,7 +999,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           Effect.suspend(() => {
             // Each module keeps its own owner object, even when a reply is resumed.
             if (owner && owner !== by) return Effect.fail(fail('Another reply is using the browser panel. Try again when it finishes.'))
-            if (owner !== by) current = null
+            if (owner !== by) {
+              generation = Symbol()
+              forget()
+            }
             discardInitial = null
             owner = by
             emit({ type: 'control', active: true, label, by })
@@ -924,7 +1019,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             emit({ type: 'record', on: false })
           }
           emit({ type: 'control', active: false, label: '', by: owner })
-          current = null
+          forget()
           owner = null
         })
       }
