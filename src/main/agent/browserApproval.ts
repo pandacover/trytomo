@@ -146,7 +146,8 @@ export const guardedBrowser = (browser: BrowserApi, policy: BrowserPolicy, ttlMs
           return ok && !beforeInput()
         }
       } }
-      return answer
+      // A reviewed input ends a queued plan. Later fields need a fresh decision.
+      return initial.verdict === 'ask' ? { ...answer, approved: true } : answer
     }
   }
 }

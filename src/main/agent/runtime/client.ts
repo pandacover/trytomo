@@ -26,6 +26,7 @@ export interface ClientOptions {
   onOpen?: () => void
   /** Credentials are ready and the request is about to be sent. */
   onRequest?: () => void
+  timing?: Pick<import('../../computer/trace').ComputerTrace, 'milestone' | 'upgrade'>
   headersTimeoutMs?: number
   idleTimeoutMs?: number
 }
@@ -175,7 +176,7 @@ export const sleep = (ms: number, signal: AbortSignal) =>
 export const backoff = (attempt: number, retryAfter: number | null) =>
   retryAfter !== null ? Math.min(retryAfter * 1000, 60_000) : Math.min(retryBaseMs() * 2 ** (attempt - 1), 30_000) * (0.5 + Math.random())
 
-const bearer = async (c: Credentials) => (c.kind === 'apiKey' ? c.key : await c.token())
+export const bearer = async (c: Credentials) => (c.kind === 'apiKey' ? c.key : await c.token())
 
 interface Opened {
   body: ReadableStream<Uint8Array>
@@ -205,6 +206,7 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
       token = await bearer(o.credentials)
       if (request.signal.aborted) throw abortError()
       o.onRequest?.()
+      o.timing?.milestone('sentMs')
       const res = await f(url, {
         method: 'POST',
         headers: {
@@ -216,6 +218,7 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
         body: payload,
         signal: request.signal
       })
+      o.timing?.milestone('headersMs')
       if (res.ok && res.body) {
         clearTimeout(timer)
         return { body: res.body, close }

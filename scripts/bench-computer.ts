@@ -3,7 +3,7 @@
 // No remote model, session files, real input or screen access. Native probes are separate.
 import { readFileSync } from 'node:fs'
 import { ComputerTrace } from '../src/main/computer/trace'
-import { liveReport, report, summary } from './computer-report'
+import { compareRuns, compareTransports, liveReport, report, summary } from './computer-report'
 import { parseArgs } from 'node:util'
 import { replyHooks } from '../src/main/agent/driver'
 import { makeWatch } from '../src/main/agent/watch'
@@ -11,15 +11,41 @@ import { makePlatform } from '../src/main/computer/platform'
 import { disposeAll, fakeShot, harness, textOf } from '../test/computer/fakes'
 import { calls, fakeApi, opts, run, text, toolResults } from '../test/fakeResponses'
 
-const { values } = parseArgs({ options: { runs: { type: 'string', default: '5' }, native: { type: 'boolean' }, live: { type: 'string' } } })
+const { values } = parseArgs({ options: {
+  runs: { type: 'string', default: '5' }, native: { type: 'boolean' }, live: { type: 'string' },
+  baseline: { type: 'string' }, astra: { type: 'boolean' }, transport: { type: 'boolean' }
+} })
+if ((values.astra || values.transport || values.baseline != null) && values.live == null) throw Error('Comparisons require --live.')
+if ([values.astra, values.transport, values.baseline != null].filter(Boolean).length > 1) throw Error('Choose one comparison.')
 if (values.live != null) {
   if (values.native) throw new Error('--live only reads a local file. Run native probes separately.')
   try {
-    const groups = liveReport(readFileSync(values.live, 'utf8'))
+    const file = readFileSync(values.live, 'utf8')
     console.log('Live workers only. Median / p95. Outcome counts cover reviewed runs only.')
-    for (const { name, metrics } of groups) console.log(name, metrics)
+    if (values.astra || values.transport || values.baseline != null) {
+      const groups = values.transport ? compareTransports(file) : compareRuns(file, values.baseline == null ? undefined : readFileSync(values.baseline, 'utf8'))
+      for (const { name, results } of groups) {
+        console.log(name)
+        console.table(results.map(({ arm, metrics: m }) => ({
+          arm, runs: m.runs, reviewed: m.reviewed, success: m.success, wrongActions: m.wrongActions,
+          wrongTargets: m.wrongTargets, falsePauses: m.falsePauses, stale: m.staleObservations,
+          afterStop: m.inputAfterStop, observedAfterStop: m.observedDispatchesAfterStop, fallbackRuns: m.fallbackRuns, completionPercent: m.completionPercent
+        })))
+        console.log('Main model tokens per reply (median / p95), plus aggregate usage')
+        console.table(results.map(({ arm, metrics }) => ({ arm, ...metrics.tokens })))
+        console.log('Timings for independently verified successful runs (ms)')
+        console.table(results.map(({ arm, metrics }) => ({ arm, ...metrics.successful })))
+        console.log('Timings for all attempts (ms)')
+        console.table(results.map(({ arm, metrics: { firstActionMs, betweenActionsMs, localStepMs, modelStepMs, endToEndMs } }) =>
+          ({ arm, firstActionMs, betweenActionsMs, localStepMs, modelStepMs, endToEndMs })))
+      }
+    } else {
+      for (const { name, metrics } of liveReport(file)) console.log(name, metrics)
+    }
   } catch {
     console.error('Expected a nonempty local file of validated live computer timing records.')
+    if (values.astra || values.transport || values.baseline != null) console.error('Match attempt counts for each platform and task in every group.')
+    if (values.astra) console.error('Use only GPT-6.3 Astra runs with Low, Medium and High effort.')
     process.exitCode = 1
   }
   process.exit()

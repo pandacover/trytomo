@@ -27,12 +27,16 @@ const measure = async (name: keyof typeof fixtures, wc: WebContents, browser: Br
   for (let i = 0; i < runs; i++) {
     await wc.loadFile(path)
     wc.focus()
-    await wc.mainFrame.executeJavaScript("window.name = ''")
+    // The hidden guest may still be receiving a resize after loadFile. Let
+    // Chromium lay out the fixture before taking the observation for this run.
+    await wc.mainFrame.executeJavaScript(`window.name = ''
+      new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`)
     const snapBefore = await Effect.runPromise(browser.snapshot)
     const ref = /^\[([^\]]+)\]/m.exec(snapBefore.elements)?.[1]
     if (!ref) throw new Error("Expected the first fixture control")
     const start = performance.now()
     const snap = await Effect.runPromise(name === 'Fast input' ? browser.type(ref, 'sample', false) : browser.click({ ref }))
+      .catch(cause => { throw new Error(`${name} trial ${i + 1} failed`, { cause }) })
     times.push(performance.now() - start)
     if (await wc.mainFrame.executeJavaScript('window.name') !== 'target') wrong++
     if (name === 'Fast input' ? !snap.elements.includes('value="sample"') :

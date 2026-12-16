@@ -41,6 +41,7 @@ export interface AgentDeps {
   /** A new ChatGPT access token now, when the API refused `stale` before its expiry. */
   chatgptRefresh?: (stale: string) => Promise<string>
   fetch?: FetchFn
+  computerWebSocket?: Options['computerWebSocket']
   /** Told of every process a reply's commands start (the app stops them on quit). */
   trackProcess?: Options['trackProcess']
   baseURL?: string
@@ -64,6 +65,7 @@ export interface ReplyRequest {
   jobId?: string | null
   model: string
   effort: Effort
+  adaptiveCeiling?: Effort
   /** The system prompt; each tool set's section follows it, then `profile` (what memory knows). */
   instructions: string
   profile: string
@@ -366,6 +368,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     sessionsDir: deps.sessionsDir,
     clientApp: deps.clientApp,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    ...(deps.computerWebSocket ? { computerWebSocket: deps.computerWebSocket } : {}),
     ...(deps.baseURL ? { baseURL: deps.baseURL } : {}),
     ...(deps.trackProcess ? { trackProcess: deps.trackProcess } : {})
   })
@@ -483,6 +486,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         ...base(req.auth),
         model: req.model,
         effort: req.effort,
+        adaptiveCeiling: req.adaptiveCeiling,
         onModelRequest: hooks.modelRequest,
         onPromptSample: hooks.promptSample,
         supportedEfforts: catalog?.find((m) => m.id === req.model)?.efforts,

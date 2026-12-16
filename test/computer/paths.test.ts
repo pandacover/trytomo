@@ -425,3 +425,48 @@ test('drags and unverified paths cannot substitute for a button click', async ()
   expect(await r.tool('drag', { from_x: 10, from_y: 10, to_x: 60, to_y: 10 })).toMatchObject({ isError: true })
   expect(sent).toBe(0)
 })
+
+test('indirect shape drags bind the selected tool to the native canvas and never retry an uncertain stroke', async () => {
+  const window = { ...fakeShot.window, id: 'editor', bounds: fakeShot.screen }
+  const area = { ...fakeShot.screen, type: 'Document', name: 'Page', id: 2, nativeId: 'doc' }
+  const shape = { ...fakeShot.screen, type: 'RadioButton', name: 'Ellipse', id: 4, selected: true, nativeId: 'tool' }
+  let tools: UiElement[] = [shape]
+  let proof: string | null = 'canvas'
+  let rejected = false
+  let strokes = 0, drags = 0
+  const { p } = fakePlatform({
+    restoreFocus: async () => window, screenshot: async () => ({ ...fakeShot, window }),
+    pointAt: async () => ({ window, control: null, reason: 'unsafe_ancestor' }),
+    uiTree: async () => ({ window, elements: [area, ...tools] }),
+    checksPathSurface: true,
+    verifyCanvasStroke: async () => proof,
+    drag: async () => { drags++ },
+    pointerPath: async (samples, win, signal, guard) => {
+      strokes++
+      expect(guard).toEqual({ surface: 2, tool: 4, canvas: { hitId: 'canvas', brush: shape } })
+      expect(win).toEqual(window)
+      expect(signal.aborted).toBe(false)
+      expect(samples[0]).toMatchObject({ x: 40, y: 50 })
+      expect(samples.at(-1)).toMatchObject({ x: 240, y: 170 })
+      if (rejected) throw Error('Canvas changed on hover')
+    }
+  })
+  const drag = async () => {
+    const c = makeControl(p)
+    await Effect.runPromise(c.screenshot())
+    const result = await Effect.runPromise(Effect.result(c.drag(40, 50, 240, 170)))
+    expect(c.pathRelease()).toBeNull()
+    return result._tag
+  }
+  expect(await drag()).toBe('Success')
+  rejected = true
+  expect(await drag()).toBe('Failure')
+  rejected = false
+  for (tools of [[{ ...shape, selected: false }], [shape, { ...shape, id: 5 }], [{ ...shape, name: 'Delete rectangle' }],
+    [{ ...shape, type: 'ListItem' }], [{ ...shape, disabled: true }]]) expect(await drag()).toBe('Failure')
+  tools = [shape]
+  proof = null
+  expect(await drag()).toBe('Failure')
+  expect(strokes).toBe(2)
+  expect(drags).toBe(0)
+})

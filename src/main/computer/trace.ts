@@ -2,9 +2,12 @@
 import { appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { EFFORTS, type Effort } from '@shared/models'
 import { decisionReasons, type Decision } from './decision'
 
-export const task = z.enum(['draft', 'form', 'switch', 'search', 'document'])
+export const task = z.enum(['draft', 'form', 'switch', 'search', 'document', 'browser', 'review', 'excalidraw', 'resolve'])
+const platform = z.enum(['windows', 'macos', 'linux'])
+const transport = z.enum(['http', 'websocket', 'incremental', 'fallback'])
 const skip = z.enum(['pixels', 'unverified', 'failed', 'replan', 'permission', 'steering', 'unavailable', 'guard', 'alreadySet', 'stopped', 'incomplete'])
 type Skip = z.infer<typeof skip>
 const ms = z.number().nonnegative()
@@ -17,12 +20,23 @@ export type ActionCounts = z.infer<typeof actions>
 const emptyActions = () => ({ proposed: 0, executed: 0, verified: 0, skipped: 0, skipReasons: {} })
 export const desktopDecision = z.strictObject({
   reason: z.enum(decisionReasons),
-  platform: z.enum(['windows', 'macos', 'linux']),
+  platform,
   outcome: z.enum(['allowed', 'approved', 'blocked', 'uncertain']),
   inspections: z.union([z.literal(0), z.literal(1)]),
   elapsedMs: ms
 })
 const response = z.strictObject({
+  model: z.enum(['gpt-6.3-astra', 'gpt-6.1-terra', 'other']).optional(),
+  // Start is relative to reply setup. Other milestones are offsets from this
+  // model call's start. A retry invalidates the single-attempt breakdown.
+  startMs: ms.optional(), sentMs: ms.optional(), headersMs: ms.optional(),
+  firstEventMs: ms.optional(), completedMs: ms.optional(), upgradeMs: ms.optional(),
+  discovery: z.boolean().optional(), snapshot: z.boolean().optional(),
+  browserCaptureMs: ms.optional(),
+  effort: z.enum(EFFORTS).nullable().optional(),
+  transport: transport.optional(),
+  tokens: z.strictObject({ input: count, cached: count.optional(), output: count, reasoning: count.optional() }).optional(),
+  localStepMs: z.array(ms).optional(),
   decisions: z.array(desktopDecision).optional(),
   firstTokenMs: ms.nullable(), planMs: ms.nullable(),
   permissionMs: ms, userWaitMs: ms, executionMs: ms, verificationMs: ms, settleMs: ms,
@@ -32,24 +46,34 @@ const response = z.strictObject({
   retries: count, captures: count, mismatches: count, staleGuards: count, inputAfterStop: count
 })
 type Response = z.infer<typeof response>
-type Phase = 'permissionMs' | 'executionMs' | 'verificationMs' | 'settleMs' | 'captureMs'
+type Phase = 'permissionMs' | 'executionMs' | 'verificationMs' | 'settleMs' | 'captureMs' | 'browserCaptureMs'
 
 export const liveRun = z.strictObject({
   source: z.literal('live'), task,
+  platform: platform.optional(),
+  toolWaitMs: ms.optional(),
+  firstActionMs: ms.nullable().optional(), betweenActionsMs: z.array(ms).optional(),
   firstActivityMs: ms.nullable(), firstObservationMs: ms.nullable(), firstVerifiedMs: ms.nullable(), totalMs: ms,
   responses: z.array(response),
   // Optional ground truth from an independent observer, never inferred from a model reply.
-  review: z.strictObject({ success: z.boolean(), wrongTargets: count, staleObservations: count, inputAfterStop: count }).optional()
+  review: z.strictObject({
+    success: z.boolean(), wrongTargets: count, staleObservations: count.optional(), inputAfterStop: count.optional(),
+    wrongActions: count.optional(), falsePauses: count.optional()
+  }).optional()
 })
 export type RunMetrics = Omit<z.infer<typeof liveRun>, 'source' | 'task' | 'review'>
 
 export class ComputerTrace {
   private readonly start = performance.now()
   private modelStart = 0
+  private toolWaitMs?: number
   private waiting: number | null = null
   private firstActivityMs: number | null = null
   private firstObservationMs: number | null = null
   private firstVerifiedMs: number | null = null
+  private firstActionMs: number | null = null
+  private lastAction: number | null = null
+  private readonly betweenActionsMs: number[] = []
   private readonly responses: Response[] = []
   private pending: 'desktop' | 'browser' | null = null
   private get row() { return this.responses.at(-1) }
@@ -57,15 +81,43 @@ export class ComputerTrace {
   activity() { this.firstActivityMs ??= performance.now() - this.start }
   observation() { this.firstObservationMs ??= performance.now() - this.start }
 
-  model() {
+  waitForTools() {
+    const start = performance.now()
+    return () => { this.toolWaitMs = performance.now() - start }
+  }
+  model(model?: string, effort?: Effort | null) {
     this.closePlan('incomplete')
+    this.modelStart = performance.now()
     this.responses.push({
+      startMs: this.modelStart - this.start,
+      ...(model && { model: model === 'gpt-6.3-astra' || model === 'gpt-6.1-terra' ? model : 'other', effort: effort ?? null }),
       firstTokenMs: null, planMs: null, permissionMs: 0, userWaitMs: 0,
       executionMs: 0, verificationMs: 0, settleMs: 0, captureMs: 0, encodingMs: null,
       ...emptyActions(), browser: emptyActions(),
       retries: 0, captures: 0, mismatches: 0, staleGuards: 0, inputAfterStop: 0
     })
-    this.modelStart = performance.now()
+  }
+  milestone(key: 'sentMs' | 'headersMs' | 'firstEventMs' | 'completedMs') {
+    if (this.row && !this.row.retries) this.row[key] ??= performance.now() - this.modelStart
+  }
+  upgrade(duration: number) { if (this.row) this.row.upgradeMs = duration }
+  tool(name: string) {
+    if (!this.row) return
+    if (name === 'ToolSearch') this.row.discovery = true
+    if (name === 'mcp__browser__snapshot') this.row.snapshot = true
+  }
+  transport(value: z.infer<typeof transport>) {
+    if (this.row) this.row.transport = value
+  }
+  usage(raw?: Record<string, unknown>) {
+    if (!this.row || !raw) return
+    // Provider input includes cached tokens. Output includes reasoning.
+    const parsed = response.shape.tokens.safeParse({
+      input: raw.input_tokens, output: raw.output_tokens,
+      cached: (raw.input_tokens_details as { cached_tokens?: unknown })?.cached_tokens,
+      reasoning: (raw.output_tokens_details as { reasoning_tokens?: unknown })?.reasoning_tokens
+    })
+    if (parsed.success) this.row.tokens = parsed.data
   }
   token() { if (this.row) this.row.firstTokenMs ??= performance.now() - this.modelStart }
   plan(proposed: number, browser = 0) {
@@ -82,11 +134,12 @@ export class ComputerTrace {
   }
   retry() { if (this.row) this.row.retries++ }
   stale() { if (this.row) this.row.staleGuards++ }
-  verdict(result: 'verified' | 'mismatch' | 'unknown') {
+  verdict(result: 'verified' | 'mismatch' | 'unknown', kind: 'desktop' | 'browser' = 'desktop') {
     if (!this.row) return
     if (result === 'verified') {
       this.firstVerifiedMs ??= performance.now() - this.start
-      this.row.verified++
+      const counters = kind === 'browser' ? this.row.browser : this.row
+      counters.verified++
     }
     if (result === 'mismatch') this.row.mismatches++
     if (result !== 'unknown') this.observation()
@@ -94,12 +147,27 @@ export class ComputerTrace {
 
   // Inputs run serially. Multiple native calls or Chromium events can belong
   // to one action. A blocked preflight or idempotent no-op sent no input.
-  beginAction(kind: 'desktop' | 'browser' = 'desktop') { this.pending = kind }
-  input(stopped: boolean, kind: 'desktop' | 'browser' = 'desktop') {
+  beginAction(kind: 'desktop' | 'browser' = 'desktop') {
+    this.pending = kind
+    const row = this.row
+    if (!row) return
+    const counters = kind === 'browser' ? row.browser : row
+    const before = counters.executed
+    const start = performance.now()
+    const wait = row.userWaitMs
+    return () => {
+      if (counters.executed > before)
+        (row.localStepMs ??= []).push(Math.max(0, performance.now() - start - (row.userWaitMs - wait)))
+    }
+  }
+  input(stopped: boolean, kind: 'desktop' | 'browser' = 'desktop', dispatched = performance.now()) {
     const row = this.row
     if (!row) return
     if (stopped) row.inputAfterStop++
     if (this.pending !== kind) return
+    this.firstActionMs ??= dispatched - this.start
+    if (this.lastAction !== null) this.betweenActionsMs.push(dispatched - this.lastAction)
+    this.lastAction = dispatched
     const counters = kind === 'browser' ? row.browser : row
     counters.executed++
     this.pending = null
@@ -140,7 +208,7 @@ export class ComputerTrace {
     const start = performance.now()
     const wait = row?.userWaitMs ?? 0
     return () => {
-      if (row) row[phase] += Math.max(0, performance.now() - start - (row.userWaitMs - wait))
+      if (row) row[phase] = (row[phase] ?? 0) + Math.max(0, performance.now() - start - (row.userWaitMs - wait))
     }
   }
   // Count native calls only. Stop can still cancel a shot while the overlay is being hidden.
@@ -157,6 +225,7 @@ export class ComputerTrace {
   finish(stopped = false): RunMetrics {
     this.closePlan(stopped ? 'stopped' : 'incomplete')
     return {
+      toolWaitMs: this.toolWaitMs, firstActionMs: this.firstActionMs, betweenActionsMs: this.betweenActionsMs,
       firstActivityMs: this.firstActivityMs, firstObservationMs: this.firstObservationMs,
       firstVerifiedMs: this.firstVerifiedMs, totalMs: performance.now() - this.start, responses: this.responses
     }
@@ -173,7 +242,8 @@ export function liveTrace() {
     trace,
     async save(root: string, stopped: boolean) {
       try {
-        const row = liveRun.parse({ source: 'live', task: selected.data, ...trace.finish(stopped) })
+        const host = process.platform === 'win32' ? 'windows' : process.platform === 'darwin' ? 'macos' : process.platform
+        const row = liveRun.parse({ source: 'live', task: selected.data, platform: host, ...trace.finish(stopped) })
         await appendFile(join(root, 'computer-traces.jsonl'), JSON.stringify(row) + '\n', { mode: 0o600 })
       } catch {
         // Don't log parser details, paths or errors. Tracing must never fail the worker.

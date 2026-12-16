@@ -3,6 +3,7 @@ import { waitForDocument, watchPage } from './pageReadiness'
 import type { WebContents } from 'electron'
 import { Context, Effect, Layer, Schema, Semaphore } from 'effect'
 import type { BrowserEvent, BrowserOwner, ElementInfo } from '@shared/types'
+import type { BrowserDraft } from '../agent/runtime/batch'
 import { normalizeUrl } from '@shared/url'
 import { checkPagePrivacy, FIELD_PRIVACY_JS } from './browserPrivacy'
 import { errorMessage } from '../errors'
@@ -47,6 +48,8 @@ export interface PageSnapshot {
   text: string
   scroll: { y: number; height: number; viewport: number }
 }
+
+const emptySnapshot = (): PageSnapshot => ({ url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } })
 
 /** A page's readable text: headings, paragraphs, lists, tables and code, in order. */
 export interface Reading {
@@ -102,7 +105,10 @@ export const SNAPSHOT_JS = `(() => {
     if (n >= MAX) break
     if (!visible(el)) continue
     const ref = 'e' + observation + '-' + ++n
-    refs.set(ref, remember(el))
+    const emptyEditor = el.form && (el.tagName === 'TEXTAREA' ||
+      el.tagName === 'INPUT' && ['text', 'search', 'url', 'email', 'tel'].includes(el.type)) &&
+      !fields.state.has(el) && !el.disabled && !el.readOnly && el.value === ''
+    refs.set(ref, { ...remember(el), emptyEditor })
     const tag = el.tagName.toLowerCase()
     const role = fields.clean(el.getAttribute('role')) || (tag === 'a' ? 'link' : tag === 'input' ? 'input:' + (el.type || 'text') : tag)
     const name = clip(fields.name(el), 80)
@@ -309,7 +315,7 @@ export interface BrowserApi {
   readonly search: (query: string) => Effect.Effect<SearchResult[], BrowserError>
   readonly read: (url: string | null) => Effect.Effect<Reading, BrowserError>
   readonly click: (target: BrowserTarget, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
-  readonly type: (ref: string, text: string, submit: boolean, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
+  readonly type: (ref: string, text: string, submit: boolean, guards?: BrowserGuards, draft?: BrowserDraft) => Effect.Effect<PageSnapshot & { verified?: true }, BrowserError>
   readonly press: (keys: string, observation?: string, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
   readonly scroll: (dy: number, guards?: BrowserGuards) => Effect.Effect<PageSnapshot, BrowserError>
   readonly screenshot: (rect?: { x: number; y: number; width: number; height: number }) => Effect.Effect<Shot, BrowserError>
@@ -473,7 +479,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       const feedbackSnapshot = (wc: WebContents, guards?: BrowserGuards) => {
         if (guards?.canObserve?.() !== false) return snapshotOf(wc)
         current = null
-        return Effect.succeed<PageSnapshot>({ url: '', title: '', elements: '', text: '', scroll: { y: 0, height: 0, viewport: 0 } })
+        return Effect.succeed(emptySnapshot())
       }
 
       const stale = (refresh = false) => new BrowserError({ refresh, message: 'The observed browser target changed or is unavailable. Check the current state before continuing.', stale: true })
@@ -696,10 +702,20 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             return yield* feedbackSnapshot(wc, guards)
           }).pipe(onPanel),
 
-        type: (ref, text, submit, guards) =>
+        type: (ref, text, submit, original, draft) =>
           Effect.gen(function* () {
+            // Keep the original observation alive only across verified fills.
+            // Recheck the deadline and read permission at every dispatch.
+            let guards = original
+            if (draft) {
+              const beforeInput = () => original?.beforeInput?.() ||
+                (performance.now() >= draft.deadline || original?.canObserve?.() === false
+                  ? 'The form plan expired or page reading is unavailable. Check the fields before continuing.' : null)
+              guards = { ...original, beforeInput }
+              if (submit || draft.refs[draft.index] !== ref || beforeInput()) return yield* Effect.fail(stale())
+            }
             const wc = yield* ensure
-            const target = { ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(ref)?.[1] }
+            const target = { ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(ref)?.[1], draft }
             const point = yield* resolve(wc, target, 'type', undefined, submit ? text : undefined)
             yield* authorize(guards, point, { action: 'type', text, submit })
             const settle = yield* watchPage(wc, submit ? { kind: 'navigation' } : { kind: 'type', ref, length: text.length }, submit ? 700 : 150)
@@ -709,6 +725,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             yield* cdp(wc, 'Input.insertText', { text }, guards, target.observation)
             if (submit) yield* pressKeys(wc, 'Enter', target, guards, point, text)
             yield* settle
+            if (draft) {
+              if (guards?.beforeInput?.()) return yield* Effect.fail(stale())
+              yield* resolve(wc, target, 'verify', point, text)
+              if (guards?.beforeInput?.()) return yield* Effect.fail(stale())
+              const snap = draft.index + 1 === draft.refs.length ? yield* snapshotOf(wc) : emptySnapshot()
+              return { ...snap, verified: true as const }
+            }
             return yield* feedbackSnapshot(wc, guards)
           }).pipe(onPanel),
 

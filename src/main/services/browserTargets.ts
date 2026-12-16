@@ -1,4 +1,5 @@
 import { FIELD_PRIVACY_JS } from './browserPrivacy'
+import type { BrowserDraft } from '../agent/runtime/batch'
 
 // Run these scripts in a dedicated isolated world. The page shares the DOM, but cannot
 // read or replace the object holding the actual nodes or forge refs with DOM attributes.
@@ -103,21 +104,23 @@ export interface BrowserTarget {
   observation?: string
   x?: number
   y?: number
+  draft?: BrowserDraft
 }
 
-export type Check = 'click' | 'type' | 'select' | 'insert' | 'submit' | 'press' | 'enter'
+export type Check = 'click' | 'type' | 'select' | 'insert' | 'submit' | 'press' | 'enter' | 'verify'
 
 /**
  * Resolve once before the glide and check again at the same point after moving.
  * A click may legitimately focus a field. Never refocus it after the click.
  */
 export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoint, expectedText?: string) => `(() => {
-  const { ref, observation, x, y } = ${JSON.stringify(target)}
+  const { ref, observation, x, y, draft } = ${JSON.stringify(target)}
   const check = ${JSON.stringify(check)}
   const point = ${JSON.stringify(point ?? null)}
   const expectedText = ${JSON.stringify(expectedText ?? null)}
   const s = globalThis[Symbol.for('tomo.observation')]
   if (!s || s.observation !== observation || s.position() !== s.scroll) return null
+  if (s.draft && !draft) return null
   const keyboard = check === 'press' || check === 'enter'
   let record = keyboard ? s.focus : s.refs.get(ref)
   if (!s.valid(record)) return null
@@ -136,11 +139,11 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   const editing = !keyboard && check !== 'click'
   const editor = !el.readOnly && (el.isContentEditable || el.matches('textarea,input:not([type]),input:is([type=text],[type=search],[type=email],[type=tel],[type=url],[type=password],[type=number])'))
   if (editing && !editor) return null
-  const focused = keyboard || check === 'select' || check === 'insert' || check === 'submit'
+  const focused = keyboard || check === 'select' || check === 'insert' || check === 'submit' || check === 'verify'
   if (focused && document.activeElement !== el) return null
   const pageKey = keyboard && el === document.body && !el.isContentEditable
   if (pageKey && check !== 'press') return null
-  if (!keyboard && ref && !point) {
+  if (!keyboard && ref && !point && !draft) {
     el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
     record.rect = s.rect(el)
     s.scroll = s.position()
@@ -163,6 +166,29 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
     (field.tagName === 'INPUT' && /^(button|submit|reset|image)$/.test(field.type) && (field.value || field.alt)) || field.placeholder || field.title || field.name || ''
   const value = field => field.isContentEditable ? field.innerText : field.value
   const related = [...new Set([...(form?.elements || []), ...scope.querySelectorAll('input,textarea,select,[contenteditable=true],[contenteditable=""]')])]
+  // Only this isolated world can bind refs to nodes. Recheck all remaining
+  // destinations before each input, including hover and focus transitions.
+  // Native value assignments can change a sibling without a DOM mutation.
+  if (draft) {
+    const { refs, index } = draft
+    if (!form || el.form !== form || refs[index] !== ref || (s.draft?.next ?? 0) !== index ||
+        document.querySelector('dialog[open],[aria-modal=true]') || related.some(protectedField)) return null
+    for (const [i, id] of refs.entries()) {
+      const entry = s.refs.get(id)
+      const field = entry?.el
+      if (!entry?.emptyEditor || !s.valid(entry) || !field.isConnected || field.form !== form || protectedField(field) ||
+          field.readOnly || field.closest('[inert],[aria-disabled=true],[aria-hidden=true],:disabled') ||
+          s.identity(field) !== entry.identity || s.rect(field) !== entry.rect ||
+          !field.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) ||
+          field.value !== (i < index ? entry.filled : i === index && check === 'verify' ? expectedText : '')) return null
+      const r = field.getBoundingClientRect()
+      if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== field) return null
+    }
+    const context = JSON.stringify([refs, draft.deadline, form.action, related.map(field =>
+      [name(field), field.type, field.checked, refs.some(id => s.refs.get(id).el === field) ? null : value(field)])])
+    if (s.draft && (s.draft.form !== form || s.draft.context !== context)) return null
+    if (!s.draft) s.draft = { next: 0, form, context }
+  }
   const submitControl = field => field.matches('button:not([type]),button[type=submit],input[type=submit],input[type=image]')
   const submits = !!form && submitControl(subject)
   const submitter = submits ? subject : form && (editing || check === 'enter') ? related.find(submitControl) : null
@@ -227,8 +253,12 @@ export const targetJs = (target: BrowserTarget, check: Check, point?: BrowserPoi
   if (!point) {
     record.seal = seal
     record.value = value(el)
-  } else if (record.seal !== seal || (editing && value(el) !== (check === 'submit' ? expectedText : record.value))) {
+  } else if (record.seal !== seal || (editing && value(el) !== (check === 'submit' || check === 'verify' ? expectedText : record.value))) {
     return null
+  }
+  if (draft && check === 'verify') {
+    record.filled = expectedText
+    s.draft.next++
   }
   if (check === 'select') {
     if (typeof el.select === 'function') el.select()

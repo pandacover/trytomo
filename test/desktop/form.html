@@ -1,0 +1,14 @@
+<!doctype html><meta charset="utf-8">
+<label>Subject <input id="subject" autofocus></label>
+<label>City <input id="city"></label>
+<label>Notes <input id="notes"></label>
+<script>
+let wrong = 0
+document.addEventListener('input', ({ target }) => {
+  const expected = { subject: 'Spring', city: 'Paris' }[target.id]
+  if (!expected?.startsWith(target.value)) wrong++
+})
+window.score = () => ({ wrongActions: wrong, success: wrong === 0 &&
+  document.querySelector('#subject').value === 'Spring' && document.querySelector('#city').value === 'Paris' &&
+  document.activeElement.id === 'city' && !document.querySelector('#notes').value })
+</script>

@@ -1,4 +1,5 @@
 // bun test/browser/verified.mjs — hidden local webview, temporary profile, no model or network.
+// Add --bench for an unthrottled, visible local comparison of two-field drafts.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { once } from 'node:events'
@@ -9,6 +10,7 @@ import { ManagedRuntime } from 'effect'
 import { browserAuthorization } from '../../src/main/agent/browserApproval'
 import { Browser } from '../../src/main/services/Browser'
 
+const bench = process.argv.includes('--bench')
 if (!process.versions.electron) {
   const dir = mkdtempSync(join(tmpdir(), 'tomo-browser-check-'))
   try {
@@ -17,7 +19,7 @@ if (!process.versions.electron) {
     assert.equal(built.status, 0)
     const env = { ...process.env }
     delete env.ELECTRON_RUN_AS_NODE
-    const run = spawnSync(require('electron'), ['--disable-gpu', bundle, dir], { env, stdio: 'inherit', timeout: 30000 })
+    const run = spawnSync(require('electron'), ['--disable-gpu', bundle, ...(bench ? ['--bench'] : []), dir], { env, stdio: 'inherit', timeout: bench ? 120000 : 30000 })
     if (run.error) throw run.error
     process.exitCode = run.status ?? 1
   } finally {
@@ -171,6 +173,75 @@ if (!process.versions.electron) {
       assert.deepEqual(await js('events'), ['mousedown', 'input', 'mousedown'])
       await run(b.type(ref(await run(b.snapshot), 'Subject'), 'Final', true))
       assert.deepEqual(await js('events.slice(-4)'), ['mousedown', 'input', 'keydown', 'submit'])
+
+      // One original observation can support a bounded sequence of empty,
+      // unprotected fields. It expires for every other kind of input.
+      const plan = async (setup = '') => {
+        await reset()
+        await js(`subject.value = recipient.value = ''; ${setup}`)
+        const snap = await run(b.snapshot)
+        const refs = ['Recipient', 'Subject'].map(name => ref(snap, name))
+        const deadline = performance.now() + 12_000
+        const fill = (index, guards = guarded) =>
+          b.type(refs[index], index ? 'Hello' : 'me@example.test', false, guards, { refs, index, deadline })
+        return { fill, refs }
+      }
+      if (bench) {
+        host.show()
+        await run(b.shown(true))
+        const separate = [], verified = []
+        for (let i = 0; i < 20; i++) {
+          for (const batch of [i % 2 === 0, i % 2 !== 0]) {
+            const { refs, fill } = await plan()
+            const start = performance.now()
+            const first = await run(batch ? fill(0) : b.type(refs[0], 'me@example.test', false, guarded))
+            const midway = performance.now()
+            const last = await run(batch ? fill(1) : b.type(ref(first, 'Subject'), 'Hello', false, guarded))
+            ;(batch ? verified : separate).push(midway - start, performance.now() - midway)
+            assert.ok(last.observation)
+            assert.deepEqual(await js('[recipient.value,subject.value]'), ['me@example.test', 'Hello'])
+            assert.deepEqual(await js('events'), ['mousedown', 'input', 'mousedown', 'input'])
+          }
+        }
+        console.log('Two-field local form, 20 runs per mode. Excludes model time.')
+        for (const [name, times] of Object.entries({ separate, verified })) {
+          times.sort((a, b) => a - b)
+          console.log(name, 'ms per field, median', ((times[19] + times[20]) / 2).toFixed(2), 'p95', times[37].toFixed(2))
+        }
+        return
+      }
+      const pair = await plan()
+      const partial = await run(pair.fill(0))
+      assert.equal(partial.verified, true)
+      assert.equal(partial.observation, undefined)
+      assert.equal(partial.elements, '')
+      const firstEvents = ['mousedown', 'input']
+      await stale(b.click({ ref: pair.refs[1] }), firstEvents)
+      const completed = await run(pair.fill(1))
+      assert.equal(completed.verified, true)
+      assert.ok(completed.observation)
+      assert.deepEqual(await js('[recipient.value,subject.value]'), ['me@example.test', 'Hello'])
+      await stale(pair.fill(1), [...firstEvents, ...firstEvents])
+      for (const setup of [
+        "subject.setAttribute('form', 'missing')", "subject.value = 'existing'",
+        "subject.autocomplete = 'one-time-code'", "subject.disabled = true"
+      ]) await stale((await plan(setup)).fill(0))
+      for (const change of [
+        "recipient.value = 'changed'", "subject.value = 'different'", "amount.value = '17'",
+        'subject.replaceWith(subject.cloneNode(true))', "form.action = 'https://example.test/other'",
+        "document.body.insertAdjacentHTML('beforeend', '<dialog open>Attention</dialog>')",
+        "document.querySelector('[data-account]').dataset.account = 'bob'"
+      ]) {
+        const draft = await plan()
+        await run(draft.fill(0))
+        await js(change)
+        await stale(draft.fill(1), firstEvents)
+      }
+      const rewritten = await plan("recipient.oninput = () => { recipient.value = 'wrong' }")
+      await stale(rewritten.fill(0), firstEvents)
+      const revoked = await plan()
+      await run(revoked.fill(0))
+      await stale(revoked.fill(1, { canObserve: () => false }), firstEvents)
 
       await reset()
       await js(`form.insertAdjacentHTML('beforeend', '<input type="button" value="Send draft">')`)

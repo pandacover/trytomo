@@ -1,8 +1,22 @@
 import { expect, test } from 'bun:test'
-import { Effect } from 'effect'
+import { Effect, Fiber } from 'effect'
+import { TestClock } from 'effect/testing'
 import type { WebContents } from 'electron'
 import { waitForStable } from '../src/main/readiness'
 import { waitForDocument, watchPage } from '../src/main/services/pageReadiness'
+
+test('the first readiness probe runs immediately but a matching second probe must wait', async () => {
+  let reads = 0
+  await Effect.runPromise(Effect.gen(function* () {
+    const sample = Effect.sync(() => { reads++; return 'ready' })
+    const wait = yield* waitForStable(sample, 400).pipe(Effect.forkChild)
+    yield* TestClock.adjust(44)
+    expect(reads).toBe(1)
+    yield* TestClock.adjust(1)
+    expect(reads).toBe(2)
+    yield* Fiber.join(wait)
+  }).pipe(Effect.provide(TestClock.layer())))
+})
 
 const page = (executeJavaScript: (js: string) => Promise<unknown>) => ({
   mainFrame: { executeJavaScript },

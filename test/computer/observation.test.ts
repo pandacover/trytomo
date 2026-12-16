@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { decide, DEFAULT_ACCESS } from '../../src/main/agent/rules'
 import { setSecretVault } from '../../src/main/agent/secrets'
 import { calls, fakeApi, opts, run, text, toolResults } from '../fakeResponses'
-import { disposeAll, fakeShot, harness, textOf } from './fakes'
+import { disposeAll, fakeShot, harness, textOf, until } from './fakes'
 
 afterEach(disposeAll)
 const ctx = () => ({ sessionId: 's', messageId: 'm', step: async () => {}, attach: async () => {}, signal: new AbortController().signal })
@@ -15,6 +15,40 @@ const select = { from_x: 220, from_y: 196, to_x: 380, to_y: 204 }
 const modal = { id: 'dialog', title: 'Confirm', process: fakeShot.window.process }
 
 describe('automatic desktop observations', () => {
+  for (const full of [false, true]) test('a delayed toggle settles on the control itself, full=' + full, async () => {
+    let invoked = false, reads = 0, shots = 0
+    const h = await harness({
+      elementState: async () => ({ ...toggle, checked: invoked && ++reads > 2 }),
+      invoke: async () => { invoked = true; return 'invoked' },
+      screenshot: async () => { shots++; return fakeShot }
+    })
+    const r = await h.reply()
+    const result = await r.tool('click', { element: 7, ...(full && { screenshot: true }) })
+    expect(reads).toBe(4)
+    expect(shots).toBe(full ? 1 : 0)
+    expect(images(result)).toHaveLength(shots)
+    expect(textOf(result)).toContain(full ? 'Screenshot' : 'checked: false → true')
+    expect(result).not.toHaveProperty('_meta.tomo/verified')
+  })
+
+  test('Stop interrupts polling an unchanged toggle before a fallback capture', async () => {
+    let invoked = false, reads = 0, shots = 0
+    const h = await harness({
+      elementState: async () => {
+        if (invoked) reads++
+        return { ...toggle, checked: false }
+      },
+      invoke: async () => { invoked = true; return 'invoked' },
+      screenshot: async () => { shots++; return fakeShot }
+    })
+    const r = await h.reply()
+    const result = r.tool('click', { element: 7 })
+    await until(() => reads >= 2)
+    await h.run(h.cu.stop)
+    expect(textOf(await result)).toContain('stopped')
+    expect(shots).toBe(0)
+  })
+
   test('an exact outcome needs no screenshot by default and can still request a full frame', async () => {
     let shots = 0
     const h = await harness({
@@ -218,6 +252,21 @@ describe('automatic desktop observations', () => {
 })
 
 describe('protected regions without a control tree', () => {
+  test('Stop during the protected sampling interval releases the shield without another capture', async () => {
+    let shots = 0
+    const h = await harness({
+      screenshot: async () => { shots++; return fakeShot }
+    }, { protectMs: 100 })
+    const r = await h.reply()
+    await r.tool('look_at_screen')
+    const result = r.tool('drag', select)
+    await until(() => h.overlay.protect.length === 5)
+    await h.run(h.cu.stop)
+    expect(textOf(await result)).toContain('stopped')
+    expect(h.overlay.protect).toEqual([true, false, true, false, true, false])
+    expect(shots).toBe(2)
+  })
+
   const scene = async (fallback?: 'unchanged' | 'moving' | 'decode' | 'late modal') => {
     let crops = 0, reads = 0
     const screen = { ...fakeShot.screen, x: -2048 }
