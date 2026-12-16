@@ -12,7 +12,7 @@ import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
 import { playbookBlock } from '../reconciler'
 import { guardedBrowser } from '../agent/browserApproval'
-import { ruleValue } from '@shared/rules'
+import { APPROVAL_TOOL, approvalModule } from '../agent/approval'
 import { Agent, type Auth, type PromptBlock, type ReplyHooks, SessionGone } from '../agent/driver'
 import { type PrimaryContext, judgeModel, primaryJudge, smallModelJudge } from '../agent/judge'
 import { deputyInstructions, deputyMayAnswer, deputyPrompt, parseDeputy } from '../agent/deputy'
@@ -255,11 +255,11 @@ export class Chat extends Context.Service<
       const gateFor = (bot: Bot, session: Session, messageId: string): Gate => ({
         decide: (tool, input) => {
           // Bot settings can change while a worker is running or a card is open.
-          const current = tool.startsWith('mcp__browser__') || tool.startsWith('mcp__computer__')
+          const current = tool.startsWith('mcp__browser__') || tool.startsWith('mcp__computer__') || tool === APPROVAL_TOOL
             ? Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
             : bot
           const decision = decideAccess(current ?? { ...bot, modules: [] }, tool, input)
-          if ((decision.rule === 'browser.act' || decision.rule === 'browser.script') &&
+          if ((decision.rule === 'browser.act' || decision.rule === 'browser.script' || tool === APPROVAL_TOOL) &&
               (computerReplies.get(messageId)?.mode ?? (session.kind === 'worker' ? lastMode(session.id) : null)) === 'teach')
             return { ...decision, verdict: 'block', reason: 'In Show me mode, guide the user instead of operating the page for them.' }
           return decision
@@ -313,6 +313,10 @@ export class Chat extends Context.Service<
       const answerers: Array<(sessionId: string, text: string) => boolean> = []
       const toolSets = (session: Session, messageId: string, bot: Bot, withMemory: boolean, task: SkillTask): ToolModuleFactory[] => {
         const gate = gateFor(bot, session, messageId)
+        const hasBrowser = moduleOn(session, bot, 'browser')
+        const hasComputer = computerOn(session, bot)
+        const interrupted = () => stopRequested.has(messageId) ? 'The user stopped this reply.'
+          : inbox.get(session.id)?.length ? 'The worker received new instructions.' : null
         const intervention = () => {
           const controller = pendingInputs.get(messageId) ?? new AbortController()
           pendingInputs.set(messageId, controller)
@@ -321,17 +325,9 @@ export class Chat extends Context.Service<
         return [
           ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
-          ...(moduleOn(session, bot, 'browser') ? [guardedBrowser(browser, {
-            gate,
-            interrupted: () => stopRequested.has(messageId) ? 'The user stopped this reply.'
-              : inbox.get(session.id)?.length ? 'The worker received new instructions.' : null,
-            intervention,
-            allowsSubmission: () => {
-              const current = Effect.runSync(db.use((d) => d.getBot(bot.id)).pipe(Effect.orElseSucceed(() => undefined)))
-              return !!current && ruleValue(current.rules, 'computer.irreversible') !== 'block'
-            }
-          })] : []),
-          ...(computerOn(session, bot)
+          ...(hasBrowser ? [guardedBrowser(browser, { gate, interrupted, intervention })] : []),
+          ...(hasBrowser && !hasComputer ? [approvalModule(gate, interrupted, intervention)] : []),
+          ...(hasComputer
             ? [
                 (ctx: Parameters<ToolModuleFactory>[0]) =>
                   computer.module(ctx, {

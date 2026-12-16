@@ -190,6 +190,12 @@ export const MAC_HIT = `
     }
     requireNonfocusable(wrapper.node);
   };
+  const topmostAt = (x,y) => visibleWindows().find(v => {
+    const b = v.kCGWindowBounds;
+    // Tomo's screen-saver-level drawing overlay is click-through.
+    if (v.kCGWindowOwnerPID === ownerPid && v.kCGWindowLayer !== 0) return false;
+    return v.kCGWindowAlpha !== 0 && x >= b.X && y >= b.Y && x < b.X+b.Width && y < b.Y+b.Height;
+  });
   const resolve = (x,y) => {
     checkBudget();
     const found = Ref(), pid = Ref();
@@ -226,9 +232,11 @@ export const MAC_HIT = `
     const r = rect(node);
     if (!contains(r,x,y)) throw 'stale_hit';
     const hit = summary(node), hitActions = actionsOf(node);
+    const enabled = scalar(node,'AXEnabled');
+    if (enabled === false) throw 'stale_hit';
     const passive = surface.includes(hit.type) && !hitActions.length;
     const control = Object.assign(hit,r,{
-      nativeId:identity(node,passive),modal:false,enabled:scalar(node,'AXEnabled') === true,actions:hitActions,ancestors
+      nativeId:identity(node,passive),modal:false,enabled,actions:hitActions,ancestors
     });
     const path = [];
     let current = node, target = node, special = false, strip = null, mount = -1;
@@ -326,13 +334,7 @@ export const MAC_HIT = `
     if (control.type === 'Canvas' && control.actions.length &&
         (!special || !ancestors.some(a => a.type === 'Document'))) throw 'unsafe_ancestor';
     if (window.modal) return {window,control:null,reason:'unsafe_ancestor'};
-    const top = visibleWindows().find(v => {
-      const b = v.kCGWindowBounds;
-      // Tomo's screen-saver-level drawing overlay is click-through. AX
-      // must still identify the external app and its focused window.
-      if (v.kCGWindowOwnerPID === ownerPid && v.kCGWindowLayer !== 0) return false;
-      return v.kCGWindowAlpha !== 0 && x >= b.X && y >= b.Y && x < b.X+b.Width && y < b.Y+b.Height;
-    });
+    const top = topmostAt(x,y);
     const number = attr(win,'AXWindowNumber');
     if (!top || top.kCGWindowOwnerPID !== window.pid || !top.kCGWindowNumber ||
         (number != null && number !== top.kCGWindowNumber)) throw 'target_changed';
@@ -384,12 +386,34 @@ export const MAC_HIT_CLICK = `
     if (flags) $.CGEventSetFlags(e,flags);
     $.CGEventPost(0,e);
   };
+  const rawTarget = () => {
+    const front = frontProcess(), win = front.windows[0], owner = describe(front,win);
+    // A sheet can obscure the point without changing the parent CG window
+    // number. A sheet already present when the click starts can receive it.
+    const modal = [attr(win,'AXModal'), attr(win,'AXSubrole')];
+    let sheets = null;
+    try {
+      sheets = win.sheets().map(sheet => {
+        let bounds = null;
+        try { bounds = [sheet.position(), sheet.size()]; } catch (_) {}
+        return [attr(sheet,'AXWindowNumber'), attr(sheet,'AXIdentifier'), bounds];
+      });
+    } catch (_) {}
+    const top = topmostAt(x,y);
+    const inside = !owner.bounds || contains(owner.bounds,x,y);
+    if (owner.pid === ownerPid || (inside && (!top || !top.kCGWindowNumber || top.kCGWindowOwnerPID !== owner.pid)) ||
+        $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== owner.pid) throw 'target_changed';
+    // Outside the app, preserve the observed destination for native UI such as the menu bar.
+    return JSON.stringify([owner.id,top?.kCGWindowOwnerPID,top?.kCGWindowNumber,modal,sheets]);
+  };
+  const checkWindow = () => { try { checkTarget(); } catch (_) { throw 'target_changed'; } };
   let moved = false, pressed = false;
   try {
-    const before = resolve(x,y);
-    if (before.reason) throw before.reason;
-    if (before.special && !before.control.pointOnly && (button !== 0 || flags || count !== 1)) throw 'ambiguous';
-    if (held() || !before.control.enabled || signature !== before.signature) throw 'target_changed';
+    const before = signature && resolve(x,y);
+    if (before && before.reason) throw before.reason;
+    checkWindow();
+    const rawWindow = before ? null : rawTarget();
+    if (held() || (before && (before.control.enabled === false || signature !== before.signature))) throw 'target_changed';
     post(5,0);
     moved = true;
     delay(0.03);
@@ -402,11 +426,15 @@ export const MAC_HIT_CLICK = `
           throw 'target_changed';
       }
       checkEditor(editorEvidence);
-      const now = resolve(x,y);
-      if (now.reason) throw now.reason;
-      if (!$.CFEqual(now.node,before.node) || !$.CFEqual(now.owner,before.owner) ||
-          now.refs.length !== before.refs.length || now.refs.some((item,i) => !$.CFEqual(item,before.refs[i])) ||
-          signature !== now.signature || held() || !atPoint()) throw 'target_changed';
+      checkWindow();
+      if (before) {
+        const now = resolve(x,y);
+        if (now.reason) throw now.reason;
+        if (!$.CFEqual(now.node,before.node) || !$.CFEqual(now.owner,before.owner) ||
+            now.refs.length !== before.refs.length || now.refs.some((item,i) => !$.CFEqual(item,before.refs[i])) ||
+            signature !== now.signature) throw 'target_changed';
+      } else if (rawTarget() !== rawWindow) throw 'target_changed';
+      if (held() || !atPoint()) throw 'target_changed';
       checkBudget();
       pressed = true;
       post(down,n);

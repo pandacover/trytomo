@@ -7,7 +7,7 @@ import { readFile, readlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve as resolvePath } from 'node:path'
 import { runProcess } from './proc'
-import { makeLinuxAccess } from './linuxAccess'
+import { LinuxPointerUnavailable, makeLinuxAccess } from './linuxAccess'
 import { withStroke } from './stroke'
 import { X11_PATH } from './x11Path'
 import { DesktopInputError, type FileHit, type Modifier, type Platform, type ScreenRect, type SearchQuery, type ShotOptions, type WindowInfo, comboParts, fileHit } from './types'
@@ -511,6 +511,7 @@ export const makeLinuxPlatform = (opts: {
   const appBelow = async () => (await appWindows()).find((w) => !w.hidden) ?? null
 
   let remembered: XWindow | null = null
+  let prepared: WindowInfo | undefined
 
   const rememberedOrBelow = async () => {
     const r = remembered ? await describe(remembered.id).catch(soft) : null
@@ -565,12 +566,14 @@ export const makeLinuxPlatform = (opts: {
 
   // Only geometry goes to the teaching overlay, never field values or hit IDs.
   const rect = ({ x, y, width, height }: ScreenRect) => ({ x, y, width, height })
-  const access = makeLinuxAccess(opts.ownerPid, async () => {
+  const access = makeLinuxAccess(opts.ownerPid, async raw => {
     const w = await active()
-    if (!w?.pid || own(w) || !w.app || w.hidden) throw new DesktopInputError('target_changed')
+    if (!w || own(w) || w.hidden || (!raw && (!w.pid || !w.app))) throw new DesktopInputError('target_changed')
     const window = await framed(await info(w))
-    if (!window.bounds) throw new DesktopInputError('target_changed')
-    return { window, pid: w.pid }
+    if (!window.bounds || (raw && prepared?.id && (window.id !== prepared.id ||
+          (prepared.bounds && JSON.stringify(window.bounds) !== JSON.stringify(prepared.bounds)))))
+      throw new DesktopInputError('target_changed')
+    return { window, pid: w.pid || undefined }
   }, run)
 
   let path: AbortController | undefined
@@ -668,7 +671,7 @@ export const makeLinuxPlatform = (opts: {
       else await rememberedOrBelow()
       return w && !own(w) ? info(w) : info(remembered)
     },
-    restoreFocus: async () => framed(await info(await bringBack())),
+    restoreFocus: async () => (prepared = await framed(await info(await bringBack()))),
     foreground: async () => framed(await target()),
     actualForeground: async () => framed(await info(await active())),
     windows: async () => {
@@ -712,7 +715,12 @@ export const makeLinuxPlatform = (opts: {
     move: async (x, y) => void (await act(moveTo(x, y))),
     click: async (x, y, button, count, modifiers = [], hitId, form, evidence) => {
       if (hitId || form || evidence) return access.click(x, y, button, count, modifiers, hitId, form, evidence)
-      // Low-level X11 primitive. The shared click dispatcher requires a native hit.
+      try {
+        return await access.clickPoint(x, y, button, count, modifiers)
+      } catch (e) {
+        if (!(e instanceof LinuxPointerUnavailable)) throw e
+      }
+      // Keep the X11 input tool available on installations without Python.
       const args = clickArgs(x, y, button, count, modifiers)
       try {
         await act([...moveTo(x, y), ...args])

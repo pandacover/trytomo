@@ -577,9 +577,8 @@ describe('tools', () => {
     expect(r.mod.instructions).toContain('mcp__computer__ui_elements')
     expect(r.mod.instructions).toContain('active window only')
     expect(r.mod.instructions).toContain('named steps')
-    expect(r.mod.instructions).toContain('routine controls even in unfamiliar apps')
-    expect(r.mod.instructions).toContain('ctrl+z')
-    expect(r.mod.instructions).toContain('Never switch input methods to bypass a check')
+    expect(r.mod.instructions).toContain("use the screenshot and the app's normal keyboard or pointer controls")
+    expect(r.mod.instructions).toContain('mcp__computer__ask_approval')
     expect(textOf(await r.tool('ui_elements'))).toContain('Search')
   })
 
@@ -591,7 +590,7 @@ describe('tools', () => {
     expect(tools.map((t) => t.name)).toContain('click')
     expect(r.mod.instructions).not.toContain('ui_elements')
     expect(r.mod.instructions).not.toContain('routine controls even in unfamiliar apps')
-    expect(r.mod.instructions).toContain('Clicks and submission keys require a verified control')
+    expect(r.mod.instructions).toContain('Use screenshot coordinates for clicks and keyboard shortcuts for navigation')
     expect(tools.some(tool => tool.description?.includes('ui_elements'))).toBe(false)
   })
 

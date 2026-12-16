@@ -1,3 +1,4 @@
+import { APPROVAL_DESCRIPTION, APPROVAL_INPUT } from '../agent/approval'
 import { createSdkMcpServer, tool } from '../agent/runtime'
 import { Cause, Effect } from 'effect'
 import { z } from 'zod'
@@ -10,7 +11,7 @@ import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
 import type { Interaction, Owner } from './interaction'
-import { hasSecretRef, scrubSecrets, withSecrets } from '../agent/secrets'
+import { shownText, hasSecretRef, scrubSecrets, withSecrets } from '../agent/secrets'
 import type { FocusedControl, ScreenRect, Screenshot, UiElement, WindowInfo } from './platform/types'
 
 type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
@@ -18,7 +19,6 @@ type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
 export type Mode = 'do' | 'teach'
 
 export interface ToolDeps {
-  readonly approvalCount: () => number
   readonly intervention?: (() => AbortSignal) | undefined
   readonly trace?: import('./trace').ComputerTrace
   readonly control: Control
@@ -193,14 +193,14 @@ const allToolDefs = (d: ToolDeps) => {
     if (busy) return Promise.resolve(text(busy, true))
     if (d.control.stopped()) return Promise.resolve(text(STOPPED_TEXT, true))
     const guarded = opts.acting || name === 'reveal_file'
-    if (guarded && d.mode() === 'teach') return Promise.resolve(text(MODE_SWITCHED.teach, true))
+    const needsInput = guarded || name === 'ask_approval'
+    if (needsInput && d.mode() === 'teach') return Promise.resolve(text(MODE_SWITCHED.teach, true))
     if (name === 'teach_step' && d.mode() !== 'teach') return Promise.resolve(text(DO_MODE, true))
     if (!guarded && d.control.paused()) return Promise.resolve(text('The user has taken over. Wait for their next request.', true))
     if (!d.count(opts.read ? 'read' : 'act')) return Promise.resolve(text(opts.read ? TOO_MANY_READS_TEXT : TOO_MANY_TEXT, true))
-    const intervention = guarded ? d.intervention?.() : undefined
+    const intervention = needsInput ? d.intervention?.() : undefined
     if (intervention?.aborted) return Promise.resolve(text('Skipped without running. The user interrupted this action.', true))
     if (sensitiveEntry && name === 'look_at_screen') return Promise.resolve(text(withheld, true))
-    const approval = d.approvalCount()
     const inputCount = d.control.inputCount()
     const outcome = () => inputCount === d.control.inputCount() ? 'Skipped without running. ' : 'Uncertain. '
     const id = Symbol()
@@ -249,7 +249,7 @@ const allToolDefs = (d: ToolDeps) => {
       d.control.forgetShot()
       return text(outcome() + 'The user changed the instructions. Replan before continuing.', true)
     })) : Effect.never
-    const switched = guarded ? whenAborted(d.inputSignal()).pipe(Effect.as(text(MODE_SWITCHED.teach, true))) : Effect.never
+    const switched = needsInput ? whenAborted(d.inputSignal()).pipe(Effect.as(text(MODE_SWITCHED.teach, true))) : Effect.never
     return Effect.runPromise(
       operation.pipe(
         Effect.raceFirst(switched),
@@ -263,9 +263,7 @@ const allToolDefs = (d: ToolDeps) => {
           }
           if (r.isError) next = recovery
           mark(!r.isError)
-          // A successful single-use approval ends the current plan, including
-          // when the action also satisfied a named postcondition.
-          return withModeNote(approval === d.approvalCount() ? r : { ...r, _meta: { 'tomo/replan': true } })
+          return withModeNote(r)
         }),
         Effect.catch((e) =>
           Effect.sync(() => {
@@ -614,7 +612,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'click',
-      `Click in the active app on the user's computer. Give ${targetDescription}.${d.control.controls ? ' A named target with expect.target can wait for a control to appear or change state.' : ' A verified control is required. Ask the user to click when unavailable.'} Double or triple click to select text. Modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}). Answers with a screenshot taken just after.`,
+      `Click in the active app on the user's computer. Give ${targetDescription}.${d.control.controls ? ' A named target with expect.target can wait for a control to appear or change state.' : ''} Double or triple click to select text. Modifiers are held during the click (${d.control.platform === 'macos' ? 'cmd+click adds to a selection' : 'ctrl+click adds to a selection, shift+click extends it'}). Answers with a screenshot taken just after.`,
       {
         element: z.number().int().optional(),
         x: z.number().optional(),
@@ -963,24 +961,23 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'ask_approval',
-      'Ask for a separate user decision. This cannot authorize a desktop submission. Verified submissions show their own approval automatically.',
-      {
-        action: z.string().describe('One plain sentence, e.g. "Delete 3 files from Downloads"'),
-        detail: z.string().describe('The exact target: file names, recipient, command')
-      },
-      (a) => {
+      APPROVAL_DESCRIPTION,
+      APPROVAL_INPUT,
+      (a, request) => {
         let denied = false
+        const action = shownText(scrubSecrets(a.action))
+        const detail = shownText(scrubSecrets(a.detail))
         return run(
           'ask_approval',
           'Approval',
-          a.action,
+          action,
           Effect.gen(function* () {
             d.setActing(false)
-            const ok = yield* d.interaction.requestApproval(d.owner, a.action, a.detail).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
+            const ok = yield* d.interaction.requestApproval(d.owner, action, detail).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
             denied = !ok
             return ok ? text('Approved. Go ahead.') : { ...text("Denied. Don't do it; ask what they'd like instead."), _meta: { 'tomo/replan': true } }
           }),
-          { outcome: () => (denied ? 'denied' : null) }
+          { request, outcome: () => (denied ? 'denied' : null) }
         )
       },
       { searchHint: 'approve confirm permission ask before delete send buy install' }

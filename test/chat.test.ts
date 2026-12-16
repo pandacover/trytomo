@@ -11,6 +11,7 @@ import { Browser, type BrowserApi, type PageSnapshot } from '../src/main/service
 import { SettingsStore } from '../src/main/services/SettingsStore'
 import { Agent } from '../src/main/agent/driver'
 import { BROWSER_INSTRUCTIONS } from '../src/main/agent/browser'
+import { APPROVAL_TOOL } from '../src/main/agent/approval'
 import { RECALL_INSTRUCTIONS } from '../src/main/agent/recall'
 import { HISTORY_NOTE } from '../src/main/agent/history'
 import { WRITING_GUIDELINES } from '../src/main/guidelines'
@@ -23,7 +24,7 @@ import { isAsk, promptText, systemOf, until as settle } from './teamKit'
 const page = (over: Partial<PageSnapshot> = {}): PageSnapshot => ({
   url: 'http://shop.test/',
   title: 'Shop',
-  elements: '[e1] button "Buy now"',
+  elements: '[e1] button "Continue"',
   text: 'Welcome',
   scroll: { y: 0, height: 800, viewport: 800 },
   ...over
@@ -39,7 +40,7 @@ const fakeBrowser = (log: string[]) =>
       snapshot: Effect.sync(() => (log.push('snapshot'), page())),
       search: (q) => Effect.sync(() => (log.push(`search ${q}`), [{ title: 'Camera guide', url: 'https://wiki.test/camera', snippet: 'How to change the camera' }])),
       read: (url) => Effect.sync(() => (log.push(`read ${url}`), { url: url ?? 'http://shop.test/', title: 'Camera guide', text: '# Camera\n1. Open Settings\n2. Pick Controls' })),
-      click: (t) => Effect.sync(() => (log.push(`click ${t.ref}`), page({ elements: '[e1] button "Bought!"' }))),
+      click: (t) => Effect.sync(() => (log.push(`click ${t.ref}`), page({ elements: '[e1] button "Details"' }))),
       type: (ref, text) => Effect.sync(() => (log.push(`type ${ref} ${text}`), page())),
       press: (k) => Effect.sync(() => (log.push(`press ${k}`), page())),
       scroll: (dy) => Effect.sync(() => (log.push(`scroll ${dy}`), page())),
@@ -785,7 +786,7 @@ describe('browser', () => {
           permissions.push(out.permission.behavior)
           results.push(out.result?.content.map((c) => c.text).join('') ?? (out.permission.behavior === 'deny' ? out.permission.message : ''))
         }
-        yield* t.text('Bought it.')
+        yield* t.text('Opened the details.')
         yield t.result({ turns: 5 })
       },
       undefined,
@@ -793,32 +794,63 @@ describe('browser', () => {
       log
     )
     const s = await browserChat(t)
-    await t.run(sendTo(s, s.rootId, 'Buy the camera'))
+    await t.run(sendTo(s, s.rootId, 'Open the camera details'))
     await t.waitForDone(1)
 
     const call = t.calls[0]!
     expect(call.options.tools).toEqual(['ToolSearch'])
-    expect(Object.keys(call.options.mcpServers!)).toEqual(['browser'])
+    expect(Object.keys(call.options.mcpServers!)).toEqual(['browser', 'approval'])
     expect(call.options.mcpServers!.browser).toMatchObject({ type: 'sdk', name: 'browser' })
     expect(systemOf(call)).toContain(BROWSER_INSTRUCTIONS)
 
     expect(permissions).toEqual(['allow', 'allow', 'allow', 'deny'])
     expect(results[0]).toContain('Results for "camera settings"')
-    expect(results[2]).toContain('[e1] button "Bought!"')
+    expect(results[2]).toContain('[e1] button "Details"')
     expect(results[3]).toBe("Bash isn't available in this chat.")
-    expect(log).toEqual(['search camera settings', 'status Opened shop.test', 'navigate shop.test', 'status Clicked “Buy now”', 'click e1', 'release'])
+    expect(log).toEqual(['search camera settings', 'status Opened shop.test', 'navigate shop.test', 'status Clicked “Continue”', 'click e1', 'release'])
 
     const message = (await t.run(Chat.use((c) => c.view(s.id)))).path[1]!.message
     expect(message.content).toBe(
       [
         stepLine({ tool: 'browser_search', label: 'Searched “camera settings”', ok: true }),
         stepLine({ tool: 'browser_navigate', label: 'Opened shop.test', ok: true }),
-        stepLine({ tool: 'browser_click', label: 'Clicked “Buy now”', ok: true }),
-        'Bought it.'
+        stepLine({ tool: 'browser_click', label: 'Clicked “Continue”', ok: true }),
+        'Opened the details.'
       ].join('\n')
     )
     expect(message.usage!.requests).toBe(5)
   })
+
+  for (const [decision, action, detail] of [
+    ['approve', 'Overwrite the published agenda', 'Events workspace, agenda.txt, replace with the December agenda'],
+    ['deny', 'Install the calendar extension', 'Calendar extension version 2.0 in the current browser profile'],
+    ['stop', 'Disable remote access', 'Office server, change remote access from enabled to disabled']
+  ] as const) {
+    test(`a browser-only approval for ${action} handles ${decision}`, async () => {
+      const log: string[] = []
+      const t = setup(async function* (t) {
+        yield* t.tool('mcp__browser__snapshot')
+        const answer = yield* t.tool(APPROVAL_TOOL, { action, detail })
+        if (answer.result?.content[0]?.text === 'Approved. Go ahead.') yield* t.tool('mcp__browser__click', { ref: 'e1' })
+        yield t.result()
+      }, undefined, undefined, log)
+      const session = await browserChat(t)
+      const view = await t.run(sendTo(session, session.rootId, action))
+      const messageId = view.path[1]!.message.id
+      const waiting = () => t.events.findLast(e => e.type === 'computer' && e.waiting?.kind === 'approval')
+      await settle(() => Boolean(waiting()))
+      const event = waiting()
+      const card = event?.type === 'computer' ? event.waiting! : null
+      expect(card).toMatchObject({ kind: 'approval', title: action, detail, messageId, sessionId: session.id })
+      expect(systemOf(t.calls[0]!)).toContain(APPROVAL_TOOL)
+      expect(log).not.toContain('click e1')
+      if (decision === 'stop') await t.run(Chat.use(c => c.stop(messageId)))
+      else await t.run(ComputerUse.use(c => c.approve(card!.id, decision === 'approve')))
+      await t.waitForDone(1)
+      expect(log.filter(entry => entry === 'click e1')).toHaveLength(decision === 'approve' ? 1 : 0)
+      expect(await t.run(ComputerUse.use(c => Effect.sync(c.waiting)))).toBeNull()
+    })
+  }
 
   test('a screenshot comes back as an image, a saved one goes on the reply, and a recording is saved to a file', async () => {
     const log: string[] = []

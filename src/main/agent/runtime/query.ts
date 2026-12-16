@@ -6,7 +6,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
 import { toolLogInput } from '../browserActivity'
 import { BUILTINS } from './builtins'
-import { browserAction, desktopAction, desktopBatch, type PlannedCall } from './batch'
+import { approvalRequest, browserAction, desktopAction, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
@@ -550,6 +550,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     if (skip) return finish([{ type: 'text', text: `Skipped without running. ${skip}` }], true)
     const def = call.def
     if (!def) return finish([{ type: 'text', text: `<tool_use_error>No such tool: ${call.name}. Load deferred tools with ToolSearch first.</tool_use_error>` }], true)
+    const approval = approvalRequest(def.name)
     let input = call.input
     let approvalBoundary = false
     if (def.kind !== 'toolsearch' && o.canUseTool) {
@@ -568,7 +569,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     }
     // A correction delivered while waiting for permission must reach the model
     // before this command is journaled or dispatched, even for the first step.
-    if ((def.server === 'computer' || def.server === 'browser') && !def.readOnly && !step.signal.aborted) {
+    if ((approval || ((def.server === 'computer' || def.server === 'browser') && !def.readOnly)) && !step.signal.aborted) {
       const steering = o.beforeDesktopAction?.()
       if (steering) {
         trace?.skip('steering')
@@ -631,7 +632,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const server = servers.find((s) => s.name === def.server)
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
         const r = await callMcp(server, def, input)
-        if (!server.external && (server.name === 'computer' || server.name === 'browser')) {
+        if (!server.external && (approval || server.name === 'computer' || server.name === 'browser')) {
           replan = approvalBoundary || r._meta?.['tomo/replan'] === true
           verified = r._meta?.['tomo/verified'] === true
         }
@@ -966,7 +967,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         last = record('tools', [r.item], undefined, r.block.is_error ? { failed: [r.block.tool_use_id] } : {})
         return r
       }
-      if (call.calls.every((c) => c.def?.readOnly)) {
+      if (call.calls.every((c) => c.def?.readOnly && !approvalRequest(c.name))) {
         outcomes.push(...(await Promise.all(call.calls.map((c) => callTool(c).then(save)))))
       } else {
         const batch = desktopBatch(call.calls)

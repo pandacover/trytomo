@@ -239,7 +239,7 @@ public static class ClickFixture
         return n;
     }
 
-    static IntPtr WindowFromPoint(POINT p) { return inputWindow; }
+    static IntPtr WindowFromPoint(POINT p) { return fault == "raw-covered" ? new IntPtr(2) : inputWindow; }
     static IntPtr GetAncestor(IntPtr h, int flags) { return h; }
     static uint GetWindowThreadProcessId(IntPtr h, out uint pid) { pid = 42; return 1; }
     static bool IsWindowVisible(IntPtr h) { return true; }
@@ -609,7 +609,7 @@ public static class ClickFixture
         }
         Require(control != null && Str(control,"name") == hit.Name, "missed palette " + change + " " + Str(lookup,"reason"));
         Console.WriteLine(NewJson().Serialize(new Data { {"scenario", change}, {"hit", lookup}, {"elements", new object[0]} }));
-        if (change == "account") return; // Requires the shared policy to reject the panel.
+        if (change == "account") return;
         var id = Str(control, "hitId");
         Click(102, 102, "left", 1, "", id);
         Require(downs == 1 && ups == 1 && scans == 0, "missed swatch press");
@@ -619,6 +619,7 @@ public static class ClickFixture
         row.modal = true;
         hover = null;
         Click(102, 102, "right", 1, "", id);
+        Require(downs == 2 && ups == 2, "missed swatch secondary click");
         hover = () => {
             if (change == "cold") picker.Name = "Stroke";
             if (change == "stroke") picker.id++;
@@ -627,7 +628,7 @@ public static class ClickFixture
             if (change == "strip") hit.parent.id++;
         };
         var result = (Data)Click(102, 102, "left", 1, "", id);
-        Require(downs == 1 && Str(result,"reason") == (change == "fill" ? "unsafe_ancestor" : "target_changed"),
+        Require(downs == 2 && Str(result,"reason") == (change == "fill" ? "unsafe_ancestor" : "target_changed"),
             "pressed after palette change " + change);
     }
 
@@ -915,7 +916,12 @@ public static class ClickFixture
         Reset();
         var label = (Data)((Data)PointAt(102, 102, 1500, true))["control"];
         Click(102, 102, "right", 2, "", Str(label, "hitId"));
-        Require(downs == 0 && !label.ContainsKey("pointOnly"), "treated a labelled choice as a passive gap");
+        Require(downs == 2 && ups == 2 && !label.ContainsKey("pointOnly"), "compound click must keep the label bound to its choice");
+        Reset(); Click(102, 102, "right", 2, "");
+        Require(downs == 2 && ups == 2, "coordinate-only double click");
+        Reset(); hover = () => fault = "raw-covered";
+        var covered = (Data)Click(102, 102, "left", 1, "");
+        Require(downs == 0 && ups == 0 && Str(covered, "reason") == "target_changed", "coordinate-only click after hover occlusion");
         Reset(); hit.ProcessId++; Exercise("different process", false, null, "target_changed");
         Reset(); root.NativeWindowHandle++; Exercise("different window", false, null, "unsafe_ancestor");
         Reset(); hit.parent = null; Exercise("missing parent", false, null, "unsafe_ancestor");

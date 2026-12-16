@@ -1,376 +1,213 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { makeControl } from '../../src/main/computer/control'
-import { makeDispatch } from '../../src/main/computer/dispatch'
-import type { DesktopTarget, UiElement } from '../../src/main/computer/platform/types'
-import { disposeAll, fakePlatform, fakeShot, harness, textOf, until } from './fakes'
+import { makeDispatch, type Delivery, type Input } from '../../src/main/computer/dispatch'
+import { DesktopInputError, type DesktopTarget, type PointHit } from '../../src/main/computer/platform/types'
+import { disposeAll, fakePlatform, fakeShot, harness } from './fakes'
 
 afterEach(disposeAll)
 
-test('key sequences cannot hide an activation inside ordinary navigation chords', async () => {
-  const sent: string[] = []
-  const { p } = fakePlatform({ name: 'linux', focused: async () => null, keys: async combo => { sent.push(combo) } })
+const window = { process: 'editor', title: 'Untitled', id: 'editor-id' }
+const control: DesktopTarget = { type: 'Button', name: '次へ', nativeId: 'control', hitId: 'hit',
+  x: 0, y: 0, width: 100, height: 100, enabled: true }
+const click: Input = { kind: 'click', x: 20, y: 20, button: 'right', count: 2, modifiers: ['shift'] }
+
+for (const name of ['windows', 'macos', 'linux'] as const) {
+  test(name + ' uses the model-selected input in an unfamiliar UI', async () => {
+    const sent: Delivery[] = []
+    const { p } = fakePlatform({
+      name, foreground: async () => window,
+      pointAt: async () => ({ window, control }),
+      uiTree: async () => { throw Error('Ordinary action should not require the containing panel') }
+    })
+    const dispatch = makeDispatch(p)
+    const run = (input: Input) => Effect.runPromise(dispatch(window, input, () => true, async d => { sent.push(d) }))
+    await run(click)
+    await run({ kind: 'keys', combo: 'enter' })
+    await run({ kind: 'entry', text: 'one\ntwo' })
+    expect(sent).toEqual([{ hitId: 'hit' }, {}, {}])
+  })
+}
+
+test('a missing control description leaves screenshot input available', async () => {
+  for (const reason of ['missing_identity', 'ambiguous', 'budget_exhausted', 'provider_failed', 'unsafe_ancestor'] as const) {
+    const { p } = fakePlatform({ pointAt: async () => ({ window, control: null, reason }) })
+    const dispatch = makeDispatch(p)
+    expect(await Effect.runPromise(dispatch(window, click, () => true, async d => d))).toEqual({})
+  }
+})
+
+test('a point in a different window, an out-of-bounds hit and a disabled hit stop input', async () => {
+  const lookups: PointHit[] = [
+    { window: { ...window, id: 'other' }, control },
+    { window: { ...window, modal: true }, control },
+    { window, control: { ...control, x: 30 } },
+    { window, control: { ...control, enabled: false } }
+  ]
+  const { p } = fakePlatform({ pointAt: async () => lookups.shift() ?? null })
+  const dispatch = makeDispatch(p)
+  for (const reason of ['target_changed', 'target_changed', 'target_changed', 'stale_hit']) {
+    expect(await Effect.runPromise(Effect.result(dispatch(window, click, () => true, async () => {
+      throw Error('Dispatched a known wrong target')
+    })))).toMatchObject({ _tag: 'Failure', failure: { reason } })
+  }
+})
+
+test('a canceled lookup, a hover replacement and uncertain native delivery each end the action', async () => {
+  let active = true
+  let calls = 0
+  let stopOnLookup = true
+  const { p } = fakePlatform({ pointAt: async () => {
+    if (stopOnLookup) active = false
+    return { window, control }
+  } })
+  const dispatch = makeDispatch(p)
+  const act = (send: () => Promise<void>) => Effect.runPromise(Effect.result(dispatch(window, click, () => active, send)))
+  expect(await act(async () => { calls++ })).toMatchObject({ _tag: 'Failure', failure: { reason: 'stopped' } })
+  expect(calls).toBe(0)
+  stopOnLookup = false
+  active = true
+  for (const [reason, failure] of [['target_changed', new DesktopInputError('target_changed')],
+    ['uncertain_delivery', new Error('private provider response')]] as const) {
+    expect(await act(async () => { calls++; throw failure })).toMatchObject({ _tag: 'Failure', failure: { reason } })
+  }
+  expect(calls).toBe(2)
+})
+
+test('uncertain click cannot repeat until a fresh explicit screenshot of that window', async () => {
+  const events: { x: number; count: number }[] = []
+  let foreground = window
+  let cursor = { x: 0, y: 0 }
+  const other = { ...window, id: 'other' }
+  const { p } = fakePlatform({
+    restoreFocus: async () => foreground,
+    screenshot: async () => ({ ...fakeShot, window: foreground }),
+    cursor: async () => cursor,
+    click: async (x, y, _button, count) => {
+      cursor = { x, y }
+      events.push({ x, count })
+      if (events.length === 1) throw Error('Lost native response after the first press')
+    }
+  })
   const control = makeControl(p)
-  for (const combo of ['ctrl+z ctrl+k', 'ctrl+k ctrl+y', 'tab Ctrl + Shift + Z tab', 'opt+s', 'tab option+s',
-    'Shift+D tab', 'tab alt+s tab', 'ctrl+k enter', 'space tab', 'ctrl+k del']) {
-    expect((await Effect.runPromise(Effect.result(control.keys(combo))))._tag).toBe('Failure')
-  }
-  for (const combo of ['ctrl+k ctrl+s', 'shift+tab tab', 'page down']) await Effect.runPromise(control.keys(combo))
-  expect(sent).toEqual(['ctrl+k ctrl+s', 'shift+tab tab', 'page down'])
+  const run = (x = 20, count = 1) => Effect.runPromise(Effect.result(control.click(x, 20, 'left', count)))
+  const blocked = { _tag: 'Failure', failure: { decision: { reason: 'repeat_blocked' } } }
+  expect(await run()).toMatchObject({ _tag: 'Failure', failure: { decision: { reason: 'uncertain_delivery' } } })
+  expect(await run()).toMatchObject(blocked)
+  expect((await run(30))._tag).toBe('Success')
+  await Effect.runPromise(control.screenshot())
+  expect(await run()).toMatchObject(blocked)
+  foreground = other
+  await Effect.runPromise(control.screenshot(true))
+  foreground = window
+  control.forgetShot()
+  expect(await run()).toMatchObject(blocked)
+  await Effect.runPromise(control.screenshot(true))
+  expect((await run())._tag).toBe('Success')
+  expect((await run())._tag).toBe('Success')
+  expect((await run(20, 2))._tag).toBe('Success')
+  expect(events).toEqual([{ x: 20, count: 1 }, { x: 30, count: 1 }, { x: 20, count: 1 },
+    { x: 20, count: 1 }, { x: 20, count: 2 }])
 })
 
-const compose = (payment = false) => {
-  const window = { process: 'example', title: 'Compose', id: 'window-1' }
-  const control = (id: number, name: string, value?: string): UiElement => ({
-    id, nativeId: String(id), name, type: value == null ? 'Button' : 'Edit', x: 10, y: id * 30, width: 90, height: 20,
-    ...(value != null ? { value } : {})
+test('two retained element IDs for one native control cannot repeat the same uncertain invocation', async () => {
+  const { p } = fakePlatform({ elementState: async id => ({ ...control, id }) })
+  const dispatch = makeDispatch(p)
+  const invoke = (id: number, send: () => Promise<void>) =>
+    Effect.runPromise(Effect.result(dispatch(window, { kind: 'invoke', id }, () => true, send)))
+  expect(await invoke(1, async () => { throw Error('Lost invocation result') }))
+    .toMatchObject({ _tag: 'Failure', failure: { reason: 'uncertain_delivery' } })
+  expect(await invoke(2, async () => {}))
+    .toMatchObject({ _tag: 'Failure', failure: { reason: 'repeat_blocked' } })
+})
+
+const invokeAtPoint: Input = { kind: 'invoke', id: 1 }
+const clickAtPoint: Input = { kind: 'click', x: 50, y: 50, button: 'left', count: 1, modifiers: [] }
+
+for (const [first, retry] of [[invokeAtPoint, clickAtPoint], [clickAtPoint, invokeAtPoint]] as const) {
+  test(`uncertain ${first.kind} blocks an equivalent ${retry.kind} until the outcome is checked`, async () => {
+    const { p } = fakePlatform({
+      elementState: async id => ({ ...control, id }),
+      pointAt: async () => ({ window, control })
+    })
+    const dispatch = makeDispatch(p)
+    const sent: Delivery[] = []
+    const run = (input: Input) => Effect.runPromise(Effect.result(dispatch(window, input, () => true, async delivery => {
+      sent.push(delivery)
+      if (sent.length === 1) throw Error('Lost response after the first press')
+    })))
+
+    expect(await run(first)).toMatchObject({ _tag: 'Failure', failure: { reason: 'uncertain_delivery' } })
+    expect(await run(retry)).toMatchObject({ _tag: 'Failure', failure: { reason: 'repeat_blocked' } })
+    expect(sent).toHaveLength(1)
+    expect((await run({ ...clickAtPoint, count: 2 }))._tag).toBe('Success')
+    dispatch.beginReview()(window)
+    expect((await run(retry))._tag).toBe('Success')
+    expect(sent).toHaveLength(3)
+    expect(sent[first.kind === 'invoke' ? 0 : 2]).toEqual({ hitId: 'hit', point: { x: 50, y: 50 } })
   })
-  const account = control(1, 'Account', 'work@example.test')
-  const to = control(2, 'To', 'alex@example.test')
-  const body = payment ? control(3, 'Amount', '$123.45') : control(3, 'Message', 'Private draft')
-  const send = control(4, payment ? 'Pay' : 'Send')
-  const fields = [account, to, body, send]
-  const state = { focus: body, hit: send, truncated: false, timeout: false, scans: 0 }
-  const sent: string[] = []
-  const deliver = async (gesture: string) => {
-    sent.push(gesture)
-    if (state.timeout) throw Error('timed out sending ' + body.value)
-  }
-  const platform = {
-    restoreFocus: async () => ({ ...window }),
-    foreground: async () => ({ ...window }),
-    screenshot: async () => ({ ...fakeShot, window: { ...window } }),
-    focused: async () => ({ ...state.focus, id: String(state.focus.id) }),
-    elementState: async (id: number) => fields.find(f => f.id === id) ?? null,
-    elementRect: async (id: number) => fields.find(f => f.id === id)!,
-    pointAt: async () => ({ window: { ...window }, control: { ...state.hit, hitId: 'live', enabled: true } }),
-    uiTree: async () => {
-      const offset = 10 * ++state.scans
-      return { window: { ...window }, elements: fields.map(f => ({ ...f, id: offset + f.id })), truncated: state.truncated }
-    },
-    invoke: async (id: number) => { await deliver('invoke ' + id); return 'invoked' },
-    click: async (x: number, _y: number, _button: string, _count: number, _mods?: readonly string[], hitId?: string, form?: readonly UiElement[]) => {
-      if (hitId !== 'live' || !form?.length) throw Error('Missing verified form')
-      return deliver(x === 55 ? 'guarded click 4' : 'click')
-    },
-    keys: deliver,
-    type: async (t: string) => { body.value = (body.value ?? '') + t }
-  }
-  return { window, fields, account, to, body, send, state, sent, platform }
 }
-const click = { element: 4, screenshot: false }
-const enter = { combo: 'enter', screenshot: false }
-const start = async (payment = false) => {
-  const form = compose(payment)
-  const h = await harness(form.platform)
+
+test('an observation begun while an input is still in flight cannot clear later uncertainty', async () => {
+  const { p } = fakePlatform()
+  const dispatch = makeDispatch(p)
+  const run = (send: () => Promise<void>) => Effect.runPromise(Effect.result(dispatch(window, click, () => true, send)))
+  const started = Promise.withResolvers<void>()
+  const lost = Promise.withResolvers<void>()
+  const sending = run(async () => { started.resolve(); await lost.promise })
+  await started.promise
+  const staleReview = dispatch.beginReview()
+  lost.reject(Error('Lost the native response'))
+  expect(await sending).toMatchObject({ _tag: 'Failure', failure: { reason: 'uncertain_delivery' } })
+  staleReview(window)
+  expect(await run(async () => {})).toMatchObject({ _tag: 'Failure', failure: { reason: 'repeat_blocked' } })
+  dispatch.beginReview()(window)
+  expect((await run(async () => {}))._tag).toBe('Success')
+})
+
+test('a definitely rejected press can retry without a new observation', async () => {
+  const { p } = fakePlatform()
+  const dispatch = makeDispatch(p)
+  const run = (send: () => Promise<void>) => Effect.runPromise(Effect.result(dispatch(window, click, () => true, send)))
+  expect(await run(async () => { throw new DesktopInputError('target_changed') }))
+    .toMatchObject({ _tag: 'Failure', failure: { reason: 'target_changed' } })
+  expect((await run(async () => {}))._tag).toBe('Success')
+})
+
+test('a known foreground change stops a raw fallback even when hit lookup finds no control', async () => {
+  let front = window
+  const { p } = fakePlatform({
+    pointAt: async () => { front = { ...window, id: 'other' }; return null },
+    actualForeground: async () => front
+  })
+  const dispatch = makeDispatch(p)
+  expect(await Effect.runPromise(Effect.result(dispatch(window, click, () => true, async () => {
+    throw Error('Dispatched into a changed foreground')
+  })))).toMatchObject({ _tag: 'Failure', failure: { reason: 'target_changed' } })
+})
+
+test('a replaced native ID cannot redirect a named action or a selected element', async () => {
+  const observed = { ...control, id: 1 }
+  const replacement = { ...observed, nativeId: 'replacement' }
+  const { p } = fakePlatform({ pointAt: async () => ({ window, control: replacement }), elementState: async () => observed })
+  const dispatch = makeDispatch(p)
+  const invoke: Input = { kind: 'invoke', id: observed.id }
+  for (const input of [invoke, { ...invoke, expected: replacement }] as Input[]) {
+    expect(await Effect.runPromise(Effect.result(dispatch(window, input, () => true, async () => {
+      throw Error('Dispatched a replacement target')
+    })))).toMatchObject({ _tag: 'Failure', failure: { reason: 'target_changed' } })
+  }
+})
+
+test('the normal computer tools work without an accessibility provider and without extra approval', async () => {
+  const h = await harness({ name: 'linux', controls: false, pointAt: async () => { throw Error('No accessibility') },
+    screenshot: async () => ({ ...fakeShot, window }), restoreFocus: async () => window })
   const r = await h.reply()
-  const pending = async () => {
-    await until(() => h.cu.waiting()?.kind === 'approval')
-    const card = h.cu.waiting()
-    if (card?.kind !== 'approval') throw Error('missing card')
-    return card
-  }
-  const answer = async (yes = true) => h.run(h.cu.approve((await pending()).id, yes))
-  return { ...form, h, r, pending, answer }
-}
-
-describe('desktop submission approval', () => {
-  for (const drift of ['recipient', 'amount', 'account', 'body', 'window', 'button', 'focus', 'incomplete']) {
-    test('rejects changed ' + drift + ' without exposing the draft', async () => {
-      const f = await start(drift === 'amount')
-      const result = drift === 'focus' ? f.r.tool('press_keys', enter) : f.r.tool('click', click)
-      const card = await f.pending()
-      expect(card.title).toContain(f.send.name)
-      for (const value of [f.to.value, f.body.value, f.account.value, 'Compose']) expect(card.detail).toContain(value!)
-      switch (drift) {
-        case 'recipient': f.to.value = 'other@example.test'; break
-        case 'account': f.account.value = 'personal@example.test'; break
-        case 'amount': f.body.value = '$1,000'; break
-        case 'body': f.body.value += '!'; break
-        case 'window': f.window.title = 'Other tab'; break
-        case 'button': f.send.name = 'Refresh'; break
-        case 'focus': f.state.focus = f.to; break
-        case 'incomplete': f.state.truncated = true; break
-      }
-      await f.answer()
-      const res = await result
-      expect(res).toMatchObject({ isError: true })
-      expect(f.sent).toEqual([])
-      expect(JSON.stringify([f.r.steps, res])).not.toMatch(/@example|Private draft|123\.45/)
-    })
-  }
-
-  for (const gesture of ['click', 'pixel', 'enter', 'ctrl+return', 'space', 'type']) {
-    test('approves the exact ' + gesture + ' once and rejects equivalent retries', async () => {
-      const f = await start()
-      if (gesture === 'space') f.state.focus = f.send
-      if (gesture === 'pixel') await f.r.tool('look_at_screen')
-      if (gesture === 'type') f.body.value = ''
-      const result = gesture === 'click' ? f.r.rawTool('click', click)
-        : gesture === 'pixel' ? f.r.tool('click', { x: 10, y: 65, screenshot: false })
-        : gesture === 'type' ? f.r.tool('type_text', { text: 'Private draft', submit: true, screenshot: false })
-        : f.r.tool('press_keys', { ...enter, combo: gesture })
-      const card = await f.pending()
-      expect(card.detail).toContain(gesture === 'pixel' ? '(20, 130)' : gesture === 'click' ? 'element 4' : 'Press ' + (gesture === 'type' ? 'enter' : gesture))
-      expect(card.detail).toContain('Private draft')
-      expect(f.sent).toEqual([])
-      await f.answer()
-      expect(await result).not.toHaveProperty('isError')
-      expect(f.sent).toEqual([gesture === 'click' ? 'guarded click 4' : gesture === 'pixel' ? 'click' : gesture === 'type' ? 'enter' : gesture])
-      expect(JSON.stringify(f.r.steps)).not.toContain('Private draft')
-      expect(textOf(await f.r.tool('click', click))).toContain('Do not retry')
-      expect(textOf(await f.r.tool('press_keys', enter))).toContain('Do not retry')
-      expect(f.sent).toHaveLength(1)
-    })
-  }
-
-  test('an element with no native identity cannot fall back to an unguarded invocation', async () => {
-    const f = await start()
-    delete f.send.nativeId
-    expect(textOf(await f.r.tool('click', click))).toContain('missing_identity')
-    expect(f.sent).toEqual([])
-    expect(f.h.cu.waiting()).toBeNull()
-  })
-
-  test('a separate model-authored approval cannot authorize a payment', async () => {
-    const f = await start(true)
-    const ask = f.r.tool('ask_approval', { action: 'Pay', detail: 'A different amount' })
-    const previous = await f.pending()
-    await f.answer()
-    await ask
-    const payment = f.r.tool('click', click)
-    const card = await f.pending()
-    expect(card.id).not.toBe(previous.id)
-    expect(card.detail).toContain('$123.45')
-    expect(card.detail).not.toContain('A different amount')
-    expect(f.sent).toEqual([])
-    await f.answer()
-    await payment
-    expect(f.sent).toEqual(['guarded click 4'])
-  })
-
-  test('unreadable and unlabelled controls never trigger an input', async () => {
-    for (const target of [null, { name: 'Unknown', type: 'Custom' }, { name: '', type: 'Button' }]) {
-      const h = await harness({ focused: async () => target, elementState: async () => null, pointAt: async () => null })
-      const r = await h.reply()
-      await r.tool('look_at_screen')
-      expect(await r.tool('press_keys', enter)).toMatchObject({ isError: true })
-      expect(await r.tool('click', click)).toMatchObject({ isError: true })
-      expect(await r.tool('click', { x: 1, y: 2 })).toMatchObject({ isError: true })
-      expect(h.calls.filter(c => c !== 'remember')).toEqual([])
-    }
-  })
-
-  test('a failed native dispatch is uncertain even when the form subsequently changes', async () => {
-    const f = await start()
-    f.state.timeout = true
-    const first = f.r.tool('click', click)
-    await f.answer()
-    const res = textOf(await first)
-    expect(res).not.toContain('Private draft')
-    expect(res).toContain('Do not retry')
-    f.state.timeout = false
-    f.to.value = 'elsewhere'
-    expect(textOf(await f.r.tool('press_keys', enter))).toContain('Do not retry')
-    expect(f.sent).toEqual(['guarded click 4'])
-  })
-
-  for (const cancel of ['deny', 'stop', 'abort', 'steer', 'teach']) test(cancel + ' invalidates the pending decision', async () => {
-    const f = await start()
-    const result = f.r.tool('click', click)
-    const card = await f.pending()
-    if (cancel === 'deny') await f.answer(false)
-    if (cancel === 'stop') await f.h.run(f.h.cu.stop)
-    if (cancel === 'abort') f.r.abort.abort()
-    if (cancel === 'steer') await f.h.run(f.h.cu.userTurn)
-    if (cancel === 'teach') { f.h.setMode('teach'); f.h.cu.modeChanged(f.r.ctx.messageId, 'teach') }
-    await f.h.run(f.h.cu.approve(card.id, true))
-    expect(await result).toMatchObject({ isError: true })
-    expect(f.sent).toEqual([])
-    expect(f.h.cu.waiting()).toBeNull()
-  })
-
-  test('expired approval cannot be spent, including by a new dispatcher', async () => {
-    const f = compose()
-    const { p } = fakePlatform(f.platform)
-    let now = 0
-    const run = (ok: boolean) => {
-      const dispatch = makeDispatch(p, () => Effect.sync(() => { now += 61_000; return ok }), () => now)
-      return Effect.runPromise(Effect.result(dispatch(f.window, { kind: 'invoke', id: 4 }, () => true, () => p.invoke(4))))
-    }
-    expect((await run(true))._tag).toBe('Failure')
-    expect((await run(false))._tag).toBe('Failure')
-    expect(f.sent).toEqual([])
-  })
-
-  test('a cancelled MCP call cannot leave a usable card behind', async () => {
-    const f = await start()
-    const abort = new AbortController()
-    const result = f.r.client.callTool({ name: 'click', arguments: click }, undefined, { signal: abort.signal }).catch(() => null)
-    const card = await f.pending()
-    abort.abort()
-    await result
-    await until(() => f.h.cu.waiting() === null)
-    await f.h.run(f.h.cu.approve(card.id, true))
-    expect(f.sent).toEqual([])
-  })
-
-  test('a concurrent equivalent request cannot dismiss the original card', async () => {
-    const f = await start()
-    const result = f.r.tool('click', click)
-    const card = await f.pending()
-    expect(textOf(await f.r.tool('press_keys', enter))).toContain('Do not retry')
-    expect(f.h.cu.waiting()).toEqual(card)
-    await f.answer()
-    await result
-    expect(f.sent).toEqual(['guarded click 4'])
-  })
-
-  test('pauses on incomplete controls and compound submissions', async () => {
-    const f = await start()
-    f.state.truncated = true
-    expect(await f.r.tool('click', click)).toMatchObject({ isError: true })
-    f.state.truncated = false
-    f.body.valueTruncated = true
-    expect(await f.r.tool('press_keys', enter)).toMatchObject({ isError: true })
-    f.body.valueTruncated = false
-    for (const combo of ['tab enter', 'enter+enter', 'enter ctrl+s'])
-      expect(await f.r.tool('press_keys', { combo })).toMatchObject({ isError: true })
-    expect(await f.r.tool('click', { ...click, double: true })).toMatchObject({ isError: true })
-    expect(await f.r.tool('type_text', { text: 'x\n' })).toMatchObject({ isError: true })
-    expect(await f.r.tool('type_text', { element: 4, text: 'x' })).toMatchObject({ isError: true })
-    f.fields.push({ ...f.to, id: 9 })
-    expect(await f.r.tool('click', click)).toMatchObject({ isError: true })
-    f.fields.splice(0, 1)
-    f.fields.pop()
-    expect(await f.r.tool('click', click)).toMatchObject({ isError: true })
-    expect(f.sent).toEqual([])
-    expect(f.h.cu.waiting()).toBeNull()
-  })
-
-  test('search, navigation and draft editing remain usable in the same window', async () => {
-    const f = await start()
-    f.fields.push({ ...f.send, id: 5, name: 'Refresh' })
-    await f.r.tool('click', { ...click, element: 5 })
-    await f.r.tool('click', { ...click, element: 3 })
-    await f.r.tool('press_keys', { ...enter, combo: 'tab' })
-    await f.r.tool('type_text', { text: '!', screenshot: false })
-    f.state.focus = { ...f.body, name: 'Search' }
-    await f.r.tool('press_keys', enter)
-    expect(f.body.value).toBe('Private draft!')
-    expect(f.sent).toEqual(['invoke 5', 'invoke 3', 'tab', 'enter'])
-    expect(f.h.cu.waiting()).toBeNull()
-  })
-})
-
-test('unknown and localized buttons cannot activate via id, key or pixels', async () => {
-  const f = await start()
-  f.state.focus = f.send
-  await f.r.tool('look_at_screen')
-  for (const label of ['Enviar', '送信', 'Custom action', 'Find and Enviar']) {
-    f.send.name = label
-    expect(await f.r.tool('click', click)).toMatchObject({ isError: true })
-    expect(await f.r.tool('press_keys', enter)).toMatchObject({ isError: true })
-    expect(await f.r.tool('click', { x: 10, y: 65 })).toMatchObject({ isError: true })
-  }
-  expect(f.sent).toEqual([])
-  expect(f.h.cu.waiting()).toBeNull()
-})
-
-describe('desktop drawing clicks', () => {
-  const window = { process: 'chrome', title: 'Whiteboard', id: 'editor' }
-  const rectangle = { type: 'RadioButton', name: 'Rectangle — R or 2', x: 729, y: 95, width: 36, height: 36, hitId: 'label' }
-  const canvas = { type: 'Canvas', name: 'Drawing canvas', x: 208, y: 75, width: 1318, height: 732, hitId: 'surface', nativeId: 'canvas', enabled: true, actions: [], modal: false }
-  const swatch = {
-    type: 'Button', name: '#1971c2', x: 314, y: 188, width: 22, height: 22, hitId: 'blue',
-    enabled: true, actions: ['invoke'], panel: 'Whiteboard', ancestors: [{ type: 'ToolBar', name: 'Stroke' }]
-  }
-  const setup = async () => {
-    let current = { x: 0, y: 0 }
-    const state = { front: window, hit: { ...rectangle } as DesktopTarget }
-    const sent: unknown[] = []
-    const h = await harness({
-      restoreFocus: async () => window,
-      foreground: async () => state.front,
-      screenshot: async () => ({ ...fakeShot, window }),
-      cursor: async () => current,
-      pointAt: async (_x, _y, _budget, purpose) => purpose === 'click' ? { window, control: state.hit } : null,
-      click: async (x, y, _button, _count, _mods, hitId) => {
-        current = { x, y }
-        sent.push([x, y, hitId])
-      }
-    })
-    const r = await h.reply()
-    await r.tool('look_at_screen')
-    const click = (x: number, y: number, extra = {}) => r.tool('click', { x, y, screenshot: false, ...extra })
-    return { h, r, state, sent, click }
-  }
-
-  test('binds the outer tool label and canvas to distinct native hits, then picks a color', async () => {
-    const { h, state, sent, click } = await setup()
-    // The icon centre is outside the 13px radio input at x=734.
-    expect(await click(375, 56)).not.toHaveProperty('isError')
-    state.hit = canvas
-    expect(await click(400, 200)).not.toHaveProperty('isError')
-    state.hit = swatch
-    expect(await click(162, 99)).not.toHaveProperty('isError')
-    expect(sent).toEqual([[750, 112, 'label'], [800, 400, 'surface'], [324, 198, 'blue']])
-    expect(h.cu.waiting()).toBeNull()
-  })
-
-  test('a passive native surface need not have a particular role or label', async () => {
-    const { state, sent, click } = await setup()
-    for (const hit of [{ ...canvas, type: 'Image' }, { ...canvas, name: 'Screenshot' }, { ...canvas, type: 'Custom', name: '' }]) {
-      state.hit = hit
-      expect(await click(400, 200)).not.toHaveProperty('isError')
-    }
-    expect(sent).toEqual(Array(3).fill([800, 400, 'surface']))
-  })
-
-  test('rejects ambiguous surfaces, changed focus, dangerous labels and compound clicks', async () => {
-    const { state, sent, click } = await setup()
-    for (const hit of [
-      { ...canvas, hitId: undefined }, { ...canvas, type: 'Image', actions: ['open'] }, { ...canvas, name: 'Send' },
-      { ...canvas, actions: ['invoke'] }, { ...canvas, enabled: false }, { ...canvas, nativeId: undefined },
-      { ...canvas, modal: true }, { ...canvas, name: 'Screenshot', actions: ['invoke'] },
-      { ...rectangle, name: 'Delete' }, { ...rectangle, type: 'Button' }, { ...rectangle, x: 751 },
-      { ...swatch, x: 740, y: 100, name: '#1971c2 Enviar' }
-    ]) {
-      state.hit = hit
-      expect(await click(375, 56)).toMatchObject({ isError: true })
-    }
-    state.hit = canvas
-    for (const extra of [{ double: true }, { button: 'right' }, { modifiers: ['ctrl'] }])
-      expect(await click(400, 200, extra)).toMatchObject({ isError: true })
-    state.front = { ...window, title: 'New tab' }
-    expect(await click(400, 200)).toMatchObject({ isError: true })
-    expect(sent).toEqual([])
-  })
-})
-
-describe('approval evidence is specific to the action', () => {
-  for (const [verb, names, allowed] of [
-    ['Transfer', ['Account', 'Target file', 'Amount'], false],
-    ['Send', ['Account', 'File path', 'Message'], false],
-    ['Send', ['Account', 'To', 'Amount'], false],
-    ['Send', ['Account', 'To', 'Replacement content'], false],
-    ['Overwrite', ['Target file', 'Comment'], false],
-    ['Overwrite', ['To', 'New content'], false],
-    ['Transfer', ['Account', 'Payee', 'Amount'], true],
-    ['Send', ['Account', 'Recipient', 'Message'], true],
-    ['Overwrite', ['Target path', 'Replacement content'], true]
-  ] as const) test(verb + ' with ' + names.join(', '), async () => {
-    const f = compose()
-    f.send.name = verb
-    f.fields.splice(0, 3, ...names.map((name, i) => ({ ...f.account, id: i + 1, name, value: 'value-' + i })))
-    const {p} = fakePlatform(f.platform)
-    const cards: string[] = []
-    const dispatch = makeDispatch(p, (_, detail) => Effect.sync(() => { cards.push(detail); return true }))
-    const result = await Effect.runPromise(Effect.result(dispatch(f.window, { kind: 'invoke', id: 4 }, () => true,
-      ({hitId, expectedForm}) => p.click(55, 130, 'left', 1, undefined, hitId, expectedForm))))
-    expect(cards).toHaveLength(allowed ? 1 : 0)
-    expect(f.sent).toEqual(allowed ? ['guarded click 4'] : [])
-    expect(result._tag).toBe(allowed ? 'Success' : 'Failure')
-    if (allowed) names.forEach((name, i) => expect(cards[0]).toContain(name + '  "value-' + i + '"'))
-  })
+  await r.tool('look_at_screen')
+  expect(await r.tool('click', { x: 20, y: 20, button: 'right' })).not.toMatchObject({ isError: true })
+  expect(await r.tool('press_keys', { combo: 'enter' })).not.toMatchObject({ isError: true })
+  expect(await r.tool('type_text', { text: 'one\ntwo' })).not.toMatchObject({ isError: true })
+  expect(h.calls).toEqual(expect.arrayContaining(['click 40,40', 'keys enter', 'type one\ntwo']))
+  expect(h.cu.waiting()).toBeFalsy()
+  expect(r.steps.every(s => s.label !== 'Approval')).toBe(true)
 })

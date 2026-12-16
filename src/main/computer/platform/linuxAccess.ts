@@ -9,7 +9,7 @@ import { X11_DELIVERY } from './x11Delivery'
 // A fresh process reads the live tree for each request. Delivery stays in the
 // same process as the final hit, ownership check and release. Neither labels
 // nor field values are passed as command-line arguments or provider errors.
-export const LINUX_ACCESS = String.raw`
+const linuxAccess = (withControls: boolean) => String.raw`
 import hashlib, json, os, re, sys, time
 req = json.load(sys.stdin)
 swatch_pattern = r'${swatchPattern.source}'
@@ -20,7 +20,7 @@ def check():
     if time.time() * 1000 >= req['deadline']: fail('budget_exhausted')
     if req.get('cancelled') and os.path.exists(req['cancelled']): fail('target_changed')
 
-${ATSPI}
+${withControls ? ATSPI : ''}
 ${X11_DELIVERY}
 
 def live(win, expected):
@@ -29,6 +29,16 @@ def live(win, expected):
     if not item or any(item[k] != expected[k] for k in ('nativeId','type','name')):
         fail('stale_hit')
     return node, item
+
+def check_hit(win, expected, x, y):
+    node = leaf_at(win, x, y)
+    for i in range(32):
+        check()
+        if not node: break
+        if native(node) == expected['nativeId']: return
+        if native(node) == native(win): break
+        node = node.get_parent()
+    fail('target_changed')
 
 def verify():
     # Re-resolve the window and all contributing evidence after every hover.
@@ -39,7 +49,9 @@ def verify():
         if snapshot['truncated'] or snapshot['elements'] != req['expectedForm']: fail('target_changed')
     for expected in req.get('editorEvidence', []):
         if live(win, expected)[1] != expected: fail('target_changed')
-    if 'expected' in req and live(win, req['expected'])[1] != req['expected']: fail('target_changed')
+    if 'expected' in req:
+        if live(win, req['expected'])[1] != req['expected']: fail('target_changed')
+        check_hit(win, req['expected'], req['x'], req['y'])
     if 'focusId' in req: verify_focus(win, req['focusId'], req.get('scopeId'))
     if 'hitId' in req:
         point = req['x'], req['y']
@@ -52,7 +64,7 @@ def verify():
 def perform():
     global pressed
     op = req['op']
-    if op == 'click': return click(verify)
+    if op == 'click': return click((lambda: None) if req.get('raw') else verify)
     if op == 'keys': return keys(req['chord'], verify)
     point = (req['x'],req['y']) if op == 'point' else None
     xcheck(point)
@@ -66,7 +78,7 @@ def perform():
         if (item != req['expected'] or item['disabled'] or item['type'] != 'Edit' or
             item.get('valueTruncated', True) or not node.get_editable_text_iface()): fail('target_changed')
         point = item['x'] + item['width']//2, item['y'] + item['height']//2
-        if resolve(win, *point)['nativeId'] != item['nativeId']: fail('target_changed')
+        check_hit(win, item, *point)
         if project(node) != item: fail('target_changed')
         xcheck(point)
         pressed = True
@@ -83,7 +95,12 @@ except Exception as error:
     print(json.dumps(dict(reason=reason, uncertain=pressed, moved=moved)))
 `
 
-type Owner = { window: WindowInfo; pid: number }
+export const LINUX_ACCESS = linuxAccess(true)
+const LINUX_POINTER = linuxAccess(false)
+
+export class LinuxPointerUnavailable extends Error {}
+
+type Owner = { window: WindowInfo; pid?: number }
 type Item = Omit<UiElement, 'id'>
 type Run = (cmd: string, args: string[], options: { input?: string; timeoutMs: number; killable?: boolean }) => Promise<string>
 type Request = { op: string; x?: number; y?: number; [key: string]: unknown }
@@ -93,7 +110,7 @@ const checks = (form?: readonly UiElement[], evidence?: readonly UiElement[]) =>
   expectedForm: form?.map(withoutId), editorEvidence: evidence?.map(withoutId)
 })
 
-export function makeLinuxAccess(ownerPid: number, owner: () => Promise<Owner>, run: Run) {
+export function makeLinuxAccess(ownerPid: number, owner: (raw?: boolean) => Promise<Owner>, run: Run) {
   const ids = makeElementIds<UiElement & { owner: Owner }>()
   const pending = new Set<AbortController>()
   let generation = 0
@@ -117,12 +134,14 @@ export function makeLinuxAccess(ownerPid: number, owner: () => Promise<Owner>, r
     const call = async (marker?: string, cancelled?: string) => {
       let reply: Response<T>
       try {
-        const raw = await run('python3', ['-I', '-c', LINUX_ACCESS], {
+        const raw = await run('python3', ['-I', '-c', data.raw ? LINUX_POINTER : LINUX_ACCESS], {
           input: JSON.stringify({ ownerPid, ...target, ...data, deadline, marker, cancelled }),
           timeoutMs: ms + 250, killable: !input
         })
         reply = JSON.parse(raw)
-      } catch {
+      } catch (error) {
+        if (data.raw && error instanceof Error && error.message.startsWith('python3 is not installed'))
+          throw new LinuxPointerUnavailable()
         // A lost response after requesting input can never prove non-delivery.
         if (input) throw new Error('Uncertain desktop input delivery.')
         throw new Error('Cannot read Linux controls. Check AT-SPI, Python 3, PyGObject and the Atspi typelib.')
@@ -182,6 +201,11 @@ export function makeLinuxAccess(ownerPid: number, owner: () => Promise<Owner>, r
     await request(await owner(), { op: 'click', x: Math.round(x), y: Math.round(y), button, count, modifiers, hitId,
       ...checks(form, evidence) }, form ? 5500 : 3000, start)
   }
+  const clickPoint: Platform['click'] = async (x, y, button, count, modifiers) => {
+    const start = generation
+    const point = { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) }
+    await request(await owner(true), { op: 'click', raw: true, ...point, button, count, modifiers }, 2500, start)
+  }
   const keys = async (chord: string, check: KeyCheck) => {
     const start = generation
     if (!check.focusId || (!!check.point !== !!check.hitId) || (/\+[zy]$/.test(chord) && !check.hitId && !check.scopeId))
@@ -193,11 +217,8 @@ export function makeLinuxAccess(ownerPid: number, owner: () => Promise<Owner>, r
     const start = generation
     const item = expected ?? await elementState(id)
     const x = Math.round(item.x + item.width / 2), y = Math.round(item.y + item.height / 2)
-    const hit = await pointAt(x, y, 1500, 'click')
-    const target = hit?.control
-    if (!target?.hitId || target.nativeId !== item.nativeId || target.name !== item.name || target.type !== item.type ||
-        item.id !== id || item.disabled) throw new DesktopInputError('target_changed')
-    await request(ids.get(id).owner, { op: 'click', x, y, button: 'left', count: 1, hitId: target.hitId, expected: withoutId(item) }, 3000, start)
+    if (item.id !== id || item.disabled) throw new DesktopInputError('target_changed')
+    await request(ids.get(id).owner, { op: 'click', x, y, button: 'left', count: 1, expected: withoutId(item) }, 3000, start)
     return 'clicked'
   }
   const setValue: Platform['setValue'] = async (id, text, expected) => {
@@ -208,5 +229,5 @@ export function makeLinuxAccess(ownerPid: number, owner: () => Promise<Owner>, r
       throw new DesktopInputError('target_changed')
     return request<string>(owner, { op: 'set', expected: withoutId(expected ?? saved), text }, 2500, generation)
   }
-  return { pointAt, uiTree, elementState, focused, click, keys, invoke, setValue, cancel }
+  return { pointAt, uiTree, elementState, focused, click, clickPoint, keys, invoke, setValue, cancel }
 }
