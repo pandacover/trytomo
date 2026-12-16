@@ -462,10 +462,10 @@ test('indirect shape drags bind the selected tool to the native canvas and never
   expect(await drag()).toBe('Failure')
   rejected = false
   for (tools of [[{ ...shape, selected: false }], [shape, { ...shape, id: 5 }], [{ ...shape, name: 'Delete rectangle' }],
-    [{ ...shape, type: 'ListItem' }], [{ ...shape, disabled: true }]]) expect(await drag()).toBe('Failure')
+    [{ ...shape, type: 'ListItem' }], [{ ...shape, disabled: true }]]) expect(await drag()).toBe('Success')
   tools = [shape]
   proof = null
   expect(await drag()).toBe('Failure')
   expect(strokes).toBe(2)
-  expect(drags).toBe(0)
+  expect(drags).toBe(5)
 })

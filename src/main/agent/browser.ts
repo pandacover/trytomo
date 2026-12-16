@@ -1,8 +1,9 @@
+import { watchPageSignals } from '../services/pageSignals'
 import { createSdkMcpServer, tool } from './runtime'
 import { Effect } from 'effect'
 import { z } from 'zod'
 import type { Step } from '@shared/steps'
-import type { BrowserApi, BrowserGuards, PageSnapshot, Reading, SearchResult } from '../services/Browser'
+import type { BrowserApi, BrowserGuards, PanelHandoff, PageSnapshot, Reading, SearchResult } from '../services/Browser'
 import type { ToolModuleFactory } from './module'
 import { draftText, type BrowserDraft } from './runtime/batch'
 import { pressedLabel, typedLabel } from './browserActivity'
@@ -102,6 +103,8 @@ const say = (text: string, step: Omit<Step, 'tool'>): Outcome => ({ content: [{ 
 interface ModuleGuards extends BrowserGuards {
   forInput?: (tool: string) => BrowserGuards
   initialSignal?: () => AbortSignal
+  handoff?: PanelHandoff
+  canMonitor?: () => boolean
 }
 
 export const browserModule =
@@ -117,17 +120,56 @@ export const browserModule =
     const inputGuards = (tool: string, extra: unknown): BrowserGuards => {
       const current = guards.forInput?.(tool) ?? guards
       const request = (extra as { signal?: AbortSignal } | undefined)?.signal
-      const beforeInput = () => current.beforeInput?.() || (request?.aborted ? 'This browser action was interrupted.' : null)
-      return { ...current, beforeInput, onDispatch: onDispatch ?? current.onDispatch }
+      const seen = basis
+      return {
+        ...current, onDispatch: onDispatch ?? current.onDispatch,
+        ...(seen && { observation: seen.id }),
+        beforeInput: () => current.beforeInput?.() ||
+          (request?.aborted ? 'This browser action was interrupted.' : null) ||
+          (seen && (seen.stop.aborted || seen.revoked || !guards.canObserve?.())
+            ? 'This observation was interrupted. Check the current page before continuing.' : null)
+      }
     }
     const nameOf = (ref: string | undefined) => (ref && refs.get(ref)) || ref || 'the page'
     const by = { sessionId: ctx.sessionId, messageId: ctx.messageId }
+    let basis: { id: string; stop: AbortSignal; revoked: boolean } | undefined
+    let monitoring: AbortController | undefined
+    let planning = true
+    const revoke = () => {
+      if (!basis) return
+      basis.revoked = true
+      browser.forgetObservation?.(by, basis.id)
+    }
+    const monitor = () => {
+      const seen = basis, sample = browser.pageSignals
+      if (!planning || monitoring || !seen || seen.stop.aborted || seen.revoked || !sample) return
+      monitoring = new AbortController()
+      const allowed = () => {
+        if (guards.canObserve?.() !== true || guards.beforeInput?.() || guards.canMonitor?.() === false) revoke()
+        return !seen.revoked
+      }
+      watchPageSignals(AbortSignal.any([seen.stop, monitoring.signal]), allowed,
+        () => sample(by, seen.id), reason => trace?.change(reason))
+    }
+    const boundary = (id?: string, at?: number) => {
+      monitoring?.abort()
+      monitoring = undefined
+      basis?.stop.removeEventListener('abort', revoke)
+      basis = undefined
+      if (!id) return
+      trace?.boundary('browser', at)
+      if (!browser.pageSignals || !guards.initialSignal || guards.canObserve?.() !== true || guards.canMonitor?.() === false) return
+      basis = { id, stop: AbortSignal.any([signal, guards.initialSignal()]), revoked: false }
+      basis.stop.addEventListener('abort', revoke, { once: true })
+      monitor()
+    }
     const status = (label: string) => Effect.gen(function* () {
       yield* browser.status(scrubSecrets(label), by)
       trace?.activity()
       controlsPanel = true
     })
-    const remember = (snap: PageSnapshot) => {
+    const remember = (snap: PageSnapshot, at?: number) => {
+      boundary(snap.observation, at)
       if (snap.elements || snap.text || snap.title) trace?.observation()
       refs.clear()
       for (const line of snap.elements.split('\n')) {
@@ -151,7 +193,8 @@ export const browserModule =
               const message = safeError(e.message)
               let evidence = ''
               if (e.stale && e.refresh !== false && guards.canObserve?.() !== false && !guards.beforeInput?.()) {
-                const snap = yield* browser.snapshot.pipe(Effect.catch(() => Effect.succeed(null)))
+                const refresh = basis && browser.refreshObservation ? browser.refreshObservation(by, basis.id) : browser.snapshot
+                const snap = yield* refresh.pipe(Effect.catch(() => Effect.succeed(null)))
                 if (snap && guards.canObserve?.() !== false && !guards.beforeInput?.()) {
                   remember(snap)
                   evidence = '\n' + describe(snap, 2500)
@@ -184,6 +227,7 @@ export const browserModule =
         const raw = yield* effect
         if (implicit && guards.canObserve?.() === false) {
           refs.clear()
+          boundary()
           return say('Input dispatched. Request a separate authorized observation before relying on the result.', { label, ok: true })
         }
         const snap = { ...raw, elements: scrubSecrets(raw.elements), text: scrubSecrets(raw.text) }
@@ -292,6 +336,7 @@ export const browserModule =
             const endCapture = trace?.time('browserCaptureMs')
             const shot = yield* browser.screenshot().pipe(Effect.ensuring(Effect.sync(() => endCapture?.())))
             trace?.observation()
+            boundary(shot.observation)
             const image = { type: 'image' as const, data: shot.dataUrl.replace(/^data:[^,]*,/, ''), mimeType: 'image/jpeg' }
             const token = { type: 'text' as const, text: `Observation: ${shot.observation}` }
             if (!a.save) return { content: [token, image], step: { label: 'Looked at the page', ok: true } }
@@ -360,12 +405,21 @@ export const browserModule =
     return {
       name: 'browser',
       instructions: browserInstructions(preload),
+      activity: browser.pageSignals && (event => {
+        planning = event.kind === 'planning' || event.kind === 'recovery' || event.kind === 'connected'
+        if (planning) monitor()
+        else {
+          monitoring?.abort()
+          monitoring = undefined
+        }
+      }),
       initialObservation: async startup => {
         if (!guards.initialSignal || !browser.initialSnapshot) return null
         const stop = AbortSignal.any([signal, startup, guards.initialSignal()])
         const allowed = () => !stop.aborted && !guards.beforeInput?.() && guards.canObserve?.() === true
         if (!allowed()) return null
-        const pending = await browser.initialSnapshot(by, stop)
+        const at = performance.now()
+        const pending = await browser.initialSnapshot(by, stop, guards.handoff)
         if (!pending) return null
         return {
           discard: pending.discard,
@@ -374,7 +428,7 @@ export const browserModule =
             controlsPanel = true
             const raw = pending.snapshot
             const snap = { ...raw, elements: scrubSecrets(raw.elements), text: scrubSecrets(raw.text) }
-            remember(snap)
+            remember(snap, at)
             return scrubSecrets(describe(snap, 5000))
           }
         }

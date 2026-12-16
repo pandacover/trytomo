@@ -113,6 +113,8 @@ public static class ChatV2Host
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int attr, out int v, int size);
     [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute")] static extern int DwmGetWindowRect(IntPtr h, int attr, out RECT v, int size);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
+    [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr h, POINT p, uint flags);
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
@@ -152,6 +154,7 @@ public static class ChatV2Host
     static readonly System.Collections.Concurrent.BlockingCollection<Job> serial = new System.Collections.Concurrent.BlockingCollection<Job>();
     static int cancelGen = 0; // bumped by every cancel; read with Gen()
     [ThreadStatic] static int runningGen;
+    static int observing;
 
     class Job
     {
@@ -219,6 +222,24 @@ public static class ChatV2Host
                     System.Threading.Interlocked.Increment(ref cancelGen);
                     Emit(Ok(job.Id, true));
                 }
+                // PrintWindow is synchronous and can stall in an app's
+                // renderer. Allow just one passive read outside the input lane.
+                else if (job.Method == "screenshot" && job.P.ContainsKey("observation"))
+                {
+                    if (System.Threading.Interlocked.Exchange(ref observing, 1) != 0)
+                    {
+                        Emit(Fail(job.Id, "Window observation busy"));
+                        continue;
+                    }
+                    var j = job;
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate (object s) {
+                        runningGen = j.Gen;
+                        string result;
+                        try { result = Run(j); }
+                        finally { System.Threading.Interlocked.Exchange(ref observing, 0); }
+                        Emit(result);
+                    });
+                }
                 else if (Immediate.Contains(job.Method))
                 {
                     var j = job;
@@ -281,7 +302,8 @@ public static class ChatV2Host
             case "actualForeground": return Describe(GetForegroundWindow());
             case "windows": return ListWindows();
             case "focusWindow": return FocusWindow(Str(p, "title"));
-            case "screenshot": return Screenshot(Int(p, "maxWidth", 1280), Int(p, "maxHeight", 0), Int(p, "rx"), Int(p, "ry"), Int(p, "rw"), Int(p, "rh"), Int(p, "hideCursor") == 0, Int(p, "timing") == 1);
+            case "screenshot": return Screenshot(Int(p, "maxWidth", 1280), Int(p, "maxHeight", 0), Int(p, "rx"), Int(p, "ry"), Int(p, "rw"), Int(p, "rh"), Int(p, "hideCursor") == 0, Int(p, "timing") == 1,
+                p.ContainsKey("observation") ? (Dictionary<string, object>)p["observation"] : null);
             case "cursor": { POINT pt; GetCursorPos(out pt); return Pt(pt.X, pt.Y); }
             // The high bit is down now. The low bit could be an earlier click somewhere else.
             case "pressed": {
@@ -444,7 +466,7 @@ public static class ChatV2Host
         if (GetClassName(h, cls, cls.Capacity) > 0 && cls.ToString() == "#32770") d["modal"] = true;
         d["elevated"] = IsElevated(pid);
         d["hostElevated"] = IsElevated((uint)Process.GetCurrentProcess().Id);
-        d["monitor"] = MonitorRect(h);
+        d["monitor"] = MonitorRect(h, d);
         RECT r;
         if (GetWindowRect(h, out r)) d["bounds"] = Rect(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
         return d;
@@ -466,9 +488,10 @@ public static class ChatV2Host
         return elevated;
     }
 
-    static Dictionary<string, object> MonitorRect(IntPtr h)
+    static Dictionary<string, object> MonitorRect(IntPtr h, Dictionary<string, object> window = null)
     {
         var mon = MonitorFromWindow(h, 2); // MONITOR_DEFAULTTONEAREST
+        if (window != null && mon != IntPtr.Zero) window["displayId"] = mon.ToInt64().ToString();
         var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
         GetMonitorInfo(mon, ref mi);
         return Rect(mi.rcMonitor.Left, mi.rcMonitor.Top, mi.rcMonitor.Right - mi.rcMonitor.Left, mi.rcMonitor.Bottom - mi.rcMonitor.Top);
@@ -592,37 +615,130 @@ public static class ChatV2Host
     }
 
     // ---------------------------------------------------------------- capture
+    static bool SameRect(Dictionary<string, object> a, Dictionary<string, object> b)
+    {
+        return Int(a,"x") == Int(b,"x") && Int(a,"y") == Int(b,"y") &&
+            Int(a,"width") == Int(b,"width") && Int(a,"height") == Int(b,"height");
+    }
+
+    // A password check must not allocate or evict a model-visible element ID.
+    // Check both sides of the read so that a form appearing during capture
+    // cannot leave a buffered frame behind. Never fall back to screen pixels.
+    static Dictionary<string, object> CheckObservation(IntPtr target, Dictionary<string, object> scope, bool status)
+    {
+        CheckCancel();
+        uint affinity;
+        if (target == IntPtr.Zero || TargetWindow() != target || IsOwn(target) || !IsWindowVisible(target) ||
+            IsIconic(target) || !GetWindowDisplayAffinity(target, out affinity) || affinity != 0)
+            throw new Exception("Window observation unavailable");
+        var window = (Dictionary<string, object>)Describe(target);
+        if (Str(scope, "id") != Str(window, "pid") + ":" + Str(window, "hwnd") ||
+            (scope.ContainsKey("displayId") && Str(scope,"displayId") != Str(window,"displayId")) ||
+            (true.Equals(window["elevated"]) && !true.Equals(window["hostElevated"])) ||
+            !SameRect((Dictionary<string, object>)scope["bounds"], (Dictionary<string, object>)window["bounds"]) ||
+            !SameRect((Dictionary<string, object>)scope["screen"], (Dictionary<string, object>)window["monitor"]))
+            throw new Exception("Window observation changed");
+        var root = AutomationElement.FromHandle(target);
+        var password = new PropertyCondition(AutomationElement.IsPasswordProperty, true);
+        if (status)
+        {
+            var progress = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ProgressBar),
+                new PropertyCondition(AutomationElement.IsOffscreenProperty, false));
+            var modal = new PropertyCondition(WindowPattern.IsModalProperty, true);
+            window["busy"] = false;
+            foreach (AutomationElement item in root.FindAll(TreeScope.Subtree, new OrCondition(password, progress, modal)))
+            {
+                if (item.Current.IsPassword) throw new Exception("Window observation unavailable");
+                if (item.Current.ControlType == ControlType.ProgressBar) window["busy"] = true;
+                // Virtual descendants can advertise a modal pattern even in
+                // an interactive document. Recheck the actual target on those
+                // hints. Only a native modal invalidates the entire window.
+                else if (!item.Current.IsOffscreen)
+                    window[item.Current.NativeWindowHandle != 0 ? "modal" : "dialogHint"] = true;
+            }
+        }
+        else if (root.FindFirst(TreeScope.Subtree, password) != null) throw new Exception("Window observation unavailable");
+        CheckCancel();
+        return window;
+    }
+
+    static void ObserveWindow(Graphics graphics, IntPtr target)
+    {
+        CheckCancel();
+        var dc = graphics.GetHdc();
+        try
+        {
+            if (!PrintWindow(target, dc, 2 /* PW_RENDERFULLCONTENT */))
+                throw new Exception("Window observation unavailable");
+        }
+        finally { graphics.ReleaseHdc(dc); }
+    }
+
     /**
      * The target window's monitor, or the region rx,ry,rw,rh (physical pixels) when rw and rh are
      * set, shrunk to fit maxWidth (and maxHeight, if set), never enlarged. The pointer can be omitted for region comparisons.
      */
-    static object Screenshot(int maxWidth, int maxHeight, int rx, int ry, int rw, int rh, bool cursor, bool timing)
+    static object Screenshot(int maxWidth, int maxHeight, int rx, int ry, int rw, int rh, bool cursor, bool timing, Dictionary<string, object> observation)
     {
         var target = TargetWindow();
+        if (observation != null)
+        {
+            cursor = false;
+            if (rw <= 0 || rh <= 0 || (long)rw * rh > 36000000) throw new Exception("Invalid window observation bounds");
+        }
         // No other app window at all: the monitor the app itself is on.
         var m = rw > 0 && rh > 0 ? Rect(rx, ry, rw, rh) : MonitorRect(target != IntPtr.Zero ? target : GetForegroundWindow());
         int x = (int)m["x"], y = (int)m["y"], w = (int)m["width"], h = (int)m["height"];
-        using (var full = new Bitmap(w, h, PixelFormat.Format24bppRgb))
+        int width = w, height = h, sx = 0, sy = 0;
+        if (observation != null)
         {
-            using (var g = Graphics.FromImage(full)) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+            // PrintWindow ignores DC offsets. Render just this HWND in
+            // GetWindowRect coordinates (including invisible resize borders),
+            // then select the authorized display before encoding.
+            var window = CheckObservation(target, observation, false);
+            var b = (Dictionary<string, object>)window["bounds"];
+            width = Int(b,"width"); height = Int(b,"height");
+            sx = x - Int(b,"x"); sy = y - Int(b,"y");
+            if (sx < 0 || sy < 0 || sx + w > width || sy + h > height || (long)width * height > 36000000)
+                throw new Exception("Invalid window observation bounds");
+        }
+        using (var full = new Bitmap(width, height, PixelFormat.Format24bppRgb))
+        {
+            using (var g = Graphics.FromImage(full))
+            {
+                if (observation == null) g.CopyFromScreen(x, y, 0, 0, new Size(w, h), CopyPixelOperation.SourceCopy);
+                else ObserveWindow(g, target);
+            }
             double scale = w > maxWidth ? (double)maxWidth / w : 1.0;
             if (maxHeight > 0 && h * scale > maxHeight) scale = (double)maxHeight / h;
             int ow = Math.Max(1, (int)Math.Round(w * scale)), oh = Math.Max(1, (int)Math.Round(h * scale));
-            POINT cur; GetCursorPos(out cur);
+            POINT cur = new POINT();
+            if (observation == null) GetCursorPos(out cur);
             using (var outBmp = new Bitmap(ow, oh, PixelFormat.Format24bppRgb))
             {
                 using (var g2 = Graphics.FromImage(outBmp))
                 {
-                    g2.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g2.InterpolationMode = observation == null ? InterpolationMode.HighQualityBicubic :
+                        (width == w && height == h ? InterpolationMode.Bilinear : InterpolationMode.NearestNeighbor);
                     g2.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    g2.DrawImage(full, 0, 0, ow, oh);
+                    if (observation == null) g2.DrawImage(full, 0, 0, ow, oh);
+                    else g2.DrawImage(full, new Rectangle(0, 0, ow, oh), sx, sy, w, h, GraphicsUnit.Pixel);
                     if (cursor && cur.X >= x && cur.Y >= y && cur.X < x + w && cur.Y < y + h) DrawPointer(g2, (cur.X - x) * scale, (cur.Y - y) * scale, Math.Max(scale, 0.75));
                 }
+                if (observation != null)
+                {
+                    // Some surfaces acknowledge PrintWindow but supply no pixels.
+                    bool visible = false;
+                    for (int py = 0; !visible && py < oh; py += Math.Max(1, oh / 32))
+                        for (int px = 0; px < ow; px += Math.Max(1, ow / 32))
+                            if ((outBmp.GetPixel(px, py).ToArgb() & 0xffffff) != 0) { visible = true; break; }
+                    if (!visible) throw new Exception("Window observation unavailable");
+                }
                 var jpeg = GetEncoder(ImageFormat.Jpeg);
-                var ps = new EncoderParameters(1);
-                ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
+                using (var ps = new EncoderParameters(1))
                 using (var ms = new MemoryStream())
                 {
+                    ps.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, 78L);
                     var encoding = timing ? Stopwatch.StartNew() : null;
                     outBmp.Save(ms, jpeg, ps);
                     var d = new Dictionary<string, object>();
@@ -631,8 +747,8 @@ public static class ChatV2Host
                     d["mime"] = "image/jpeg";
                     d["imageWidth"] = ow; d["imageHeight"] = oh;
                     d["screen"] = m;
-                    d["window"] = Describe(target);
-                    d["cursor"] = Pt(cur.X, cur.Y);
+                    d["window"] = observation == null ? Describe(target) : CheckObservation(target, observation, true);
+                    if (observation == null) d["cursor"] = Pt(cur.X, cur.Y);
                     return d;
                 }
             }

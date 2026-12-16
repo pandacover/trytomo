@@ -1,9 +1,11 @@
-import type { BrowserApi, BrowserGuards } from '../services/Browser'
+import type { BrowserApi, BrowserGuards, PanelHandoff } from '../services/Browser'
 import { browserModule } from './browser'
 import type { ToolModuleFactory } from './module'
 import { ruled, type Gate } from './rules'
 
 interface BrowserPolicy {
+  readonly handoff?: PanelHandoff
+  readonly canMonitor?: () => boolean
   readonly gate: Gate
   readonly interrupted: () => string | null
   readonly intervention: () => AbortSignal
@@ -19,7 +21,7 @@ export const guardedBrowser = (browser: BrowserApi, policy: BrowserPolicy): Tool
   const canObserve = () => gate.decide('mcp__browser__snapshot', {}).verdict === 'allow'
   let pending: { tool: string; guards: BrowserGuards } | undefined
   const module = ruled(browserModule(browser, {
-    canObserve, beforeInput: interrupted, initialSignal: intervention,
+    canObserve, canMonitor: policy.canMonitor, beforeInput: interrupted, initialSignal: intervention, handoff: policy.handoff,
     forInput: tool => {
       const permission = pending
       pending = undefined

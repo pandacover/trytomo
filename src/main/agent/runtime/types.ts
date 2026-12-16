@@ -175,6 +175,7 @@ export interface McpServerStatus {
 export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost: number; model: string }>
 
 export interface Options {
+  feedbackObservation?: import('../module').ToolModule['feedbackObservation']
   initialObservation?: import('../initialObservation').InitialProvider
   onPromptSample?: (sample: PromptSample) => void
   computerTrace?: import('../../computer/trace').ComputerTrace

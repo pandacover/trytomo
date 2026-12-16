@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { TYPE_CHUNK, makeControl, typeChunks, type Control } from '../../src/main/computer/control'
 import type { Platform } from '../../src/main/computer/platform/types'
+import { sameContext } from '../../src/main/computer/verification'
 import { fakePlatform } from './fakes'
 
 const run = <A, E>(p: Platform, f: (c: Control) => Effect.Effect<A, E>) => Effect.runPromise(f(makeControl(p)))
@@ -19,6 +20,23 @@ const secondMonitor = {
 }
 
 describe('Control', () => {
+  test('the same coordinates on a changed or missing display do not preserve a frame', async () => {
+    const shot = await secondMonitor.screenshot()
+    const window = { ...shot.window, screen: shot.screen, displayId: 'first' }
+    expect(sameContext(window, { ...window })).toBe(true)
+    for (const displayId of ['replacement', undefined]) {
+      const next = { ...window, displayId }
+      expect(sameContext(window, next)).toBe(false)
+      const f = fakePlatform({ restoreFocus: async () => next })
+      const c = makeControl(f.p)
+      c.adopt({ ...shot, window })
+      const r = await Effect.runPromise(Effect.result(c.click(1925, 60, 'left', 1)))
+      expect(r._tag).toBe('Failure')
+      expect(c.lastWindow()).toBeNull()
+      expect(f.calls).toEqual([])
+    }
+  })
+
   test("maps screenshot pixels to the monitor's physical pixels, and back", async () => {
     const { p } = fakePlatform(secondMonitor)
     const c = makeControl(p)

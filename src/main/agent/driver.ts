@@ -1,4 +1,4 @@
-import { initialSource } from './initialObservation'
+import { initialSource, type InitialSource } from './initialObservation'
 import { liveTrace } from '../computer/trace'
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
@@ -63,6 +63,7 @@ export interface SessionPlan {
 export interface ReplyRequest {
   /** Current worker task only, excluding profile, history and other jobs. */
   initialTask?: string
+  initialSurface?: InitialSource
   sessionId: string
   messageId: string
   jobId?: string | null
@@ -413,7 +414,9 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       wroteText = true
       endsWithNewline = delta.endsWith('\n')
     }
+    const continuous = process.env.TOMO_CONTINUOUS_OBSERVATION === '1'
     const ctx: RunContext = {
+      transientFeedback: continuous && !deps.computerWebSocket,
       computerTrace: timing?.trace,
       sessionId: req.sessionId,
       messageId: req.messageId,
@@ -485,10 +488,11 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         .join('\n\n')
       const { resume } = req.session
       const steer = hooks.steer && (() => (abort.signal.aborted ? null : hooks.steer!()))
-      const source = process.env.TOMO_INITIAL_OBSERVATION === '1' && req.initialTask
-        ? initialSource(req.initialTask) : undefined
+      const source = (continuous || process.env.TOMO_INITIAL_OBSERVATION === '1') && req.initialTask
+        ? (continuous ? req.initialSurface : undefined) ?? initialSource(req.initialTask) : undefined
       const prepare = source && modules.find(m => !m.external && m.name === source)?.initialObservation
       const options: Options = {
+        feedbackObservation: modules.find(m => !m.external && m.name === 'computer')?.feedbackObservation,
         initialObservation: source && prepare ? { source, prepare } : undefined,
         ...base(req.auth),
         model: req.model,

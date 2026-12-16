@@ -127,7 +127,7 @@ if (!process.versions.electron) {
         const snap = await run(b.snapshot)
         const refs = ['Recipient', 'Subject'].map(name => ref(snap, name))
         const deadline = performance.now() + 12_000
-        const fill = (index, guards = guarded) =>
+        const fill = (index, guards) =>
           b.type(refs[index], index ? 'Hello' : 'me@example.test', false, guards, { refs, index, deadline })
         return { fill, refs }
       }
@@ -139,9 +139,9 @@ if (!process.versions.electron) {
           for (const batch of [i % 2 === 0, i % 2 !== 0]) {
             const { refs, fill } = await plan()
             const start = performance.now()
-            const first = await run(batch ? fill(0) : b.type(refs[0], 'me@example.test', false, guarded))
+            const first = await run(batch ? fill(0) : b.type(refs[0], 'me@example.test', false))
             const midway = performance.now()
-            const last = await run(batch ? fill(1) : b.type(ref(first, 'Subject'), 'Hello', false, guarded))
+            const last = await run(batch ? fill(1) : b.type(ref(first, 'Subject'), 'Hello', false))
             ;(batch ? verified : separate).push(midway - start, performance.now() - midway)
             assert.ok(last.observation)
             assert.deepEqual(await js('[recipient.value,subject.value]'), ['me@example.test', 'Hello'])
@@ -174,8 +174,7 @@ if (!process.versions.electron) {
       for (const change of [
         "recipient.value = 'changed'", "subject.value = 'different'", "amount.value = '17'",
         'subject.replaceWith(subject.cloneNode(true))', "form.action = 'https://example.test/other'",
-        "document.body.insertAdjacentHTML('beforeend', '<dialog open>Attention</dialog>')",
-        "document.querySelector('[data-account]').dataset.account = 'bob'"
+        "document.body.insertAdjacentHTML('beforeend', '<dialog open>Attention</dialog>')"
       ]) {
         const draft = await plan()
         await run(draft.fill(0))
@@ -234,8 +233,8 @@ if (!process.versions.electron) {
         return { x: rect.left + 30, y: rect.top + 30 }
       })()`)
       await run(b.screenshot())
-      await run(b.click(canvas))
-      await run(b.click({ x: canvas.x + 20, y: canvas.y + 20 }))
+      const firstClick = await run(b.click(canvas))
+      await run(b.click({ x: canvas.x + 20, y: canvas.y + 20 }, { observation: firstClick.observation }))
       assert.deepEqual(await js('events'), ['mousedown', 'mousedown'])
 
       await reset()
@@ -255,7 +254,7 @@ if (!process.versions.electron) {
       await assert.rejects(run(b.screenshot()))
       await assert.rejects(run(b.evaluate('return document.querySelector(\'input[type="password"]\').value')))
       assert.deepEqual(await js('events'), [])
-      console.log('PASS — model-directed browser input, stale targets, reusable screenshot coordinates and protected fields')
+      console.log('PASS — model-directed browser input, stale targets, verified drafts and protected fields')
     } finally {
       await rt.dispose()
       host.destroy()

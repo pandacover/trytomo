@@ -727,7 +727,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   let onModelRequest = o.onModelRequest
-  const modelCall = async (): Promise<CallResult> => {
+  const modelCall = async (turns: number): Promise<CallResult> => {
     const mainReasoning = reasoning()
     trace?.model(model, mainReasoning.reasoning?.effort ?? null)
     const tools = toolsNow()
@@ -761,11 +761,18 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     // opening is tried again here: from scratch before any text was shown, as a continuation after.
     for (let attempt = 0; ; attempt++) {
       let opened = false
+      const take = attempt || socket ? undefined : turns === 1 ? initial?.take : o.feedbackObservation
+      let discard: (() => void) | undefined
       try {
         const client: ClientOptions = {
           ...clientOptions(step.signal),
           timing: trace,
-          initialInput: attempt === 0 ? initial?.take : undefined,
+          initialInput: take && (async () => {
+            const view = await take()
+            if (typeof view === 'object') discard = view.discard
+            return view
+          }),
+          onRetry: (n, reason) => { discard?.(); discard = undefined; retried(n, reason) },
           onOpen: () => { opened = true; connected() },
           onRequest: () => {
             onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
@@ -782,6 +789,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         pending = ''
         break
       } catch (err) {
+        discard?.()
         // No tool runs until the whole response has completed and passed the
         // call-ID checks below. Discard partial plans, retaining the journal.
         const fallback = err instanceof SocketUnavailable
@@ -969,7 +977,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       turns++
       let call: CallResult
       try {
-        call = await modelCall()
+        call = await modelCall(turns)
       } catch (e) {
         if (userAbort.signal.aborted) throw abortError()
         if (interrupted) return interruptedEnd()

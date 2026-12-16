@@ -39,6 +39,7 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     contents: undefined as undefined | ((owner: AXNode) => AXNode[]),
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
     windowDocument: '', duplicateTitle: false, numbered: false, focusParent: (win: AXNode): AXNode | null => win,
+    recording: true, sharing: true, afterImage: () => {}, imageReads: 0, displayId: undefined as number | undefined,
     valueReads: 0, expanded: undefined as boolean | undefined,
     held: false, modifierFlags: 0, failRelease: false, events: [] as number[], flags: [] as number[], offset: 0, cursorX: 10,
     covered: false, secondary: false, refuse: false, raised: '', strokes: [] as string[], cancelAt: '', changed: false, focused: 0, focusIdentifier: '', enabled: true
@@ -113,7 +114,10 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
         if (state.cancelAt === 'focus') state.focused = 1
       }
     })
-    const frame = (x: number, y: number) => ({ frame: { origin: { x, y }, size: { width: 1440, height: 900 } } })
+    const frame = (x: number, y: number) => ({
+      frame: { origin: { x, y }, size: { width: 1440, height: 900 } },
+      deviceDescription: { objectForKey: (key: string) => key === 'NSScreenNumber' ? state.displayId : undefined }
+    })
     // Fake the native AX boundary, leaving the production lookup, ancestor
     // walk, budget, hover, cancellation marker and press logic intact.
     const axWindow = {AXPosition: {x: 0, y: 0}, AXSize: {width: 1200, height: 700}}
@@ -188,9 +192,28 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
         if (t === 2 && state.cancelAt === 'click') void p.cancel!()
       },
       NSScreen: { screens: { count: 2, objectAtIndex: (i: number) => i ? frame(-1440, 900) : frame(0, 0) } },
+      CGPreflightScreenCaptureAccess: () => state.recording,
+      CGRectMake: (x: number, y: number, width: number, height: number) => ({ x, y, width, height }),
+      CGWindowListCreateImage: (rect: object, mode: number, number: number) => {
+        if (mode !== 8 || number !== 13) throw new Error('Outside the fixture window')
+        state.imageReads++
+        state.afterImage()
+        return rect
+      },
+      CGImageGetWidth: (r: { width: number }) => r.width,
+      CGImageGetHeight: (r: { height: number }) => r.height,
+      CGColorSpaceCreateDeviceRGB: () => ({}),
+      CGBitmapContextCreate: (_: unknown, width: number, height: number) => jpeg(width, height),
+      CGContextDrawImage: () => {},
+      CGBitmapContextCreateImage: (b: Buffer) => b,
+      NSDictionary: { dictionary: {} },
+      NSBitmapImageRep: { alloc: { initWithCGImage: (b: Buffer) => ({
+        representationUsingTypeProperties: () => ({ base64EncodedStringWithOptions: () => b.toString('base64') })
+      }) } },
       CGWindowListCopyWindowInfo: () => [{
         kCGWindowNumber: 13, kCGWindowOwnerPID: state.covered ? 99 : 77, kCGWindowName: 'Shopping', kCGWindowLayer: 0,
-        kCGWindowBounds: { X: 0, Y: 0, Width: 1200, Height: 700 }
+        kCGWindowSharingState: state.sharing ? 1 : 0,
+        kCGWindowBounds: { X: state.secondary ? -1400 : 0, Y: state.secondary ? -800 : 0, Width: 1200, Height: 700 }
       }]
     }
     const ObjC = { import: () => {}, bindFunction: () => {}, unwrap: (x: unknown) => x, castRefToObject: (x: unknown) => x, deepUnwrap: (x: unknown) => x }
@@ -1051,6 +1074,46 @@ describe('macOS stroke ownership', () => {
 })
 
 describe('macOS screenshots', () => {
+  test('passive capture clips to the authorized secondary display and never focuses or stages files', async () => {
+    const { p, state, runs } = mac(ownApp)
+    state.secondary = state.numbered = true
+    state.displayId = 83
+    state.role = 'AXProgressIndicator'
+    const observation = await p.foreground()
+    const shot = await p.screenshot(600, { observation })
+    expect(shot).toMatchObject({ imageWidth: 600, imageHeight: 350, screen: { x: -1400, y: -800, width: 1200, height: 700 },
+      window: { busy: true, displayId: '83', screen: { x: -1440, y: -900, width: 1440, height: 900 } } })
+    expect(shot.cursor).toBeUndefined()
+    expect(runs.map(r => r.cmd)).toEqual(['osascript', 'osascript'])
+    expect(state.valueReads).toBe(0)
+    expect(state.raised).toBe('')
+    expect(state.events).toEqual([])
+    expect(state.front).toBe(ownApp)
+    state.role = 'AXButton'
+    state.sheet = true
+    expect((await p.screenshot(600, { observation })).window).toMatchObject({ busy: false, modal: true })
+    state.displayId = 89
+    await expect(p.screenshot(600, { observation })).rejects.toThrow()
+    expect(state.imageReads).toBe(2)
+  })
+
+  test('passive capture refuses protected, changed, cancelled and unavailable windows with no fallback', async () => {
+    for (const fault of ['sharing', 'secure', 'recording', 'covered', 'moved', 'changed', 'cancel']) {
+      const { p, state, runs } = mac(notes)
+      const observation = await p.foreground()
+      if (fault === 'sharing') state.sharing = false
+      if (fault === 'secure') state.secure = true
+      if (fault === 'recording') state.recording = false
+      if (fault === 'covered') state.covered = true
+      if (fault === 'moved') state.offset++
+      if (fault === 'changed') state.afterImage = () => { state.secure = true }
+      if (fault === 'cancel') state.afterImage = () => { void p.cancel!() }
+      await expect(p.screenshot(600, { observation })).rejects.toThrow()
+      expect(state.imageReads, fault).toBe(['changed', 'cancel'].includes(fault) ? 1 : 0)
+      expect(runs.every(r => r.cmd === 'osascript')).toBe(true)
+    }
+  })
+
   test('a PNG header gives the size; anything else is refused', () => {
     expect(pngSize(pngHead(2880, 1800))).toEqual({ width: 2880, height: 1800 })
     expect(() => pngSize(jpeg(10, 10))).toThrow('not a PNG')

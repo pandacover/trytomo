@@ -8,6 +8,7 @@ import { RULE_ITEMS } from '@shared/rules'
 import type { Bot, BotPatch, Job, JobDetail, Message, MessageStatus, Post, Presence, Session } from '@shared/types'
 import { type DbError, InvalidInput, type NotFound, quiet } from '../errors'
 import { ComputerUse, decideMode, handsOver } from '../computer'
+import { delegatedSource } from '../agent/initialObservation'
 import { exceeds } from '../agent/rules'
 import { bouncing } from '../agent/stuck'
 import { userSaid } from '../agent/deputy'
@@ -318,14 +319,19 @@ export class Team extends Context.Service<
                 d.appendPost({ threadId: job.threadId!, authorBotId: me.id, text: task, post: taskPost, sourceTurnId: source })
                 const turn = d.insertMessage({ sessionId: thread.id, parentId: thread.rootId, role: 'user', content: task, status: 'complete', sourceTurnId: source, authorBotId: me.id, post: taskPost })
                 if (files.length) d.bindAttachments(files, turn.id)
-                return { job, thread }
+                return { job, thread, turn }
               }))
               if ('unavailable' in created)
                 return fail('A selected attachment is unavailable on this user request. No job was started. Check the current attachment IDs or ask the user to reattach the file.')
               if (created.prior)
                 return { ok: true, text: `Already handed off this task (job id ${created.prior.jobId}). No duplicate job was started.`, step: null }
-              const { job, thread } = created
-              yield* chat.drain(thread.id)
+              const { job, thread, turn } = created
+              const surface = process.env.TOMO_CONTINUOUS_OBSERVATION === '1' && place === 'chat' && mode === 'do' &&
+                user?.sessionId === ctx.sessionId && !ctx.signal.aborted
+                ? delegatedSource(user, task, input.currentSurface) : undefined
+              yield* chat.drain(thread.id, surface && doer.modules.includes(surface) ? {
+                surface, source, replyId: ctx.messageId, taskId: turn.id
+              } : undefined)
               changed(job.threadId, thread.id)
               pushPresence()
               const self = doer.id === me.id

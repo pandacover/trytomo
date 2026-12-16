@@ -28,6 +28,7 @@ export const MAC_WINDOWS = `
       info.bounds = { x, y, width, height };
     } catch (_) {}
     let best = -1;
+    let display;
     for (let i=0; i<screens.count; i++) {
       const f = screens.objectAtIndex(i).frame;
       const left=f.origin.x, upper=top - f.origin.y - f.size.height;
@@ -35,9 +36,14 @@ export const MAC_WINDOWS = `
                    Math.max(0, Math.min(y+height,upper+f.size.height) - Math.max(y,upper));
       if (area > best) {
         best = area;
+        display = screens.objectAtIndex(i);
         info.screen = { x:left, y:upper, width:f.size.width, height:f.size.height };
       }
     }
+    try {
+      const id = ObjC.unwrap(display.deviceDescription.objectForKey('NSScreenNumber'));
+      if (id != null) info.displayId = String(id);
+    } catch (_) {}
     return info;
   };
   const findWindow = ref => {
