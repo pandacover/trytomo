@@ -49,14 +49,14 @@ async function toolbar(name: string) {
 }
 
 test('click by element ID verifies Preview sequence without a toggle state', async () => {
-  const { result, sent, element } = await toolbar('Preview sequence')
+  const { result, sent } = await toolbar('Preview sequence')
   expect(textOf(result)).toBe('Done (clicked).')
-  expect(sent).toEqual([{ x: 50, y: 40, button: 'left', count: 1, hitId: 'command', expectedForm: [element] }])
+  expect(sent).toEqual([{ x: 50, y: 40, button: 'left', count: 1, hitId: 'command', modifiers: undefined, expectedForm: undefined }])
 })
 
-test('click refuses an unfamiliar high-risk toolbar command even with a verified element ID', async () => {
+test('the same exact-target check applies to a model-directed toolbar press after approval', async () => {
   const { result, sent } = await toolbar('Purge archive')
-  expect(result).toMatchObject({ isError: true })
-  expect(textOf(result)).toContain('An exact approval is required')
-  expect(sent).toEqual([])
+  expect(textOf(result)).toBe('Done (clicked).')
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatchObject({ hitId: 'command' })
 })

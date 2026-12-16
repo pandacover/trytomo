@@ -10,7 +10,7 @@ import { scrubSecrets, withSecrets } from './secrets'
 export const BROWSER_INSTRUCTIONS = `You can operate a real web browser that the user watches in a side panel. Its tools (mcp__browser__*) are deferred: load the ones you need with ToolSearch first, for example "select:mcp__browser__search,mcp__browser__read".
 - Search and read with a URL run in the background. They leave the panel and its refs unchanged. Use navigate to show a page or interact with it.
 - To find something out, use search, then read the best two or three results. Search snippets are not answers: never act on or explain something you only saw in a snippet. Prefer official manuals, wikis and recent guides, check which version or date a page is about (apps and games change their menus), and when sources disagree say so.
-- To operate a page (forms, buttons, sign-ins), start with navigate or snapshot. A snapshot lists interactive elements as [ref] role "name"; act on them by ref. Only the latest observation is current. Pass its observation ID for keys or screenshot coordinates. If the page changed, reassess the new observation before acting.
+- To operate a page (forms, buttons, sign-ins), start with navigate or snapshot. A snapshot lists interactive elements as [ref] role "name"; act on them by ref. Use coordinates from the latest screenshot. If the page changed, reassess the new observation before acting.
 - Actions return a fresh snapshot when page reading is allowed. Take a screenshot only when you need to see layout, images or visual state.
 - When a screenshot is wanted, by the user or in the task you were given, take one with save set: it is attached to your reply, and your report carries it to whoever asked, so don't describe the file or paste it. When a screen recording or video is wanted, record with start, do what should be seen, then record with stop before your reply ends, and give the path of the saved video in your reply.
 - Work in small steps and check each result. Never retry a submission that was denied or may already have happened. Pause and ask the user to verify the outcome.
@@ -92,8 +92,12 @@ interface Outcome {
 
 const say = (text: string, step: Omit<Step, 'tool'>): Outcome => ({ content: [{ type: 'text', text }], step })
 
+interface ModuleGuards extends BrowserGuards {
+  forInput?: (tool: string) => BrowserGuards
+}
+
 export const browserModule =
-  (browser: BrowserApi, guards: BrowserGuards & { forInput?: (tool: string) => BrowserGuards } = {}): ToolModuleFactory =>
+  (browser: BrowserApi, guards: ModuleGuards = {}): ToolModuleFactory =>
   (ctx) => {
     /** Element names from the latest snapshot, by ref, for readable step labels. */
     const refs = new Map<string, string>()
@@ -102,9 +106,11 @@ export const browserModule =
     const ended = new AbortController()
     const signal = AbortSignal.any([ctx.signal, ended.signal])
     const onDispatch = trace && (() => trace.input(signal.aborted, 'browser'))
-    const inputGuards = (tool: string) => {
+    const inputGuards = (tool: string, extra: unknown): BrowserGuards => {
       const current = guards.forInput?.(tool) ?? guards
-      return onDispatch ? { ...current, onDispatch } : current
+      const request = (extra as { signal?: AbortSignal } | undefined)?.signal
+      const beforeInput = () => current.beforeInput?.() || (request?.aborted ? 'This browser action was interrupted.' : null)
+      return { ...current, beforeInput, onDispatch: onDispatch ?? current.onDispatch }
     }
     const nameOf = (ref: string | undefined) => (ref && refs.get(ref)) || ref || 'the page'
     const by = { sessionId: ctx.sessionId, messageId: ctx.messageId }
@@ -217,38 +223,38 @@ export const browserModule =
       ),
       tool(
         'click',
-        'Click by ref, or supply x and y in screenshot pixels and the matching observation ID.',
+        'Click an element by ref, or supply x and y in pixels from the latest screenshot.',
         { ref: z.string().optional().describe('Element ref from the latest snapshot, such as e9b7g-12'), x: z.number().optional(), y: z.number().optional(), observation: z.string().optional() },
-        (a) =>
-          run('click', withSnap(a.ref ? `Clicked ${nameOf(a.ref)}` : `Clicked at ${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`, browser.click(a, inputGuards('click')), 2500, true))(),
+        (a, extra) =>
+          run('click', withSnap(a.ref ? `Clicked ${nameOf(a.ref)}` : `Clicked at ${Math.round(a.x ?? 0)}, ${Math.round(a.y ?? 0)}`, browser.click(a, inputGuards('click', extra)), 2500, true))(extra),
         { searchHint: 'click a button or link on the web page, press, select, tap' }
       ),
       tool(
         'type',
         'Replace the contents of a text field with text. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed.',
         { ref: z.string().describe('The text field, by ref'), text: z.string(), submit: z.boolean().optional() },
-        (a) => {
+        (a, extra) => {
           // Only dispatch receives the substituted value.
           const typed = withSecrets(a.text)
           if ('error' in typed) return Promise.resolve({ content: [{ type: 'text' as const, text: `Error: ${typed.error}` }], isError: true })
-          return run('type', withSnap(`Typed ${typedLabel(a.text)} into ${nameOf(a.ref)}${a.submit ? ' and submitted' : ''}`, browser.type(a.ref, typed.text, a.submit === true, inputGuards('type')), 2500, true), typed.text)()
+          return run('type', withSnap(`Typed ${typedLabel(a.text)} into ${nameOf(a.ref)}${a.submit ? ' and submitted' : ''}`, browser.type(a.ref, typed.text, a.submit === true, inputGuards('type', extra)), 2500, true), typed.text)(extra)
         },
         { searchHint: 'type text into a form field or search box on a web page, fill in a form' }
       ),
       tool(
         'press',
         'Press a key or chord in the page, e.g. Enter, Escape, Tab, ArrowDown, F5, Control+A, Shift+Tab. A key is one character or a key name; modifiers are Control, Shift, Alt and Meta.',
-        { keys: z.string(), observation: z.string().describe('Observation ID with the intended focus') },
-        (a) => run('press', withSnap(`Pressed ${pressedLabel(a.keys)}`, browser.press(a.keys, a.observation, inputGuards('press')), 2500, true), a.keys)(),
+        { keys: z.string(), observation: z.string().optional() },
+        (a, extra) => run('press', withSnap(`Pressed ${pressedLabel(a.keys)}`, browser.press(a.keys, a.observation, inputGuards('press', extra)), 2500, true), a.keys)(extra),
         { searchHint: 'press a keyboard key or shortcut in the web page' }
       ),
       tool(
         'scroll',
         'Scroll the page up or down.',
         { direction: z.enum(['up', 'down']), amount: z.number().optional().describe('Pixels, default 600') },
-        (a) => {
+        (a, extra) => {
           const amount = Math.abs(a.amount || 600)
-          return run('scroll', withSnap(`Scrolled ${a.direction}`, browser.scroll(a.direction === 'up' ? -amount : amount, inputGuards('scroll'))))()
+          return run('scroll', withSnap(`Scrolled ${a.direction}`, browser.scroll(a.direction === 'up' ? -amount : amount, inputGuards('scroll', extra))))(extra)
         },
         { searchHint: 'scroll the web page down or up to see more' }
       ),
@@ -269,7 +275,7 @@ export const browserModule =
             const shot = yield* browser.screenshot()
             trace?.observation()
             const image = { type: 'image' as const, data: shot.dataUrl.replace(/^data:[^,]*,/, ''), mimeType: 'image/jpeg' }
-            const token = { type: 'text' as const, text: `Observation: ${shot.observation} (required for clicks by x and y)` }
+            const token = { type: 'text' as const, text: `Observation: ${shot.observation}` }
             if (!a.save) return { content: [token, image], step: { label: 'Looked at the page', ok: true } }
             const file = `screenshot-${stamp()}.png`
             const attached = yield* Effect.tryPromise({

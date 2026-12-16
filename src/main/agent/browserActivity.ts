@@ -1,5 +1,5 @@
 import { SECRET_REF } from '@shared/asks'
-import { shownText } from './secrets'
+import { scrubSecrets, shownText } from './secrets'
 
 // Activity, approvals and the session journal can be written before a live target
 // is resolved. Only an entire saved-secret placeholder is safe to name here.
@@ -12,6 +12,10 @@ export const pressedLabel = (keys: string) => shortcut.test(keys) ? keys : '[key
 
 /** The original arguments go to permission checks and dispatch only. */
 export const toolLogInput = (name: string, input: Record<string, unknown>): Record<string, unknown> => {
+  if (name === 'mcp__approval__ask_approval' || name === 'mcp__computer__ask_approval') {
+    const { action, detail } = input
+    return { action: typeof action === 'string' ? scrubSecrets(action) : action, detail: typeof detail === 'string' ? scrubSecrets(detail) : detail }
+  }
   if (name.startsWith('mcp__computer__')) {
     // Any desktop action can check a field value, even a window switch or a
     // Tab key. Keep the check intact for dispatch and mask its journal copy.

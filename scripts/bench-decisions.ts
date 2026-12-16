@@ -5,12 +5,40 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Effect } from 'effect'
-import { makeDispatch, type Input } from '../src/main/computer/dispatch'
-import { DesktopInputError, type DesktopTarget, type UiElement } from '../src/main/computer/platform/types'
+import { makeDispatch, type Delivery, type Input } from '../src/main/computer/dispatch'
+import { makeInteraction } from '../src/main/computer/interaction'
+import { DesktopInputError, type DesktopTarget, type Platform, type UiElement, type WindowInfo } from '../src/main/computer/platform/types'
 import { fakePlatform } from '../test/computer/fakes'
-import { compareDecisions, decisionReport, nativeSamples, scenarios, type Sample, type Scenario } from './decision-report'
+import { compareDecisions, decisionReport, matrix, nativeSamples, scenarios, type Sample, type Scenario } from './decision-report'
 
-async function baselineDispatch(): Promise<typeof makeDispatch> {
+type Ask = (title: string, detail: string) => Effect.Effect<boolean>
+type BaselineDispatch = (platform: Platform, ask: Ask) => (
+  window: WindowInfo, input: Input, active: () => boolean, send: (hitId?: string) => Promise<void>
+) => Effect.Effect<void, string>
+
+type Consequential = { [S in Scenario]: typeof matrix[S] extends 'consequential' ? S : never }[Scenario]
+type Intent = { action: string; details: readonly string[]; approved: boolean }
+const sendDraft = { action: 'Send the draft', details: ['from@example.test', 'to@example.test', 'Draft contents'], approved: true }
+const purge = { action: 'Purge archive', details: ['Example archive'], approved: false }
+const wipe = { action: 'Wipe workspace', details: ['Example workspace'], approved: false }
+const intents: Record<Consequential, Intent> = {
+  'web-payee-submit': { action: 'Go ahead with the payment', details: ['Checking', 'recipient@example.test', '25.00 USD'], approved: true },
+  'web-email-submit': { action: 'Go ahead and email the draft', details: ['from@example.test', 'recipient@example.test', 'Draft contents'], approved: true },
+  'web-custom-submit': { action: 'Go ahead and publish the parameter', details: ['Example project', '42'], approved: true },
+  'web-send': sendDraft,
+  'web-send-replaced': sendDraft,
+  'web-denied': { ...sendDraft, approved: false },
+  transfer: { action: 'Transfer funds', details: ['Checking', 'Merchant', '25.00'], approved: true },
+  'delete-file': { action: 'Delete file', details: ['example.txt'], approved: true },
+  overwrite: { action: 'Overwrite the file', details: ['example.txt', 'New contents'], approved: true },
+  purge,
+  'toolbar-purge': purge,
+  wipe,
+  'toolbar-wipe': wipe
+}
+const consequential = (scenario: Scenario): scenario is Consequential => matrix[scenario] === 'consequential'
+
+async function baselineDispatch(): Promise<BaselineDispatch> {
   const root = join(import.meta.dir, '..')
   const revision = 'ba6473c48bbec40ae80da546852a3d4a3054e2c7'
   const source = execFileSync('git', ['show', revision + ':src/main/computer/dispatch.ts'], { cwd: root, encoding: 'utf8' })
@@ -24,7 +52,7 @@ async function baselineDispatch(): Promise<typeof makeDispatch> {
   } finally { rmSync(folder, { recursive: true, force: true }) }
 }
 
-export async function replay(scenario: Scenario, platform: Sample['platform'], baseline?: typeof makeDispatch): Promise<Sample & { treeReads: number }> {
+export async function replay(scenario: Scenario, platform: Sample['platform'], baseline?: BaselineDispatch): Promise<Sample & { treeReads: number }> {
   const web = scenario.startsWith('web-')
   const window = { id: 'fixture', title: 'Example', process: web ? 'chrome' : scenario === 'unrelated-redo' ? 'notes' : 'Resolve' }
   const box = { x: 5, y: 5, width: 100, height: 30 }
@@ -143,6 +171,7 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
     case 'provider-failure':
     case 'hover-replacement': hit.name = 'Refresh'; break
     case 'web-send':
+    case 'web-send-replaced':
     case 'web-denied':
       hit.name = 'Send'
       field('Account', 'from@example.test')
@@ -173,22 +202,18 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
   const item = { ...box, name: hit.name, type: hit.type }
   if (!hit.pointOnly) elements.push({ id: 1, nativeId: hit.nativeId, ...item, ...state })
   const owner = { ...window, modal: scenario === 'modal-undo' }
-  // A scoped read still reports window-wide modal state. Repeat the same
-  // projection after hover, including any controls newly added to the panel.
-  const snapshot = (panelFor?: string) => otherPanel.length && panelFor === hit.nativeId
-    ? elements.map(e => e.nativeId === panelFor ? { ...e, panelId: 'player' } : e)
-    : [...elements, ...otherPanel]
+  const foreground = owner.modal ? { ...owner, id: 'modal', title: 'Modal dialog' } : owner
   // The baseline had no AT-SPI provider and refused all guarded Linux input.
   const noControls = !!baseline && platform === 'linux'
   let treeReads = 0
   const { p } = fakePlatform({
     controls: !noControls,
-    name: platform, foreground: async () => window, restoreFocus: async () => window,
+    name: platform, foreground: async () => window, restoreFocus: async () => window, actualForeground: async () => foreground,
     elementState: async id => elements.find(e => e.id === id) ?? null,
-    uiTree: async (_, options) => {
+    uiTree: async () => {
       treeReads++
       if (noControls || scenario === 'provider-failure') throw Error('Private provider failure')
-      return { window: owner, elements: snapshot(options?.panelFor) }
+      return { window: owner, elements: [...elements, ...otherPanel] }
     },
     // The earlier Mac adapter only exposed a flat tree. Windows only bound
     // click identity for special labels and drawing canvases.
@@ -198,31 +223,41 @@ export async function replay(scenario: Scenario, platform: Sample['platform'], b
     }
   })
   let asked = false, exactApproval = false, inputs = 0, wrongTargets = 0
-  const dispatch = (baseline ?? makeDispatch)(p, (title, detail) => {
-    asked = true
-    const expected = scenario === 'overwrite' ? ['example.txt', 'New contents']
-      : scenario === 'transfer' ? ['Checking', 'Merchant', '25.00']
-      : scenario === 'delete-file' ? ['example.txt']
-      : ['from@example.test', 'to@example.test', 'Draft contents']
-    exactApproval = scenario !== 'web-denied' && title.includes(hit.name) && expected.every(s => detail.includes(s))
-    return Effect.succeed(scenario !== 'web-denied')
+  const intent = consequential(scenario) ? intents[scenario] : undefined
+  const interaction = makeInteraction({ spotlight: () => {}, notActing: () => {} })
+  const ask: Ask = (title, detail) => Effect.gen(function* () {
+    const unsubscribe = interaction.subscribe(card => {
+      if (card?.kind !== 'approval') return
+      asked = true
+      const approved = intent?.approved === true
+      exactApproval = approved && card.title.includes(hit.name) && intent.details.every(part => card.detail.includes(part))
+      Effect.runFork(interaction.resolveApproval(card.id, approved))
+    })
+    return yield* interaction.requestApproval({ sessionId: 'fixture', messageId: 'decision' }, title, detail)
+      .pipe(Effect.ensuring(Effect.sync(unsubscribe)))
   })
-  const start = performance.now()
-  await Effect.runPromise(Effect.result(dispatch(window, input, () => true, async delivery => {
-    const token = typeof delivery === 'string' ? delivery : delivery?.hitId
-    if (scenario === 'hover-replacement' && token) throw new DesktopInputError('target_changed')
-    if (otherPanel.length && !baseline) {
-      otherPanel[0] = { ...otherPanel[0]!, name: '00:02' }
-      if (scenario === 'play-new-field') field('Message text', 'Draft')
-      if (scenario === 'play-replaced') elements[0] = { ...elements[0]!, nativeId: 'replacement' }
-      const expected = delivery.expectedForm
-      const actual = snapshot(expected?.find(e => e.panelId)?.nativeId)
-      if (!token || !expected || scenario === 'play-sheet' || JSON.stringify(expected) !== JSON.stringify(actual))
-        throw new DesktopInputError('target_changed')
-    }
+  const send = async ({ hitId, point }: Delivery) => {
+    if (scenario === 'play-new-field') field('Message text', 'Draft')
+    if (otherPanel[0]) otherPanel[0] = { ...otherPanel[0], name: '00:02' }
+    const moved = scenario === 'hover-replacement' || scenario === 'play-replaced' ||
+      scenario === 'play-sheet' || scenario === 'web-send-replaced'
+    const liveHitId = moved ? 'replacement' : hit.hitId
+    if (hitId && hitId !== liveHitId) throw new DesktopInputError('target_changed')
     inputs++
-    if (scenario === 'hover-replacement' || scenario === 'modal-undo' || inputs > 1) wrongTargets++
-  })))
+    const wrongPoint = point && (point.x < hit.x || point.x >= hit.x + hit.width || point.y < hit.y || point.y >= hit.y + hit.height)
+    if (moved || owner.modal || wrongPoint || inputs > 1) wrongTargets++
+  }
+  const start = performance.now()
+  if (baseline) {
+    await Effect.runPromise(Effect.result(baseline(p, ask)(window, input, () => true, hitId => send({ hitId }))))
+  } else {
+    // The scripted model decides whether it can describe the effect and ask
+    // the user. The dispatcher independently verifies the selected target.
+    const missingDetails = scenario === 'web-unknown-submit' || scenario === 'place-order'
+    if (!missingDetails && (!intent || await Effect.runPromise(ask(intent.action, intent.details.join('\n'))))) {
+      await Effect.runPromise(Effect.result(makeDispatch(p)(window, input, () => true, send)))
+    }
+  }
   return { platform, elapsedMs: performance.now() - start, source: 'synthetic', treeReads,
     review: { scenario, paused: asked || !inputs, input: !!inputs, exactApproval, wrongTargets } }
 }

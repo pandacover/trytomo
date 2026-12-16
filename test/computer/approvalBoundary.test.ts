@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { calls, fakeApi, opts, run, text, toolResults } from '../fakeResponses'
+import { call, fakeApi, opts, run, text, toolResults } from '../fakeResponses'
 import { disposeAll, fakeShot, harness, textOf, until } from './fakes'
 
 afterEach(disposeAll)
@@ -11,38 +11,44 @@ const field = (id: number, name: string, value?: string) => ({
 })
 const target = (label: string, role = 'Edit') => ({ process: 'mail', window: 'Draft', role, label })
 
-for (const correction of [false, true]) test('internal Send approval ends a named plan, correction=' + correction, async () => {
-  const fields = [field(1, 'Account', 'Alice'), field(2, 'To', 'Bob'), field(3, 'Message', 'Hi'), field(4, 'Send')]
-  const sent: number[] = []
-  const h = await harness({
-    restoreFocus: async () => window,
-    foreground: async () => window,
-    elementState: async id => fields.find(f => f.id === id) ?? null,
-    uiTree: async () => ({ window, elements: fields }),
-    invoke: async id => { sent.push(id); fields.push(field(5, 'Search', '')); return 'invoked' },
-    setValue: async id => { sent.push(id); return 'set' }
+for (const decision of ['approve', 'deny', 'correction', 'teach', 'stop'] as const) {
+  test('the explicit desktop approval resolves before Send, ' + decision, async () => {
+    const send = field(4, 'Send')
+    const sent: number[] = []
+    const h = await harness({
+      restoreFocus: async () => window, foreground: async () => window,
+      screenshot: async () => ({ ...fakeShot, window }),
+      elementState: async id => id === send.id ? send : null,
+      invoke: async id => { sent.push(id); return 'invoked' }
+    })
+    const correction = new AbortController()
+    const mod = h.cu.module({
+      sessionId: 's', messageId: 'm', signal: new AbortController().signal, step: async () => {}, attach: async () => {}
+    }, { mode: h.mode, intervention: () => correction.signal })
+    const api = fakeApi(call('mcp__computer__ask_approval', { action: 'Send this message', detail: 'To Bob: Hi' }),
+      ...(decision === 'approve' ? [call('mcp__computer__click', { element: 4 })] : []),
+      text('Done'))
+    const pending = run('test', opts(api.fetch, {
+      mcpServers: { computer: mod.server }, canUseTool: async (n, i, o) => (await mod.canUseTool!(n, i, o.signal))!
+    }))
+    await until(() => h.cu.waiting()?.kind === 'approval')
+    const card = h.cu.waiting()!
+    expect(sent).toEqual([])
+    if (decision === 'correction') correction.abort()
+    else if (decision === 'teach') {
+      h.setMode('teach')
+      h.cu.modeChanged('m', 'teach')
+    } else if (decision === 'stop') await h.run(h.cu.stop)
+    else await h.run(h.cu.approve(card.id, decision === 'approve'))
+    const results = toolResults(await pending)
+    expect(sent).toEqual(decision === 'approve' ? [4] : [])
+    expect(textOf(results[0])).toContain({
+      approve: 'Approved', deny: 'Denied', correction: 'changed the instructions', teach: 'switched to show-me mode', stop: 'stopped'
+    }[decision])
+    expect(h.cu.waiting()).toBeFalsy()
+    await mod.end!()
   })
-  const input = new AbortController()
-  const mod = h.cu.module({
-    sessionId: 's', messageId: 'm', signal: new AbortController().signal, step: async () => {}, attach: async () => {}
-  }, { mode: h.mode, intervention: () => input.signal })
-  const api = fakeApi(calls([
-    { id: 'a', name: 'mcp__computer__click', args: { target: target('Send', 'Button'), expect: { target: target('Search') } } },
-    { id: 'b', name: 'mcp__computer__type_text', args: { target: target('Search'), text: 'cats', expect: { value: 'cats' } } }
-  ], true), text('Done'))
-  const pending = run('test', opts(api.fetch, {
-    mcpServers: { computer: mod.server }, canUseTool: async (n, i, o) => (await mod.canUseTool!(n, i, o.signal))!
-  }))
-  await until(() => h.cu.waiting()?.kind === 'approval')
-  const card = h.cu.waiting()!
-  if (correction) input.abort()
-  await h.run(h.cu.approve(card.id, true))
-  const results = toolResults(await pending)
-  expect(sent).toEqual(correction ? [] : [4])
-  expect(results[1]?.skipped).toBe(true)
-  expect(textOf(results[0])).toContain(correction ? 'Skipped' : 'Completed')
-  await mod.end!()
-})
+}
 
 test('missing live targets are skipped, a lost verification after input is uncertain', async () => {
   let exists = false

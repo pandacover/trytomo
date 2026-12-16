@@ -8,6 +8,7 @@ import { setSecretVault } from '../src/main/agent/secrets'
 import { BUILTIN_TOOLS } from '../src/main/computer'
 import { ACT_TOOLS, SAFE_TOOLS } from '../src/main/computer/tools'
 import { browserModule } from '../src/main/agent/browser'
+import { APPROVAL_TOOL, approvalModule } from '../src/main/agent/approval'
 import { noteModule } from '../src/main/agent/notes'
 import { recallModule } from '../src/main/agent/recall'
 import type { RunContext } from '../src/main/agent/module'
@@ -20,6 +21,12 @@ const bot = (over: Partial<AccessBot> = {}): AccessBot => ({ name: 'Scout', modu
 const v = (b: AccessBot, tool: string, input: Record<string, unknown> = {}) => decide(b, tool, input).verdict
 
 describe('decide', () => {
+  test('browser-only bots can ask for a human decision under the irreversible action rule', () => {
+    expect(v(bot({ modules: ['browser'] }), APPROVAL_TOOL)).toBe('ask')
+    expect(v(bot({ modules: ['browser'], rules: { 'computer.irreversible': 'block' } }), APPROVAL_TOOL)).toBe('block')
+    expect(v(bot({ modules: [] }), APPROVAL_TOOL)).toBe('block')
+  })
+
   test('desktop approval previews distinguish the input, target and submission intent without revealing secrets', () => {
     const b = bot({ rules: { 'computer.act': 'ask' } })
     const preview = (tool: string, args: Record<string, unknown>) => decide(b, 'mcp__computer__' + tool, args).detail
@@ -117,6 +124,7 @@ describe('decide', () => {
     const namesOf = (server: unknown) =>
       Object.keys((server as { instance: { _registeredTools: Record<string, unknown> } }).instance._registeredTools)
     const browser = browserModule({ status: () => Effect.void, release: () => Effect.void } as unknown as BrowserApi)(ctx)
+    const approval = approvalModule({ decide: (tool, input) => decide(DEFAULT_ACCESS, tool, input), ask: async () => false }, () => null, () => ctx.signal)(ctx)
     const notes = noteModule(async () => ({ id: 1, rev: 1, replaced: false }) as never)(ctx)
     const recall = recallModule(async () => [] as never, () => ({ botId: null, jobId: null }))(ctx)
     const tools = [
@@ -125,7 +133,7 @@ describe('decide', () => {
       ...BUILTIN_TOOLS,
       'Write',
       'Edit',
-      ...[browser, notes, recall].flatMap((m) => namesOf(m.server).map((n) => `mcp__${m.name}__${n}`))
+      ...[browser, approval, notes, recall].flatMap((m) => namesOf(m.server).map((n) => `mcp__${m.name}__${n}`))
     ]
     expect(namesOf(browser.server)).toContain('navigate')
     for (const t of tools) expect([t, RULED_TOOLS.has(t) && (t === 'Bash' || ruleOf(t, {}) !== null)]).toEqual([t, true])

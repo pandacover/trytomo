@@ -315,7 +315,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
     })
     let ended = false
-    let approvalCount = 0
     let acts = 0
     let reads = 0
     let tripped = false
@@ -331,12 +330,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (holder === owner) return null
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
-      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, (title, detail) => {
-        if (decide('mcp__computer__ask_approval', {}).verdict === 'block') return Effect.succeed(false)
-        approvalCount++
-        // A consequential dispatch always needs the user's own decision.
-        return approval(owner, title, detail).pipe(Effect.tap(ok => Effect.sync(() => { if (ok && !ended) setActing(true) })))
-      }, trace)
+      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, trace)
       if (!turned) turn()
       else {
         control.resetTakeover()
@@ -415,7 +409,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       activity: progress.activity,
       instructions: instructions(control),
       server: makeServer({
-        approvalCount: () => approvalCount,
         intervention: opts.intervention,
         trace,
         control,

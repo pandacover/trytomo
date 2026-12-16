@@ -35,7 +35,7 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = {
     hitRole: 'AXSlider', hitName: 'Zoom', hitId: 'zoom-control', hitCost: 0, hitError: 0,
-    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, toolRole: 'AXRadioButton', selectedTool: true, swapped: false, afterHover: () => {}, afterRelease: () => {},
+    enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, modal: false, toolRole: 'AXRadioButton', selectedTool: true, swapped: false, afterHover: () => {}, afterRelease: () => {},
     contents: undefined as undefined | ((owner: AXNode) => AXNode[]),
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
     windowDocument: '', duplicateTitle: false, numbered: false, focusParent: (win: AXNode): AXNode | null => win,
@@ -75,7 +75,8 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     const win = (title: string, index: number) => ({
       role: () => 'AXWindow',
       name: () => title,
-      attributes: attributes({ AXDocument: state.windowDocument, AXWindowNumber: state.numbered ? 13 + index : null }),
+      attributes: attributes({ AXDocument: state.windowDocument, AXWindowNumber: state.numbered ? 13 + index : null,
+        get AXModal() { return state.modal } }),
       position: () => (state.secondary ? [-1400, -800] : [state.offset, 0]),
       size: () => [1200, 700],
       sheets: () => state.sheet ? [{}] : [],
@@ -432,29 +433,27 @@ describe('macOS editor structures', () => {
     expect(state.events).toEqual([5])
   })
   for (const role of ['AXPopUpButton', 'AXMenuButton']) {
-    test(role + ' opens a verified sort menu without treating a press as an expansion', async () => {
-      for (const [name, actions, allowed] of [
-        ['Sort by', ['AXShowMenu'], true], ['Sort order', ['AXShowMenu'], true],
-        ['Sort order', ['AXPress'], false], ['Sort order', ['AXPress', 'AXShowMenu'], false],
-        ['Place order', ['AXShowMenu'], false]
+    test(role + ' accepts the model-selected click across native menu actions', async () => {
+      for (const [name, actions] of [
+        ['Sort by', ['AXShowMenu']], ['Sort order', ['AXShowMenu']],
+        ['Sort order', ['AXPress']], ['Sort order', ['AXPress', 'AXShowMenu']]
       ] as const) {
         const {p, state} = mac(notes, owner => ({
           AXRole: role, AXTitle: name, AXIdentifier: 'menu', AXEnabled: true, actions,
           AXPosition: {x:0,y:0}, AXSize: {width:100,height:20}, AXWindow: owner, AXParent: owner
         }))
-        const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
-        expect(result._tag, name + ' ' + actions).toBe(allowed ? 'Success' : 'Failure')
-        expect(state.events).toEqual(allowed ? [5,1,2] : [])
-        if (allowed) expect(state.enumerated).toBe(0)
+        await Effect.runPromise(makeControl(p).click(10,10,'left',1))
+        expect(state.events).toEqual([5,1,2])
+        expect(state.enumerated).toBe(0)
       }
     })
   }
   test('a passive swatch group beside a collapsed picker resolves as one inline palette', async () => {
     for (const change of ['grouped','grouped-action','grouped-expanded','grouped-modal','grouped-missing']) {
       const {p, state} = drawing('palette', change)
-      const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
-      expect(result._tag).toBe(change === 'grouped' ? 'Success' : 'Failure')
-      expect(state.events).toEqual(change === 'grouped' ? [5,1,2] : [])
+      const hit = await p.pointAt!(10,10,500,'click')
+      expect(!!hit?.control).toBe(change === 'grouped')
+      expect(state.events).toEqual([])
     }
   })
   test('a nonmodal swatch strip can use a verified toolbar without a picker', async () => {
@@ -465,9 +464,9 @@ describe('macOS editor structures', () => {
   test('a named timeline can contain inert thumbnails outside the verified hit', async () => {
     for (const change of ['', 'action', 'overlap', 'nested']) {
       const {p, state} = drawing('timeline', change)
-      const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
-      expect(result._tag).toBe(change ? 'Failure' : 'Success')
-      expect(state.events).toEqual(change ? [] : [5,1,2])
+      const hit = await p.pointAt!(10,10,500,'click')
+      expect(!!hit?.control).toBe(!change)
+      expect(state.events).toEqual([])
     }
   })
   test('unsupported actions on passive fallback text do not hide the canvas', async () => {
@@ -492,13 +491,13 @@ describe('macOS editor structures', () => {
       expect(state.events).toEqual([5,1,2])
       expect(state.enumerated).toBe(0)
     })
-    test(kind + ' rejects ambiguous structure before input', async () => {
-      const cases = kind === 'palette' ? ['expanded','unknown','unrelated','dialog','sheet','wrong-panel','overlap','missing','no-picker']
+    test(kind + ' yields no semantic hit for ambiguous structure', async () => {
+      const cases = kind === 'palette' ? ['expanded','unknown','unrelated','dialog','sheet','overlap','missing','no-picker']
         : ['wrong','outside','disabled','modal','fault', kind === 'canvas' ? 'nested' : 'unsupported']
       for (const change of [...cases,'extra','hidden','foreign','action']) {
         const {p, state} = drawing(kind,change)
-        const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
-        expect(result._tag).toBe('Failure')
+        const hit = await p.pointAt!(10,10,500,'click')
+        expect(hit?.control, change).toBeNull()
         expect(state.events).toEqual([])
       }
     })
@@ -515,6 +514,50 @@ describe('macOS editor structures', () => {
 })
 
 describe('macOS native point lookup', () => {
+  for (const sheet of [false, true]) {
+    test('points without AX identity accept a stable window or existing sheet, sheet=' + sheet, async () => {
+      const { p, state } = mac(notes)
+      state.hitRole = 'AXButton'
+      state.hitId = ''
+      state.sheet = sheet
+      expect(await p.pointAt!(10, 10, 500, 'click')).toMatchObject({ control: null, reason: 'missing_identity' })
+      await Effect.runPromise(makeControl(p).click(10, 10, 'left', 3))
+      expect(state.events).toEqual([5, 1, 2, 1, 2, 1, 2])
+    })
+  }
+
+  for (const change of ['covered', 'sheet', 'modal'] as const) {
+    test('clicks without AX identity recheck ' + change + ' after hover and between presses', async () => {
+      for (const timing of ['afterHover', 'afterRelease'] as const) {
+        const { p, state } = mac(notes)
+        state.hitRole = 'AXButton'
+        state.hitId = ''
+        await p.restoreFocus()
+        state[timing] = () => { state[change] = true }
+        await expect(p.click(10, 10, 'left', 2)).rejects.toThrow(timing === 'afterHover' ? 'target_changed' : 'may have been delivered')
+        expect(state.events).toEqual(timing === 'afterHover' ? [5] : [5, 1, 2])
+      }
+    })
+  }
+
+  test('clicks without AX identity reject a covering window that belongs to another process', async () => {
+    const { p, state } = mac(notes)
+    state.hitRole = 'AXButton'
+    state.hitId = ''
+    await p.restoreFocus()
+    state.covered = true
+    await expect(p.click(10, 10, 'left', 1)).rejects.toThrow('target_changed')
+    expect(state.events).toEqual([])
+  })
+
+  test('a stable screen point outside the foreground app remains usable', async () => {
+    const { p, state } = mac(notes)
+    await p.restoreFocus()
+    state.cursorX = -20
+    await p.click(-20, 10, 'left', 1)
+    expect(state.events).toEqual([5, 1, 2])
+  })
+
   test('inert AX leaves without an identifier support modified and secondary clicks', async () => {
     for (const role of ['AXCustom','AXUnknown','AXStaticText','AXImage','AXGroup']) {
       const {p,state} = mac(notes, owner => ({
@@ -531,15 +574,14 @@ describe('macOS native point lookup', () => {
       expect(state.enumerated).toBe(0)
     }
   })
-  test('a static label exposed only as AXValue still identifies a consequential action', async () => {
+  test('a static label exposed only as AXValue identifies the native surface', async () => {
     const {p,state} = mac(notes, owner => ({
       AXRole:'AXStaticText', AXValue:'Send', AXWindow:owner, AXParent:owner, AXEnabled:true, actionError:-25206,
       AXPosition:{x:2,y:3}, AXSize:{width:100,height:40}
     }))
     expect((await p.pointAt!(10,10,500,'click'))?.control?.name).toBe('Send')
-    const result = await Effect.runPromise(Effect.result(makeControl(p).click(10,10,'left',1)))
-    expect(result._tag).toBe('Failure')
-    expect(state.events).toEqual([])
+    await Effect.runPromise(makeControl(p).click(10,10,'left',1))
+    expect(state.events).toEqual([5,1,2])
   })
   test('missing identity never turns an action, provider failure or labelled choice into a gap', async () => {
     for (const attrs of [{actions:['AXPress']}, {actionError:-25204}, {AXRole:'AXButton', actions:[]},
@@ -1191,11 +1233,11 @@ describe('macOS live state and targeting', () => {
     const { p, state } = mac(notes)
     await p.restoreFocus()
     state.front = ownApp
-    await expect(p.click(80, 80, 'left', 1)).rejects.toThrow('moved or changed')
+    await expect(p.click(80, 80, 'left', 1)).rejects.toThrow('target_changed')
     expect(state.events).toEqual([])
     state.front = notes
     state.cancelAt = 'move'
-    await expect(p.click(80, 80, 'left', 1)).rejects.toThrow('moved or changed')
+    await expect(p.click(80, 80, 'left', 1)).rejects.toThrow('target_changed')
     expect(state.events).toEqual([5])
   })
 

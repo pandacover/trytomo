@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { Effect } from 'effect'
-import { activationKey, makeDispatch } from '../../src/main/computer/dispatch'
+import { makeDispatch } from '../../src/main/computer/dispatch'
 import { DesktopInputError, type FocusedControl, type KeyCheck, type Platform, type WindowInfo } from '../../src/main/computer/platform/types'
 import { fakePlatform } from './fakes'
 
@@ -26,12 +26,12 @@ function fixture(os: Platform['name']) {
     keys: async (combo, check) => {
       checks.push(check)
       const live = { ...state.focus, ...state.atPress }
-      if (!check || check.focusId !== live.id || check.scopeId !== live.scopeId)
+      if (check && (check.focusId !== live.id || check.scopeId !== live.scopeId))
         throw new DesktopInputError('target_changed')
       pressed.push(combo)
     }
   })
-  const dispatch = makeDispatch(p, () => Effect.die('Unexpected approval for a history shortcut'))
+  const dispatch = makeDispatch(p)
   const run = (combo: string) => Effect.runPromise(Effect.result(dispatch(
     state.window, { kind: 'keys', combo }, () => true, ({ keyCheck }) => p.keys(combo, keyCheck)
   )))
@@ -54,23 +54,17 @@ for (const os of ['windows', 'linux', 'macos'] as const) {
     }
   })
 
-  test(os + ' history requires a nonempty editing scope before native delivery', async () => {
+  test(os + ' can use undo and redo without a readable editing scope', async () => {
     const { state, checks, run } = fixture(os)
-    for (const focus of [field, canvas, timeline]) {
-      state.focus = { ...focus }
-      delete state.focus.scopeId
-      expect(await run(undo)).toMatchObject({ _tag: 'Failure', failure: { reason: 'missing_identity' } })
-      state.focus.scopeId = ''
-      expect(await run(redo)).toMatchObject({ _tag: 'Failure', failure: { reason: 'missing_identity' } })
-    }
-    expect(checks).toEqual([])
+    state.focus = null
+    expect((await run(undo))._tag).toBe('Success')
+    state.focus = { ...field, scopeId: undefined }
+    expect((await run(redo))._tag).toBe('Success')
+    expect(checks).toEqual([undefined, undefined])
   })
 
   test(os + ' a modal or changed foreground stops history before native delivery', async () => {
     const { state, checks, run } = fixture(os)
-    state.window.modal = true
-    expect(await run(undo)).toMatchObject({ _tag: 'Failure', failure: { reason: 'unsafe_ancestor' } })
-    state.window.modal = false
     for (const change of [{ modal: true }, { id: 'other' }, { blocked: true }]) {
       state.foreground = change
       expect(await run(redo)).toMatchObject({ _tag: 'Failure', failure: { reason: 'target_changed' } })
@@ -93,47 +87,9 @@ for (const os of ['windows', 'linux', 'macos'] as const) {
     }
   })
 
-  test(os + ' rejects non-history shortcuts even with a verified focus', async () => {
+  test(os + ' leaves other supported chords to the native parser', async () => {
     const { checks, run } = fixture(os)
-    const unsupported = {
-      windows: ['meta+z', 'meta+shift+z', 'meta+y'],
-      linux: ['cmd+z', 'command+shift+z', 'meta+z', 'cmd+y'],
-      macos: ['ctrl+z', 'control+shift+z', 'ctrl+y', 'cmd+y', 'command+y', 'meta+y']
-    }
-    for (const combo of unsupported[os]) {
-      expect(activationKey(combo)).toBeTruthy()
-      expect(await run(combo)).toMatchObject({ _tag: 'Failure', failure: { reason: 'ambiguous' } })
-    }
-    expect(checks).toEqual([])
+    for (const combo of ['enter', 'alt+s', 'ctrl+k', 'delete']) expect((await run(combo))._tag).toBe('Success')
+    expect(checks).toEqual([undefined, undefined, undefined, undefined])
   })
 }
-
-test('malformed history chords cannot bypass dispatch or use a verified surface', async () => {
-  const { checks, run } = fixture('windows')
-  for (const combo of [
-    'ctrl++z', 'cmd+shift++z', 'ctrl+ctrl+y', 'z+ctrl', 'shift+cmd+z', 'ctrl+alt+z',
-    'Control_L+z', 'Control_R+y', 'Super_L+z', 'ctrl+U007A', 'ctrl+0x7a',
-    'ctrl+U7a', 'ctrl+U07a', 'ctrl+U00000007a', 'ctrl+U79', 'Undo', 'Redo', 'tab ctrl+U7a',
-    'ctrl+shift+y', 'cmd+shift+y', 'c t r l+z', 'ctrl+z tab', 'tab cmd+shift+z'
-  ]) {
-    expect(activationKey(combo)).toBe('ambiguous')
-    expect((await run(combo))._tag).toBe('Failure')
-  }
-  expect(checks).toEqual([])
-})
-
-test('history shortcuts require stable focus and window IDs and reject unrelated controls', async () => {
-  const { state, checks, run } = fixture('linux')
-  for (const focus of [
-    null, { ...field, id: undefined }, { ...canvas, id: '' },
-    { type: 'Button', name: 'Send', id: 'submit', scopeId: field.scopeId },
-    { type: 'Link', name: 'Workspace', id: 'link', scopeId: field.scopeId }
-  ]) {
-    state.focus = focus
-    expect((await run('ctrl+z'))._tag).toBe('Failure')
-  }
-  state.focus = canvas
-  delete state.window.id
-  expect((await run('ctrl+y'))._tag).toBe('Failure')
-  expect(checks).toEqual([])
-})

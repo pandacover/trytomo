@@ -31,7 +31,7 @@ function fixture(fault?: 'missing' | 'hover' | 'lost' | 'replacement' | 'documen
       const request = JSON.parse(String(options.input))
       requests.push(request)
       const reply = (result: unknown) => output(JSON.stringify({ result }))
-      if (fault === 'missing') throw Error('No module named gi')
+      if (fault === 'missing' && !request.raw) throw Error('No module named gi')
       switch (request.op) {
         case 'tree': return reply({ elements: [element], truncated: false })
         case 'state': return reply(element)
@@ -71,24 +71,35 @@ test('Linux binds the active X11 client and AT-SPI hit to the press', async () =
   expect(f.raw).toEqual([])
 })
 
-for (const fault of ['missing', 'hover'] as const) {
-  test('Linux refuses a click without raw input fallback on ' + fault, async () => {
-    const f = fixture(fault)
-    const result = await Effect.runPromise(Effect.result(f.click()))
-    expect(result).toMatchObject({ _tag: 'Failure', failure: { decision: {
-      reason: fault === 'missing' ? 'provider_failed' : 'target_changed'
-    } } })
-    expect(f.presses).toEqual([])
-    expect(f.raw).toEqual([])
-  })
-}
+test('Linux clicks through X11 when AT-SPI is missing', async () => {
+  const f = fixture('missing')
+  await Effect.runPromise(f.click())
+  expect(f.requests[1]).toMatchObject({ op: 'click', raw: true, x: 40, y: 50 })
+  expect(f.requests[1]).not.toHaveProperty('hitId')
+  expect(f.presses).toEqual(['click'])
+})
 
-test('Linux releases an outstanding press after a lost helper response and prevents replay', async () => {
+test('Linux raw clicks round coordinates and clamp both axes to the X11 root', async () => {
+  const f = fixture('missing')
+  await f.platform.click(-5.7, 12.8, 'left', 1)
+  await f.platform.click(14.7, -3.6, 'left', 1)
+  expect(f.requests[0]).toMatchObject({ op: 'click', raw: true, x: 0, y: 13 })
+  expect(f.requests[1]).toMatchObject({ op: 'click', raw: true, x: 15, y: 0 })
+  expect(f.presses).toEqual(['click', 'click'])
+})
+
+test('Linux does not fall back after a verified hover hit changes', async () => {
+  const f = fixture('hover')
+  const result = await Effect.runPromise(Effect.result(f.click()))
+  expect(result).toMatchObject({ _tag: 'Failure', failure: { decision: { reason: 'target_changed' } } })
+  expect(f.presses).toEqual([])
+  expect(f.raw).toEqual([])
+})
+
+test('Linux releases an outstanding press after a lost helper response without replaying the call', async () => {
   const f = fixture('lost')
-  for (const reason of ['uncertain_delivery', 'repeat_blocked']) {
-    const result = await Effect.runPromise(Effect.result(f.click()))
-    expect(result).toMatchObject({ _tag: 'Failure', failure: { decision: { reason } } })
-  }
+  const result = await Effect.runPromise(Effect.result(f.click()))
+  expect(result).toMatchObject({ _tag: 'Failure', failure: { decision: { reason: 'uncertain_delivery' } } })
   expect(f.presses).toEqual(['click'])
   expect(f.raw).toEqual([['mouseup', '1']])
 })
@@ -108,14 +119,12 @@ test('Linux retained IDs preserve native identity across enumerations and reject
   }
 })
 
-test('Linux editor keys carry the verified focused control and point into XTest', async () => {
+test('Linux editor keys work without document-scope evidence', async () => {
   const f = fixture()
   await Effect.runPromise(f.control.keys('ctrl+z'))
-  expect(f.requests.at(-1)).toMatchObject({
-    op: 'keys', focusId: ':1.7/control/3', hitId: 'native-proof', x: 40, y: 50, chord: 'ctrl+z'
-  })
-  expect(f.presses).toEqual(['keys'])
-  expect(f.raw).toEqual([])
+  expect(f.requests.at(-1)).toMatchObject({ op: 'focused', purpose: 'history' })
+  expect(f.presses).toEqual([])
+  expect(f.raw).toEqual([['key', '--clearmodifiers', 'ctrl+z']])
 })
 
 test('Linux checks history against the same document without changing ordinary focus reads', async () => {
