@@ -2,10 +2,10 @@ import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, 
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
 import { makeDispatch, type Input, type Delivery, type DispatchFailure } from './dispatch'
-import { DesktopInputError } from './platform/types'
+import { DesktopInputError, ElementLookupError, UncertainClickError } from './platform/types'
 import type { FileHits, FocusedControl, Modifier, PathGuard, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
 
-export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string; readonly decision?: DispatchFailure }> {}
+export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string; readonly decision?: DispatchFailure; readonly lookupFailure?: ElementLookupError['reason'] }> {}
 
 export class UserTookOver extends Data.TaggedError('UserTookOver')<{}> {}
 
@@ -119,12 +119,14 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         if (e instanceof DesktopInputError) {
           inputCount--
           shot = null
+        } else trace?.input(false)
+        if (e instanceof DesktopInputError || e instanceof UncertainClickError) {
           const at = op.kind === 'click' ? op : delivery.point
           if (active() && at && e.moved?.x === at.x && e.moved.y === at.y) leave(e.moved)
-        } else trace?.input(false)
+        }
         throw e
       }
-    }, mayInspect).pipe(Effect.mapError((decision): ControlError | UserTookOver => paused
+    }, mayInspect, trace?.nativeRecorder()).pipe(Effect.mapError((decision): ControlError | UserTookOver => paused
       ? new UserTookOver()
       : new ControlError({ message: decision.message, decision })))
   }
@@ -138,7 +140,10 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   const lift = <A>(f: (signal: AbortSignal) => Promise<A>): Ctl<A> =>
     Effect.tryPromise({
       try: f,
-      catch: (e) => new ControlError({ message: e instanceof Error ? e.message : String(e) })
+      catch: (e) => new ControlError({
+        message: e instanceof Error ? e.message : String(e),
+        lookupFailure: e instanceof ElementLookupError ? e.reason : undefined
+      })
     })
 
   const dispatch = <A>(f: () => Promise<A>) => lift(() => {
@@ -182,7 +187,19 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   const focused = () => p.controls !== false && p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
   const preflight = Effect.gen(function* () {
     yield* pointer
-    const fg = yield* lift(() => p.restoreFocus())
+    const fg = yield* lift(async () => {
+      const record = trace?.nativeRecorder()
+      if (!record) return p.restoreFocus()
+      const start = performance.now()
+      try {
+        const window = await p.restoreFocus()
+        record({ phase: 'focus', elapsedMs: performance.now() - start })
+        return window
+      } catch (error) {
+        record({ phase: 'focus', cause: 'provider_failed', elapsedMs: performance.now() - start })
+        throw error
+      }
+    })
     if (fg.blocked) return yield* new ControlError({
       message: `"${fg.title || fg.process}" is running as administrator, so Windows blocks Tomo's input to it. Tell the user; they can run Tomo as administrator to allow it.`
     })
@@ -477,7 +494,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     click: (x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers: ReadonlyArray<Modifier> = []): Act<void> =>
       preflight.pipe(
         Effect.flatMap(w => guarded(w, { kind: 'click', x, y, button, count, modifiers },
-          ({ hitId }) => p.click(x, y, button, count, modifiers.length ? modifiers : undefined, hitId))),
+          ({ hitId }) => p.click(x, y, button, count, modifiers.length ? modifiers : undefined, hitId, undefined, undefined, trace?.nativeRecorder()))),
         Effect.tap(() => Effect.sync(() => leave({ x, y })))
       ),
     move: (x: number, y: number): Act<void> => act(() => p.move(x, y), { x, y }),
@@ -545,6 +562,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     invoke: (target: ElementTarget, goal?: Pick<UiElement, 'checked' | 'selected' | 'expanded'>): Act<string> =>
       Effect.gen(function* () {
         const { id, live, window } = yield* resolveElement(target)
+        let expected = live
         let r: ScreenRect
         if (goal) {
           // A blind second toggle could undo the first. Read the live control
@@ -554,16 +572,21 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
           if (!current || current.id !== id || current.disabled || keys.some(key => typeof current[key] !== 'boolean'))
             return yield* new ControlError({ message: 'Could not confirm the control state. No click was sent. Inspect the control before continuing.' })
           if (keys.every(key => current[key] === goal[key])) return 'already set'
+          // Bind a direct press to the state that made a toggle necessary.
+          // A late UI update between this read and dispatch must not undo it.
+          if (p.prefersNativeInvoke?.(current)) expected = current
           r = current
         } else r = live ?? (yield* lift(() => p.elementRect(id)))
         yield* pointer
-        const how = yield* guarded(window, { kind: 'invoke', id, ...(live && { expected: live }) }, async ({ point, hitId }) => {
-          if (!point) return p.invoke(id, live ?? undefined)
-          await p.click(point.x, point.y, 'left', 1, undefined, hitId)
+        let clickedAt = centre(r)
+        const how = yield* guarded(window, { kind: 'invoke', id, ...(expected && { expected }) }, async ({ point, hitId, native }) => {
+          if (!point) return p.invoke(id, native ?? expected ?? undefined)
+          await p.click(point.x, point.y, 'left', 1, undefined, hitId, undefined, undefined, trace?.nativeRecorder())
+          clickedAt = point
           return 'clicked'
         })
         // Only a fallback click moves the cursor; UI Automation patterns don't.
-        if (how === 'clicked') leave(centre(r))
+        if (how === 'clicked') leave(clickedAt)
         return how
       }),
     setValue: (target: ElementTarget, text: string, matchValue = false): Act<string> =>

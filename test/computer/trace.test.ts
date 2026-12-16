@@ -9,9 +9,12 @@ import { liveReport, report, summary } from '../../scripts/computer-report'
 import { makeAgent } from '../../src/main/agent/driver'
 import { query } from '../../src/main/agent/runtime'
 import { ComputerTrace, liveRun, liveTrace } from '../../src/main/computer/trace'
+import { makeControl } from '../../src/main/computer/control'
+import { DesktopInputError } from '../../src/main/computer/platform/types'
+import { Effect } from 'effect'
 import { calls, fakeApi, httpError, opts, run, text, toolResults } from '../fakeResponses'
 import { useTempDirs } from '../kit'
-import { disposeAll, fakeShot, harness, sleep, textOf, until } from './fakes'
+import { disposeAll, fakePlatform, fakeShot, harness, sleep, textOf, until } from './fakes'
 
 const { tempDir } = useTempDirs('tomo-trace-')
 const original = process.env.TOMO_COMPUTER_TRACE
@@ -62,6 +65,60 @@ test('only fixed, explicitly selected tasks enable local recording', () => {
   expect(liveTrace()).toBeUndefined()
   process.env.TOMO_COMPUTER_TRACE = secret
   expect(liveTrace()).toBeUndefined()
+})
+
+test('native failure diagnostics stay bounded, omit private data and keep older traces readable', () => {
+  const trace = new ComputerTrace()
+  trace.model('low')
+  trace.pricedCall(0.00123)
+  const record = trace.nativeRecorder()!
+  record({ phase: 'lookup', path: 'ax', elapsedMs: 50, cause: 'missing_window' })
+  record({ phase: 'down', elapsedMs: 1, ordinal: 4 })
+  record({ phase: 'check', elapsedMs: 1, ...{ title: secret } })
+  trace.verification({ verdict: 'unknown', reason: 'timeout' })
+  trace.model('low')
+  trace.pricedCall(0.00001)
+  record({ phase: 'check', path: 'pixel', cause: 'obscured', elapsedMs: 40, ordinal: 1 })
+  const row = { source: 'live', task: 'editor', ...trace.finish() }
+  expect(row.responses[0]?.native).toHaveLength(2)
+  expect(row.responses[1]?.native).toBeUndefined()
+  expect(JSON.stringify(row)).not.toContain(secret)
+  const medium = new ComputerTrace()
+  medium.model('medium')
+  const older = new ComputerTrace()
+  older.model()
+  const file = [row, { ...row, ...medium.finish() }, { ...row, ...older.finish() }].map(r => JSON.stringify(r)).join('\n')
+  expect(liveReport(file)).toMatchObject([
+    { name: 'editor/low', metrics: { checks: { timeout: 1 }, modelCostUsd: '0.001240 / 0.001240',
+      nativeCauses: { 'lookup/missing_window': 1, 'check/obscured': 1 }, nativeMs: { lookup: '50.00 / 50.00' } } },
+    { name: 'editor/medium', metrics: { pricedRuns: 0, modelCostUsd: 'n/a' } },
+    { name: 'editor', metrics: { runs: 1 } }
+  ])
+})
+
+test('a no-input rejection records focus, AX lookup and hover checks, without counting a press', async () => {
+  const trace = new ComputerTrace()
+  trace.model()
+  trace.beginAction()
+  const { p } = fakePlatform({
+    name: 'macos',
+    pointAt: async (_x, _y, _budget, _purpose, record) => {
+      record?.({ phase: 'lookup', cause: 'missing_identity', elapsedMs: 100 })
+      return null
+    },
+    click: async (_x, _y, _button, _count, _mods, _hit, _form, _editor, record) => {
+      record?.({ phase: 'hover', path: 'pixel', ordinal: 1, elapsedMs: 30 })
+      record?.({ phase: 'check', path: 'pixel', ordinal: 1, elapsedMs: 40, cause: 'modal' })
+      throw new DesktopInputError('target_changed')
+    }
+  })
+  const c = makeControl(p)
+  c.bind(() => true, () => true, trace)
+  await Effect.runPromise(Effect.result(c.click(10, 20, 'left', 1)))
+  const row = trace.finish().responses[0]!
+  expect(row.native?.map(s => s.phase)).toEqual(['focus', 'lookup', 'hover', 'check'])
+  expect(row.decisions?.[0]?.reason).toBe('target_changed')
+  expect(row.executed).toBe(0)
 })
 
 test('worker through query, approvals, platform input and feedback writes only numeric metrics and categories', async () => {
@@ -119,6 +176,7 @@ test('worker through query, approvals, platform input and feedback writes only n
   expect(JSON.stringify(api.requests)).not.toContain('firstActivityMs')
   const metrics = liveRun.parse(JSON.parse(file))
   expect(metrics.responses.length).toBe(3)
+  expect(metrics.responses.every(r => r.effort === 'medium')).toBe(true)
   const [look, act] = metrics.responses
   expect(look).toMatchObject({ proposed: 0, captures: 1, retries: 1 })
   expect(look!.firstTokenMs).toBeGreaterThan(0)

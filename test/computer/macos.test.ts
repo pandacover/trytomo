@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { Effect } from 'effect'
 import { makeControl } from '../../src/main/computer/control'
 import { type MacTool, makeMacPlatform, pngSize } from '../../src/main/computer/platform/macos'
+import { DesktopInputError, type NativeStep } from '../../src/main/computer/platform/types'
 import { runProcess } from '../../src/main/computer/platform/proc'
 
 const OWN_PID = 4242
@@ -35,6 +36,7 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
   const runs: Array<{ cmd: string; args: string[]; script: string }> = []
   const state = {
     hitRole: 'AXSlider', hitName: 'Zoom', hitId: 'zoom-control', hitCost: 0, hitError: 0,
+    axFault: '', windowReads: 0, windowCost: 0, tooltip: false, overlay: false, loseAfter: '',
     enumerated: 0, enumerationMs: 0, hitMs: 0, sheet: false, modal: false, toolRole: 'AXRadioButton', selectedTool: true, swapped: false, afterHover: () => {}, afterRelease: () => {},
     contents: undefined as undefined | ((owner: AXNode) => AXNode[]),
     front, ui: { count: 3, costMs: 1 }, x: 10, role: 'AXButton', secure: false, fieldValue: 'draft', closed: false,
@@ -59,7 +61,10 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     }
     if (cmd !== 'osascript') throw new Error(`unexpected tool ${cmd}`)
     let clock = Date.now()
+    // Simulate a dead helper, including no more native calls from finally.
+    let dead = false
     const button = (i: number, owner: AXNode) => ({
+      uiElements: () => [],
       role: () => { clock += state.ui.costMs; return state.role },
       attributes: attributes({ AXSelected: state.selectedTool, AXExpanded: state.expanded, AXIdentifier: state.focusIdentifier,
         get AXParent() { return state.focusParent(owner) }, AXSubrole: state.secure ? 'AXSecureTextField' : '' }),
@@ -77,13 +82,19 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
       name: () => title,
       attributes: attributes({ AXDocument: state.windowDocument, AXWindowNumber: state.numbered ? 13 + index : null,
         get AXModal() { return state.modal } }),
-      position: () => (state.secondary ? [-1400, -800] : [state.offset, 0]),
+      position: () => {
+        state.windowReads++
+        clock += state.windowCost
+        return state.secondary ? [-1400, -800] : [state.offset, 0]
+      },
       size: () => [1200, 700],
       sheets: () => state.sheet ? [{}] : [],
+      uiElements() { return this.entireContents() },
       entireContents() {
         state.enumerated++
         clock += state.enumerationMs
-        return state.contents?.(this) ?? Array.from({ length: state.ui.count }, (_, i) => button(i, this))
+        return state.contents?.(this).map(el => ({uiElements: () => [], ...el})) ??
+          Array.from({ length: state.ui.count }, (_, i) => button(i, this))
       },
       actions: { byName: () => ({ perform: () => {
         if (state.refuse) return
@@ -103,9 +114,9 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     const ext = app(77, 'Notes', state.front.title === 'Travel' ? open.reverse() : open)
     const own = app(OWN_PID, 'Tomo', ['Tomo'])
     const Application = () => ({
-      processes: { whose: (query: { frontmost?: boolean; unixId?: number }) =>
+      processes: { whose: (query: { frontmost?: boolean; unixId?: number }) => () =>
         query.frontmost ? [state.front.pid === OWN_PID ? own : ext] :
-          query.unixId ? [query.unixId === 77 ? ext : own] : () => [own, ext] },
+          query.unixId ? [query.unixId === 77 ? ext : own] : [own, ext] },
       keystroke: (value: string, options?: object) => {
         state.strokes.push(options ? 'Cmd+A' : value)
         if (state.cancelAt === 'typing' && !options) void p.cancel!()
@@ -134,7 +145,8 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     type Out = {0?: unknown}
     const $ = {
       AXUIElementCreateSystemWide: () => ({}),
-      AXUIElementCreateApplication: () => ({AXFocusedWindow: axWindow}),
+      AXUIElementCreateApplication: () => ['focus','partial'].includes(state.axFault) ? {} :
+        {get AXFocusedWindow() { return state.axFault === 'owner' ? {...axWindow} : axWindow }},
       AXUIElementCopyElementAtPosition: (_: unknown, _x: number, _y: number, out: Out) => {
         clock += state.hitCost
         state.hitMs += state.hitCost
@@ -142,6 +154,9 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
         return state.hitError
       },
       AXUIElementCopyAttributeValue: (el: Record<string, unknown>, key: string, out: Out) => {
+        if (el === hit && key === 'AXWindow' && state.axFault === 'window') return -25212
+        if (el === axWindow && key === 'AXSize' && state.axFault === 'bounds') return -25205
+        if (el === axWindow && key === 'AXPosition' && state.axFault === 'partial') { out[0] = {x:42,y:0}; return 0 }
         if (!(key in el)) return -25205
         out[0] = el[key]
         return 0
@@ -163,10 +178,18 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
         return true
       },
       CFEqual: (a: unknown, b: unknown) => a === b,
+      NSEvent: { doubleClickInterval: 0.5 },
+      NSData: { data: new Uint8Array() },
+      NSDictionary: { dictionary: {} },
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { processIdentifier: state.front.pid } } },
       NSFileManager: { defaultManager: {
         fileExistsAtPath: existsSync,
-        createFileAtPathContentsAttributes: (path: string) => { writeFileSync(path, ''); return true },
+        createFileAtPathContentsAttributes: (path: string, data: Uint8Array, attributes: object) => {
+          if (!(data instanceof Uint8Array) || !attributes) throw Error('Invalid Foundation arguments')
+          if (dead) throw Error('dead')
+          writeFileSync(path, '')
+          return true
+        },
         removeItemAtPathError: (path: string) => { rmSync(path); return true }
       } },
       CGEventSourceButtonState: () => state.held,
@@ -178,6 +201,8 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
       CGEventSetIntegerValueField: () => {},
       CGEventSetFlags: (_: number, flags: number) => { state.flags.push(flags) },
       CGEventPost: (_: number, t: number) => {
+        if (dead) throw Error('dead')
+        if (t === 5 && state.loseAfter === 'request') { dead = true; throw Error('helper terminated') }
         state.events.push(t)
         if (t === 5) state.afterHover()
         if (t === 1) state.held = true
@@ -186,15 +211,22 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
         if (t === 1 && state.cancelAt === 'press') void p.cancel!()
         if (t === 5 && state.cancelAt === 'move') state.offset++
         if (t === 2 && state.cancelAt === 'click') void p.cancel!()
+        if ((t === 5 && state.loseAfter === 'hover') || (t === 1 && state.loseAfter === 'down')) dead = true
       },
       NSScreen: { screens: { count: 2, objectAtIndex: (i: number) => i ? frame(-1440, 900) : frame(0, 0) } },
-      CGWindowListCopyWindowInfo: () => [{
+      CGWindowListCopyWindowInfo: () => [...(state.tooltip || state.overlay ? [{
+        kCGWindowNumber: 22, kCGWindowOwnerPID: 77, kCGWindowLayer: 5,
+        kCGWindowBounds: { X: 0, Y: state.tooltip ? 20 : 0, Width: 150, Height: 50 }
+      }] : []), {
         kCGWindowNumber: 13, kCGWindowOwnerPID: state.covered ? 99 : 77, kCGWindowName: 'Shopping', kCGWindowLayer: 0,
         kCGWindowBounds: { X: 0, Y: 0, Width: 1200, Height: 700 }
       }]
     }
     const ObjC = { import: () => {}, bindFunction: () => {}, unwrap: (x: unknown) => x, castRefToObject: (x: unknown) => x, deepUnwrap: (x: unknown) => x }
-    return new Function('Application', 'Date', 'ObjC', '$', 'delay', 'Ref', `${script}; return run()`)(Application, { now: () => clock }, ObjC, $, () => {}, () => ({}))
+    const out = new Function('Application', 'Date', 'ObjC', '$', 'delay', 'Ref', `${script}; return run()`)(Application, { now: () => clock }, ObjC, $, () => {}, () => ({}))
+    if (dead) throw Error('helper terminated')
+    if (state.loseAfter === 'ack' && out.includes('"complete":true')) return ''
+    return out
   }
   const p = makeMacPlatform({ ownerPid: OWN_PID, run })
   return { p, runs, state }
@@ -514,6 +546,180 @@ describe('macOS editor structures', () => {
 })
 
 describe('macOS native point lookup', () => {
+  test('incomplete AX window evidence can use a separately checked pixel click, conflicting evidence cannot', async () => {
+    for (const fault of ['window', 'focus', 'bounds', 'owner', 'partial']) {
+      const { p, state } = mac(notes)
+      state.axFault = fault
+      const steps: NativeStep[] = []
+      const hit = await p.pointAt!(10, 10, 500, 'click', step => steps.push(step))
+      const conflict = fault === 'owner' || fault === 'partial'
+      expect(hit?.reason).toBe(conflict ? 'target_changed' : 'missing_identity')
+      expect(steps.at(-1)).toMatchObject({phase:'lookup', path:'ax', cause:fault === 'partial' ? 'geometry' : conflict ? 'owner' : 'missing_window'})
+      const result = await Effect.runPromise(Effect.result(makeControl(p).click(10, 10, 'left', 1)))
+      expect(result._tag).toBe(conflict ? 'Failure' : 'Success')
+      expect(state.events).toEqual(conflict ? [] : [5, 1, 2])
+    }
+  })
+
+  test('one fresh window description per click phase, a nearby tooltip and hover highlight leave the target intact', async () => {
+    for (const path of ['ax', 'pixel']) {
+      const { p, state } = mac(notes)
+      const steps: NativeStep[] = []
+      await p.restoreFocus()
+      const hitId = path === 'ax' ? (await p.pointAt!(10, 10, 500, 'click'))!.control!.hitId : undefined
+      state.windowCost = 20
+      state.windowReads = 0
+      state.afterHover = () => { state.tooltip = true; state.selectedTool = false }
+      await p.click(10, 10, 'left', 2, [], hitId, undefined, undefined, step => steps.push(step))
+      expect(state.windowReads).toBe(3)
+      expect(state.events).toEqual([5, 1, 2, 1, 2])
+      expect(steps.filter(s => s.phase === 'window').map(s => s.elapsedMs)).toEqual([20,20,20])
+      expect(steps.filter(s => s.phase === 'down').map(s => s.ordinal)).toEqual([1,2])
+      expect(steps.every(s => s.path === path && !s.cause)).toBe(true)
+      expect(JSON.stringify(steps)).not.toMatch(/Shopping|Notes|zoom-control|pid|signature/)
+    }
+  })
+
+  test('pixel delivery identifies an obscuring same-app overlay, pointer drift or held button before pressing', async () => {
+    for (const cause of ['obscured','pointer','held','owner','geometry','modal']) {
+      const { p, state } = mac(notes)
+      const steps: NativeStep[] = []
+      await p.restoreFocus()
+      state.afterHover = () => {
+        if (cause === 'obscured') state.overlay = true
+        if (cause === 'pointer') state.cursorX++
+        if (cause === 'held') state.held = true
+        if (cause === 'owner') state.front = ownApp
+        if (cause === 'geometry') state.offset++
+        if (cause === 'modal') state.sheet = true
+      }
+      await expect(p.click(10, 10, 'left', 1, [], undefined, undefined, undefined, step => steps.push(step)))
+        .rejects.toThrow('target_changed')
+      expect(steps.at(-1)).toMatchObject({phase:'check', ordinal:1, path:'pixel', cause})
+      expect(state.events).toEqual([5])
+    }
+  })
+
+  test('helper death before down is distinguishable from losing the press or the acknowledgement after release', async () => {
+    for (const loseAfter of ['hover', 'down', 'ack']) {
+      const { p, state } = mac(notes)
+      const steps: NativeStep[] = []
+      state.loseAfter = loseAfter
+      await p.restoreFocus()
+      const error = await p.click(10, 10, 'left', 1, [], undefined, undefined, undefined, step => steps.push(step)).catch(e => e)
+      if (loseAfter === 'hover') expect(error).toBeInstanceOf(DesktopInputError)
+      else {
+        expect(error).not.toBeInstanceOf(DesktopInputError)
+        expect(error.message).toContain('may have been delivered')
+      }
+      expect(steps.at(-1)).toMatchObject({phase:loseAfter === 'ack' ? 'up' : loseAfter, path:'pixel', cause:'helper_failed'})
+      expect(state.events).toEqual(loseAfter === 'hover' ? [5] : [5,1,2])
+      expect(state.held).toBe(false)
+    }
+  })
+
+  test('a physical row click without AX identity rechecks sheets after hover', async () => {
+    for (const sheet of [false, true]) {
+      const { p, state } = mac(notes)
+      state.contents = () => [{
+        role: () => 'AXRow', name: () => 'Clip', attributes: attributes({}),
+        position: () => [40, 0], size: () => [80, 20], enabled: () => true
+      }]
+      state.hitRole = 'AXButton'
+      state.hitId = ''
+      state.afterHover = () => { state.cursorX = 80; state.sheet = sheet }
+      const c = makeControl(p)
+      const row = (await Effect.runPromise(c.uiTree(10))).elements[0]!
+      expect(row.nativeId).toBeUndefined()
+      const result = await Effect.runPromise(Effect.result(c.invoke(row.id)))
+      if (sheet) expect(result).toMatchObject({ failure: { decision: { reason: 'target_changed' } } })
+      else expect(result).toMatchObject({ _tag: 'Success', success: 'clicked' })
+      expect(state.events).toEqual(sheet ? [5] : [5, 1, 2])
+    }
+  })
+
+  for (const loss of ['interval', 'ack', 'down', 'hover', 'request'] as const) {
+    test(`pointer tracking after ${loss} distinguishes Tomo movement from a takeover`, async () => {
+      for (const userMoved of [false, true]) {
+        const { p, state } = mac(notes)
+        const c = makeControl(p)
+        const click = (x: number, count = 1) => Effect.runPromise(Effect.result(c.click(x, 10, 'left', count)))
+        expect((await click(10))._tag).toBe('Success')
+        state.afterHover = () => { state.cursorX = 80 }
+        if (loss === 'interval') state.afterRelease = () => { state.windowCost = 600 }
+        else state.loseAfter = loss
+        const uncertain = loss !== 'hover' && loss !== 'request'
+        const count = loss === 'interval' ? 2 : 1
+        expect(await click(80, count)).toMatchObject({ failure: {
+          decision: { reason: uncertain ? 'uncertain_delivery' : 'provider_failed' }
+        } })
+        state.loseAfter = ''
+        state.windowCost = 0
+        state.afterRelease = () => {}
+        if (uncertain) {
+          await Effect.runPromise(c.screenshot())
+          expect(await click(80, count)).toMatchObject({ failure: { decision: { reason: 'repeat_blocked' } } })
+        }
+        await Effect.runPromise(c.screenshot(true))
+        // A move back to the previous point must also be detected.
+        if (userMoved) state.cursorX = loss === 'request' ? 160 : 10
+        const next = await click(80, count)
+        if (userMoved) expect(next).toMatchObject({ failure: { _tag: 'UserTookOver' } })
+        else expect(next._tag).toBe('Success')
+        expect(c.paused()).toBe(userMoved)
+      }
+    })
+  }
+
+  test('repeat presses recheck a retained AX window even when System Events would miss the interval', async () => {
+    for (const change of ['none', 'sheet', 'modal', 'geometry', 'owner', 'covered'] as const) {
+      const { p, state } = mac(notes, owner => {
+        Object.assign(owner, { AXTitle: notes.title, AXModal: false, AXSubrole: 'AXStandardWindow', AXChildren: children() })
+        state.afterRelease = () => {
+          state.windowCost = 600
+          if (change === 'sheet') owner.AXChildren = children({ AXRole: 'AXSheet' })
+          if (change === 'modal') owner.AXModal = true
+          if (change === 'geometry') owner.AXPosition = { x: 12, y: 0 }
+          if (change === 'owner') state.axFault = 'owner'
+          if (change === 'covered') state.covered = true
+        }
+        return {}
+      })
+      await p.restoreFocus()
+      const click = p.click(10, 10, 'left', 2)
+      if (change === 'none') await click
+      else await expect(click).rejects.toThrow('may have been delivered')
+      expect(state.events).toEqual(change === 'none' ? [5,1,2,1,2] : [5,1,2])
+    }
+  })
+
+  test('expired double-click interval reports a partial gesture without sending a detached second click', async () => {
+    const { p, state } = mac(notes)
+    const steps: NativeStep[] = []
+    await p.restoreFocus()
+    state.afterRelease = () => { state.windowCost = 600 }
+    await expect(p.click(10, 10, 'left', 2, [], undefined, undefined, undefined, step => steps.push(step)))
+      .rejects.toThrow('may have been delivered')
+    expect(steps.at(-1)).toMatchObject({phase:'check', ordinal:2, cause:'interval'})
+    expect(state.events).toEqual([5,1,2])
+  })
+
+  test('a timeout or cancellation in the final window check sends no down event', async () => {
+    for (const cause of ['timeout','cancelled']) {
+      const { p, state } = mac(notes)
+      const steps: NativeStep[] = []
+      await p.restoreFocus()
+      state.afterHover = () => {
+        if (cause === 'timeout') state.windowCost = 4000
+        else void p.cancel!()
+      }
+      await expect(p.click(10, 10, 'left', 1, [], undefined, undefined, undefined, step => steps.push(step)))
+        .rejects.toThrow(cause === 'timeout' ? 'budget_exhausted' : 'Cancelled')
+      expect(steps.at(-1)).toMatchObject({phase:'check', ordinal:1, cause})
+      expect(state.events).toEqual([5])
+    }
+  })
+
   for (const sheet of [false, true]) {
     test('points without AX identity accept a stable window or existing sheet, sheet=' + sheet, async () => {
       const { p, state } = mac(notes)

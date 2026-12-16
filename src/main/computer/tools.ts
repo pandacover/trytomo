@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { planning, recovery } from './activity'
 import { pathInput } from './paths'
 import { exact, liveTarget, resolveInput, sameTarget, switchTarget, type LiveTarget } from './targets'
-import { expectation, liveExpectation, ready, sameContext, verify, type Expectation } from './verification'
+import { expectation, liveExpectation, ready, sameContext, verifyDetailed, type Expectation } from './verification'
 import { changedRegion, localArea, stableChange, trackChange, type Feedback } from './observation'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
@@ -166,6 +166,21 @@ const allToolDefs = (d: ToolDeps) => {
     return { ...r, content: [...r.content, { type: 'text', text: MODE_SWITCHED[now] }] }
   }
 
+  // Automatic frames update the coordinate space but never lift the explicit
+  // look_at_screen requirement after a potentially delivered input.
+  const fullFrame = (allowed: () => boolean, lead: number) => Effect.acquireUseRelease(
+    Effect.sync(() => d.shield?.hold() ?? (() => {})),
+    () => timed('settleMs', Effect.sleep(lead)).pipe(
+      Effect.flatMap(() => allowed() ? d.control.screenshot() : Effect.fail(new ControlError({ message: 'Screen access changed.' }))),
+      Effect.timeout(5000),
+      Effect.catch((e) => {
+        d.control.forgetShot()
+        return Effect.succeed(e instanceof ControlError ? e : new ControlError({ message: 'Capture timed out.' }))
+      })
+    ),
+    (letGo) => Effect.sync(letGo)
+  )
+
   type ToolEffect = Effect.Effect<CallToolResult, { readonly _tag: string; readonly message?: string }>
   let takeoverReported = false
   // Reads can overlap. A fast read ending must not hide another still in progress.
@@ -252,6 +267,38 @@ const allToolDefs = (d: ToolDeps) => {
     const switched = needsInput ? whenAborted(d.inputSignal()).pipe(Effect.as(text(MODE_SWITCHED.teach, true))) : Effect.never
     return Effect.runPromise(
       operation.pipe(
+        // A failed dispatch has settled, including any button release. Keep
+        // recovery inside the same cancellation races as ordinary feedback.
+        Effect.catch((e) => {
+          if (!(e instanceof ControlError && e.decision) || d.control.pointing()) return Effect.fail(e)
+          const { reason, inspections } = e.decision
+          const inputSent = reason === 'uncertain_delivery' ? 'unknown' : inputCount === d.control.inputCount() ? 'no' : 'yes'
+          const review = sensitiveEntry ? ' ' + withheld : reason === 'uncertain_delivery'
+            ? ' Call look_at_screen without a region and confirm no effect before repeating this input.' : ''
+          const result: CallToolResult = {
+            ...text(`${feedback?.expect?.target ? outcome() : ''}${e.message} [${reason}, input sent=${inputSent}] Local check: not run.${review}`, true),
+            _meta: { 'tomo/decision': { reason, inputSent, inspections }, 'tomo/replan': true }
+          }
+          const allowed = () => !sensitiveEntry && !d.signal.aborted && !request?.aborted && !intervention?.aborted &&
+            !d.control.stopped() && !d.control.paused() && !d.control.pointing() && d.mode() === 'do' && d.canObserve()
+          if (reason === 'stopped' || reason === 'repeat_blocked' || reason === 'approval_denied' ||
+              reason === 'access_denied' || !allowed()) return Effect.succeed(result)
+          return Effect.gen(function* () {
+            update('recovery', 'Checking the screen')
+            const frame = yield* fullFrame(allowed, d.shield?.leadMs ?? 0)
+            if (!allowed()) {
+              d.control.forgetShot()
+              if (d.control.pointing() || d.control.paused()) return yield* Effect.fail(e)
+            } else if (frame instanceof ControlError) {
+              result.content.push({ type: 'text', text: 'No fresh frame available. Call look_at_screen.' })
+            } else {
+              // Keep window titles and native error details out of failure text.
+              result.content.push(image(frame), { type: 'text', text: `Fresh full frame ${frame.imageWidth}x${frame.imageHeight}px. Review the result. This is now the frame for coordinates.` })
+              trace?.observation()
+            }
+            return result
+          })
+        }),
         Effect.raceFirst(switched),
         Effect.raceFirst(corrected),
         Effect.raceFirst(request ? Effect.andThen(whenAborted(request), stopped) : Effect.never),
@@ -270,7 +317,7 @@ const allToolDefs = (d: ToolDeps) => {
             next = recovery
             mark(false)
             if (e._tag === 'Stopped') return text(STOPPED_TEXT, true)
-            if (e._tag === 'UserTookOver' || (guarded && d.control.pointing())) {
+            if (e._tag === 'UserTookOver' || (guarded && (d.control.pointing() || d.control.paused()))) {
               d.setActing(false)
               if (!takeoverReported) {
                 takeoverReported = true
@@ -280,14 +327,6 @@ const allToolDefs = (d: ToolDeps) => {
                 "The user just moved the mouse: they have taken over. Stop acting now. Say briefly that you've paused and wait for them to tell you to continue.",
                 true
               )
-            }
-            if (e instanceof ControlError && e.decision) {
-              const { reason, inspections } = e.decision
-              const inputSent = reason === 'uncertain_delivery' ? 'unknown' : inputCount === d.control.inputCount() ? 'no' : 'yes'
-              return {
-                ...text((feedback?.expect?.target ? outcome() : '') + e.message + ' [' + reason + ', input sent=' + inputSent + ']', true),
-                _meta: { 'tomo/decision': { reason, inputSent, inspections } }
-              }
             }
             return text((feedback?.expect?.target ? outcome() : '') + (e.message ?? String(e)), true)
           })
@@ -385,10 +424,17 @@ const allToolDefs = (d: ToolDeps) => {
     const did = r.content[0]?.type === 'text' ? r.content[0].text : ''
     if (d.signal.aborted || c.stopped() || c.paused() || c.pointing()) return text(STOPPED_TEXT, true)
     if (o.expect || first || watch) update('verification', o.expect?.value != null || o.expect?.focus ? 'Checking the field' : 'Checking the result')
-    let verdict = o.expect ? yield* timed('verificationMs', verify(c, o.expect, o.scope ?? initial, o.expect.target ? o.timeout_ms ?? 3000 : undefined)) : null
+    const check = o.expect ? yield* timed('verificationMs', verifyDetailed(c, o.expect, o.scope ?? initial, o.expect.target ? o.timeout_ms ?? 3000 : undefined)) : null
+    const recheck = check?.verdict === 'verified' && o.screenshot === true && !secret
+    if (check && !recheck) trace?.verification(check)
+    let verdict = check?.verdict
     if (verdict === 'mismatch') trace?.verdict(verdict)
     if (verdict && verdict !== 'verified') update('recovery', verdict === 'mismatch' ? 'Check failed · Replanning' : 'Check inconclusive · Replanning')
-    const summary = () => scrubSecrets((o.expect?.target && verdict === 'verified' ? 'Completed. ' : '') + did + (verdict ? ` Local check: ${verdict}.` : ''))
+    const summary = () => {
+      const reason = check?.reason ?? (verdict === 'unknown' ? 'state_unavailable' : undefined)
+      return scrubSecrets((o.expect?.target && verdict === 'verified' ? 'Completed. ' : '') + did +
+        (verdict ? ` Local check: ${verdict}${reason ? ' (' + reason + ')' : ''}.` : ''))
+    }
     if (o.expect?.target && verdict !== 'verified')
       return { ...text('Uncertain. ' + summary() + ' Inspect the current state before retrying.', true), _meta: review }
     if (o.screenshot === false && !first && !verdict) return r
@@ -422,23 +468,15 @@ const allToolDefs = (d: ToolDeps) => {
     yield* timed('settleMs', ready(c, previous, settle - lead, d.settleMs == null ? o.scope : undefined))
     if (!allowed()) return { ...r, _meta: review }
     if (!verdict || verdict === 'verified') update('verification', 'Checking the screen')
-    const s = yield* Effect.acquireUseRelease(
-      Effect.sync(() => d.shield?.hold() ?? (() => {})),
-      () => timed('settleMs', Effect.sleep(lead)).pipe(
-        Effect.flatMap(() => allowed() ? c.screenshot() : Effect.fail(new ControlError({ message: 'Screen access changed.' }))),
-        Effect.timeout(5000),
-        Effect.catch((e) => {
-          c.forgetShot()
-          return Effect.succeed(e instanceof ControlError ? e : new ControlError({ message: 'Capture timed out.' }))
-        })
-      ),
-      (letGo) => Effect.sync(letGo)
-    )
+    const s = yield* fullFrame(allowed, lead)
     if (!allowed()) {
       c.forgetShot()
       return { ...r, _meta: review }
     }
-    if (verdict === 'verified' && (s instanceof ControlError || !(yield* c.stillVerified(s.window)))) verdict = 'unknown'
+    if (recheck) {
+      if (s instanceof ControlError || !(yield* c.stillVerified(s.window))) verdict = 'unknown'
+      trace?.verification(verdict === 'unknown' ? { verdict, reason: 'state_unavailable' } : check)
+    }
     const f = focus && !verdict ? focusText(yield* c.focused().pipe(Effect.timeout(200), Effect.orElseSucceed(() => null))) : ''
     // Either final focus read can outlive screen permission. Discard the
     // captured coordinate frame along with its pixels and focus description.

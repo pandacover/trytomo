@@ -2,13 +2,24 @@
 import { appendFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { EFFORTS, type Effort } from '@shared/models'
 import { decisionReasons, type Decision } from './decision'
+import { nativeCauses, nativePhases, type NativeStep } from './platform/types'
+import type { VerificationResult } from './verification'
 
-export const task = z.enum(['draft', 'form', 'switch', 'search', 'document'])
+export const task = z.enum(['draft', 'form', 'switch', 'search', 'document', 'editor'])
 const skip = z.enum(['pixels', 'unverified', 'failed', 'replan', 'permission', 'steering', 'unavailable', 'guard', 'alreadySet', 'stopped', 'incomplete'])
 type Skip = z.infer<typeof skip>
 const ms = z.number().nonnegative()
 const count = z.int().nonnegative()
+const nativeStep = z.strictObject({
+  phase: z.enum(nativePhases), path: z.enum(['ax', 'pixel']).optional(),
+  cause: z.enum(nativeCauses).optional(), ordinal: z.int().min(1).max(3).optional(), elapsedMs: ms
+})
+const verification = z.strictObject({
+  verdict: z.enum(['verified', 'mismatch', 'unknown']),
+  reason: z.enum(['timeout', 'stale_reference', 'state_unavailable', 'observed_mismatch']).optional()
+})
 const actions = z.strictObject({
   proposed: count, executed: count, verified: count, skipped: count,
   skipReasons: z.partialRecord(skip, count)
@@ -23,6 +34,10 @@ export const desktopDecision = z.strictObject({
   elapsedMs: ms
 })
 const response = z.strictObject({
+  effort: z.enum(EFFORTS).optional(),
+  costUsd: z.number().nonnegative().optional(),
+  native: z.array(nativeStep).optional(),
+  checks: z.array(verification).optional(),
   decisions: z.array(desktopDecision).optional(),
   firstTokenMs: ms.nullable(), planMs: ms.nullable(),
   permissionMs: ms, userWaitMs: ms, executionMs: ms, verificationMs: ms, settleMs: ms,
@@ -39,7 +54,7 @@ export const liveRun = z.strictObject({
   firstActivityMs: ms.nullable(), firstObservationMs: ms.nullable(), firstVerifiedMs: ms.nullable(), totalMs: ms,
   responses: z.array(response),
   // Optional ground truth from an independent observer, never inferred from a model reply.
-  review: z.strictObject({ success: z.boolean(), wrongTargets: count, staleObservations: count, inputAfterStop: count }).optional()
+  review: z.strictObject({ success: z.boolean(), wrongTargets: count, staleObservations: count, inputAfterStop: count, handoffs: count.optional() }).optional()
 })
 export type RunMetrics = Omit<z.infer<typeof liveRun>, 'source' | 'task' | 'review'>
 
@@ -57,15 +72,19 @@ export class ComputerTrace {
   activity() { this.firstActivityMs ??= performance.now() - this.start }
   observation() { this.firstObservationMs ??= performance.now() - this.start }
 
-  model() {
+  model(effort?: Effort) {
     this.closePlan('incomplete')
     this.responses.push({
+      ...(effort && { effort }),
       firstTokenMs: null, planMs: null, permissionMs: 0, userWaitMs: 0,
       executionMs: 0, verificationMs: 0, settleMs: 0, captureMs: 0, encodingMs: null,
       ...emptyActions(), browser: emptyActions(),
       retries: 0, captures: 0, mismatches: 0, staleGuards: 0, inputAfterStop: 0
     })
     this.modelStart = performance.now()
+  }
+  pricedCall(costUsd: number) {
+    if (this.row && Number.isFinite(costUsd) && costUsd >= 0) this.row.costUsd = costUsd
   }
   token() { if (this.row) this.row.firstTokenMs ??= performance.now() - this.modelStart }
   plan(proposed: number, browser = 0) {
@@ -79,6 +98,21 @@ export class ComputerTrace {
     if (!row) return
     const parsed = desktopDecision.safeParse(value)
     if (parsed.success) (row.decisions ??= []).push(parsed.data)
+  }
+  // Bind the callback to this response. A late helper must not write into the next one.
+  nativeRecorder() {
+    const row = this.row
+    if (!row) return
+    return (value: NativeStep) => {
+      const parsed = nativeStep.safeParse(value)
+      if (parsed.success) (row.native ??= []).push(parsed.data)
+    }
+  }
+  verification(value: VerificationResult) {
+    const row = this.row
+    if (!row) return
+    const parsed = verification.safeParse(value)
+    if (parsed.success) (row.checks ??= []).push(parsed.data)
   }
   retry() { if (this.row) this.row.retries++ }
   stale() { if (this.row) this.row.staleGuards++ }

@@ -4,17 +4,24 @@ import type { z } from 'zod'
 type Row = RunMetrics & Pick<z.infer<typeof liveRun>, 'review'>
 
 // Median and nearest-rank p95. Never hide a safety failure in a percentile.
-export function summary(values: (number | null)[]) {
+export function summary(values: (number | null)[], digits = 2) {
   const times = values.filter(n => n != null).sort((a, b) => a - b)
   if (!times.length) return 'n/a'
   const mid = (times.length - 1) / 2
   const median = (times[Math.floor(mid)]! + times[Math.ceil(mid)]!) / 2
-  return median.toFixed(2) + ' / ' + times[Math.ceil(times.length * 0.95) - 1]!.toFixed(2)
+  return median.toFixed(digits) + ' / ' + times[Math.ceil(times.length * 0.95) - 1]!.toFixed(digits)
 }
 
 export function report(rows: Row[], runs = rows.length) {
   const reviews = rows.flatMap(r => r.review ?? [])
   const responses = rows.flatMap(r => r.responses)
+  const native = responses.flatMap(r => r.native ?? [])
+  const checks = responses.flatMap(r => r.checks ?? [])
+  const counts = (values: string[]) => {
+    const totals: Record<string, number> = {}
+    for (const value of values) totals[value] = (totals[value] ?? 0) + 1
+    return totals
+  }
   const actionSummary = (counts: ActionCounts[]) => {
     const actions = counts.filter(r => r.proposed > 0)
     const skipReasons: Record<string, number> = {}
@@ -35,6 +42,16 @@ export function report(rows: Row[], runs = rows.length) {
     reviews.length ? reviews.reduce((n, x) => n + x[key], 0) : 'n/a'
   return {
     runs, recorded: rows.length, reviewed: reviews.length,
+    handoffs: reviews.length && reviews.every(r => r.handoffs != null)
+      ? reviews.reduce((total, r) => total + r.handoffs!, 0) : 'n/a',
+    // Missing prices and interrupted requests are not free calls.
+    pricedRuns: rows.filter(r => r.responses.length && r.responses.every(x => x.costUsd != null)).length,
+    modelCostUsd: summary(rows.map(r => r.responses.length && r.responses.every(x => x.costUsd != null)
+      ? r.responses.reduce((sum, x) => sum + x.costUsd!, 0) : null), 6),
+    nativeMs: Object.fromEntries(Array.from(new Set(native.map(s => s.phase)), phase =>
+      [phase, summary(native.filter(s => s.phase === phase).map(s => s.elapsedMs))])),
+    nativeCauses: counts(native.flatMap(s => s.cause ? [s.phase + '/' + s.cause] : [])),
+    checks: counts(checks.map(c => c.reason ?? c.verdict)),
     success: reviews.length ? reviews.filter(r => r.success).length + '/' + reviews.length : 'n/a',
     wrongTargets: reviewed('wrongTargets'), staleObservations: reviewed('staleObservations'), inputAfterStop: reviewed('inputAfterStop'),
     observedDispatchesAfterStop: responses.reduce((n, r) => n + r.inputAfterStop, 0),
@@ -62,6 +79,13 @@ export function liveReport(file: string) {
   if (!rows.length) throw new Error('No runs')
   return task.options.flatMap(name => {
     const group = rows.filter(r => r.task === name)
-    return group.length ? [{ name, metrics: report(group) }] : []
+    const effort = (r: Row) => {
+      const levels = new Set(r.responses.map(x => x.effort ?? 'unknown'))
+      return levels.size > 1 ? 'mixed' : r.responses[0]?.effort ?? 'unknown'
+    }
+    return Array.from(new Set(group.map(effort)), level => ({
+      name: level === 'unknown' ? name : name + '/' + level,
+      metrics: report(group.filter(r => effort(r) === level))
+    }))
   })
 }

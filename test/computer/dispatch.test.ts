@@ -124,6 +124,106 @@ test('two retained element IDs for one native control cannot repeat the same unc
 const invokeAtPoint: Input = { kind: 'invoke', id: 1 }
 const clickAtPoint: Input = { kind: 'click', x: 50, y: 50, button: 'left', count: 1, modifiers: [] }
 
+const row = { id: 1, type: 'Row', name: 'Clip', x: 0, y: 0, width: 100, height: 100 }
+
+for (const first of ['element', 'point'] as const) {
+  test(`a lost macOS ${first} click blocks the equivalent retry without a native identifier`, async () => {
+    const presses: string[] = []
+    const press = async (via: string) => {
+      presses.push(via)
+      if (presses.length === 1) throw Error('Lost reply after mouse-up')
+      return 'clicked'
+    }
+    const { p } = fakePlatform({
+      name: 'macos',
+      elementRect: async () => row, elementState: async () => row,
+      pointAt: async () => ({ window: fakeShot.window, control: null, reason: 'missing_identity' }),
+      cursor: async () => ({ x: 50, y: 50 }),
+      invoke: () => press('invoke'),
+      click: async (x, y) => { await press(`click ${x},${y}`) }
+    })
+    const c = makeControl(p)
+    const element = () => Effect.runPromise(Effect.result(c.invoke(row.id)))
+    const point = () => Effect.runPromise(Effect.result(c.click(50, 50, 'left', 1)))
+    const [send, retry] = first === 'element' ? [element, point] as const : [point, element] as const
+    expect(await send()).toMatchObject({ failure: { decision: { reason: 'uncertain_delivery' } } })
+    await Effect.runPromise(c.screenshot())
+    expect(await retry()).toMatchObject({ failure: { decision: { reason: 'repeat_blocked' } } })
+    expect(presses).toEqual(['click 50,50'])
+    await Effect.runPromise(c.screenshot(true))
+    expect((await retry())._tag).toBe('Success')
+    expect(presses).toEqual(['click 50,50', 'click 50,50'])
+  })
+}
+
+test('a macOS row without a native identifier uses the revalidated centre for input and pointer tracking', async () => {
+  const { p, calls } = fakePlatform({
+    name: 'macos',
+    elementRect: async () => row,
+    elementState: async () => ({ ...row, x: 100, width: 101 }),
+    pointAt: async () => null
+  })
+  const c = makeControl(p)
+  expect(await Effect.runPromise(c.invoke(row.id))).toBe('clicked')
+  await Effect.runPromise(c.keys('enter'))
+  expect(calls).toEqual(['click 151,50', 'keys enter'])
+})
+
+test('losing screen access during a Mac element lookup cannot bypass click dispatch', async () => {
+  let inspect = true
+  const { p, calls } = fakePlatform({
+    name: 'macos',
+    elementRect: async () => { inspect = false; return row },
+    invoke: async () => { calls.push('invoke'); return 'clicked' }
+  })
+  const c = makeControl(p)
+  c.bind(() => true, () => inspect)
+  expect(await Effect.runPromise(Effect.result(c.invoke(row.id))))
+    .toMatchObject({ failure: { decision: { reason: 'target_changed' } } })
+  expect(calls).toEqual([])
+})
+
+test('an asynchronous checkbox update before dispatch cannot toggle the goal back off', async () => {
+  let reads = 0, presses = 0
+  const { p } = fakePlatform({
+    name: 'macos',
+    elementState: async id => ({ ...control, type: 'CheckBox', id, checked: ++reads > 1, canPress: true }),
+    prefersNativeInvoke: el => !!el.canPress,
+    invoke: async () => { presses++; return 'invoked' }
+  })
+  const c = makeControl(p)
+  expect(await Effect.runPromise(Effect.result(c.invoke(1, { checked: true }))))
+    .toMatchObject({ failure: { decision: { reason: 'target_changed' } } })
+  expect(await Effect.runPromise(c.invoke(1, { checked: true }))).toBe('already set')
+  expect(presses).toBe(0)
+})
+
+test('a native press is bound to live state and cannot be retried by clicking its centre after a lost response', async () => {
+  const live = { ...control, id: 1, canPress: true }
+  const calls: string[] = []
+  let invoked: unknown
+  const { p } = fakePlatform({
+    name: 'macos',
+    elementState: async () => live,
+    prefersNativeInvoke: el => el.canPress === true,
+    pointAt: async () => { calls.push('lookup'); return { window, control } },
+    restoreFocus: async () => window,
+    invoke: async (id, expected) => {
+      calls.push('invoke')
+      invoked = { id, expected }
+      throw Error('Lost native response')
+    },
+    click: async () => { calls.push('click') }
+  })
+  const c = makeControl(p)
+  expect(await Effect.runPromise(Effect.result(c.invoke(1))))
+    .toMatchObject({ failure: { decision: { reason: 'uncertain_delivery' } } })
+  expect(await Effect.runPromise(Effect.result(c.click(50, 50, 'left', 1))))
+    .toMatchObject({ failure: { decision: { reason: 'repeat_blocked' } } })
+  expect(calls).toEqual(['invoke', 'lookup'])
+  expect(invoked).toEqual({ id: 1, expected: live })
+})
+
 for (const [first, retry] of [[invokeAtPoint, clickAtPoint], [clickAtPoint, invokeAtPoint]] as const) {
   test(`uncertain ${first.kind} blocks an equivalent ${retry.kind} until the outcome is checked`, async () => {
     const { p } = fakePlatform({
