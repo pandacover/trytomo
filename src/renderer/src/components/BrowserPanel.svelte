@@ -29,7 +29,13 @@
   let stage: HTMLDivElement | undefined = $state()
   let address = $state('')
   let editingAddress = $state(false)
-  let attached = false
+  let attachedId = $state<number | null>(null)
+  // A chat switch can move the panel without another dom-ready. Reattaching
+  // would invalidate live references and register duplicate guest listeners.
+  $effect(() => {
+    if (attachedId !== null)
+      void window.api.browser.setPanelSession(attachedId, app.browserSession || null).catch(() => undefined)
+  })
   // Read once: rebinding src on every navigation would reload the page.
   const initialSrc = untrack(() => app.browser.url || 'about:blank')
 
@@ -81,10 +87,22 @@
   onMount(() => {
     const el = view
     if (!el) return
+    let requested: number | null = null
+    const detach = () => {
+      requested = null
+      if (attachedId !== null) void window.api.browser.setPanelSession(attachedId, null).catch(() => undefined)
+      attachedId = null
+    }
     const onReady = () => {
-      if (!attached) {
-        attached = true
-        void window.api.browser.attach(el.getWebContentsId())
+      const id = el.getWebContentsId()
+      if (id !== requested) {
+        detach()
+        requested = id
+        void window.api.browser.attach(id).then(() => {
+          if (requested === id) attachedId = id
+        }).catch(() => {
+          if (requested === id) requested = null
+        })
       }
       sync()
     }
@@ -106,6 +124,7 @@
       if (e.type === 'record') void (e.on ? agentStart() : agentStop())
     })
     return () => {
+      detach()
       offRecord()
       for (const [type, f] of listeners) el.removeEventListener(type, f)
     }

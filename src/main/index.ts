@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { query } from './agent/runtime'
-import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, safeStorage, session, shell, webContents, dialog } from 'electron'
+import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, session, shell, webContents, dialog } from 'electron'
 import { Cause, Effect, Layer, ManagedRuntime } from 'effect'
 import { adUrlPatterns } from '@shared/blocklist'
 import type { BrowserEvent, SettingsPatch, StreamEvent } from '@shared/types'
@@ -49,7 +49,8 @@ import { Asks } from './services/Asks'
 import { appSettingsLayer } from './services/AppSettingsTools'
 import { videosLayer } from './services/Videos'
 import { probeVideo, videoFrames } from './video'
-import { type SecretCipher, SettingsStore } from './services/SettingsStore'
+import { cipher } from './cipher'
+import { SettingsStore } from './services/SettingsStore'
 
 // The app was called chat-v2, and its data (chats, settings, keys) lives in a folder of that name.
 // Renamed Tomo, Electron would default to a new, empty "Tomo" folder: keep the old one. Not when
@@ -73,17 +74,6 @@ app.on('second-instance', () => {
 })
 
 registerSchemes()
-
-const cipher: SecretCipher = {
-  encrypt: (plain) =>
-    safeStorage.isEncryptionAvailable()
-      ? `enc:${safeStorage.encryptString(plain).toString('base64')}`
-      : `b64:${Buffer.from(plain).toString('base64')}`,
-  decrypt: (value) =>
-    value.startsWith('enc:')
-      ? safeStorage.decryptString(Buffer.from(value.slice(4), 'base64'))
-      : Buffer.from(value.replace(/^b64:/, ''), 'base64').toString('utf8')
-}
 
 // Suppress window traffic during shutdown so interrupted replies cannot call disposed services.
 let demonstrations: ReturnType<typeof desktopDemonstrations> | undefined
@@ -208,6 +198,7 @@ const agentDeps = (root: string, chatgpt: ChatGpt['Service']): AgentDeps => {
     chatgptRefresh: (stale) => chatgpt.refresh(stale),
     // Electron's network stack: system proxies and certificates, as the browser uses them.
     fetch: (url, init) => net.fetch(url, init),
+    computerWebSocket: process.env.TOMO_COMPUTER_WEBSOCKET === '1' ? (url, headers) => new WebSocket(url, { headers }) : undefined,
     trackProcess: (child) => void trackChild(child)
   }
 }

@@ -1,12 +1,17 @@
 // Each reply gets its own tool module. The chat and overlay share its approvals and lesson steps.
+import { createHash } from 'node:crypto'
 import { Context, Effect, Layer } from 'effect'
 import { APPROVE_ARM_MS, type ComputerDoing } from '@shared/computer'
 import { type Step, stepText } from '@shared/steps'
 import type { RunContext, ToolModule } from '../agent/module'
 import { replyActivity } from './activity'
 import { makeControl } from './control'
+import { recentFrames, type RecentFrames } from './recentFrames'
+import { pendingPlan } from './pending'
+import { frameFeedback } from './frameFeedback'
+import { prepareDesktop } from './initial'
 import { type ApprovalKind, type Deputy, makeInteraction, type Owner, type TeachOutcome, type TeachTarget, type Waiting } from './interaction'
-import type { Platform } from './platform/types'
+import type { Platform, WindowInfo } from './platform/types'
 import { callDetail, DEFAULT_ACCESS, decide as decideAccess } from '../agent/rules'
 import { makePolicy, builtinStep, BUILTIN_TOOLS, type PolicyDecision } from './policy'
 import type { Activity, OverlayPort } from './port'
@@ -25,6 +30,8 @@ export type { Platform } from './platform/types'
 export { computerEffort as effortFor } from '@shared/models'
 
 export interface ModuleOptions {
+  /** A primary chat's one-use identity check, before its worker reads the desktop. */
+  readonly initialWindow?: Promise<string | null>
   /** A correction invalidates pending input even if the model consumes it in another result. */
   readonly intervention?: () => AbortSignal
   readonly mode: () => Mode
@@ -37,6 +44,8 @@ export interface ModuleOptions {
 const defaultDecide = (name: string, input: Record<string, unknown>) => decideAccess(DEFAULT_ACCESS, name, input)
 
 export interface ComputerUseApi {
+  /** Identity only. This never captures, claims or restores the desktop. */
+  readonly initialWindow?: () => Promise<string | null>
   readonly supported: boolean
   /** The mode can change on any tool call. The global Stop shortcut invokes each active reply's stop. */
   readonly module: (ctx: RunContext, opts: ModuleOptions) => ToolModule
@@ -93,6 +102,14 @@ const CLICK_SLOP = 6
 /** After Point ends, presses this recent are still Point's (the poll may read the finishing click late). */
 export const POINT_GRACE_MS = 400
 
+// A title can contain document data. Keep only an ephemeral equality check,
+// including the owner of keyboard input when Tomo is in front of the target.
+const windowKey = (window: WindowInfo, front: WindowInfo | null) => {
+  if (!window.id || !window.screen || window.blocked || window.modal || (front && (!front.id || front.modal || front.blocked))) return null
+  const key = (w: WindowInfo) => [w.id, w.process, w.title, w.displayId, w.screen, w.bounds]
+  return createHash('sha256').update(JSON.stringify([key(window), front && key(front)])).digest('hex')
+}
+
 const make = (o: ComputerUseOptions): ComputerUseApi => {
   const overlay = o.overlay
   // Protect only during captures. Longer protection also hides Tomo from the user's screen shares.
@@ -128,6 +145,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   let live = 0
   // The first reply to use the computer owns input, approvals and Stop until it ends.
   let holder: Owner | null = null
+  let watching: RecentFrames | undefined
   /** Who held the computer when it was last stopped; a later holder's input is allowed again. */
   let stoppedWith: Owner | null = null
   // The input holder has priority over a different reply still planning.
@@ -258,6 +276,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
 
   const userTurn = Effect.suspend(() => {
     if (!control) return Effect.void
+    watching?.clear()
     control.resetTakeover()
     control.forgetShot()
     control.resume()
@@ -265,6 +284,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   })
 
   const stop: Effect.Effect<void> = Effect.suspend(() => {
+    watching?.clear()
     demonstration?.()
     stoppedWith = holder
     control?.cancel()
@@ -280,6 +300,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     revoked.add(messageId)
     publish(owner, null)
     if (holder === owner) {
+      watching?.clear()
       stoppedWith = owner
       control?.cancel()
       acting = null
@@ -306,6 +327,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       input.abort()
       input = new AbortController()
       if (holder === owner) {
+        watching?.clear()
         control.interrupt()
         control.forgetShot()
         acting = null
@@ -315,6 +337,21 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
     })
     let ended = false
+    let sensitive = false
+    const frames = process.env.TOMO_CONTINUOUS_OBSERVATION === '1' ? recentFrames(p, () =>
+      holder === owner && !ended && !sensitive && !ctx.signal.aborted && !revoked.has(ctx.messageId) &&
+      opts.mode() === 'do' && !control.stopped() && !control.paused() && !control.pointing() && canObserve(),
+      { decode: o.decodeFrame, changed: (reason, _version, blocking) => {
+        trace?.change(reason)
+        if (blocking) plan?.dialog()
+      } }) : undefined
+    const plan = frames && pendingPlan(control, frames, trace, o.decodeFrame, () => holder === owner)
+    const feedback = frames && ctx.transientFeedback ? frameFeedback(frames, control, trace, o.decodeFrame, undefined, plan) : undefined
+    const observeWindow = (window: WindowInfo) => {
+      if (!frames || holder !== owner || sensitive) return
+      const correction = opts.intervention?.()
+      frames.start(window, AbortSignal.any([ctx.signal, input.signal, ...(correction ? [correction] : [])]))
+    }
     let acts = 0
     let reads = 0
     let tripped = false
@@ -324,13 +361,20 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       turned = true
       void Effect.runPromise(userTurn)
     }
+    let preparing: AbortSignal | undefined
     const claim = (): string | null => {
       if (ended || revoked.has(ctx.messageId)) return STOPPED_TEXT
       if (demonstration) return 'A skill demonstration is recording. Wait for the user to finish before using the computer.'
-      if (holder === owner) return null
+      if (holder === owner) {
+        // A real tool has taken over the provisional startup claim.
+        preparing = undefined
+        return null
+      }
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
-      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, trace)
+      watching = frames
+      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, trace, plan && ((window, field) => holder === owner && (!plan.bound ||
+        (canObserve() && plan.keyboardValid(window, field)))))
       if (!turned) turn()
       else {
         control.resetTakeover()
@@ -338,6 +382,65 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         if (control.stopped() && stoppedWith && stoppedWith !== owner) control.resume()
       }
       return null
+    }
+    const initialObservation: NonNullable<ToolModule['initialObservation']> = async signal => {
+      const intervention = opts.intervention?.()
+      const stop = AbortSignal.any([signal, ctx.signal, input.signal, ...(intervention ? [intervention] : [])])
+      const allowed = () => !stop.aborted && !ended && !revoked.has(ctx.messageId) &&
+        opts.mode() === 'do' && !control.stopped() && !control.paused() && !control.pointing() &&
+        canObserve() && decide('mcp__computer__ui_elements', {}).verdict === 'allow'
+      if ((!control.controls && !frames) || holder || !allowed() || claim()) return null
+      preparing = stop
+      const active = () => preparing === stop && holder === owner && allowed()
+      // Release the temporary claim immediately on timeout, even while a
+      // native read is unwinding. Never release a real tool's claim.
+      const discard = () => {
+        stop.removeEventListener('abort', discard)
+        if (preparing !== stop) return
+        preparing = undefined
+        if (holder === owner) {
+          frames?.clear()
+          watching = undefined
+          control.releaseTrace()
+          holder = null
+        }
+      }
+      stop.addEventListener('abort', discard, { once: true })
+      const expected = await opts.initialWindow
+      const matches = opts.initialWindow ? (window: WindowInfo, front: WindowInfo | null) =>
+        !!expected && windowKey(window, front) === expected : undefined
+      const validate = active() && await prepareDesktop(control, stop, active, matches, frames).catch(() => null)
+      if (!validate || !active()) {
+        discard()
+        return null
+      }
+      return {
+        discard,
+        read: async () => {
+          const result = await validate().catch(() => null)
+          if (!result || !active()) {
+            discard()
+            return null
+          }
+          // A delivered observation, like an explicit ui_elements read,
+          // keeps the computer with this reply until it ends.
+          preparing = undefined
+          stop.removeEventListener('abort', discard)
+          if (!result.frame) {
+            plan?.bind(result.window, result.field)
+            return result.text
+          }
+          const { shot } = result.frame
+          frames?.pin(result.frame)
+          control.adopt(shot)
+          plan?.bind(result.window, result.field, true)
+          return {
+            text: `Initial active window, ${shot.imageWidth}x${shot.imageHeight}. This is the full frame for coordinates. The control list is incomplete.`,
+            image: { data: shot.data, mime: shot.mime },
+            discard: plan?.forget
+          }
+        }
+      }
     }
     const stopReply = opts.stop ?? (() => {})
     const step = (s: Step) => { void ctx.step(s).catch(() => undefined) }
@@ -362,6 +465,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         tripped = true
         step({ tool: 'computer_stop', label: kind === 'read' ? `Stopped after ${MAX_TASK_READS} looks` : `Stopped after ${MAX_TASK_TOOLS} steps`, ok: false })
         if (holder === owner) {
+          watching?.clear()
           stoppedWith = owner
           control.cancel()
         }
@@ -374,12 +478,14 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const end = () => ending ??= finish()
     const finish = async () => {
       ended = true
+      frames?.clear()
       unsubscribe?.()
       trace?.userWait(false)
       if (holder === owner) {
         if (ctx.signal.aborted && !control.stopped()) control.interrupt()
         const release = control.pathRelease()
         if (release) await release
+        watching = undefined
         control.releaseTrace()
         holder = null
       }
@@ -406,9 +512,15 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     progress.show()
     return {
       name: SERVER,
+      initialObservation,
+      feedbackObservation: feedback?.take,
       activity: progress.activity,
       instructions: instructions(control),
       server: makeServer({
+        observeWindow: frames && observeWindow,
+        feedback,
+        plan,
+        protectEntry: () => { sensitive = true; frames?.clear() },
         intervention: opts.intervention,
         trace,
         control,
@@ -454,6 +566,13 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
 
   return {
     supported: p !== null,
+    initialWindow: async () => {
+      if (!p || holder || pointsNow()) return null
+      try {
+        const [window, front] = await Promise.all([p.foreground(), p.actualForeground?.() ?? null])
+        return holder || pointsNow() ? null : windowKey(window, front)
+      } catch { return null }
+    },
     module,
     ask: approval,
     setDeputy: (d) => void (deputy = d),
@@ -485,6 +604,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       }
     },
     pointing: (on) => {
+      if (on) watching?.clear()
       if (on) demonstration?.()
       if (on === pointing) return
       pointing = on

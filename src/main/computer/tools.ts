@@ -6,7 +6,7 @@ import { planning, recovery } from './activity'
 import { pathInput } from './paths'
 import { exact, liveTarget, resolveInput, sameTarget, switchTarget, type LiveTarget } from './targets'
 import { expectation, liveExpectation, ready, sameContext, verify, type Expectation } from './verification'
-import { changedRegion, localArea, stableChange, trackChange, type Feedback } from './observation'
+import { changedRegion, localArea, stableChange, trackChange, withShield, type CaptureShield, type Feedback } from './observation'
 import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
@@ -19,6 +19,10 @@ type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
 export type Mode = 'do' | 'teach'
 
 export interface ToolDeps {
+  readonly plan?: import('./pending').PendingPlan
+  readonly feedback?: ReturnType<typeof import('./frameFeedback').frameFeedback>
+  readonly observeWindow?: (window: WindowInfo) => void
+  readonly protectEntry?: () => void
   readonly intervention?: (() => AbortSignal) | undefined
   readonly trace?: import('./trace').ComputerTrace
   readonly control: Control
@@ -39,7 +43,7 @@ export interface ToolDeps {
   readonly settleMs?: number
   readonly decodeFrame?: typeof import('./visual').decodeFrame
   /** Hold content protection for at least leadMs before capture, then release it with the returned function. */
-  readonly shield?: { readonly leadMs: number; readonly hold: () => () => void }
+  readonly shield?: CaptureShield
   /** Takes the computer for this reply; the refusal to give the model if another chat has it. */
   readonly claim: () => string | null
 }
@@ -239,7 +243,22 @@ const allToolDefs = (d: ToolDeps) => {
         return text(outcome() + 'Step deadline reached. Inspect the result before retrying.', true)
       })
     })) : observed
-    const operation = guarded ? Effect.andThen(d.control.checkInput, withFeedback) : withFeedback
+    const checked = guarded && d.plan ? Effect.gen(function* () {
+      if (!d.canObserve()) {
+        if (!d.plan!.bound) return yield* withFeedback
+        return text('Skipped without running. Access to the observed target changed.', true)
+      }
+      const reason = yield* d.plan!.check(name, feedback ?? {})
+      if (reason) {
+        trace?.stale()
+        const refreshing = d.feedback?.request(performance.now())
+        if (refreshing) d.control.forgetShot()
+        else d.plan!.forget()
+        return text('Skipped without running. ' + reason + ' Inspect the current state and replan. Do not repeat completed steps.', true)
+      }
+      return yield* withFeedback
+    }) : withFeedback
+    const operation = guarded ? Effect.andThen(d.control.checkInput, checked) : checked
     // MCP may cancel one call while its reply is still alive (e.g. timeout).
     const request = (opts.request as { signal?: AbortSignal } | undefined)?.signal
     // Invalidate the native dispatch generation synchronously, even if the
@@ -370,14 +389,22 @@ const allToolDefs = (d: ToolDeps) => {
     const focus = name === 'press_keys' || name === 'click' || name === 'type_text'
     const secret = sensitiveEntry || name === 'type_text' && hasSecretRef(o.text ?? '')
     const auto = o.screenshot == null && !o.expect && !o.inspect
-    const watch = auto && focus ? yield* trackChange(c, name, o) : null
-    const previous = !watch && focus && c.controls && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
+    // Setting a value or toggling a control by id need not move focus. Use
+    // the control's own state even when a full screenshot was requested.
+    const fullElement = o.screenshot === true && o.element != null && !o.expect && !o.inspect && !secret
+    const watch = (auto || fullElement) && focus ? yield* trackChange(c, name, o) : null
+    const previous = !watch && focus && !secret && c.controls && !o.expect && !o.inspect && o.screenshot !== false && d.settleMs == null
       ? yield* c.focused().pipe(Effect.timeout(100), Effect.orElseSucceed(() => null)) : null
     const area = !secret && auto && before ? localArea(name, o) : undefined
-    const first = o.inspect && !secret ? yield* c.zoom(o.inspect, true) : area
+    const planning = d.mode() === 'do' && name !== 'teach_step' && d.plan
+    const buffered = auto && planning && !secret && d.feedback
+    const region = buffered && area ? yield* c.rectToScreen(area) : undefined
+    const first = o.inspect && !secret ? yield* c.zoom(o.inspect, true) : area && !buffered
       ? yield* c.zoom(area, true).pipe(Effect.timeout(1100), Effect.orElseSucceed(() => null)) : null
     const r = yield* action
+    const completed = performance.now()
     if (r.isError) return r
+    if (planning && (name === 'focus_window' || name === 'open')) planning.forget()
     const review = { 'tomo/replan': true }
     // The user's answer can supersede the entire plan, including actions that
     // were disallowed before they handed over. Always replan after a lesson.
@@ -387,6 +414,11 @@ const allToolDefs = (d: ToolDeps) => {
     if (o.expect || first || watch) update('verification', o.expect?.value != null || o.expect?.focus ? 'Checking the field' : 'Checking the result')
     let verdict = o.expect ? yield* timed('verificationMs', verify(c, o.expect, o.scope ?? initial, o.expect.target ? o.timeout_ms ?? 3000 : undefined)) : null
     if (verdict === 'mismatch') trace?.verdict(verdict)
+    if (verdict === 'verified' && planning && allowed()) {
+      const window = yield* c.foreground()
+      const field = yield* c.focused()
+      if (allowed()) planning.bind(window, field)
+    }
     if (verdict && verdict !== 'verified') update('recovery', verdict === 'mismatch' ? 'Check failed · Replanning' : 'Check inconclusive · Replanning')
     const summary = () => scrubSecrets((o.expect?.target && verdict === 'verified' ? 'Completed. ' : '') + did + (verdict ? ` Local check: ${verdict}.` : ''))
     if (o.expect?.target && verdict !== 'verified')
@@ -394,18 +426,38 @@ const allToolDefs = (d: ToolDeps) => {
     if (o.screenshot === false && !first && !verdict) return r
     if (verdict === 'verified' && (o.screenshot !== true || secret) && allowed())
       return { ...text(summary()), _meta: { 'tomo/verified': true } }
+    let remaining = d.settleMs ?? SETTLE_MS
     if (watch) {
-      const change = yield* timed('verificationMs', stableChange(c, watch))
-      if (change && allowed()) {
+      const start = performance.now()
+      const budget = Math.max(0, SETTLE_MS - (d.shield?.leadMs ?? 0))
+      const change = yield* timed('verificationMs', stableChange(c, watch, budget))
+      if (!allowed()) return { ...r, _meta: review }
+      if (change && auto) {
+        if (planning && d.canObserve()) {
+          const window = yield* c.foreground()
+          const field = yield* c.focused()
+          if (!d.canObserve()) return { ...r, _meta: review }
+          planning.bind(window, field)
+        }
         trace?.observation()
         return { ...text(scrubSecrets(`${did} ${change} Review before continuing.`)), _meta: review }
       }
+      // An inconclusive check has already spent part of the settle budget.
+      remaining = change ? 0 : Math.max(0, remaining - (performance.now() - start))
     }
     // A saved secret could be echoed in an ordinary text field. Text
     // scrubbing cannot remove that value from pixels.
     if (secret || sensitiveEntry) return { ...text(`${summary()} ${withheld}`), _meta: review }
+    if (buffered) {
+      if (!buffered.request(completed, region))
+        return { ...text(summary() + ' No authorized window frame available. Inspect the result before continuing.'), _meta: review }
+      // The next normal request receives one revalidated image. Do not
+      // journal samples, and do not continue a batch on visual evidence.
+      yield* timed('settleMs', ready(c, previous, remaining, o.scope))
+      return { ...text(summary() + ' Review the current observation. If unavailable, inspect before continuing.'), _meta: review }
+    }
     if (first && before) {
-      const last = yield* timed('verificationMs', changedRegion(c, before, first, d.decodeFrame))
+      const last = yield* timed('verificationMs', changedRegion(c, before, first, d.decodeFrame, d.shield))
       if (last && allowed()) {
         const label = o.inspect ? 'Before and after' : 'After'
         return { _meta: review, content: [
@@ -416,23 +468,21 @@ const allToolDefs = (d: ToolDeps) => {
     }
     // Verification and explicit waits have already waited for the UI. Overlap
     // protection with the end of a normal settle, including its fast path.
-    const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : d.settleMs ?? SETTLE_MS
+    const settle = verdict || first || name === 'wait' || name === 'teach_step' ? 0 : remaining
     if (settle > 0) update('waiting', 'Waiting for the app')
     const lead = Math.min(settle, d.shield?.leadMs ?? 0)
     yield* timed('settleMs', ready(c, previous, settle - lead, d.settleMs == null ? o.scope : undefined))
     if (!allowed()) return { ...r, _meta: review }
     if (!verdict || verdict === 'verified') update('verification', 'Checking the screen')
-    const s = yield* Effect.acquireUseRelease(
-      Effect.sync(() => d.shield?.hold() ?? (() => {})),
-      () => timed('settleMs', Effect.sleep(lead)).pipe(
+    const s = yield* withShield(d.shield,
+      timed('settleMs', Effect.sleep(lead)).pipe(
         Effect.flatMap(() => allowed() ? c.screenshot() : Effect.fail(new ControlError({ message: 'Screen access changed.' }))),
         Effect.timeout(5000),
         Effect.catch((e) => {
           c.forgetShot()
           return Effect.succeed(e instanceof ControlError ? e : new ControlError({ message: 'Capture timed out.' }))
         })
-      ),
-      (letGo) => Effect.sync(letGo)
+      )
     )
     if (!allowed()) {
       c.forgetShot()
@@ -451,7 +501,16 @@ const allToolDefs = (d: ToolDeps) => {
     const note = scrubSecrets(summary() + f)
     if (s instanceof ControlError) update('recovery', 'Screen unavailable · Replanning')
     if (s instanceof ControlError) return { ...text(scrubSecrets(`${note} (No screenshot after it: ${s.message} Call look_at_screen.)`)), _meta: review }
-    const replan = verdict || first || watch || name === 'teach_step' || (before && !sameContext(before, s.window))
+    if (planning && d.canObserve()) {
+      const field = yield* c.focused()
+      if (!d.canObserve()) {
+        planning.forget()
+        return { ...r, _meta: review }
+      }
+      d.observeWindow?.(s.window)
+      planning.bind(s.window, field)
+    }
+    const replan = verdict || first || (auto && watch) || name === 'teach_step' || (before && !sameContext(before, s.window))
     return {
       ...(verdict === 'verified' ? { _meta: { 'tomo/verified': true } } : replan ? { _meta: review } : {}),
       content: [
@@ -501,6 +560,12 @@ const allToolDefs = (d: ToolDeps) => {
             : d.control
                 .screenshot(true)
                 .pipe(
+                  Effect.tap(s => Effect.gen(function* () {
+                    if (d.mode() === 'do' && d.plan && d.canObserve()) {
+                      d.observeWindow?.(s.window)
+                      d.plan.bind(s.window, yield* d.control.focused())
+                    }
+                  })),
                   Effect.map((s): CallToolResult => ({ content: [image(s), { type: 'text', text: `${shotText(s, pointerIn(s))} Coordinates you give are pixels in this image.` }] }))
                 ),
           { quiet: true, read: true, live: region ? 'Looking closer' : 'Looking at the screen' }
@@ -530,6 +595,15 @@ const allToolDefs = (d: ToolDeps) => {
             const limit = max ?? UI_DEFAULT
             // Read more than is shown, so the note below can say how many there are.
             const t = yield* d.control.uiTree(Math.max(limit, UI_SCAN), other, name?.trim() || undefined)
+            if (!other && !sensitiveEntry && d.observeWindow && d.mode() === 'do' && d.canObserve()) {
+              // The tree can flag a nested modal while foreground reports
+              // only the native window. Bind like-for-like native identity.
+              const window = t.window.modal ? yield* d.control.foreground() : t.window
+              if (!sameContext(window, t.window)) return text('The observed window changed. Inspect it again.', true)
+              if (t.elements.some(e => e.sensitive || /password|securetext/i.test(e.type))) d.plan?.forget()
+              else d.observeWindow(window)
+              d.plan?.bind(window, yield* d.control.focused())
+            }
             const elements = sensitiveEntry ? t.elements.map(e => ({ ...e, value: undefined })) : t.elements
             const { lines, total } = formatElements(elements, d.control.rectToImage, { filter: name, max: limit })
             const head = `Window "${t.window.title}" (${t.window.process})${other ? ", which may not be in front: call focus_window before you click in it (centres are where it sits on screen, and other windows may cover it)" : ''}`
@@ -724,7 +798,10 @@ const allToolDefs = (d: ToolDeps) => {
           'Type',
           a.element != null ? `element ${a.element}` : 'Focused field',
           Effect.gen(function* () {
-            if (hasSecretRef(a.text)) sensitiveEntry = true
+            if (hasSecretRef(a.text)) {
+              sensitiveEntry = true
+              d.protectEntry?.()
+            }
             let how = 'typed'
             // Only an explicit full-value goal on this target makes text
             // entry idempotent. Unqualified repeats can be intentional.
@@ -798,7 +875,7 @@ const allToolDefs = (d: ToolDeps) => {
           d.control.pointerPath(a, AbortSignal.any([d.signal, d.inputSignal()]), progress).pipe(
             Effect.as(text('Pointer path finished. Check the result before continuing.'))
           ),
-          { acting: true, feedback: {}, detail: () => `${progress.completed} of ${count} strokes completed` }
+          { acting: true, feedback: { paths: a.paths }, detail: () => `${progress.completed} of ${count} strokes completed` }
         )
         if (r.isError && progress.attempted) {
           const partial = progress.attempted > progress.completed ? ' The last attempted stroke may be partial.' : ''
@@ -821,7 +898,7 @@ const allToolDefs = (d: ToolDeps) => {
           Effect.gen(function* () {
             const p1 = yield* d.control.toScreen(a.from_x, a.from_y)
             const p2 = yield* d.control.toScreen(a.to_x, a.to_y)
-            yield* d.control.drag(p1.x, p1.y, p2.x, p2.y)
+            yield* d.control.drag(p1.x, p1.y, p2.x, p2.y, AbortSignal.any([d.signal, d.inputSignal()]))
             return text('Dragged.')
           }),
           { acting: true, feedback: a }

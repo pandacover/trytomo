@@ -6,16 +6,20 @@ import { join } from 'node:path'
 import { HOST_CS, HOST_PS1 } from './hostSource'
 import { runProcess } from './proc'
 import { withStroke } from './stroke'
-import { DesktopInputError, type LookupReason, type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit } from './types'
+import { DesktopInputError, type LookupReason, type FocusedControl, type Platform, type PointHit, type ScreenRect, type SearchQuery, type Screenshot, type UiElement, type WindowInfo, fileHit, observationRect } from './types'
 
 interface HostWindow {
   hwnd?: number
   pid?: number
   monitor?: ScreenRect
+  displayId?: string
   bounds?: ScreenRect
   title: string
   process: string
   modal?: boolean
+  /** A visible embedded dialog may affect only part of the window. */
+  dialogHint?: boolean
+  busy?: boolean
   elevated?: boolean
   hostElevated?: boolean
   minimized?: boolean
@@ -24,8 +28,11 @@ interface HostWindow {
 const toWindow = (w: HostWindow): WindowInfo => ({
   ...(w.hwnd ? { id: `${w.pid}:${w.hwnd}` } : {}),
   ...(w.monitor ? { screen: w.monitor } : {}),
+  ...(w.displayId ? { displayId: w.displayId } : {}),
   ...(w.bounds ? { bounds: w.bounds } : {}),
   ...(w.modal ? { modal: true } : {}),
+  ...(w.dialogHint ? { dialogHint: true } : {}),
+  ...(w.busy !== undefined ? { busy: w.busy } : {}),
   title: w.title,
   process: w.process,
   ...(w.elevated && !w.hostElevated ? { blocked: true } : {})
@@ -75,6 +82,7 @@ interface HostMsg {
  * time budgets but always finish their first branch.
  */
 export const hostTimeout = (method: string, params: Record<string, unknown> = {}): number => {
+  if (method === 'screenshot' && params['observation']) return 2000
   if (method === 'pointerPath') return 5000
   if (method === 'sleep') return Number(params['ms'] ?? 100) + 10_000
   // setValue may type the whole text in one call where the control has no value to set.
@@ -163,6 +171,12 @@ export const makeHostChannel = (
       const ms = timeoutOf(method, params)
       const timer = setTimeout(() => {
         if (!pending.delete(id)) return
+        // A slow PrintWindow runs independently of input. Retire its result
+        // without restarting the host or dropping the user's control IDs.
+        if (method === 'screenshot' && params['observation']) {
+          reject(new HostTimeout('Window observation timed out'))
+          return
+        }
         reject(
           new HostTimeout(
             `The Windows control host didn't finish "${method}" within ${Math.round(ms / 1000)} s (the app may be showing a dialog or not responding), so it was restarted. Look at the screen before going on; element ids from earlier lists are gone.`
@@ -299,9 +313,12 @@ export const makeWindowsPlatform = (opts: {
     windows: async () => (await call<HostWindow[]>('windows')).map((w) => ({ ...toWindow(w), minimized: !!w.minimized })),
     focusWindow: async (title) => toWindow(await call<HostWindow>('focusWindow', { title })),
     screenshot: async (maxWidth, o = {}) => {
-      const r = o.region
+      const r = o.observation ? observationRect(o.observation) : o.region
+      const scope = o.observation ? {
+        observation: { id: o.observation.id, screen: o.observation.screen, bounds: o.observation.bounds, displayId: o.observation.displayId }
+      } : {}
       const region = r ? { rx: Math.round(r.x), ry: Math.round(r.y), rw: Math.max(1, Math.round(r.width)), rh: Math.max(1, Math.round(r.height)) } : {}
-      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow; encodingMs?: number }>('screenshot', { maxWidth, ...(o.onEncode ? { timing: 1 } : {}), ...(o.cursor === false ? { hideCursor: 1 } : {}), ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...region })
+      const s = await call<Omit<Screenshot, 'window'> & { window: HostWindow; encodingMs?: number }>('screenshot', { maxWidth, ...(o.onEncode ? { timing: 1 } : {}), ...(o.cursor === false ? { hideCursor: 1 } : {}), ...(o.maxHeight ? { maxHeight: o.maxHeight } : {}), ...scope, ...region })
       if (s.encodingMs != null) o.onEncode?.(s.encodingMs)
       return { ...s, window: toWindow(s.window) }
     },

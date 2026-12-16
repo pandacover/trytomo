@@ -42,6 +42,26 @@ describe('live desktop plans', () => {
       if (fault === 'missing') expect(textOf(r.results[0])).toContain('Uncertain')
     })
 
+  for (const fault of ['wrong focus', 'lost focus'] as const)
+    test('a shortcut never releases the named fill after ' + fault, async () => {
+      const r = await simulateNamed('Find shortcut', true, fault)
+      expect(r.inputs).toEqual(['ctrl+f'])
+      expect(r.ok).toBe(false)
+      expect(r.results[1]?.is_error).toBe(true)
+    })
+
+  test('focus navigation joins named plans without changing standalone key batches', () => {
+    const fill = { name: 'mcp__computer__type_text', input: args, call_id: 'a', def: undefined }
+    for (const combo of ['tab', 'shift+tab', 'ctrl+f', 'cmd+f', 'enter', 'ctrl+s']) {
+      const key = { name: 'mcp__computer__press_keys', input: { combo, expect: { focus: 'Search' } }, call_id: 'b', def: undefined }
+      expect(desktopBatch([key])!.deadline).toBeUndefined()
+      const allowed = !['enter', 'ctrl+s'].includes(combo)
+      expect(desktopBatch([key, fill])!.before(key) === undefined).toBe(allowed)
+      const blind = { ...key, input: { combo } }
+      expect(desktopBatch([blind, fill])!.before(blind)).toBeDefined()
+    }
+  })
+
   test('approval preview identifies the named destination', () => {
     const detail = callDetail(args, 'mcp__computer__type_text')
     expect(detail).toContain('notepad')

@@ -18,10 +18,15 @@ export const containsPath = (bounds: ScreenRect, points: readonly Point[]) => po
 
 // A selected tab or list item on its own is not evidence of a drawing tool.
 // The native adapter must additionally verify the tool and drawing surface together.
-export const selectedTool = (brush: UiElement) =>
+const selectedButton = (brush: UiElement) =>
   (brush.checked === true || brush.selected === true) &&
-  /^(button|togglebutton|radiobutton|checkbox)$/i.test(brush.type) &&
-  /\b(pen|pencil|brush|paintbrush|marker|highlighter|eraser|freehand|lasso|draw|airbrush)\b/i.test(brush.name)
+  /^(button|togglebutton|radiobutton|checkbox)$/i.test(brush.type)
+
+export const selectedShape = (tool: UiElement) =>
+  selectedButton(tool) && /^(rectangle|ellipse|line|arrow)(?:\s+—.*)?$/i.test(tool.name)
+
+export const selectedTool = (brush: UiElement) =>
+  selectedButton(brush) && /\b(pen|pencil|brush|paintbrush|marker|highlighter|eraser|freehand|lasso|draw|airbrush)\b/i.test(brush.name)
 
 export const sameControl = (a: UiElement, b: UiElement) =>
   a.id === b.id && a.nativeId === b.nativeId && a.type === b.type && a.name === b.name &&

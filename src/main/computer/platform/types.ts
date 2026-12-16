@@ -13,6 +13,8 @@ export interface ScreenRect {
 export interface WindowInfo {
   /** Native window identity, when available. Titles can change during typing. */
   id?: string
+  /** Native display identity for this session, kept local like window IDs. */
+  displayId?: string
   screen?: ScreenRect
   bounds?: ScreenRect
   title: string
@@ -21,6 +23,10 @@ export interface WindowInfo {
   blocked?: boolean
   /** A modal dialog or sheet blocks normal controls in this window. */
   modal?: boolean
+  /** A visible embedded dialog may affect only part of the window. */
+  dialogHint?: boolean
+  /** Passive capture found a visible progress indicator or busy window. */
+  busy?: boolean
 }
 
 export interface Screenshot {
@@ -37,6 +43,9 @@ export interface Screenshot {
 }
 
 export interface ShotOptions {
+  /** Passive observation, only from this native window on this display. No
+   * pointer, focus change, disk staging, desktop capture or fallback. */
+  observation?: WindowInfo
   /** Optional local timing only. No image or window metadata crosses this callback. */
   onEncode?: (ms: number) => void
   /** Capture only this rect (input space) instead of the target window's monitor. */
@@ -45,6 +54,23 @@ export interface ShotOptions {
   maxHeight?: number
   /** Exclude the synthetic pointer for change detection. */
   cursor?: boolean
+}
+
+/** The part of this window on the authorized display, in native input space. */
+export function visibleArea(w: WindowInfo): ScreenRect | undefined {
+  const b = w.bounds, d = w.screen
+  if (!b || !d) return
+  const x = Math.max(b.x, d.x), y = Math.max(b.y, d.y)
+  const width = Math.min(b.x + b.width, d.x + d.width) - x
+  const height = Math.min(b.y + b.height, d.y + d.height) - y
+  if (![x, y, width, height].every(Number.isFinite) || width <= 0 || height <= 0 || width * height > 36_000_000) return
+  return { x, y, width, height }
+}
+
+export function observationRect(w: WindowInfo): ScreenRect {
+  const area = visibleArea(w)
+  if (!w.id || w.blocked || !area) throw new Error('Window observation unavailable')
+  return area
 }
 
 /** Modifier keys held during a click. `cmd` is Command on macOS, Ctrl on Windows, Super on Linux (as in key combos). */

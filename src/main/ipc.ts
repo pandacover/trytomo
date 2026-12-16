@@ -489,6 +489,8 @@ const handlers: Record<string, Handler> = {
   'updates:install': () => Effect.promise(installUpdate),
 
   'browser:attach': (id) => Browser.use((b) => b.attach(Number(id))),
+  'browser:setPanelSession': (id, sessionId) =>
+    Browser.use((b) => b.setPanelSession?.(Number(id), sessionId === null ? null : str(sessionId, 'sessionId')) ?? Effect.void),
   'browser:screenshot': (r) =>
     Effect.gen(function* () {
       const shot = yield* (yield* Browser).screenshot(rect(r))

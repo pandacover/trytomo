@@ -692,6 +692,8 @@ export const makeLinuxPlatform = (opts: {
       throw new Error(`No open window matches ${title}`)
     },
     screenshot: async (maxWidth, o = {}) => {
+      // X11 import reads the root window and may restore focus.
+      if (o.observation) throw new Error('Passive window capture unavailable on X11')
       const front = await active()
       if (front && own(front) && (await rememberedOrBelow())) {
         if (await bringBack().catch(soft)) await new Promise((r) => setTimeout(r, 150))

@@ -11,6 +11,7 @@ import { WRITING_GUIDELINES } from '../guidelines'
 import { chatNote, jobsBlock, jobsNote, selfJobNote } from '../jobs'
 import { MEMORY_INSTRUCTIONS, askedQuestion, memoryPrompt, memorySource, parseMemoryReply, profileBlock } from '../memory'
 import { playbookBlock } from '../reconciler'
+import { initialSource, type InitialSource } from '../agent/initialObservation'
 import { guardedBrowser } from '../agent/browserApproval'
 import { APPROVAL_TOOL, approvalModule } from '../agent/approval'
 import { Agent, type Auth, type PromptBlock, type ReplyHooks, SessionGone } from '../agent/driver'
@@ -32,7 +33,7 @@ import { notifyAll } from '../bounded'
 import { overlayEnabled } from '../computer/port'
 import { ComputerUse, type Mode, decideMode, effortFor, handsOver, modeTag, teachAnswer } from '../computer'
 import { Attachments } from './Attachments'
-import { Browser } from './Browser'
+import { Browser, type PanelHandoff } from './Browser'
 import { Db, type DbApi } from './Db'
 import { SettingsStore } from './SettingsStore'
 import { limitName, type LimitSignal } from '@shared/usage'
@@ -148,6 +149,19 @@ interface SendInput {
   via?: string | null
 }
 
+interface Delegation {
+  surface: InitialSource
+  source: string
+  replyId: string
+  taskId: string
+}
+
+interface WorkerView {
+  surface: InitialSource
+  handoff?: PanelHandoff
+  initialWindow?: Promise<string | null>
+}
+
 interface BotTurn {
   sessionId: string
   text: string
@@ -178,7 +192,7 @@ export class Chat extends Context.Service<
     /** Queue a bot turn after any running reply. Set `via` to show it in the primary conversation. */
     readonly queue: (input: BotTurn) => Effect.Effect<{ messageId: string; started: boolean; steering: boolean }, ChatError>
     /** Answer all held turns in one reply, on startup or after a reply ends. */
-    readonly drain: (sessionId: string) => Effect.Effect<boolean, ChatError>
+    readonly drain: (sessionId: string, delegation?: Delegation) => Effect.Effect<boolean, ChatError>
     /** Adds tool sets to every reply: for each, the factories a reply in `session` by `bot` gets. */
     readonly provideTools: (provider: (session: Session, bot: Bot, task: SkillTask) => ToolModuleFactory[]) => void
     /** A card that consumes a message returns true, preventing a new turn. */
@@ -278,10 +292,19 @@ export class Chat extends Context.Service<
         Effect.runSync(db.use((d) => d.getSession(sessionId)?.computerMode ?? 'do').pipe(Effect.orElseSucceed(() => 'do' as const)))
       const saveMode = (sessionId: string, mode: Mode) =>
         Effect.runSync(db.use((d) => d.updateSession(sessionId, { computerMode: mode })).pipe(Effect.ignore))
+      // Only the live primary reply may transfer its current view to one new
+      // worker. Store identity alone, never a snapshot, permission or ref.
+      const views = new Map<string, {
+        source: string
+        allowed: (surface: InitialSource) => boolean
+        generation?: symbol
+        initialWindow?: Promise<string | null>
+      }>()
       // A transition to Show me invalidates outstanding input even
       // if the user hands control back before a pending card or glide ends.
       const pendingInputs = new Map<string, AbortController>()
       const revokeInput = (messageId: string) => {
+        views.delete(messageId)
         pendingInputs.get(messageId)?.abort()
         pendingInputs.delete(messageId)
       }
@@ -311,7 +334,7 @@ export class Chat extends Context.Service<
 
       const providers: Array<(session: Session, bot: Bot, task: SkillTask) => ToolModuleFactory[]> = []
       const answerers: Array<(sessionId: string, text: string) => boolean> = []
-      const toolSets = (session: Session, messageId: string, bot: Bot, withMemory: boolean, task: SkillTask): ToolModuleFactory[] => {
+      const toolSets = (session: Session, messageId: string, bot: Bot, withMemory: boolean, task: SkillTask, view?: WorkerView): ToolModuleFactory[] => {
         const gate = gateFor(bot, session, messageId)
         const hasBrowser = moduleOn(session, bot, 'browser')
         const hasComputer = computerOn(session, bot)
@@ -325,12 +348,17 @@ export class Chat extends Context.Service<
         return [
           ...providers.flatMap((p) => p(session, bot, task)),
           ...(session.jobId ? [ruled(notes, gate)] : []),
-          ...(hasBrowser ? [guardedBrowser(browser, { gate, interrupted, intervention })] : []),
+          ...(hasBrowser ? [guardedBrowser(browser, {
+            gate, handoff: view?.handoff,
+            canMonitor: () => (computerReplies.get(messageId)?.mode ?? session.computerMode) !== 'teach',
+            interrupted, intervention
+          })] : []),
           ...(hasBrowser && !hasComputer ? [approvalModule(gate, interrupted, intervention)] : []),
           ...(hasComputer
             ? [
                 (ctx: Parameters<ToolModuleFactory>[0]) =>
                   computer.module(ctx, {
+                    initialWindow: view?.initialWindow,
                     intervention: () => inbox.get(session.id)?.length || stopRequested.has(messageId)
                       ? AbortSignal.abort() : intervention(),
                     mode: () => computerReplies.get(ctx.messageId)?.mode ?? 'teach',
@@ -532,7 +560,7 @@ export class Chat extends Context.Service<
 
       // Persist each completed line before broadcasting it. A crash can lose only the unfinished line.
       // On Continue, reopenTail supplies that partial line as `carry`. Only a new turn can trigger rollover.
-      const generate = (assistant: Message, partial: string | null, carry: string | null, pausedFor: string | null = null, opening = false) => {
+      const generate = (assistant: Message, partial: string | null, carry: string | null, pausedFor: string | null = null, opening = false, view?: WorkerView) => {
         const buffer = makeLineBuffer()
         if (carry !== null) buffer.push(carry)
         // Continuing after a complete line: a leading newline would add a blank line.
@@ -577,6 +605,19 @@ export class Chat extends Context.Service<
           if (opening && partial === null) lineage = yield* rollover.check(session, lineage)
           const usesComputer = computerOn(session, bot)
           const asked = partial === null ? lineage.at(-1) : undefined
+          const continuous = process.env.TOMO_CONTINUOUS_OBSERVATION === '1'
+          if (continuous && opening && session.kind === 'primary' && asked?.role === 'user' && !asked.authorBotId && !asked.post && asked.requestedMode !== 'teach') {
+            const intent = initialSource(asked.content)
+            const gate = gateFor(bot, session, assistant.id)
+            const allowed = (surface: InitialSource) =>
+              gate.decide(surface === 'browser' ? 'mcp__browser__snapshot' : 'mcp__computer__look_at_screen', {}).verdict === 'allow'
+            const eligible = (surface: InitialSource) => (intent === surface || (!intent && asked.requestedMode === 'do')) && allowed(surface)
+            views.set(assistant.id, {
+              source: asked.id, allowed,
+              generation: eligible('browser') ? browser.panelGeneration?.(session.id) : undefined,
+              initialWindow: eligible('computer') ? computer.initialWindow?.() : undefined
+            })
+          }
           // A report or steering post can follow a queued user turn before the reply starts.
           let user = asked
           for (let i = lineage.length - 2; user?.role === 'user' && user.authorBotId && i >= 0; i--) user = lineage[i]
@@ -708,11 +749,17 @@ export class Chat extends Context.Service<
                 messageId: assistant.id,
                 model: runOn,
                 effort: requested,
+                initialSurface: view?.surface,
+                initialTask: opening && session.kind === 'worker' && asked?.role === 'user' &&
+                  (!asked.authorBotId || (asked.post?.kind === 'task' && (!continuous || view))) &&
+                  !browserLesson && mode !== 'teach' ? asked.content : undefined,
+                adaptiveCeiling: process.env.TOMO_COMPUTER_ADAPTIVE === '1' && !session.effort &&
+                  (usesComputer || moduleOn(session, bot, 'browser')) ? preferred : undefined,
                 instructions,
                 profile: [profileBlock(facts), playbookBlock(playbook)].filter(Boolean).join('\n\n'),
                 prompt,
                 session: { id: sessionId, resume: plan.resume, baseCost: plan.baseCost },
-                modules: toolSets(session, assistant.id, bot, !!settings.memoryModel, task),
+                modules: toolSets(session, assistant.id, bot, !!settings.memoryModel, task, view),
                 auth,
                 watch: (control) =>
                   makeWatch(
@@ -774,11 +821,11 @@ export class Chat extends Context.Service<
 
       // Continue can arrive after done but before the old fiber exits. Wait for it so
       // onlyIfMissing cannot leave a streaming row without a generation.
-      const start = (assistant: Message, partial: string | null = null, carry: string | null = null, pausedFor: string | null = null, opening = false) =>
+      const start = (assistant: Message, partial: string | null = null, carry: string | null = null, pausedFor: string | null = null, opening = false, view?: WorkerView) =>
         Effect.gen(function* () {
           const finishing = yield* FiberMap.get(generations, assistant.id)
           if (Option.isSome(finishing)) yield* Fiber.await(finishing.value)
-          yield* FiberMap.run(generations, assistant.id, generate(assistant, partial, carry, pausedFor, opening), { onlyIfMissing: true })
+          yield* FiberMap.run(generations, assistant.id, generate(assistant, partial, carry, pausedFor, opening, view), { onlyIfMissing: true })
         })
 
       const ask = askWith(settingsStore, agent)
@@ -949,7 +996,7 @@ export class Chat extends Context.Service<
         return `${STEER_NOTE}\n${turns.join('\n')}`
       }
 
-      const drain = Effect.fn('Chat.drain')(function* (sessionId: string) {
+      const drain = Effect.fn('Chat.drain')(function* (sessionId: string, delegation?: Delegation) {
         const session = yield* singleBotSession(sessionId)
         const settings = yield* settingsStore.get.pipe(Effect.orElseSucceed(() => null))
         const assistant = yield* db.use((d) => {
@@ -959,7 +1006,20 @@ export class Chat extends Context.Service<
           return newReply(d, session, settings, end.leaf)
         })
         if (!assistant) return false
-        yield* start(assistant, null, null, null, true)
+        let view: WorkerView | undefined
+        if (delegation && session.kind === 'worker' && assistant.parentId === delegation.taskId) {
+          const { replyId, source, surface } = delegation
+          const offer = views.get(replyId)
+          if (offer?.source === source && !stopRequested.has(replyId) && offer.allowed(surface)) {
+            if (surface === 'computer' && offer.initialWindow) view = { surface, initialWindow: offer.initialWindow }
+            else if (surface === 'browser' && offer.generation) view = {
+              surface,
+              handoff: { generation: offer.generation, recipient: { sessionId, messageId: assistant.id } }
+            }
+            if (view) views.delete(replyId)
+          }
+        }
+        yield* start(assistant, null, null, null, true, view)
         broadcaster.send({ type: 'thread', sessionId })
         return true
       })
@@ -1124,6 +1184,7 @@ export class Chat extends Context.Service<
           const running = [...runningReplies.values()].find((r) => r.sessionId === sessionId)
           if (running) {
             inbox.set(sessionId, [...(inbox.get(sessionId) ?? []), turn.id])
+            revokeInput(running.messageId)
             if (mode) yield* setComputerMode({ ...running, mode, inherited: true })
           }
           return yield* drain(sessionId)

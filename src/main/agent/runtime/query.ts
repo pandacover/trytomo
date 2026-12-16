@@ -1,16 +1,18 @@
-// Stateless calls replay session history, including encrypted reasoning. The session ID keys the prompt cache.
+// Keep full session history for HTTP and for recovery from incremental Responses calls.
 import { randomUUID } from 'node:crypto'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
+import { startObservation } from '../initialObservation'
 import { toolLogInput } from '../browserActivity'
 import { BUILTINS } from './builtins'
-import { approvalRequest, browserAction, desktopAction, desktopBatch, type PlannedCall } from './batch'
+import { approvalRequest, browserAction, desktopAction, desktopBatch, type BrowserDraft, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
+import { computerSocket, SocketUnavailable } from './socket'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
-import { modelEfforts, supportedEffort } from '@shared/models'
+import { lowerEffort, modelEfforts, supportedEffort } from '@shared/models'
 import { chainOf, inputOf, newestTurns, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
 import { apiName, apiTool, searchAnswer, searchTools, TOOL_SEARCH, toolSearchDef, type ToolDef } from './tools'
 import type {
@@ -371,6 +373,8 @@ interface CallOutcome {
 
 export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): Query => {
   const trace = o.computerTrace
+  let socket = computerSocket(o)
+  let initial: ReturnType<typeof startObservation> | undefined
   const out = new Channel<SDKMessage>()
   const userAbort = o.abortController ?? new AbortController()
   /** Aborted by interrupt() (the reply ends with its work kept) or by the user's abort. */
@@ -464,8 +468,12 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   let levels = modelEfforts(model, o.supportedEfforts)
+  const adaptive = model === 'gpt-6.3-astra' && o.adaptiveCeiling &&
+    (o.mcpServers?.computer?.type === 'sdk' || o.mcpServers?.browser?.type === 'sdk')
+  const initialEffort = o.effort ?? 'medium'
+  let nextEffort = initialEffort
   const reasoning = (quick = false) => {
-    const effort = supportedEffort(levels, quick || o.thinking?.type === 'disabled' ? 'none' : o.effort ?? 'medium')
+    const effort = supportedEffort(levels, quick || o.thinking?.type === 'disabled' ? 'none' : nextEffort)
     return effort ? { reasoning: { effort }, include: ['reasoning.encrypted_content'] } : {}
   }
 
@@ -539,7 +547,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     return next
   }
 
-  const callTool = async (call: PlannedCall, skip?: string, liveDeadline?: number): Promise<CallOutcome> => {
+  const callTool = async (call: PlannedCall, skip?: string, liveDeadline?: number, draft?: BrowserDraft): Promise<CallOutcome> => {
     const finish = (blocks: ContentBlock[], isError: boolean, extra: Partial<CallOutcome> = {}): CallOutcome => ({
       block: { type: 'tool_result', tool_use_id: call.call_id, content: blocks, ...(isError ? { is_error: true } : {}), ...(skip ? { skipped: true } : {}) },
       item: { type: 'function_call_output', call_id: call.call_id, output: outputOf(blocks.length > 0 ? blocks : [{ type: 'text', text: '(no output)' }]) },
@@ -581,11 +589,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     if (liveDeadline != null) {
       const remaining = Math.floor(liveDeadline - performance.now())
       if (remaining < 100) {
-        skip = 'Named plan deadline reached.'
+        skip = 'Plan deadline reached.'
         return finish([{ type: 'text', text: `Skipped without running. ${skip}` }], true)
       }
       const budget = input.timeout_ms ?? 3000
-      if (typeof budget === 'number' && Number.isInteger(budget) && budget <= 5000 && remaining < budget)
+      if (!draft && typeof budget === 'number' && Number.isInteger(budget) && budget <= 5000 && remaining < budget)
         input = { ...input, timeout_ms: remaining }
     }
     // Only journal approved actions. If the write fails, the action must never start.
@@ -594,6 +602,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       await writer.flush()
     }
     if (step.signal.aborted) return finish([{ type: 'text', text: 'The user stopped the reply before this tool call ran.' }], true)
+    trace?.tool(def.name)
     o.onToolStart?.(def.name)
     let blocks: ContentBlock[]
     let isError = false
@@ -631,7 +640,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       } else {
         const server = servers.find((s) => s.name === def.server)
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
-        const r = await callMcp(server, def, input)
+        const r = await callMcp(server, def, input, draft)
         if (!server.external && (approval || server.name === 'computer' || server.name === 'browser')) {
           replan = approvalBoundary || r._meta?.['tomo/replan'] === true
           verified = r._meta?.['tomo/verified'] === true
@@ -668,8 +677,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   // Reconnect before a call if needed. Once sent, only read-only calls are safe to retry.
-  const callMcp = async (server: Server, def: ToolDef, input: Record<string, unknown>): Promise<CallToolResult> => {
-    const once = () => server.client!.callTool({ name: def.mcpName!, arguments: input }, undefined, { signal: step.signal, timeout: server.timeout, resetTimeoutOnProgress: true }) as Promise<CallToolResult>
+  const callMcp = async (server: Server, def: ToolDef, input: Record<string, unknown>, draft?: BrowserDraft): Promise<CallToolResult> => {
+    const meta = draft && !server.external ? { _meta: { 'tomo/draft': draft } } : {}
+    const once = () => server.client!.callTool({ name: def.mcpName!, arguments: input, ...meta }, undefined, { signal: step.signal, timeout: server.timeout, resetTimeoutOnProgress: true }) as Promise<CallToolResult>
     const reconnect = () => within(server.reconnect!(), CONNECT_TIMEOUT_MS, `Reconnecting to ${server.name}`)
     if (server.external && server.lost && server.reconnect) await reconnect()
     try {
@@ -717,8 +727,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   let onModelRequest = o.onModelRequest
-  const modelCall = async (): Promise<CallResult> => {
+  const modelCall = async (turns: number): Promise<CallResult> => {
     const mainReasoning = reasoning()
+    trace?.model(model, mainReasoning.reasoning?.effort ?? null)
     const tools = toolsNow()
     const byApiName = new Map(tools.map((t) => [apiName(t.name), t]))
     const body: Record<string, unknown> = {
@@ -745,27 +756,48 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let pending = ''
     let resumedBlock = false
     let shortened = false
-    trace?.model()
+    let switchedToHttp = false
     // The client retries a request that fails before its stream opens. A stream that breaks after
     // opening is tried again here: from scratch before any text was shown, as a continuation after.
     for (let attempt = 0; ; attempt++) {
       let opened = false
+      const take = attempt || socket ? undefined : turns === 1 ? initial?.take : o.feedbackObservation
+      let discard: (() => void) | undefined
       try {
-        for await (const e of streamResponse(body, {
+        const client: ClientOptions = {
           ...clientOptions(step.signal),
+          timing: trace,
+          initialInput: take && (async () => {
+            const view = await take()
+            if (typeof view === 'object') discard = view.discard
+            return view
+          }),
+          onRetry: (n, reason) => { discard?.(); discard = undefined; retried(n, reason) },
           onOpen: () => { opened = true; connected() },
           onRequest: () => {
             onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
             onModelRequest = undefined
           }
-        })) {
-          handleEvent(e)
+        }
+        if (socket) await socket.request(body, client, handleEvent, kind => trace?.transport(kind))
+        else {
+          trace?.transport(switchedToHttp ? 'fallback' : 'http')
+          for await (const e of streamResponse(body, client)) handleEvent(e)
         }
         // A continuation that only repeated what was shown has nothing new to add.
         checking = false
         pending = ''
         break
       } catch (err) {
+        discard?.()
+        // No tool runs until the whole response has completed and passed the
+        // call-ID checks below. Discard partial plans, retaining the journal.
+        const fallback = err instanceof SocketUnavailable
+        if (socket) {
+          socket.close()
+          socket = undefined
+          switchedToHttp = true
+        }
         const shorter = !step.signal.aborted && !shortened && !shown && tooLong(err) && newestTurns(inputOf(chain), fitShare / 2)
         if (shorter) {
           shortened = true
@@ -776,7 +808,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           retried(attempt + 1, (err as Error).message)
           continue
         }
-        if (step.signal.aborted || !opened || attempt >= MAX_STREAM_RETRIES) throw err
+        if (step.signal.aborted || (!opened && !fallback) || attempt >= MAX_STREAM_RETRIES) throw err
         // A dropped connection mid-stream may surface as a plain error rather than an ApiError.
         if (err instanceof ApiError && !err.retryable) throw err
         items.length = 0
@@ -788,7 +820,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           body.input = [...fitted(), assistantText(tail), { type: 'message', role: 'developer', content: [{ type: 'input_text', text: CONTINUE_NOTE }] }]
         } else block = -1
         retried(attempt + 1, (err as Error)?.message ?? String(err))
-        await sleep(backoff(attempt + 1, err instanceof ApiError ? err.retryAfter : null), step.signal)
+        if (!fallback) await sleep(backoff(attempt + 1, err instanceof ApiError ? err.retryAfter : null), step.signal)
       }
     }
     function showDelta(delta: string) {
@@ -797,6 +829,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (o.includePartialMessages) streamEvent({ type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } })
     }
     function handleEvent(e: ResponseEvent) {
+      trace?.milestone('firstEventMs')
       if (trace && e.delta && (e.type === 'response.output_text.delta' || e.type === 'response.function_call_arguments.delta' ||
         e.type === 'response.reasoning_text.delta' || e.type === 'response.reasoning_summary_text.delta')) trace.token()
       if (e.type === 'response.created') id = String((e.response as { id?: string })?.id ?? id)
@@ -821,6 +854,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const r = e.response as { output?: Item[]; usage?: Record<string, unknown>; incomplete_details?: { reason?: string } }
         // The final list is authoritative; the per-item events are a fallback.
         if (Array.isArray(r?.output) && r.output.length > 0) items.splice(0, items.length, ...r.output)
+        trace?.milestone('completedMs')
+        trace?.usage(r?.usage)
         usage = usageOf(r?.usage)
         if (e.type === 'response.incomplete') incomplete = r?.incomplete_details?.reason ?? 'incomplete'
       }
@@ -931,7 +966,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       parent = chain.at(-1)?.uuid ?? null
     }
     record('user', asked, user.uuid)
+    const ready = trace?.waitForTools()
     if (servers.some((s) => s.status === 'pending')) await orAfter(Promise.all(servers.map((s) => s.ready)), FIRST_CALL_WAIT_MS, null)
+    ready?.()
     for (;;) {
       if (o.maxTurns !== undefined && turns >= o.maxTurns) {
         finish({ subtype: 'error_max_turns', is_error: true, result: '', errors: [`Reached the maximum number of turns (${o.maxTurns})`] })
@@ -940,7 +977,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       turns++
       let call: CallResult
       try {
-        call = await modelCall()
+        call = await modelCall(turns)
       } catch (e) {
         if (userAbort.signal.aborted) throw abortError()
         if (interrupted) return interruptedEnd()
@@ -976,10 +1013,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)
           const browser = browserAction(c)
           const action = browser || desktopAction(c) ? trace : undefined
-          action?.beginAction(browser ? 'browser' : 'desktop')
+          const endAction = action?.beginAction(browser ? 'browser' : 'desktop')
           if (skip && batch) action?.skip(stopped ? 'stopped' : batch.reason)
           else if (!c.def) action?.skip('unavailable')
-          const outcome = save(await callTool(c, skip, batch?.deadline))
+          const outcome = save(await callTool(c, skip, batch?.deadline, batch?.draft(c)))
+          endAction?.()
           action?.skip(step.signal.aborted ? 'stopped' : 'guard')
           outcomes.push(outcome)
           if (outcome.stop || step.signal.aborted) {
@@ -990,6 +1028,14 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         }
       }
       if (userAbort.signal.aborted) throw abortError()
+      // The form trials support trying Low after local confirmation. Keep
+      // planning at the normal level and recover within the user's preference.
+      if (adaptive && o.adaptiveCeiling) {
+        const recovery = outcomes.some(r => r.block.is_error || r.block.skipped || r.replan)
+        const verified = outcomes.length > 0 && outcomes.every(r => r.verified)
+        nextEffort = recovery ? lowerEffort(o.adaptiveCeiling, 'high')
+          : verified ? lowerEffort(initialEffort, 'low') : initialEffort
+      }
       const u = last ?? record('tools', [])
       await writer?.flush()
       out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: u.uuid, session_id: sessionId })
@@ -1002,6 +1048,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const main = async () => {
     try {
       if (setupError) throw setupError
+      // The pilot uses HTTP. Never put temporary context into socket continuation state.
+      if (!socket && o.initialObservation && !step.signal.aborted && !userAbort.signal.aborted)
+        initial = startObservation(o.initialObservation, step.signal, trace)
       if (o.loadEfforts && !step.signal.aborted) {
         // The catalog request is shared. Stop this worker without cancelling another worker's lookup.
         const stopped = Promise.withResolvers<undefined>()
@@ -1042,6 +1091,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const shutdown = () =>
     (shut ??= (async () => {
       closed = true
+      initial?.close()
+      socket?.close()
       userAbort.signal.removeEventListener('abort', onAbort)
       await Promise.allSettled(servers.map((s) => s.ready.then(() => s.close())))
     })())

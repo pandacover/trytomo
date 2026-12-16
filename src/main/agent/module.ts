@@ -4,6 +4,7 @@ import type { Step } from '@shared/steps'
 import type { NewAttachmentInput } from '@shared/types'
 
 export interface RunContext {
+  readonly transientFeedback?: boolean
   readonly computerTrace?: import('../computer/trace').ComputerTrace
   readonly sessionId: string
   readonly messageId: string
@@ -20,7 +21,20 @@ export type ReplyActivity =
   | { kind: 'planning' | 'writing' | 'retry' | 'connected' | 'recovery' }
   | { kind: 'tool'; name: string }
 
+export type TransientObservation = string | {
+  discard?: () => void
+  text: string
+  image: { mime: 'image/jpeg' | 'image/png'; data: string }
+}
+
 export interface ToolModule {
+  /** A selected post-action view, consumed only by the next HTTP request. */
+  readonly feedbackObservation?: () => Promise<TransientObservation | undefined>
+  /** A transient, authorized read for this reply only. Revalidate at the send boundary. */
+  readonly initialObservation?: (signal: AbortSignal) => Promise<{
+    read: () => Promise<TransientObservation | null>
+    discard?: () => void
+  } | null>
   /** Transient runtime state, separate from the saved steps and the model's context. */
   readonly activity?: (event: ReplyActivity) => void
   /** The MCP server name; the model sees its tools as `mcp__<name>__<tool>`. */

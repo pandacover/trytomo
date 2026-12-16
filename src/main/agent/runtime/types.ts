@@ -175,8 +175,12 @@ export interface McpServerStatus {
 export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost: number; model: string }>
 
 export interface Options {
+  feedbackObservation?: import('../module').ToolModule['feedbackObservation']
+  initialObservation?: import('../initialObservation').InitialProvider
   onPromptSample?: (sample: PromptSample) => void
   computerTrace?: import('../../computer/trace').ComputerTrace
+  /** Optional Responses socket for built-in computer and browser tool loops. */
+  computerWebSocket?: (url: string, headers: Record<string, string>) => WebSocket
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */
   baseURL?: string
@@ -190,6 +194,8 @@ export interface Options {
   cwd?: string
   model?: string
   effort?: Effort
+  /** Opt-in automatic effort only. Never supplied for a fixed thread effort. */
+  adaptiveCeiling?: Effort
   supportedEfforts?: readonly Effort[]
   /** Resolve a cold worker's capabilities before serializing its first request. */
   loadEfforts?: () => Promise<readonly Effort[] | undefined>

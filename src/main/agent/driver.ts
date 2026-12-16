@@ -1,3 +1,4 @@
+import { initialSource, type InitialSource } from './initialObservation'
 import { liveTrace } from '../computer/trace'
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
@@ -41,6 +42,7 @@ export interface AgentDeps {
   /** A new ChatGPT access token now, when the API refused `stale` before its expiry. */
   chatgptRefresh?: (stale: string) => Promise<string>
   fetch?: FetchFn
+  computerWebSocket?: Options['computerWebSocket']
   /** Told of every process a reply's commands start (the app stops them on quit). */
   trackProcess?: Options['trackProcess']
   baseURL?: string
@@ -59,11 +61,15 @@ export interface SessionPlan {
 }
 
 export interface ReplyRequest {
+  /** Current worker task only, excluding profile, history and other jobs. */
+  initialTask?: string
+  initialSurface?: InitialSource
   sessionId: string
   messageId: string
   jobId?: string | null
   model: string
   effort: Effort
+  adaptiveCeiling?: Effort
   /** The system prompt; each tool set's section follows it, then `profile` (what memory knows). */
   instructions: string
   profile: string
@@ -366,6 +372,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     sessionsDir: deps.sessionsDir,
     clientApp: deps.clientApp,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
+    ...(deps.computerWebSocket ? { computerWebSocket: deps.computerWebSocket } : {}),
     ...(deps.baseURL ? { baseURL: deps.baseURL } : {}),
     ...(deps.trackProcess ? { trackProcess: deps.trackProcess } : {})
   })
@@ -407,7 +414,9 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       wroteText = true
       endsWithNewline = delta.endsWith('\n')
     }
+    const continuous = process.env.TOMO_CONTINUOUS_OBSERVATION === '1'
     const ctx: RunContext = {
+      transientFeedback: continuous && !deps.computerWebSocket,
       computerTrace: timing?.trace,
       sessionId: req.sessionId,
       messageId: req.messageId,
@@ -479,10 +488,16 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         .join('\n\n')
       const { resume } = req.session
       const steer = hooks.steer && (() => (abort.signal.aborted ? null : hooks.steer!()))
+      const source = (continuous || process.env.TOMO_INITIAL_OBSERVATION === '1') && req.initialTask
+        ? (continuous ? req.initialSurface : undefined) ?? initialSource(req.initialTask) : undefined
+      const prepare = source && modules.find(m => !m.external && m.name === source)?.initialObservation
       const options: Options = {
+        feedbackObservation: modules.find(m => !m.external && m.name === 'computer')?.feedbackObservation,
+        initialObservation: source && prepare ? { source, prepare } : undefined,
         ...base(req.auth),
         model: req.model,
         effort: req.effort,
+        adaptiveCeiling: req.adaptiveCeiling,
         onModelRequest: hooks.modelRequest,
         onPromptSample: hooks.promptSample,
         supportedEfforts: catalog?.find((m) => m.id === req.model)?.efforts,
