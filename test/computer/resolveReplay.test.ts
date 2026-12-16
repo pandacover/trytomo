@@ -3,7 +3,7 @@ import { Effect } from 'effect'
 import { sanitizeResolve } from '../../scripts/resolve-fixture'
 import { makeDispatch, type Input } from '../../src/main/computer/dispatch'
 import type { Decision } from '../../src/main/computer/decision'
-import { DesktopInputError, type DesktopTarget, type UiElement } from '../../src/main/computer/platform/types'
+import { DesktopInputError, type DesktopTarget } from '../../src/main/computer/platform/types'
 import { fakePlatform } from './fakes'
 
 // Synthetic contract tests only. No Resolve build or native provider is involved.
@@ -21,144 +21,46 @@ function replay(platform: Decision['platform'], changes: Partial<DesktopTarget> 
     control.ancestors = [...(control.ancestors ?? []), { type: 'Group', name: control.panel }]
     delete control.panel
   }
-  const fields: UiElement[] = [
-    { ...box, type: control.type, name: control.name, id: 1, nativeId: control.nativeId },
-    { ...box, id: 2, y: 100, type: 'Edit', name: 'Target file', value: 'A.mov' },
-    { ...box, id: 3, y: 160, type: 'Edit', name: 'New content', value: 'synthetic blue frame' }
-  ]
-  const state = {
-    hovered: control.hitId, onHover: () => {}, expectedForm: undefined as readonly UiElement[] | undefined,
-    presses: 0, scans: 0, cards: [] as string[], approve: () => false
-  }
+  const state = { hovered: control.hitId, presses: 0, scans: 0 }
   const decisions: Decision[] = []
   const { p } = fakePlatform({
     name: platform, foreground: async () => window, restoreFocus: async () => window,
     pointAt: async () => ({ window, control }),
     uiTree: async () => {
       state.scans++
-      return { window, elements: structuredClone(fields) }
+      return { window, elements: [] }
     },
-    click: async (_x, _y, _button, _count, _modifiers, id, form) => {
-      state.expectedForm = form
-      state.onHover()
-      if (!id || id !== state.hovered || ((form || control.name === 'Overwrite') && JSON.stringify(form) !== JSON.stringify(fields)))
-        throw new DesktopInputError('target_changed')
+    click: async (_x, _y, _button, _count, _modifiers, id) => {
+      if (id !== state.hovered) throw new DesktopInputError('target_changed')
       state.presses++
     }
   })
-  const dispatch = makeDispatch(p, (title, detail) => Effect.sync(() => {
-    state.cards.push(title + ' ' + detail)
-    return state.approve()
-  }), Date.now, d => decisions.push(d))
+  const dispatch = makeDispatch(p, Date.now, d => decisions.push(d))
   const run = async () => {
-    await Effect.runPromise(Effect.result(dispatch(window, click, () => true, ({ hitId, expectedForm, editorEvidence }) =>
-      p.click(click.x, click.y, 'left', 1, undefined, hitId, expectedForm, editorEvidence))))
+    await Effect.runPromise(Effect.result(dispatch(window, click, () => true, ({ hitId }) =>
+      p.click(click.x, click.y, 'left', 1, undefined, hitId))))
     return decisions.at(-1)!
   }
-  return { fields, run, state, decisions }
+  return { run, state }
 }
 
 for (const os of ['windows', 'macos', 'linux'] as const) {
-  const panelButton = ({
-    windows: { actions: ['invoke', 'toggle'], property: 'checked' },
-    macos: { actions: ['Press'], property: 'selected' },
-    linux: { actions: ['invoke'], property: 'expanded' }
-  } as const)[os]
-
-  function mediaPool() {
-    const fixture = replay(os, { name: 'Media Pool', actions: panelButton.actions })
-    fixture.fields.splice(1) // No overwrite fields in the editing panel.
-    fixture.fields[0]![panelButton.property] = false
-    return fixture
-  }
-
-  test(os + ' inactive panel button carries its state through the pre-press check', async () => {
-    const { run, state, fields } = mediaPool()
-    expect(await run()).toMatchObject({ reason: 'routine', outcome: 'allowed', inspections: 1 })
-    expect(state.expectedForm).toEqual(fields)
-    expect(state.scans).toBe(1)
-    expect(state.presses).toBe(1)
-    expect(state.cards).toEqual([])
-  })
-
-  test(os + ' a sibling button cannot supply the panel button state', async () => {
-    const { run, state, fields } = mediaPool()
-    fields.push({ ...fields[0]!, id: 2, nativeId: 'n2', x: 550 })
-    delete fields[0]![panelButton.property]
-    expect(await run()).toMatchObject({ reason: 'ambiguous', outcome: 'blocked', inspections: 1 })
-    expect(state.presses).toBe(0)
-    expect(state.cards).toEqual([])
-  })
-
-  test(os + ' a panel button whose state changes on hover stops before the press', async () => {
-    const { run, state, fields } = mediaPool()
-    state.onHover = () => { fields[0]![panelButton.property] = true }
-    expect(await run()).toMatchObject({ reason: 'target_changed', outcome: 'blocked', inspections: 1 })
-    expect(state.expectedForm?.[0]?.[panelButton.property]).toBe(false)
-    expect(fields[0]![panelButton.property]).toBe(true)
-    expect(state.presses).toBe(0)
-    expect(state.cards).toEqual([])
-  })
-
-  test(os + ' synthetic Resolve routine edits press once without a handoff', async () => {
-    for (const patch of [{}, { name: 'Inspecteur', panel: 'Chronologie' },
-      { name: 'Timeline', type: os === 'macos' ? 'Group' : 'Custom', actions: [], ancestors: [] },
-      { name: 'Zoom', type: 'Slider', actions: os === 'macos' ? ['Increment', 'Decrement'] : ['range'],
-        ancestors: [{ name: 'Transform', type: { windows: 'DataItem', macos: 'Row', linux: 'Row' }[os] }] }]) {
+  test(os + ' synthetic Resolve routine edits press once without inspecting the panel', async () => {
+    for (const patch of [{}, { name: 'Inspecteur', panel: 'Chronologie' }, { name: 'Media Pool' },
+      { name: '', type: 'Custom', actions: [], ancestors: [] },
+      { name: 'Zoom', type: 'Slider', actions: ['range'] }]) {
       const { run, state } = replay(os, patch)
       expect(await run()).toMatchObject({ platform: os, reason: 'routine', outcome: 'allowed' })
       expect(state.presses).toBe(1)
-      expect(state.cards).toEqual([])
+      expect(state.scans).toBe(0)
     }
   })
 
-  const surface = { name: '', type: os === 'macos' ? 'Group' : 'Custom', panel: '', actions: [], ancestors: [] }
-  test(os + ' inert timeline points need no panel name or selected tool', async () => {
-    const { run, state } = replay(os, surface)
-    expect(await run()).toMatchObject({ reason: 'routine', outcome: 'allowed', inspections: 0 })
-    expect(state.scans).toBe(0)
-    expect(state.presses).toBe(1)
-    expect(state.cards).toEqual([])
-  })
-
-  test(os + ' unknown actions do not establish an inert timeline point', async () => {
-    const { run, state } = replay(os, { ...surface, actions: undefined })
-    expect(await run()).toMatchObject({ reason: 'ambiguous', outcome: 'blocked' })
+  test(os + ' synthetic Resolve hover replacement stops before input', async () => {
+    const { state, run } = replay(os)
+    state.hovered = 'hit-2'
+    expect(await run()).toMatchObject({ reason: 'target_changed', outcome: 'blocked' })
     expect(state.presses).toBe(0)
-  })
-
-  test(os + ' synthetic Resolve overlay, modal and hover replacement stop before input', async () => {
-    for (const [patch, reason] of [
-      [{ name: '', type: 'Group', panel: '', selectedTool: '', ancestors: [] }, 'ambiguous'],
-      [{ modal: true }, 'unsafe_ancestor'],
-      [{ ...surface, modal: true }, 'unsafe_ancestor'],
-      [surface, 'target_changed'],
-      [{}, 'target_changed']
-    ] as const) {
-      const { state, run } = replay(os, patch)
-      if (reason === 'target_changed') state.hovered = 'hit-2'
-      expect(await run()).toMatchObject({ reason, outcome: 'blocked' })
-      expect(state.presses).toBe(0)
-      expect(state.cards).toEqual([])
-    }
-  })
-
-  test(os + ' synthetic Resolve overwrite requires a new exact decision', async () => {
-    const { state, run, fields, decisions } = replay(os, { name: 'Overwrite', ancestors: [] })
-    expect(await run()).toMatchObject({ reason: 'approval_denied' })
-    expect(state.presses).toBe(0)
-    fields[1]!.value = 'B.mov'
-    state.approve = () => { fields[2]!.value = 'synthetic red frame'; return true }
-    expect(await run()).toMatchObject({ reason: 'target_changed' })
-    expect(state.presses).toBe(0)
-    state.approve = () => true
-    expect(await run()).toMatchObject({ reason: 'approval_required', outcome: 'approved' })
-    expect(state.cards[2]).toContain('B.mov')
-    expect(state.cards[2]).toContain('synthetic red frame')
-    expect(await run()).toMatchObject({ reason: 'repeat_blocked' })
-    expect(state.cards).toHaveLength(3)
-    expect(state.presses).toBe(1)
-    expect(JSON.stringify(decisions)).not.toMatch(/\.mov|frame/)
   })
 }
 

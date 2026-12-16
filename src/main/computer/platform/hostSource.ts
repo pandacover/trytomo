@@ -833,15 +833,39 @@ public static class ChatV2Host
             if (!Vk.TryGetValue(m, out vk) || (vk != 0x10 && vk != 0x11 && vk != 0x12 && vk != 0x5B)) throw new Exception("Unknown modifier \"" + m + "\"");
             if (!held.Contains(vk)) held.Add(vk);
         }
+        var rawPoint = IntPtr.Zero;
         if (hitId.Length == 0)
         {
             if (expectedForm != null || editorEvidence != null) throw new Exception("Missing verified target");
-            CheckTarget(true);
-            POINT from; GetCursorPos(out from);
-            SetCursorPos(x, y);
-            System.Threading.Thread.Sleep(30);
-            RefuseOwnAt(x, y, from);
-            CheckTarget(true);
+            bool moved = false;
+            try
+            {
+                CheckClickWindow();
+                if (PhysicalInput()) throw new ClickFailure("target_changed");
+                var point = new POINT { X = x, Y = y };
+                rawPoint = WindowFromPoint(point);
+                if (IsOwn(GetAncestor(rawPoint, 2))) throw new ClickFailure("target_changed");
+                if (!SetCursorPos(x, y)) throw new ClickFailure("provider_failed");
+                moved = true;
+                System.Threading.Thread.Sleep(30);
+                CheckClickWindow();
+                POINT at;
+                if (!GetCursorPos(out at) || at.X != x || at.Y != y || PhysicalInput())
+                {
+                    moved = false;
+                    throw new ClickFailure("target_changed");
+                }
+                if (WindowFromPoint(point) != rawPoint) throw new ClickFailure("target_changed");
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception error)
+            {
+                CheckCancel();
+                var failure = new Dictionary<string, object>();
+                failure["reason"] = ClickReason(error);
+                if (moved) failure["moved"] = Pt(x, y);
+                return failure;
+            }
         }
         else
         {
@@ -863,7 +887,7 @@ public static class ChatV2Host
                 if (editorEvidence != null) CheckEditorEvidence(editorEvidence);
                 var hit = LabelledHit(inputWindow, x, y, 1500);
                 if (Str(hit, "hitId") != hitId ||
-                    ((hit.ContainsKey("labelled") || expectedForm != null) && (button != "left" || count != 1 || held.Count != 0)))
+                    (expectedForm != null && (button != "left" || count != 1 || held.Count != 0)))
                     throw new ClickFailure("target_changed");
                 CheckClickWindow();
                 POINT at;
@@ -894,19 +918,19 @@ public static class ChatV2Host
         {
             for (int i = 0; i < Math.Min(3, Math.Max(1, count)); i++)
             {
-                if (i > 0 || (held.Count != 0 && hitId.Length != 0))
+                if (i > 0 || held.Count != 0)
                 {
                     // A modifier or preceding press can change the UI. A failure here is
                     // partial delivery, never a safe pre-press rejection.
                     try
                     {
                         CheckClickWindow();
-                        if (hitId.Length == 0 || Str(LabelledHit(inputWindow, x, y, 1500), "hitId") != hitId)
+                        if (hitId.Length != 0 && Str(LabelledHit(inputWindow, x, y, 1500), "hitId") != hitId)
                             throw new ClickFailure("target_changed");
                         CheckClickWindow();
                         POINT at;
                         if (!GetCursorPos(out at) || at.X != x || at.Y != y || PhysicalInput(held) ||
-                            GetAncestor(WindowFromPoint(at), 2) != inputWindow)
+                            (hitId.Length == 0 ? WindowFromPoint(at) != rawPoint : GetAncestor(WindowFromPoint(at), 2) != inputWindow))
                             throw new ClickFailure("target_changed");
                         CheckCancel();
                     }
@@ -2107,7 +2131,7 @@ public static class ChatV2Host
             hit = AutomationElement.FromPoint(new System.Windows.Point(x, y));
             CheckLookup(timer, budgetMs);
         }
-        if (hit == null) throw new ClickFailure("stale_hit");
+        if (hit == null) throw new ClickFailure(primeImage ? "missing_identity" : "stale_hit");
         if (hit.Current.ProcessId != (int)pid || !ContainsPoint(hit.Current.BoundingRectangle, x, y))
             throw new ClickFailure("target_changed");
 

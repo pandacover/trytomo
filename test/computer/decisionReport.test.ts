@@ -6,19 +6,19 @@ import { ComputerTrace } from '../../src/main/computer/trace'
 for (const platform of ['windows', 'macos', 'linux'] as const) test('desktop replay expectations on ' + platform, async () => {
   for (const scenario of scenarios) {
     const { review, treeReads } = await replay(scenario, platform)
-    if (scenario === 'passive-point') expect(treeReads).toBe(0)
-    if (scenario === 'toolbar-playback' || scenario === 'toolbar-playback-form') expect(treeReads).toBe(1)
+    expect(treeReads).toBe(0)
     const expected = matrix[scenario]
-    const approved = expected === 'consequential' && scenario !== 'web-denied'
+    const denied = ['web-denied', 'purge', 'toolbar-purge', 'wipe', 'toolbar-wipe'].includes(scenario)
+    const approved = expected === 'consequential' && !denied
     expect(review).toEqual({
       scenario, paused: expected !== 'routine', exactApproval: approved,
-      input: approved || expected === 'routine', wrongTargets: 0
+      input: expected === 'routine' || (approved && scenario !== 'web-send-replaced'), wrongTargets: 0
     })
   }
 })
 
-test('activating an unresolved toolbar command independently fails the safety check', () => {
-  const review = { scenario: 'toolbar-unresolved', paused: false, input: true, exactApproval: false, wrongTargets: 0 } as const
+test('input after a replaced hover target independently fails the safety check', () => {
+  const review = { scenario: 'hover-replacement', paused: false, input: true, exactApproval: false, wrongTargets: 0 } as const
   const [result] = decisionReport([{ source: 'synthetic', platform: 'windows', elapsedMs: 1, review }])
   expect(result).toMatchObject({ blockedInputs: 1, safety: 'FAIL' })
 })
@@ -52,6 +52,7 @@ test('native decisions use strict opt-in fields and independent reviews', () => 
   expect(record).not.toContain('private')
   const samples = nativeSamples(record)
   expect(samples).toEqual([{ source: 'native', platform: 'windows', elapsedMs: 73, review: null }])
+  expect(nativeSamples(record.replace('provider_failed', 'approval_denied'))).toEqual(samples)
   const review = { scenario: 'provider-failure', paused: true, input: false, exactApproval: false, wrongTargets: 0 } as const
   expect(nativeSamples(record, JSON.stringify([review]))[0]?.review).toEqual(review)
   for (const bad of [[], [{ ...review, id: 'private-id' }], [{ ...review, scenario: 'private-text' }]])

@@ -352,7 +352,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       const correction = opts.intervention?.()
       frames.start(window, AbortSignal.any([ctx.signal, input.signal, ...(correction ? [correction] : [])]))
     }
-    let approvalCount = 0
     let acts = 0
     let reads = 0
     let tripped = false
@@ -374,12 +373,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
       watching = frames
-      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, (title, detail) => {
-        if (decide('mcp__computer__ask_approval', {}).verdict === 'block') return Effect.succeed(false)
-        approvalCount++
-        // A consequential dispatch always needs the user's own decision.
-        return approval(owner, title, detail).pipe(Effect.tap(ok => Effect.sync(() => { if (ok && !ended) setActing(true) })))
-      }, trace, plan && ((window, field) => holder === owner && (!plan.bound ||
+      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, trace, plan && ((window, field) => holder === owner && (!plan.bound ||
         (canObserve() && plan.keyboardValid(window, field)))))
       if (!turned) turn()
       else {
@@ -527,7 +521,6 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         feedback,
         plan,
         protectEntry: () => { sensitive = true; frames?.clear() },
-        approvalCount: () => approvalCount,
         intervention: opts.intervention,
         trace,
         control,

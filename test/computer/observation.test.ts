@@ -194,12 +194,13 @@ describe('automatic desktop observations', () => {
   })
 
   for (const drift of ['unstable', 'identity', 'modal']) test('expands ambiguous control feedback on ' + drift, async () => {
-    let reads = 0
+    let reads = 0, inputSent = false
     const h = await harness({
+      invoke: async () => { inputSent = true; return 'invoked' },
       elementState: async () => ({ ...toggle, checked: ++reads > 1 && (drift !== 'unstable' || reads < 3),
         id: drift === 'identity' && reads === 3 ? 8 : 7 }),
-      actualForeground: async () => drift === 'modal' ? modal : fakeShot.window,
-      screenshot: async () => ({ ...fakeShot, window: drift === 'modal' ? modal : fakeShot.window })
+      actualForeground: async () => drift === 'modal' && inputSent ? modal : fakeShot.window,
+      screenshot: async () => ({ ...fakeShot, window: drift === 'modal' && inputSent ? modal : fakeShot.window })
     })
     const r = await h.reply()
     const result = await r.tool('click', { element: 7 })

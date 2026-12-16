@@ -15,24 +15,6 @@ import { BEGIN_OBSERVATION_JS, INTERACTIVE, observeShotJs, TARGET_WORLD, targetJ
 
 export class BrowserError extends Schema.TaggedError<BrowserError>()('BrowserError', { message: Schema.String, stale: Schema.optional(Schema.Boolean), refresh: Schema.optional(Schema.Boolean) }) {}
 
-export interface BrowserProposal {
-  action: 'click' | 'type' | 'press'
-  url: string
-  label: string
-  role: string
-  context: string
-  text?: string
-  submit?: boolean
-  submits?: boolean
-  /** Only set for the live, focused editor. */
-  editable?: boolean
-  /** null means a send was recognized but its details could not be established. */
-  send?: { account: string; recipient: string; content: string } | null
-  /** null means an overwrite was recognized without a unique, visible file and new content. */
-  replacement?: { account: string; file: string; content: string } | null
-  keys?: string
-}
-
 export interface BrowserGuards {
   /** The observation this pending action was planned against. */
   observation?: string
@@ -40,7 +22,6 @@ export interface BrowserGuards {
   onDispatch?: () => void
   beforeInput?: () => string | null
   canObserve?: () => boolean
-  authorize?: (proposal: BrowserProposal, signal: AbortSignal) => Promise<boolean>
 }
 
 export interface PageSnapshot {
@@ -148,6 +129,10 @@ const snapshotScript = (watch: boolean) => `(() => {
 
 export const SNAPSHOT_JS = snapshotScript(false)
 const WATCHED_SNAPSHOT_JS = snapshotScript(true)
+const OBSERVE_FOCUS_JS = `(() => {
+  ${BEGIN_OBSERVATION_JS}
+  return observation
+})()`
 
 // Check the original observation without replacing the refs. A form value or
 // checked state can change without a DOM mutation, so compare the redacted
@@ -406,7 +391,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       let waiting: Array<() => void> = []
       let casting = false
       // The token is random and lives only as long as the page and its owner.
-      let current: { observation: string; scale?: number; boundSession?: string; delegated?: boolean } | null = null
+      let current: { observation: string; boundSession?: string; delegated?: boolean } | null = null
+      let lastShot: { observation: string; scale: number; boundSession?: string } | null = null
+      // A reply that lost its observed page needs a fresh view before sending keys.
+      let invalidatedFor: BrowserOwner | null | undefined
       // Coalesce frames but always send the latest.
       let frameAt = 0
       let heldFrame: string | null = null
@@ -444,6 +432,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         Effect.tryPromise({ try: f, catch: (cause) => fail(`${what}: ${errorMessage(cause)}`) })
 
       const live = () => (guest && !guest.isDestroyed() ? guest : null)
+      const checkInput = (guards?: BrowserGuards) => Effect.suspend(() => {
+        const blocked = guards?.beforeInput?.()
+        return blocked ? Effect.fail(fail(blocked)) : Effect.void
+      })
 
       /** The browser panel may be closed; ask the window to open it and wait for the page. */
       const ensure = Effect.suspend(() => {
@@ -471,13 +463,17 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         )
       })
 
-      const cdp = (wc: WebContents, method: string, params: object = {}, guards?: BrowserGuards, observation?: string) =>
+      const anchor = (target: BrowserTarget) =>
+        target.x !== undefined && target.y !== undefined ? lastShot?.observation : current?.observation
+      const cdp = (wc: WebContents, method: string, params: object = {}, guards?: BrowserGuards, target?: BrowserTarget) =>
         attempt(method, async () => {
+          const observation = target?.observation
           const blocked = guards?.beforeInput?.()
           if (blocked) throw new Error(blocked)
           if (observation && current?.delegated && guards?.canObserve?.() === false)
             throw new Error('Read access to the observed page changed. Check the current state before continuing.')
-          if (live() !== wc || (observation && current?.observation !== observation) || (guards?.observation && guards.observation !== observation)) throw new Error('Browser tab changed.')
+          if (live() !== wc || (target?.observation && anchor(target) !== target.observation) ||
+              (guards?.observation && guards.observation !== current?.observation)) throw new Error('Browser tab changed.')
           if (!wc.debugger.isAttached()) wc.debugger.attach('1.3')
           // A hover can force a fresh target check that prevents the click.
           if (!('type' in params && params.type === 'mouseMoved')) guards?.onDispatch?.()
@@ -525,14 +521,45 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
       const isolated = <A>(wc: WebContents, code: string) =>
         within(wc.executeJavaScriptInIsolatedWorld(TARGET_WORLD, [{ code }]) as Promise<A>, scriptMs, 'The page')
-      const drop = (wc: WebContents, observation: string) => {
-        if (continuous && !wc.isDestroyed())
+      const drop = (wc: WebContents, observation: string, screenshot = false) => {
+        if ((continuous || screenshot) && !wc.isDestroyed())
           void Promise.resolve().then(() => isolated(wc, dropObservationJs(observation))).catch(() => {})
       }
+      const forgetShot = () => {
+        if (!lastShot) return
+        if (guest) drop(guest, lastShot.observation, true)
+        if (current?.observation === lastShot.observation) {
+          invalidatedFor = owner
+          current = null
+        }
+        lastShot = null
+      }
+      const checkShotPrivacy = (wc: WebContents) =>
+        checkPagePrivacy(wc, scriptMs).catch(error => {
+          forgetShot()
+          throw error
+        })
       const forget = () => {
+        forgetShot()
         if (current && guest) drop(guest, current.observation)
         current = null
       }
+      const invalidate = () => {
+        if (current) invalidatedFor = owner
+        forget()
+      }
+      const observeFocus = (wc: WebContents) =>
+        attempt('Checking keyboard focus', async signal => {
+          const by = owner, started = generation
+          const observation = await isolated<string>(wc, OBSERVE_FOCUS_JS)
+          if (!observation || live() !== wc || owner !== by || started !== generation || signal.aborted) {
+            if (observation) drop(wc, observation)
+            throw new Error('Browser tab changed.')
+          }
+          // Only the focus token leaves the isolated world.
+          current = { observation, boundSession: by?.sessionId }
+          return observation
+        })
       const snapshotOf = (wc: WebContents) =>
         attempt('Observing page', async signal => {
           const by = owner, started = generation
@@ -542,6 +569,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             throw new Error('Browser tab changed.')
           }
           current = { observation: snap.observation, boundSession: continuous ? by?.sessionId : undefined }
+          invalidatedFor = undefined
           return snap
         })
 
@@ -553,31 +581,13 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
       }
 
       const stale = (refresh = false) => new BrowserError({ refresh, message: 'The observed browser target changed or is unavailable. Check the current state before continuing.', stale: true })
-      type Point = BrowserPoint & Pick<BrowserProposal, 'url' | 'label' | 'role' | 'context' | 'submits' | 'editable' | 'send' | 'replacement'> & { protected?: boolean }
       const resolve = (wc: WebContents, target: BrowserTarget, check: Check, point?: BrowserPoint, expectedText?: string) =>
         Effect.gen(function* () {
-          if (!current || live() !== wc || target.observation !== current.observation) return yield* Effect.fail(stale())
-          const found = yield* attempt('Checking target', () => isolated<Point | null>(wc, targetJs(target, check, point && { x: point.x, y: point.y }, expectedText)))
-          if (current?.observation !== target.observation || live() !== wc) return yield* Effect.fail(stale())
+          if (!target.observation || live() !== wc || target.observation !== anchor(target)) return yield* Effect.fail(stale())
+          const found = yield* attempt('Checking target', () => isolated<BrowserPoint | null>(wc, targetJs(target, check, point && { x: point.x, y: point.y }, expectedText)))
+          if (anchor(target) !== target.observation || live() !== wc) return yield* Effect.fail(stale())
           if (!found) return yield* Effect.fail(stale(true))
           return found
-        })
-
-      const authorize = (guards: BrowserGuards | undefined, point: Point, action: Pick<BrowserProposal, 'action' | 'text' | 'keys' | 'submit'>) =>
-        Effect.gen(function* () {
-          const blocked = guards?.beforeInput?.()
-          if (blocked) return yield* Effect.fail(fail(blocked))
-          if (!guards?.authorize) return
-          const { url, label, role, context, submits, editable, send, replacement } = point
-          const allowed = yield* Effect.tryPromise({
-            try: (signal) => guards.authorize!({ ...action, text: point.protected ? undefined : action.text, url, label, role, context, submits, editable, send, replacement }, signal),
-            catch: () => fail('Could not verify browser authorization.')
-          })
-          if (!allowed && replacement === null)
-            return yield* Effect.fail(fail('Cannot verify the account, file and replacement content. Pause for the user to complete this overwrite manually.'))
-          if (!allowed) return yield* Effect.fail(fail(send === null
-            ? 'Cannot verify the sender, recipient and message. Pause for the user to complete this send manually.'
-            : 'The browser action was not authorized.'))
         })
 
       // The renderer animates independently. Never hold input for a CSS transition.
@@ -586,23 +596,23 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           if (onShow || casting || agentRecording) emit({ type: 'cursor', x, y, click })
         })
 
-      const mouseClick = (wc: WebContents, target: BrowserTarget, point: Point, check: 'click' | 'type', guards?: BrowserGuards) =>
+      const mouseClick = (wc: WebContents, target: BrowserTarget, point: BrowserPoint, check: 'click' | 'type', guards?: BrowserGuards) =>
         Effect.gen(function* () {
           const { x, y } = point
           yield* moveCursor(x, y)
           yield* resolve(wc, target, check, point)
-          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, guards, target.observation)
+          yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }, guards, target)
           // Hover handlers can open menus, move the target or replace the field.
           yield* resolve(wc, target, check, point)
           // Once the button is down, Stop must not strand it there.
           yield* Effect.uninterruptible(Effect.gen(function* () {
-            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, guards, target.observation)
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 }, guards, target)
             // A mousedown handler can change the form before click is fired.
-            // Release off the control if its identity or authorization changed.
+            // Release off the control if the target moved or input was interrupted.
             const release = (x: number, y: number) =>
               cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
             yield* resolve(wc, target, check, point).pipe(
-              Effect.flatMap(() => guards?.beforeInput?.() ? Effect.fail(stale()) : Effect.void),
+              Effect.andThen(checkInput(guards)),
               Effect.onError(() => release(-1, -1).pipe(Effect.ignore))
             )
             yield* release(x, y)
@@ -614,14 +624,10 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         Effect.gen(function* () {
           const { key, code, vk, modifiers, text } = yield* Effect.try({ try: () => parseKeys(combo), catch: (e) => fail(errorMessage(e)) })
           const base = { key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers }
-          const check = key === 'Enter' ? 'enter' : 'press'
-          if (!point) {
-            const focus = yield* resolve(wc, target, check)
-            yield* authorize(guards, focus, { action: 'press', keys: combo })
-            yield* resolve(wc, target, check, focus)
-          } else yield* resolve(wc, target, 'submit', point, expectedText)
+          if (point) yield* resolve(wc, target, 'submit', point, expectedText)
+          else yield* resolve(wc, target, 'press')
           yield* Effect.uninterruptible(Effect.gen(function* () {
-            yield* cdp(wc, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) }, guards, target.observation)
+            yield* cdp(wc, 'Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...base, ...(text ? { text, unmodifiedText: text } : {}) }, guards, target)
             yield* cdp(wc, 'Input.dispatchKeyEvent', { type: 'keyUp', ...base })
           }))
         })
@@ -632,20 +638,21 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           // Map the viewport to CSS pixels for clicks. Region captures and PNGs keep device resolution.
           const by = owner, started = generation
           const checkOwner = () => {
-            if (continuous && (live() !== wc || by !== owner || started !== generation || signal.aborted)) throw new Error('Browser tab changed.')
+            if (live() !== wc || by !== owner || started !== generation || signal.aborted) throw new Error('Browser tab changed.')
           }
-          await checkPagePrivacy(wc, scriptMs)
+          await checkShotPrivacy(wc)
           checkOwner()
+          if (!r) forgetShot()
           const shot = r ? null : await isolated<{ observation: string; width: number }>(wc, shotJs)
           const cssWidth = shot?.width
           let image: Electron.NativeImage
           try {
             checkOwner()
             image = await within(wc.capturePage(r), commandMs, 'The page')
-            await checkPagePrivacy(wc, scriptMs)
+            await checkShotPrivacy(wc)
             checkOwner()
           } catch (e) {
-            if (shot) drop(wc, shot.observation)
+            if (shot) drop(wc, shot.observation, true)
             throw e
           }
           const full = image.getSize().width
@@ -655,7 +662,9 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           let png: Uint8Array<ArrayBuffer> | undefined
           if (shot) {
             if (live() !== wc || by !== owner) throw new Error('Browser tab changed.')
-            current = { observation: shot.observation, scale: shot.width / width, boundSession: continuous ? by?.sessionId : undefined }
+            current = { observation: shot.observation, boundSession: by?.sessionId }
+            lastShot = { ...current, scale: shot.width / width }
+            invalidatedFor = undefined
           }
           return {
             observation: shot?.observation,
@@ -707,8 +716,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           Effect.suspend(() => {
             const wc = fromId(id)
             if (!wc || wc.getType() !== 'webview') return Effect.fail(fail('Not a browser view'))
+            invalidate()
             discardInitial?.()
-            forget()
             generation = Symbol()
             panelSession = null
             guestId = id
@@ -717,8 +726,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             wc.on('did-start-navigation', (event) => {
               if (guest === wc && event.isMainFrame) {
                 generation = Symbol()
+                invalidate()
                 discardInitial?.()
-                forget()
               }
             })
             agentRecording = false
@@ -730,8 +739,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
             })
             wc.once('destroyed', () => {
               if (guest === wc) {
+                invalidate()
                 discardInitial?.()
-                current = null
                 guest = null
               }
             })
@@ -741,10 +750,11 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
         setPanelSession: (id, sessionId) => Effect.sync(() => {
           if (id !== guestId || panelSession === sessionId) return
-          discardInitial?.()
           // status() promotes a quiet reservation before authorization and
           // hover. Its references still belong to the original panel session.
-          if (current?.boundSession !== undefined && current.boundSession !== sessionId) forget()
+          if ((current?.boundSession !== undefined && current.boundSession !== sessionId) ||
+              (lastShot?.boundSession !== undefined && lastShot.boundSession !== sessionId)) invalidate()
+          discardInitial?.()
           // The first explicit action promotes the reservation. Its renderer
           // acknowledgment can arrive while reading post-action feedback.
           if (sessionId !== owner?.sessionId) generation = Symbol()
@@ -755,8 +765,8 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
         // a busy panel instead of queuing behind another reply's operation.
         forgetObservation: (by, observation) => {
           if (owner !== by || current?.observation !== observation) return
-          if (discardInitial) discardInitial()
-          else forget()
+          invalidate()
+          discardInitial?.()
         },
         refreshObservation: (by, observation) => onPanel(Effect.suspend(() => {
           const wc = live()
@@ -788,6 +798,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           }
           const active = () => discardInitial === discard && !signal.aborted && live() === wc && !wc.isLoadingMainFrame?.()
           discardInitial = discard
+          forget()
           owner = by
           signal.addEventListener('abort', discard, { once: true })
           try {
@@ -804,6 +815,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
               return null
             }
             current = { observation: snapshot.observation, boundSession: by.sessionId, delegated: !!handoff }
+            invalidatedFor = undefined
             const valid = async () => {
               try {
                 if (active()) {
@@ -870,15 +882,19 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
         click: (input, guards) =>
           Effect.gen(function* () {
+            yield* checkInput(guards)
             const wc = yield* ensure
-            const scale = current?.scale
-            const target = input.ref
-              ? { ref: input.ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(input.ref)?.[1] }
-              : input.x !== undefined && input.y !== undefined && scale
-                ? { observation: input.observation, x: input.x * scale, y: input.y * scale }
-                : yield* Effect.fail(stale())
+            let target: BrowserTarget
+            if (input.ref) {
+              target = { ref: input.ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(input.ref)?.[1] }
+            } else {
+              const shot = lastShot
+              if (input.x === undefined || input.y === undefined || !shot ||
+                  (input.observation && input.observation !== shot.observation)) return yield* Effect.fail(stale())
+              yield* attempt('Checking screenshot privacy', () => checkShotPrivacy(wc))
+              target = { observation: shot.observation, x: input.x * shot.scale, y: input.y * shot.scale }
+            }
             const point = yield* resolve(wc, target, 'click')
-            yield* authorize(guards, point, { action: 'click' })
             const settle = yield* watchPage(wc, { kind: 'click', ref: target.ref, x: point.x, y: point.y })
             yield* mouseClick(wc, target, point, 'click', guards)
             yield* settle
@@ -897,15 +913,15 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
               guards = { ...original, beforeInput }
               if (submit || draft.refs[draft.index] !== ref || beforeInput()) return yield* Effect.fail(stale())
             }
+            yield* checkInput(guards)
             const wc = yield* ensure
             const target = { ref, observation: /^e([a-z0-9]+)-[0-9]+$/.exec(ref)?.[1], draft }
-            const point = yield* resolve(wc, target, 'type', undefined, submit ? text : undefined)
-            yield* authorize(guards, point, { action: 'type', text, submit })
+            const point = yield* resolve(wc, target, 'type')
             const settle = yield* watchPage(wc, submit ? { kind: 'navigation' } : { kind: 'type', ref, length: text.length }, submit ? 700 : 150)
             yield* mouseClick(wc, target, point, 'type', guards)
             yield* resolve(wc, target, 'select', point)
             yield* resolve(wc, target, 'insert', point)
-            yield* cdp(wc, 'Input.insertText', { text }, guards, target.observation)
+            yield* cdp(wc, 'Input.insertText', { text }, guards, target)
             if (submit) yield* pressKeys(wc, 'Enter', target, guards, point, text)
             yield* settle
             if (draft) {
@@ -920,20 +936,29 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
 
         press: (keys, observation, guards) =>
           Effect.gen(function* () {
+            yield* checkInput(guards)
             const wc = yield* ensure
+            const started = generation
+            let focus = observation ?? current?.observation ?? guards?.observation
             const settle = yield* watchPage(wc, { kind: /^(shift\+)?tab$/i.test(keys) ? 'tab' : 'navigation' }, 300)
-            yield* pressKeys(wc, keys, { observation }, guards)
+            if (live() !== wc || started !== generation) return yield* Effect.fail(stale())
+            if (!focus && invalidatedFor !== owner) {
+              yield* checkInput(guards)
+              focus = yield* observeFocus(wc)
+            }
+            yield* pressKeys(wc, keys, { observation: focus }, guards)
             yield* settle
             return yield* feedbackSnapshot(wc, guards)
           }).pipe(onPanel),
 
         scroll: (dy, guards) =>
           Effect.gen(function* () {
+            yield* checkInput(guards)
             const wc = yield* ensure
             const [w, h] = (yield* exec<[number, number]>(wc, '[innerWidth, innerHeight]'))
             const settle = yield* watchPage(wc, { kind: 'scroll' }, 350)
             yield* moveCursor(w / 2, h / 2)
-            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards, guards?.observation)
+            yield* cdp(wc, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: w / 2, y: h / 2, deltaX: 0, deltaY: dy }, guards)
             yield* settle
             // Scrolling is itself an explicit read. An approved read can include
             // the new viewport unless permission was revoked during settlement.
@@ -1020,6 +1045,7 @@ export class Browser extends Context.Service<Browser, BrowserApi>()('chat-v2/Bro
           }
           emit({ type: 'control', active: false, label: '', by: owner })
           forget()
+          if (invalidatedFor === by) invalidatedFor = undefined
           owner = null
         })
       }

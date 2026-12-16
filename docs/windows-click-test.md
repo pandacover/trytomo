@@ -8,6 +8,8 @@ bun test test/computer/windowsClick.test.ts test/computer/windowsStroke.test.ts 
 
 All three tests skip on other hosts. From WSL, use `bun.exe` to exercise the Windows code when the Windows Bun installation is on the path. The fixtures replace native input with recorders. They cannot measure live UI Automation provider latency, confirm how an app exposes its controls or verify the result of an edit.
 
+The shared dispatcher accepts ordinary observed targets and direct screenshot coordinates. The native fixtures also cover verified delivery when the adapter supplies a hit token. The semantic editor and toolbar prerequisites described in the [v0.1.63 investigation](resolve-pauses.md#historical-v0163-regression-cases) belong to that release.
+
 ## Clicks and toolbar controls
 
 `windowsClick.test.ts` compiles the production C# `PointAt`, click resolver and `Click` methods in a disposable directory. A synthetic UI Automation tree supplies the hit, ancestors, children, bounds and runtime IDs. Moving the simulated pointer can change the tree before the host checks it again. The recorder counts every simulated button press and release.
@@ -26,11 +28,11 @@ One synthetic document contains a Background swatch, a canvas, a Rectangle radio
 
 `windowsHistory.test.ts` compiles the production focus lookup and key guard. A stable edit field receives one simulated Ctrl+Z. The lookup omits the field name and value. The guard rechecks both the focused control and its editing scope, which identifies the enclosing document and window. A different document reusing the same field ID, a missing scope, a disabled or password field, a broken ancestor chain or a dialog must prevent delivery. A focused Undo button uses a separate check against the control at its screen point.
 
-Run `bun test test/computer/historyFocus.test.ts test/computer/editorShortcuts.test.ts` on any host. These dispatcher tests cover Undo and Redo in fields, canvases and timeline groups, plus activation of verified command buttons. They check platform-specific shortcuts, malformed key combinations and changes to focus or scope before delivery. A blocked shortcut must send no keys and must not retry.
+Run `bun test test/computer/historyFocus.test.ts test/computer/dispatch.test.ts` on any host. These dispatcher tests cover history shortcuts when the adapter can identify a focused document, regular keyboard input when it cannot, and changes to focus or scope before delivery.
 
 ## Inline color palettes
 
-The Windows host recognizes an unnamed, handleless UI Automation window containing up to 16 buttons. The swatches can sit directly beside the collapsed picker or inside one unnamed, noninteractive group beside it. The picker may come first or last. The shared dispatcher also requires a recognized editing panel between the row and its document. A process name, window title, CSS class or DOM ID cannot establish that context.
+The Windows host recognizes an unnamed, handleless UI Automation window containing up to 16 buttons. The swatches can sit directly beside the collapsed picker or inside one unnamed, noninteractive group beside it. The picker may come first or last. The host uses this structure to recheck a reported swatch during native delivery.
 
 The fixture covers the original one-swatch row, multiple swatches, a reversed row with a Fill color picker, and a Foreground row without an invokable wrapper. It replays these under an unfamiliar process name. An Account panel in a window titled Editor must fail. Overlapping targets, unexpected actions, missing or expanded pickers, and changes to the row or wrapper on hover must prevent input.
 

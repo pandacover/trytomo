@@ -7,7 +7,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ManagedRuntime } from 'effect'
-import { browserAuthorization } from '../../src/main/agent/browserApproval'
 import { Browser } from '../../src/main/services/Browser'
 
 const bench = process.argv.includes('--bench')
@@ -91,77 +90,23 @@ if (!process.versions.electron) {
         assert.deepEqual(await js('events'), allowed)
       }
 
-      // Exercise the real form extractor and approval policy on a local page.
-      // Supply the fixture's synthetic HTTPS origin at the policy boundary.
-      const cards = []
-      const authorize = browserAuthorization(async (_, detail) => { cards.push(detail); return true })
-      const guarded = { authorize: (p, signal) => authorize({ ...p, url: 'https://mail.test/draft' }, signal) }
       await reset()
-      await js(`form.action = 'https://mail.test/send'
-        form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Hello</textarea>')
-        recipient.remove()`)
-      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, guarded)))
-      assert.deepEqual(await js('events'), [])
-      assert.deepEqual(cards, [])
-
+      await js(`recipient.remove()
+        draft.innerText = '↪'
+        draft.onclick = () => events.push('custom action')`)
+      const custom = await run(b.snapshot)
+      await run(b.click({ ref: ref(custom, '↪') }))
+      await run(b.click({ ref: ref(await run(b.snapshot), 'Send') }))
+      assert.deepEqual(await js('events'), ['mousedown', 'custom action', 'mousedown', 'submit'])
       await reset()
-      await js(`draft.innerText = 'Compose'
-        form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Hello</textarea>')
-        document.body.insertAdjacentHTML('beforeend', '<output id="clock">12:00</output>')`)
-      const composing = await run(b.snapshot)
-      await js("clock.innerText = '12:01'")
-      await run(b.click({ ref: ref(composing, 'Compose') }, guarded))
-      await js('subject.focus()')
-      await run(b.press('Ctrl+A', (await run(b.snapshot)).observation, guarded))
-      assert.deepEqual(cards, [])
-      await run(b.press('Ctrl+Enter', (await run(b.snapshot)).observation, guarded))
-      assert.equal(cards.length, 1)
-      assert.match(cards[0], /Hello/)
-      assert.match(cards[0], /one@example.test/)
-      assert.match(cards[0], /alice/)
-      const prior = await js('events')
-      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, guarded)))
-      assert.deepEqual(await js('events'), prior)
-      assert.equal(cards.length, 1)
-
-      // Links cannot supply a file or content. A real replacement form must
-      // bind the same effect across implicit submission and direct activation.
+      await js('document.activeElement.blur(); events.length = 0')
+      await run(b.snapshot)
+      await run(b.press('Enter'))
+      assert.deepEqual(await js('events'), ['keydown'])
       await reset()
       await js(`form.innerHTML = '<a href="#replace">Overwrite</a>'`)
-      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Overwrite') }, guarded)))
-      assert.deepEqual(await js('events'), [])
-      assert.equal(cards.length, 1)
-      await js(`form.innerHTML = '<input aria-label="Target file" value="example.txt"><input aria-label="New content" value="revised"><button type="submit">Replace file</button>'
-        form.elements[1].focus()`)
-      await run(b.press('Enter', (await run(b.snapshot)).observation, guarded))
-      assert.equal(cards.length, 2)
-      assert.match(cards[1], /Overwrite "example.txt" as "alice"/)
-      assert.match(cards[1], /New content "revised"/)
-      const afterReplace = await js('events')
-      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Replace file') }, guarded)))
-      assert.deepEqual(await js('events'), afterReplace)
-      assert.equal(cards.length, 2)
-      const changeFile = browserAuthorization(async () => {
-        await js("form.elements[0].value = 'different.txt'")
-        return true
-      })
-      await js('events.length = 0')
-      await stale(b.click({ ref: ref(await run(b.snapshot), 'Replace file') }, {
-        authorize: (p, signal) => changeFile({ ...p, url: 'https://mail.test/draft' }, signal)
-      }))
-
-      // A valid draft must still match after the user decides. Changing a
-      // textarea's value does not fire a DOM mutation record.
-      await reset()
-      await js(`form.insertAdjacentHTML('beforeend', '<textarea aria-label="Message">Original</textarea>')`)
-      const changeBody = browserAuthorization(async (_, detail) => {
-        assert.match(detail, /Original/)
-        await js("form.querySelector('textarea').value = 'Different'")
-        return true
-      })
-      await stale(b.click({ ref: ref(await run(b.snapshot), 'Send') }, {
-        authorize: (p, signal) => changeBody({ ...p, url: 'https://mail.test/draft' }, signal)
-      }))
+      await run(b.click({ ref: ref(await run(b.snapshot), 'Overwrite') }))
+      assert.deepEqual(await js('events'), ['mousedown'])
 
       const start = await reset()
       assert.equal(await run(b.evaluate('return document.title')), 'Draft')
@@ -182,7 +127,7 @@ if (!process.versions.electron) {
         const snap = await run(b.snapshot)
         const refs = ['Recipient', 'Subject'].map(name => ref(snap, name))
         const deadline = performance.now() + 12_000
-        const fill = (index, guards = guarded) =>
+        const fill = (index, guards) =>
           b.type(refs[index], index ? 'Hello' : 'me@example.test', false, guards, { refs, index, deadline })
         return { fill, refs }
       }
@@ -194,9 +139,9 @@ if (!process.versions.electron) {
           for (const batch of [i % 2 === 0, i % 2 !== 0]) {
             const { refs, fill } = await plan()
             const start = performance.now()
-            const first = await run(batch ? fill(0) : b.type(refs[0], 'me@example.test', false, guarded))
+            const first = await run(batch ? fill(0) : b.type(refs[0], 'me@example.test', false))
             const midway = performance.now()
-            const last = await run(batch ? fill(1) : b.type(ref(first, 'Subject'), 'Hello', false, guarded))
+            const last = await run(batch ? fill(1) : b.type(ref(first, 'Subject'), 'Hello', false))
             ;(batch ? verified : separate).push(midway - start, performance.now() - midway)
             assert.ok(last.observation)
             assert.deepEqual(await js('[recipient.value,subject.value]'), ['me@example.test', 'Hello'])
@@ -229,8 +174,7 @@ if (!process.versions.electron) {
       for (const change of [
         "recipient.value = 'changed'", "subject.value = 'different'", "amount.value = '17'",
         'subject.replaceWith(subject.cloneNode(true))', "form.action = 'https://example.test/other'",
-        "document.body.insertAdjacentHTML('beforeend', '<dialog open>Attention</dialog>')",
-        "document.querySelector('[data-account]').dataset.account = 'bob'"
+        "document.body.insertAdjacentHTML('beforeend', '<dialog open>Attention</dialog>')"
       ]) {
         const draft = await plan()
         await run(draft.fill(0))
@@ -246,27 +190,17 @@ if (!process.versions.electron) {
       await reset()
       await js(`form.insertAdjacentHTML('beforeend', '<input type="button" value="Send draft">')`)
       const inputButton = await run(b.snapshot)
-      let subjectButton
-      await assert.rejects(run(b.click({ ref: ref(inputButton, 'Send draft') }, {
-        authorize: async proposal => { subjectButton = proposal; return false }
-      })))
-      assert.equal(subjectButton?.role, 'button')
-      assert.equal(subjectButton?.label, 'Send draft')
-      assert.deepEqual(await js('events'), [])
+      await run(b.click({ ref: ref(inputButton, 'Send draft') }))
+      assert.deepEqual(await js('events'), ['mousedown'])
 
       const down = await reset()
-      await js("send.onmousedown = () => amount.value = '900'; void 0")
+      await js("send.onmousedown = () => send.formAction = 'https://example.test/moved'; void 0")
       await stale(b.click({ ref: ref(down, 'Send') }), ['mousedown'])
-      await reset()
-      await js(`form.setAttribute('action', 'https://pay.test/pay')
-        send.insertAdjacentHTML('beforebegin', '<button formaction="https://pay.test/save">Save</button>')`)
-      let preview
-      const review = { authorize: async p => { preview = p.context; return false } }
-      await assert.rejects(run(b.click({ ref: ref(await run(b.snapshot), 'Send') }, review)))
-      assert.match(preview, /Destination: https:\/\/pay.test\/pay/)
-      await js('recipient.focus()')
-      await assert.rejects(run(b.press('Enter', (await run(b.snapshot)).observation, review)))
-      assert.match(preview, /Destination: https:\/\/pay.test\/save/)
+      const unrelated = await reset()
+      await js("draft.onmousemove = () => amount.value = '900'; void 0")
+      await run(b.click({ ref: ref(unrelated, 'Draft') }))
+      assert.equal(await js('amount.value'), '900')
+      assert.deepEqual(await js('events'), ['mousedown'])
       const reordered = await reset()
       await js('form.prepend(send); void 0')
       await stale(b.click({ ref: ref(reordered, 'Draft') }))
@@ -275,47 +209,34 @@ if (!process.versions.electron) {
       await stale(b.type(ref(replaced, 'Subject'), 'Wrong', false), ['mousedown'])
       assert.equal(await js('form.elements[2].value'), 'First')
 
-      for (const mutate of [
-        "recipient.value = 'other@example.test'",
-        "amount.value = '1200'",
-        "form.elements[5].value = 'different@example.test'",
-        "document.querySelector('div').dataset.account = 'bob'",
-        "document.querySelector('div').setAttribute('aria-label', 'Account Bob')",
-        "send.style.transform = 'translateY(80px)'"
-      ]) {
-        const snap = await reset()
-        let prompts = 0
-        await stale(b.click({ ref: ref(snap, 'Send') }, {
-          authorize: async (proposal) => {
-            prompts++
-            assert.equal(proposal.label, 'Send')
-            assert.match(proposal.context, /one@example.test/)
-            assert.match(proposal.context, /12/)
-            assert.match(proposal.context, /Alice/)
-            await js(mutate)
-            return true
-          }
-        }))
-        assert.equal(prompts, 1)
-      }
-
       await reset()
       await js('recipient.focus()')
-      const focused = await run(b.snapshot)
-      await stale(b.press('Enter', focused.observation, {
-        authorize: async () => { await js('amount.focus()'); return true }
-      }))
+      await run(b.snapshot)
+      await js('amount.focus()')
+      await stale(b.press('Enter'))
 
-      // The pointer itself can trigger a popup after the user approves.
+      // Hover can put a different control under the pointer.
       const hover = await reset()
       await js("document.onmousemove = () => document.body.appendChild(document.createElement('dialog')).showModal(); void 0")
       await stale(b.click({ ref: ref(hover, 'Send') }))
 
       await reset()
       const point = await js('({x: draft.offsetLeft + 5, y: draft.offsetTop + 5})')
-      const stable = await run(b.screenshot())
-      await run(b.click({ ...point, observation: stable.observation }))
+      await run(b.screenshot())
+      await run(b.click(point))
       assert.deepEqual(await js('events'), ['mousedown'])
+
+      await reset()
+      await js(`form.insertAdjacentHTML('afterend', '<canvas id="surface" width="400" height="160"></canvas>')`)
+      const canvas = await js(`(() => {
+        const rect = document.querySelector('#surface').getBoundingClientRect()
+        return { x: rect.left + 30, y: rect.top + 30 }
+      })()`)
+      await run(b.screenshot())
+      const firstClick = await run(b.click(canvas))
+      await run(b.click({ x: canvas.x + 20, y: canvas.y + 20 }, { observation: firstClick.observation }))
+      assert.deepEqual(await js('events'), ['mousedown', 'mousedown'])
+
       await reset()
       const shot = await run(b.screenshot())
       await js("draft.style.transform = 'translateY(80px)'")
@@ -330,14 +251,10 @@ if (!process.versions.electron) {
       const privateData = /sensitive-password|4111111111111111|932641/
       assert.ok(!privateData.test(JSON.stringify(protectedSnap)), 'Protected snapshot values must be omitted')
       assert.ok(ref(protectedSnap, 'Subject'))
-      let proposed
-      await assert.rejects(run(b.click({ ref: ref(protectedSnap, 'Send') }, {
-        authorize: async (proposal) => { proposed = proposal; return false }
-      })))
-      assert.ok(proposed)
-      assert.ok(!privateData.test(JSON.stringify(proposed)), 'Protected approval values must be omitted')
+      await assert.rejects(run(b.screenshot()))
+      await assert.rejects(run(b.evaluate('return document.querySelector(\'input[type="password"]\').value')))
       assert.deepEqual(await js('events'), [])
-      console.log('PASS — real browser input, stale targets, changed approvals, protected fields')
+      console.log('PASS — model-directed browser input, stale targets, verified drafts and protected fields')
     } finally {
       await rt.dispose()
       host.destroy()

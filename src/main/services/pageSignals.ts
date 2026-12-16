@@ -44,19 +44,23 @@ export const WATCH_PAGE_JS = `
 `
 
 export const changeProbeJs = (observation: string) => `(() => {
-  const state = globalThis[Symbol.for('tomo.observation')]
-  if (!state?.changes || state.observation !== ${JSON.stringify(observation)}) return null
+  const observation = ${JSON.stringify(observation)}
+  const page = globalThis[Symbol.for('tomo.observation')]
+  const state = page?.observation === observation ? page : globalThis[Symbol.for('tomo.screenshot')]
+  if (!state?.changes || state.observation !== observation) return null
   return { ...state.changes(), initiallyBusy: state.pending }
 })()`
 
 // Cleanup can race a replacement observation. Only the original token may
 // detach its DOM observer and release the references in this isolated world.
 export const dropObservationJs = (observation: string) => `(() => {
-  const key = Symbol.for('tomo.observation')
-  const state = globalThis[key]
-  if (state?.observation === ${JSON.stringify(observation)}) {
-    state.stop()
-    delete globalThis[key]
+  for (const name of ['tomo.observation', 'tomo.screenshot']) {
+    const key = Symbol.for(name)
+    const state = globalThis[key]
+    if (state?.observation === ${JSON.stringify(observation)}) {
+      state.stop()
+      delete globalThis[key]
+    }
   }
 })()`
 

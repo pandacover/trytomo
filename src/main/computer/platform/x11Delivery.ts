@@ -78,13 +78,14 @@ def xcheck(point=None, at_point=False):
     if at_point and _pointer() != point:
         moved = False
         fail('target_changed')
-    if (not req['pid'] or req['pid'] == req['ownerPid'] or
+    pid = req.get('pid')
+    if ((not pid and not req.get('raw')) or pid == req['ownerPid'] or
             _property(_root, '_NET_ACTIVE_WINDOW') != [_client.value] or
-            _property(_client, '_NET_WM_PID') != [req['pid']]):
+            (pid and _property(_client, '_NET_WM_PID') != [pid])):
         fail('target_changed')
     title = _property(_client, '_NET_WM_NAME')
     if title is not None and title != req['window']['title'].encode('utf-8'): fail('target_changed')
-    if (_atom('_NET_WM_STATE_MODAL') in (_property(_client, '_NET_WM_STATE') or []) or
+    if not req.get('raw') and (_atom('_NET_WM_STATE_MODAL') in (_property(_client, '_NET_WM_STATE') or []) or
             _atom('_NET_WM_WINDOW_TYPE_DIALOG') in (_property(_client, '_NET_WM_WINDOW_TYPE') or [])):
         fail('unsafe_ancestor')
     width, height = _ref(ct.c_uint), _ref(ct.c_uint)
@@ -94,7 +95,7 @@ def xcheck(point=None, at_point=False):
     if (ox, oy, width[0], height[0]) != tuple(req['window']['bounds'][k] for k in ('x','y','width','height')):
         fail('target_changed')
     _focused()
-    if point is not None:
+    if point is not None and not req.get('raw'):
         # Walk the actual stacking order through window manager decorations.
         # An overlay need not take focus to intercept a pointer event.
         current = _root
@@ -109,6 +110,15 @@ def xcheck(point=None, at_point=False):
             moved = False
             fail('target_changed')
     check()
+
+def point_owner(point):
+    current = _root
+    for _ in range(32):
+        _, _, child = _translate(_root, current, *point)
+        if not child: return current.value
+        current = ct.c_ulong(child)
+        if _property(current, '_NET_WM_PID') == [req['ownerPid']]: fail('target_changed')
+    fail('target_changed')
 
 _modifiers = {'ctrl':'Control_L', 'alt':'Alt_L', 'shift':'Shift_L', 'super':'Super_L', 'cmd':'Super_L'}
 
@@ -178,6 +188,7 @@ def click(verify):
     if not button or count not in (1,2,3) or any(k not in _modifiers for k in mods): fail('ambiguous')
     xcheck(point)
     before = _pointer()
+    raw_owner = point_owner(point) if req.get('raw') else None
     names = [_modifiers[k] for k in mods]
     codes = _codes(names)
     verify()
@@ -189,6 +200,7 @@ def click(verify):
     for n in range(count):
         time.sleep(.05 if n else .03)
         xcheck(point, True)
+        if raw_owner is not None and point_owner(point) != raw_owner: fail('target_changed')
         try:
             verify()
         finally:

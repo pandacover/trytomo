@@ -94,7 +94,7 @@ app.whenReady().then(async () => {
             verdict: /^mcp__browser__(snapshot|type|click|press|scroll)$/.test(name) ? 'allow' : 'block' }),
           ask: async () => { prompts++; return false }
         },
-        allowsSubmission: () => false, interrupted: () => null, intervention: () => controller.signal
+        interrupted: () => null, intervention: () => controller.signal
       })
       if (long) await pool.closeAllConnections()
       stage = 'reply'

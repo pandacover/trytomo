@@ -48,7 +48,7 @@ async function fixture(monitor = false) {
         : { rule: 'browser.act', verdict: 'ask', title: '', detail: '' },
       ask: async () => { state.prompts++; return true }
     },
-    interrupted: () => state.correction, intervention: () => state.intervention.signal, allowsSubmission: () => false
+    interrupted: () => state.correction, intervention: () => state.intervention.signal
   }))
   const observe = () => startObservation({
     source: 'browser', prepare: tools.module.initialObservation!
