@@ -121,6 +121,33 @@ test('two retained element IDs for one native control cannot repeat the same unc
     .toMatchObject({ _tag: 'Failure', failure: { reason: 'repeat_blocked' } })
 })
 
+const invokeAtPoint: Input = { kind: 'invoke', id: 1 }
+const clickAtPoint: Input = { kind: 'click', x: 50, y: 50, button: 'left', count: 1, modifiers: [] }
+
+for (const [first, retry] of [[invokeAtPoint, clickAtPoint], [clickAtPoint, invokeAtPoint]] as const) {
+  test(`uncertain ${first.kind} blocks an equivalent ${retry.kind} until the outcome is checked`, async () => {
+    const { p } = fakePlatform({
+      elementState: async id => ({ ...control, id }),
+      pointAt: async () => ({ window, control })
+    })
+    const dispatch = makeDispatch(p)
+    const sent: Delivery[] = []
+    const run = (input: Input) => Effect.runPromise(Effect.result(dispatch(window, input, () => true, async delivery => {
+      sent.push(delivery)
+      if (sent.length === 1) throw Error('Lost response after the first press')
+    })))
+
+    expect(await run(first)).toMatchObject({ _tag: 'Failure', failure: { reason: 'uncertain_delivery' } })
+    expect(await run(retry)).toMatchObject({ _tag: 'Failure', failure: { reason: 'repeat_blocked' } })
+    expect(sent).toHaveLength(1)
+    expect((await run({ ...clickAtPoint, count: 2 }))._tag).toBe('Success')
+    dispatch.beginReview()(window)
+    expect((await run(retry))._tag).toBe('Success')
+    expect(sent).toHaveLength(3)
+    expect(sent[first.kind === 'invoke' ? 0 : 2]).toEqual({ hitId: 'hit', point: { x: 50, y: 50 } })
+  })
+}
+
 test('an observation begun while an input is still in flight cannot clear later uncertainty', async () => {
   const { p } = fakePlatform()
   const dispatch = makeDispatch(p)

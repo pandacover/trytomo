@@ -128,7 +128,11 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
     }).pipe(Effect.catch(fail))
     const delivery: Delivery = yield* read
     const owner = ownerKey(window)
-    const action = actionKey(op, nativeId)
+    const actions = [actionKey(op, nativeId)]
+    // A point-resolved invocation sends an ordinary left click. Keep its
+    // element key too, in case a later lookup cannot resolve the point.
+    if (op.kind === 'invoke' && delivery.point)
+      actions.push(actionKey({ kind: 'click', ...delivery.point, button: 'left', count: 1, modifiers: [] }))
     const sent = yield* Effect.tryPromise({
       try: async signal => {
         const check = () => { if (signal.aborted || !active()) reject('stopped') }
@@ -141,18 +145,20 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
         if (usedObservation && !canInspect()) reject('target_changed')
 
         let pending = attempts.get(owner)
-        if (pending?.has(action)) reject('repeat_blocked')
+        if (actions.some(action => pending?.has(action))) reject('repeat_blocked')
         if (!pending) attempts.set(owner, pending = new Map())
-        pending.set(action, null)
+        for (const action of actions) pending.set(action, null)
+        let uncertainty: number | undefined
         try {
-          const result = await send(delivery)
-          pending.delete(action)
-          return result
+          return await send(delivery)
         } catch (error) {
-          if (error instanceof DesktopInputError || error instanceof DispatchFailure) pending.delete(action)
-          else pending.set(action, ++latestUncertainty)
+          if (!(error instanceof DesktopInputError || error instanceof DispatchFailure)) uncertainty = ++latestUncertainty
           throw error
         } finally {
+          for (const action of actions) {
+            if (uncertainty === undefined) pending.delete(action)
+            else pending.set(action, uncertainty)
+          }
           if (!pending.size) attempts.delete(owner)
         }
       },
