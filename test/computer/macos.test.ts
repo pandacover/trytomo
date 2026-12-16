@@ -114,9 +114,9 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     const ext = app(77, 'Notes', state.front.title === 'Travel' ? open.reverse() : open)
     const own = app(OWN_PID, 'Tomo', ['Tomo'])
     const Application = () => ({
-      processes: { whose: (query: { frontmost?: boolean; unixId?: number }) =>
+      processes: { whose: (query: { frontmost?: boolean; unixId?: number }) => () =>
         query.frontmost ? [state.front.pid === OWN_PID ? own : ext] :
-          query.unixId ? [query.unixId === 77 ? ext : own] : () => [own, ext] },
+          query.unixId ? [query.unixId === 77 ? ext : own] : [own, ext] },
       keystroke: (value: string, options?: object) => {
         state.strokes.push(options ? 'Cmd+A' : value)
         if (state.cancelAt === 'typing' && !options) void p.cancel!()
@@ -146,7 +146,7 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
     const $ = {
       AXUIElementCreateSystemWide: () => ({}),
       AXUIElementCreateApplication: () => ['focus','partial'].includes(state.axFault) ? {} :
-        {AXFocusedWindow: state.axFault === 'owner' ? {...axWindow} : axWindow},
+        {get AXFocusedWindow() { return state.axFault === 'owner' ? {...axWindow} : axWindow }},
       AXUIElementCopyElementAtPosition: (_: unknown, _x: number, _y: number, out: Out) => {
         clock += state.hitCost
         state.hitMs += state.hitCost
@@ -179,10 +179,13 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
       },
       CFEqual: (a: unknown, b: unknown) => a === b,
       NSEvent: { doubleClickInterval: 0.5 },
+      NSData: { data: new Uint8Array() },
+      NSDictionary: { dictionary: {} },
       NSWorkspace: { sharedWorkspace: { frontmostApplication: { processIdentifier: state.front.pid } } },
       NSFileManager: { defaultManager: {
         fileExistsAtPath: existsSync,
-        createFileAtPathContentsAttributes: (path: string) => {
+        createFileAtPathContentsAttributes: (path: string, data: Uint8Array, attributes: object) => {
+          if (!(data instanceof Uint8Array) || !attributes) throw Error('Invalid Foundation arguments')
           if (dead) throw Error('dead')
           writeFileSync(path, '')
           return true
@@ -611,6 +614,28 @@ describe('macOS native point lookup', () => {
       expect(steps.at(-1)).toMatchObject({phase:loseAfter === 'ack' ? 'up' : loseAfter, path:'pixel', cause:'helper_failed'})
       expect(state.events).toEqual(loseAfter === 'hover' ? [5] : [5,1,2])
       expect(state.held).toBe(false)
+    }
+  })
+
+  test('repeat presses recheck a retained AX window even when System Events would miss the interval', async () => {
+    for (const change of ['none', 'sheet', 'modal', 'geometry', 'owner', 'covered'] as const) {
+      const { p, state } = mac(notes, owner => {
+        Object.assign(owner, { AXTitle: notes.title, AXModal: false, AXSubrole: 'AXStandardWindow', AXChildren: children() })
+        state.afterRelease = () => {
+          state.windowCost = 600
+          if (change === 'sheet') owner.AXChildren = children({ AXRole: 'AXSheet' })
+          if (change === 'modal') owner.AXModal = true
+          if (change === 'geometry') owner.AXPosition = { x: 12, y: 0 }
+          if (change === 'owner') state.axFault = 'owner'
+          if (change === 'covered') state.covered = true
+        }
+        return {}
+      })
+      await p.restoreFocus()
+      const click = p.click(10, 10, 'left', 2)
+      if (change === 'none') await click
+      else await expect(click).rejects.toThrow('may have been delivered')
+      expect(state.events).toEqual(change === 'none' ? [5,1,2,1,2] : [5,1,2])
     }
   })
 

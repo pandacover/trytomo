@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { makeControl } from '../../src/main/computer/control'
+import { MAC_TREE } from '../../src/main/computer/platform/macScripts'
 import { makeMacPlatform, type MacTool } from '../../src/main/computer/platform/macos'
 import { ElementLookupError, type Platform } from '../../src/main/computer/platform/types'
 import { verifyDetailed } from '../../src/main/computer/verification'
@@ -45,7 +46,7 @@ const fixture = () => {
       uiElements: collection(state.malformed ? [panel, { role: (): string => 'AXUnknown' }] : [panel])
     }
     const app = { unixId: () => 70, name: () => 'Editor', windows: collection([win]) }
-    const Application = () => ({ processes: { whose: () => [app] } })
+    const Application = () => ({ processes: { whose: () => () => [app] } })
     const ObjC = { import() {}, deepUnwrap: (x: unknown) => x, castRefToObject: (x: unknown) => x }
     const $ = {
       NSScreen: { screens: { count: 1, objectAtIndex: () => ({ frame: { origin: {x:0,y:0}, size:{width:800,height:600} } }) } },
@@ -59,6 +60,53 @@ const fixture = () => {
   const p = makeMacPlatform({ ownerPid: 42, run })
   return { p, state, c: makeControl(p) }
 }
+
+describe('native macOS name search', () => {
+  // JXA bridges some NSUInteger counts as decimal strings. This shape
+  // previously tripped the 20,000-node limit at the second level.
+  const scan = (fault?: 'missing' | 'reordered') => {
+    const list = (items: unknown[]) => ({
+      count: String(items.length), objectAtIndex: (i: number) => items[i],
+      isKindOfClass: (kind: string) => kind === 'array'
+    })
+    const str = (text: string) => ({ text, isKindOfClass: (kind: string) => kind === 'string' })
+    const item = (role: string, label = '', children: unknown[] = []) =>
+      list([str(role), str(''), str(label), list(children)])
+    const controls = Array.from({ length: 243 }, (_, i) => item('AXCheckBox', i === 242 ? 'Index' : 'Other'))
+    const groups = Array.from({ length: 100 }, (_, i) => item('AXGroup', '', i === 99 ? controls : []))
+    const win = item('AXWindow', '', groups)
+    const $ = Object.assign((keys: string[]) => keys, {
+      NSString: { class: 'string' }, NSArray: { class: 'array' },
+      AXUIElementCreateApplication: () => ({}),
+      AXUIElementCopyAttributeValue: (_node: unknown, key: string, out: unknown[]) => {
+        out[0] = key === 'AXWindows' ? list([win]) : str('Project')
+        return 0
+      },
+      AXUIElementCopyMultipleAttributeValues: (node: unknown, _keys: string[], _flags: number, out: unknown[]) => {
+        out[0] = node
+        return fault === 'missing' && node === controls[4] ? -25202 : 0
+      }
+    })
+    const ObjC = { import() {}, bindFunction() {}, unwrap: (v: {text: string}) => v.text }
+    const el = { role: () => fault === 'reordered' ? 'AXButton' : 'AXCheckBox' }
+    const root = { uiElements: { 99: { uiElements: { 242: el } } } }
+    return new Function('ObjC', '$', 'Ref', 'root', `
+      ${MAC_TREE}
+      const paths = [];
+      const complete = searchControls(root,{pid:70,title:'Project'},Date.now()+1000,['index'],
+        (element,role,path) => { paths.push(path); });
+      return {paths,complete};
+    `)(ObjC, $, () => [], root)
+  }
+
+  test('materializes just the matching path among hundreds of controls', () => {
+    expect(scan()).toEqual({ paths: [[99, 242]], complete: true })
+  })
+  test('an unreadable sibling or changed role cannot establish uniqueness', () => {
+    expect(scan('missing')).toEqual({ paths: [[99, 242]], complete: false })
+    expect(scan('reordered')).toEqual({ paths: [], complete: false })
+  })
+})
 
 describe('retained macOS controls', () => {
   test('a stable native checkbox toggles once and stays open on retry', async () => {

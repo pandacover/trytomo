@@ -15,7 +15,9 @@ export const MAC_WINDOWS = `
     if (details) details.number = number;
     return { pid, process:p.name(), title, id:pid + ':' + (number || title) };
   };
-  const frontProcess = () => se.processes.whose({ frontmost:true })[0];
+  // Resolve the process once per check. Replaying a lazy System Events query
+  // for every attribute can exhaust the double-click interval.
+  const frontProcess = () => se.processes.whose({ frontmost:true })()[0];
   const describe = (p,w,details) => {
     const info = windowRef(p,w,details);
     const modal = attr(w,'AXModal'), subrole = attr(w,'AXSubrole');
@@ -26,14 +28,17 @@ export const MAC_WINDOWS = `
       if (details) details.sheets = sheets;
       if (sheets.length) info.modal = true;
     } catch (_) {}
+    try {
+      const [x,y] = w.position(), [width,height] = w.size();
+      info.bounds = { x, y, width, height };
+    } catch (_) {}
+    return withScreen(info);
+  };
+  const withScreen = info => {
     ObjC.import('AppKit');
     const screens = $.NSScreen.screens;
     const top = screens.objectAtIndex(0).frame.size.height;
-    let x=0, y=0, width=1, height=1;
-    try {
-      [x,y] = w.position(); [width,height] = w.size();
-      info.bounds = { x, y, width, height };
-    } catch (_) {}
+    const {x,y,width,height} = info.bounds || {x:0,y:0,width:1,height:1};
     let best = -1;
     for (let i=0; i<screens.count; i++) {
       const f = screens.objectAtIndex(i).frame;
@@ -48,7 +53,7 @@ export const MAC_WINDOWS = `
     return info;
   };
   const findWindow = ref => {
-    const p = se.processes.whose({ unixId:ref.pid })[0];
+    const p = se.processes.whose({ unixId:ref.pid })()[0];
     const matches = p.windows().filter(w => windowRef(p,w).id === ref.id);
     if (matches.length !== 1) throw new Error('Window is closed or ambiguous. Check list_windows.');
     return {p, w:matches[0]};
@@ -184,6 +189,77 @@ const MAC_SEARCH = `
     }
     return complete && Date.now() < deadline;
   };
+  const atPath = (root,path) => {
+    let el = root;
+    for (const index of path) el = el.uiElements[index] || el.uiElements()[index];
+    return el;
+  };
+  // System Events can take several Apple events per node. For named queries
+  // read the AX tree in one call per node, then resolve only candidate paths
+  // through the same System Events window used for input and verification.
+  const searchControls = (root,target,deadline,words,visit) => {
+    const fallback = () => walkControls(root,deadline,visit);
+    if (!words.length || !target.title || typeof Ref !== 'function') return fallback();
+    const readAX = (node,key) => {
+      const out = Ref(), err = $.AXUIElementCopyAttributeValue(node,key,out);
+      if (err === -25205 || err === -25212) return null;
+      if (err) throw new Error('Incomplete AX read');
+      return out[0];
+    };
+    const string = value => value && value.isKindOfClass($.NSString.class) ? ObjC.unwrap(value) : '';
+    let windowAX;
+    try {
+      ObjC.import('Cocoa');
+      ObjC.bindFunction('AXUIElementCreateApplication',['id',['int']]);
+      ObjC.bindFunction('AXUIElementCopyAttributeValue',['int',['id','id','id*']]);
+      ObjC.bindFunction('AXUIElementCopyMultipleAttributeValues',['int',['id','id','long','id*']]);
+      const windows = readAX($.AXUIElementCreateApplication(target.pid),'AXWindows');
+      for (let i = 0; i < windows.count; i++) {
+        const candidate = windows.objectAtIndex(i);
+        if (string(readAX(candidate,'AXTitle')) !== target.title) continue;
+        if (windowAX) return fallback();
+        windowAX = candidate;
+      }
+    } catch (_) { return fallback(); }
+    if (!windowAX) return fallback();
+    const keys = $(['AXRole','AXTitle','AXDescription','AXChildren']);
+    const queue = [{node:windowAX,path:[]}];
+    let complete = true;
+    for (let head = 0; head < queue.length; head++) {
+      if (Date.now() >= deadline) return false;
+      const {node,path} = queue[head];
+      try {
+        const out = Ref();
+        if ($.AXUIElementCopyMultipleAttributeValues(node,keys,0,out)) {
+          if (!head) return fallback();
+          complete = false;
+          continue;
+        }
+        const row = out[0], role = string(row.objectAtIndex(0));
+        if (!role) complete = false;
+        // The bulk API can return a per-attribute error. Distinguish a leaf
+        // from a failed branch before inferring that a match is unique.
+        let children = row.objectAtIndex(3);
+        if (!children.isKindOfClass($.NSArray.class)) children = readAX(node,'AXChildren');
+        // JXA can expose NSUInteger as a decimal string.
+        const count = children ? Number(children.count) : 0;
+        if (count) {
+          if (path.length >= 64 || queue.length + count > 20000) return false;
+          for (let i = 0; i < count; i++)
+            queue.push({node:children.objectAtIndex(i),path:path.concat(i)});
+        }
+        if (!head || !role) continue;
+        const labels = [string(row.objectAtIndex(1)),string(row.objectAtIndex(2))];
+        if (role === 'AXStaticText') labels.push(string(readAX(node,'AXValue')));
+        if (!['AXSheet','AXDialog','AXSystemDialog'].includes(role) &&
+            !labels.some(name => words.every(word => name.toLowerCase().includes(word)))) continue;
+        const el = atPath(root,path);
+        if (el.role() !== role) { complete = false; continue; }
+        if (visit(el,role,path) === false) return false;
+      } catch (_) { complete = false; }
+    }
+    return complete && Date.now() < deadline;
+  };
   const identityKey = (role,name,identifier) => JSON.stringify([role,name,identifier || null]);
 `
 
@@ -195,8 +271,7 @@ export const MAC_RESOLVE = MAC_SEARCH + `
     (attr(el,'AXIdentifier') || null) === ref.identifier;
   let el, current, newPath;
   try {
-    el = w;
-    for (const index of ref.path) el = el.uiElements[index] || el.uiElements()[index];
+    el = atPath(w,ref.path);
     if (el && matches(el,el.role())) current = readControl(el,ref.role,ref.name);
   } catch (_) {}
   const moved = !current || ['x','y','width','height'].some(key => current[key] !== ref.bounds[key]);
@@ -206,7 +281,7 @@ export const MAC_RESOLVE = MAC_SEARCH + `
   if (moved) {
     if (!ref.unique) return null;
     let match, duplicate = false;
-    const complete = walkControls(w,deadline,(candidate,role,path) => {
+    const complete = searchControls(w,ref.window,deadline,ref.name ? [ref.name.toLowerCase()] : [],(candidate,role,path) => {
       if (!matches(candidate,role)) return;
       if (match) { duplicate = true; return false; }
       match = candidate;
@@ -301,7 +376,7 @@ export const MAC_TREE = MAC_SEARCH + `
   const enumerate = (w, target, words, max, deadline, panelFor) => {
     const out = [], all = new Map(), counts = new Map(); let modal = !!target.modal;
     const want = new Set(['AXButton','AXToggleButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar','AXForm']);
-    const complete = walkControls(w,deadline,(el,role,path,bulkName) => {
+    const complete = searchControls(w,target,deadline,words,(el,role,path,bulkName) => {
       if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
       if (!want.has(role)) return;
       const name = typeof bulkName === 'string' && bulkName ? bulkName.slice(0,120) : label(el);

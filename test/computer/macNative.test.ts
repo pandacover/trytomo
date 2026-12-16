@@ -2,14 +2,32 @@
 import { expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { makeControl, sameRect } from '../../src/main/computer/control'
 import { makeMacPlatform } from '../../src/main/computer/platform/macos'
+import { MAC_MARKER } from '../../src/main/computer/platform/macHit'
 import type { WindowInfo } from '../../src/main/computer/platform/types'
 import { verifyDetailed } from '../../src/main/computer/verification'
+
+// Exercise the real Objective-C bridge on macOS CI without any UI permissions.
+test.skipIf(process.platform !== 'darwin')('JXA can create the native press and phase markers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tomo-marker-'))
+  const marker = join(dir, 'held')
+  try {
+    const result = execFileSync('osascript', ['-l', 'JavaScript', '-e', `
+      ObjC.import('Foundation');
+      ${MAC_MARKER}
+      const marker = ${JSON.stringify(marker)};
+      mark(marker + '.1.down') && mark(marker) && files.removeItemAtPathError(marker, null)
+    `], { encoding: 'utf8' })
+    expect(result.trim()).toBe('true')
+    expect(statSync(marker, { throwIfNoEntry: false })).toBeUndefined()
+    expect(statSync(marker + '.1.down').size).toBe(0)
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
 
 const enabled = process.platform === 'darwin' && process.env.TOMO_MAC_INPUT_TEST === '1'
 test.skipIf(!enabled)('AppKit receives one toggle, a row selection and a double-click', async () => {
@@ -17,8 +35,17 @@ test.skipIf(!enabled)('AppKit receives one toggle, a row selection and a double-
     'ObjC.import("ApplicationServices"); $.AXIsProcessTrusted()'], { encoding: 'utf8' }).trim()
   if (trusted !== 'true') throw Error('The test process needs macOS Accessibility access. No fixture or input started.')
   const dir = mkdtempSync(join(tmpdir(), 'tomo-input-test-'))
-  const binary = join(dir, 'Editor')
+  const app = join(dir, 'Editor.app')
+  const binary = join(app, 'Contents/MacOS/Editor')
   try {
+    // Launch Services can reliably activate a bundle even when a bare
+    // executable started by a background test runner cannot claim focus.
+    mkdirSync(join(app, 'Contents/MacOS'), { recursive: true })
+    writeFileSync(join(app, 'Contents/Info.plist'), `<plist version="1.0"><dict>
+      <key>CFBundleExecutable</key><string>Editor</string>
+      <key>CFBundleIdentifier</key><string>com.tomo.inputfixture</string>
+      <key>CFBundlePackageType</key><string>APPL</string>
+    </dict></plist>`)
     execFileSync('swiftc', [join(import.meta.dir, 'fixtures/Editor.swift'), '-o', binary], { timeout: 60000 })
     const fixture = spawn(binary, [], { stdio: ['ignore', 'pipe', 'inherit'] })
     const lines = createInterface({ input: fixture.stdout })[Symbol.asyncIterator]()
@@ -35,7 +62,12 @@ test.skipIf(!enabled)('AppKit receives one toggle, a row selection and a double-
           throw Error('The disposable window is no longer the target.')
         return w.bounds
       }
-      const initial = await p.actualForeground!()
+      execFileSync('open', [app])
+      let initial = await p.actualForeground!()
+      for (let attempt = 0; attempt < 5 && !initial.id?.startsWith(fixture.pid + ':'); attempt++) {
+        await Bun.sleep(100)
+        initial = await p.actualForeground!()
+      }
       const bounds = check(initial)
       const c = makeControl({ ...p, restoreFocus: async () => {
         const current = await p.restoreFocus()

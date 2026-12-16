@@ -32,10 +32,10 @@ export interface VerificationResult {
 }
 
 // An element check on macOS includes a targeted AX read and two foreground
-// probes, each in a separate helper. Allow one full tree budget for reflow
-// plus the former 750 ms foreground budget. Named plans own their deadlines.
+// probes, each in a separate helper. Allow 3.5 s for a targeted read and
+// 1 s per foreground check in a busy editor. Named plans own their deadlines.
 const checkBudget = (c: Control, e: Expectation) =>
-  e.target ? 3000 : c.platform === 'macos' && e.element ? 3250 : 750
+  e.target ? 3000 : c.platform === 'macos' && e.element ? 5500 : 750
 const mismatch: VerificationResult = { verdict: 'mismatch', reason: 'observed_mismatch' }
 const unknown = (reason: VerificationReason): VerificationResult => ({ verdict: 'unknown', reason })
 

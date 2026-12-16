@@ -10,7 +10,7 @@ import { jpegSize } from './linux'
 import { runProcess } from './proc'
 import { withStroke } from './stroke'
 import { MAC_WINDOWS, MAC_CONTROLS, MAC_HISTORY, MAC_RESOLVE, MAC_TREE } from './macScripts'
-import { MAC_HIT, MAC_HIT_CLICK } from './macHit'
+import { MAC_HIT, MAC_HIT_CLICK, MAC_MARKER } from './macHit'
 import { DesktopInputError, ElementLookupError, type NativeStep, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
 /** A command that runs longer than this is killed and fails (an Accessibility call can hang on a busy app). */
@@ -37,8 +37,11 @@ const makeTool = (track?: (p: ChildProcess) => void, typing?: Set<ChildProcess>)
 export const runMacTool = makeTool()
 export type MacTool = typeof runMacTool
 
-/** ui_elements stops looking after this long and says the list is cut short, as on Windows. */
+// Keep ordinary tree scans and form revalidation short. Filtered searches in
+// large editors also need time to confirm the matches through System Events.
 const UI_TREE_BUDGET_MS = 2500
+const NAMED_SEARCH_BUDGET_MS = 5000
+const ELEMENT_BUDGET_MS = 3500
 const HIT_BUDGET_MS = 1500
 
 type RecordStep = (step: NativeStep) => void
@@ -326,7 +329,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       if (${behind} && front.unixId() === ${opts.ownerPid}) {
         const other = visibleWindows().find(w => w.kCGWindowLayer === 0 && w.kCGWindowOwnerPID !== ${opts.ownerPid});
         if (!other) throw new Error('No other app window is open.');
-        const p = se.processes.whose({ unixId:other.kCGWindowOwnerPID })[0];
+        const p = se.processes.whose({ unixId:other.kCGWindowOwnerPID })()[0];
         const win = p.windows().find(w => titleOf(w) === other.kCGWindowName) || p.windows[0];
         return describe(p,win);
       }
@@ -381,10 +384,12 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     try { ref = ids.get(id).ref }
     catch { throw new ElementLookupError('stale_reference', `Element ${id} is stale or unknown. Check ui_elements again.`) }
     if (expected && expected.id !== id) throw new DesktopInputError('stale_hit')
+    // Native actions also re-read the control immediately before dispatch.
+    const budget = expected ? 4250 : ELEMENT_BUDGET_MS
     const el = await jxa<{ current: UiElement; newPath?: number[] } | { timeout: true } | { unavailable: true } | null>(`${expected ? '/* named action */' : '/* read AX */'} ${MAC_WINDOWS} ${MAC_CONTROLS}
       const named = ${JSON.stringify(expected ? { expected, text } : null)};
-      const ref = ${JSON.stringify(ref)}, acting = ${acting}, deadline = ${Date.now() + UI_TREE_BUDGET_MS};
-      ${MAC_RESOLVE}`, expected ? 5000 : UI_TREE_BUDGET_MS + 100).catch(error => {
+      const ref = ${JSON.stringify(ref)}, acting = ${acting}, deadline = ${Date.now() + budget};
+      ${MAC_RESOLVE}`, expected ? 5000 : budget + 100).catch(error => {
         // A killed action helper can have pressed the control already.
         if (!expected && error instanceof MacTimeout) throw new ElementLookupError('timeout', 'Control lookup timed out.')
         throw error
@@ -523,7 +528,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
           ${targetCheck(true)}
           const points = ${JSON.stringify(points)};
           const marker = ${JSON.stringify(marker)};
-          const files = $.NSFileManager.defaultManager;
+          ${MAC_MARKER}
           const cursor = () => $.CGEventGetLocation($.CGEventCreate(null));
           const post = (type, pt) => $.CGEventPost(0, $.CGEventCreateMouseEvent(null, type, $.CGPointMake(pt.x, pt.y), 0));
           let number = null;
@@ -553,7 +558,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
           if ($.CGEventSourceButtonState(0, 0)) throw new Error('Pointer takeover');
           post(1, points[0]);
           try {
-            if (!files.createFileAtPathContentsAttributes(marker, null, null)) throw new Error('Could not track pointer press');
+            if (!mark(marker)) throw new Error('Could not track pointer press');
             const start = Date.now();
             for (let i = 1; i < points.length; i++) {
               const wait = points[i].ms - (Date.now() - start);
@@ -664,12 +669,13 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       const target = o.window ? await matchWindow(o.window) : await frontApp(true)
       const words = (o.name ?? '').toLowerCase().split(/\s+/).filter(Boolean)
       checkpoint(gen)
-      const deadline = Date.now() + UI_TREE_BUDGET_MS
+      const budget = words.length ? NAMED_SEARCH_BUDGET_MS : UI_TREE_BUDGET_MS
+      const deadline = Date.now() + budget
       const result = await jxa<{ elements: Array<Omit<MacElement, 'id'>>; truncated: boolean; modal: boolean }>(`/* read AX */
         ${MAC_WINDOWS} ${MAC_CONTROLS} ${MAC_TREE}
         const target = ${JSON.stringify(target)};
         const {w} = findWindow(target);
-        return enumerate(w,target,${JSON.stringify(words)},${max},${deadline},${JSON.stringify(o.panelFor ?? '')});`, UI_TREE_BUDGET_MS + 100)
+        return enumerate(w,target,${JSON.stringify(words)},${max},${deadline},${JSON.stringify(o.panelFor ?? '')});`, budget + 100)
         .catch((error) => {
           checkpoint(gen)
           if (Date.now() < deadline) throw error

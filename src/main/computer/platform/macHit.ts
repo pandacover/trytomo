@@ -16,11 +16,18 @@ export const MAC_HIT = `
   const system = $.AXUIElementCreateSystemWide();
   let hitCause, windowMs = 0;
   const refuse = (cause, reason = 'target_changed') => { hitCause = cause; throw reason; };
+  let captureRepeat = false, repeatWindow;
   const readWindow = () => {
     const start = Date.now(), details = {};
     try {
+      if (repeatWindow) return repeatWindow();
       const front = frontProcess(), win = front.windows[0];
-      return {win,window:describe(front,win,details),details};
+      const window = describe(front,win,details);
+      if (captureRepeat) {
+        // Providers without a usable focused window keep the full check.
+        try { repeatWindow = retainWindow(window,details); } catch (_) { checkBudget(); }
+      }
+      return {window,details,hasSheet:() => win.sheets().length > 0};
     } finally { windowMs += Math.max(0,Date.now()-start); }
   };
   const checkBudget = () => {
@@ -59,6 +66,39 @@ export const MAC_HIT = `
     const r = {x:pos[0], y:pos[1], width:size[0], height:size[1]};
     if (![r.x,r.y,r.width,r.height].every(Number.isFinite) || r.width <= 0 || r.height <= 0) throw 'ambiguous';
     return r;
+  };
+  // Between presses a fresh System Events query can exceed the user's
+  // double-click interval. Retain the focused AX window only if both APIs
+  // agree. Re-read its identity, geometry and sheets on every subsequent hit.
+  const retainWindow = (window,details) => {
+    if (!window.title || window.modal || !window.bounds || !details.sheets || details.sheets.length) return;
+    const app = $.AXUIElementCreateApplication(window.pid);
+    const focused = read(app,'AXFocusedWindow');
+    if (!focused) return;
+    const hasSheet = () => {
+      const children = read(focused,'AXChildren');
+      if (!children || !(Number(children.count) <= 256)) return true;
+      for (let i=0; i<children.count; i++) {
+        const role = scalar(children.objectAtIndex(i),'AXRole');
+        if (!role || ['AXSheet','AXDialog','AXSystemDialog'].includes(role)) return true;
+      }
+      return false;
+    };
+    const same = () => {
+      const active = read(app,'AXFocusedWindow');
+      return active && $.CFEqual(active,focused) &&
+        $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier === window.pid &&
+        scalar(active,'AXTitle') === window.title &&
+        (scalar(active,'AXWindowNumber') ?? null) === (details.number ?? null) &&
+        scalar(active,'AXModal') === false && scalar(active,'AXSubrole') === 'AXStandardWindow' &&
+        JSON.stringify(rect(active)) === JSON.stringify(window.bounds);
+    };
+    if (!same() || hasSheet()) return;
+    return () => {
+      if (!same()) refuse('replacement');
+      if (hasSheet()) refuse('modal');
+      return {window:withScreen({...window}),details,hasSheet};
+    };
   };
   const summary = node => {
     const role = scalar(node,'AXRole');
@@ -212,7 +252,7 @@ export const MAC_HIT = `
     if (err) failure(err);
     const node = found[0];
     if (!node || $.AXUIElementGetPid(node,pid)) throw 'provider_failed';
-    const {win,window,details} = readWindow();
+    const {window,details,hasSheet} = readWindow();
     if (window.pid !== pid[0] || window.pid === ownerPid) refuse('owner');
     const owner = read(node,'AXWindow'), app = $.AXUIElementCreateApplication(window.pid);
     const focused = read(app,'AXFocusedWindow');
@@ -361,7 +401,7 @@ export const MAC_HIT = `
     // The provider may have yielded while reading attributes. Re-hit as
     // the final native check, including for the first read-only observation.
     const last = Ref();
-    if (win.sheets().length) refuse('modal');
+    if (hasSheet()) refuse('modal');
     if ($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== window.pid) refuse('owner');
     const lastError = $.AXUIElementCopyElementAtPosition(system,x,y,last);
     if (lastError) failure(lastError);
@@ -392,10 +432,17 @@ export const MAC_HIT = `
     'target_changed','ambiguous','missing_identity'].includes(error) ? error : 'provider_failed';
 `
 
+// JXA bridges JavaScript null to NSNull here. Foundation expects NSData
+// and NSDictionary and can throw before the first mouse event is posted.
+export const MAC_MARKER = `
+  const files = $.NSFileManager.defaultManager;
+  const mark = path => files.createFileAtPathContentsAttributes(path,$.NSData.data,$.NSDictionary.dictionary);
+`
+
 // No native references or provider messages leave the process. After the
 // first press any error is uncertain delivery, even for a multi-click.
 export const MAC_HIT_CLICK = `
-  const files = $.NSFileManager.defaultManager;
+  ${MAC_MARKER}
   const position = () => $.CGEventGetLocation($.CGEventCreate(null));
   const held = () => [0,1,2].some(b => $.CGEventSourceButtonState(0,b));
   const atPoint = () => { const p = position(); return p.x === x && p.y === y; };
@@ -450,7 +497,7 @@ export const MAC_HIT_CLICK = `
     windowMs = 0;
   };
   const begin = (name,n) => {
-    if (!files.createFileAtPathContentsAttributes(marker+'.'+n+'.'+name,null,null)) throw 'provider_failed';
+    if (!mark(marker+'.'+n+'.'+name)) throw 'provider_failed';
     finish();
     phase = name;
     ordinal = n || undefined;
@@ -482,6 +529,7 @@ export const MAC_HIT_CLICK = `
           refuse('replacement');
       }
       checkEditor(editorEvidence);
+      captureRepeat = n === 1 && count > 1;
       if (before) {
         const now = resolve(x,y);
         if (now.reason) throw now.reason;
@@ -499,7 +547,7 @@ export const MAC_HIT_CLICK = `
       if (n > 1 && !(Date.now()-lastDown < interval)) refuse('interval');
       checkBudget();
       begin('down',n);
-      if (!files.createFileAtPathContentsAttributes(marker,null,null)) throw 'provider_failed';
+      if (!mark(marker)) throw 'provider_failed';
       // File I/O can yield. Recheck takeover and timing immediately before
       // posting, and never clean up a button we haven't claimed.
       try {
