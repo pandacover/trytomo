@@ -575,7 +575,9 @@ export const MAC_HIT_CLICK = `
   } catch (e) {
     const reason = reasonOf(e);
     finish(hitCause || reason);
-    if (pressed) return {uncertain:true,steps};
+    // Both pointer checks passed before the first down. A subsequent
+    // pointer change belongs to the user, even on a partial double-click.
+    if (pressed) return {uncertain:true,steps,moved:{x,y}};
     return {reason,steps,moved:moved && atPoint() && !held() ? {x,y} : undefined};
   }
 `

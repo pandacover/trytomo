@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { makeControl } from '../../src/main/computer/control'
-import { MAC_TREE } from '../../src/main/computer/platform/macScripts'
+import { MAC_CONTROLS, MAC_TREE, MAC_WINDOWS } from '../../src/main/computer/platform/macScripts'
 import { makeMacPlatform, type MacTool } from '../../src/main/computer/platform/macos'
 import { ElementLookupError, type Platform } from '../../src/main/computer/platform/types'
 import { verifyDetailed } from '../../src/main/computer/verification'
@@ -64,7 +64,7 @@ const fixture = () => {
 describe('native macOS name search', () => {
   // JXA bridges some NSUInteger counts as decimal strings. This shape
   // previously tripped the 20,000-node limit at the second level.
-  const scan = (fault?: 'missing' | 'reordered') => {
+  const scan = (fault?: 'missing' | 'reordered' | 'Other' | 'Index panel') => {
     const list = (items: unknown[]) => ({
       count: String(items.length), objectAtIndex: (i: number) => items[i],
       isKindOfClass: (kind: string) => kind === 'array'
@@ -72,7 +72,13 @@ describe('native macOS name search', () => {
     const str = (text: string) => ({ text, isKindOfClass: (kind: string) => kind === 'string' })
     const item = (role: string, label = '', children: unknown[] = []) =>
       list([str(role), str(''), str(label), list(children)])
-    const controls = Array.from({ length: 243 }, (_, i) => item('AXCheckBox', i === 242 ? 'Index' : 'Other'))
+    const swap = fault === 'Other' || fault === 'Index panel'
+    const names = Array.from({ length: 243 }, (_, i): string => i === 242 ? 'Index' : 'Other')
+    if (swap) {
+      names[240] = 'Index'
+      names[241] = fault
+    }
+    const controls = names.map(name => item('AXCheckBox', name))
     const groups = Array.from({ length: 100 }, (_, i) => item('AXGroup', '', i === 99 ? controls : []))
     const win = item('AXWindow', '', groups)
     const $ = Object.assign((keys: string[]) => keys, {
@@ -88,23 +94,32 @@ describe('native macOS name search', () => {
       }
     })
     const ObjC = { import() {}, bindFunction() {}, unwrap: (v: {text: string}) => v.text }
-    const el = { role: () => fault === 'reordered' ? 'AXButton' : 'AXCheckBox' }
-    const root = { uiElements: { 99: { uiElements: { 242: el } } } }
-    return new Function('ObjC', '$', 'Ref', 'root', `
-      ${MAC_TREE}
-      const paths = [];
-      const complete = searchControls(root,{pid:70,title:'Project'},Date.now()+1000,['index'],
-        (element,role,path) => { paths.push(path); });
-      return {paths,complete};
-    `)(ObjC, $, () => [], root)
+    // The native scan and System Events resolve the children at different times.
+    if (swap) names.splice(240, 2, fault, 'Index')
+    const elements = names.map((name, i) => ({
+      role: () => fault === 'reordered' ? 'AXButton' : 'AXCheckBox',
+      name: () => name, position: () => [i * 50, 0], size: () => [40, 20]
+    }))
+    const root = { uiElements: { 99: { uiElements: elements } } }
+    return new Function('Application', 'ObjC', '$', 'Ref', 'root', `
+      ${MAC_WINDOWS} ${MAC_CONTROLS} ${MAC_TREE}
+      const result = enumerate(root,{pid:70,title:'Project'},['index'],10,Date.now()+1000,'');
+      return {paths:result.elements.map(e => e.ref.path), truncated:result.truncated,
+        unique:result.elements.map(e => e.ref.unique)};
+    `)(() => ({}), ObjC, $, () => [], root)
   }
 
   test('materializes just the matching path among hundreds of controls', () => {
-    expect(scan()).toEqual({ paths: [[99, 242]], complete: true })
+    expect(scan()).toEqual({ paths: [[99, 242]], truncated: false, unique: [true] })
   })
   test('an unreadable sibling or changed role cannot establish uniqueness', () => {
-    expect(scan('missing')).toEqual({ paths: [[99, 242]], complete: false })
-    expect(scan('reordered')).toEqual({ paths: [], complete: false })
+    expect(scan('missing')).toEqual({ paths: [[99, 242]], truncated: true, unique: [false] })
+    expect(scan('reordered')).toEqual({ paths: [], truncated: true, unique: [] })
+  })
+  test('a same-role reorder cannot hide a duplicate, even when both labels match the query', () => {
+    for (const replacement of ['Other', 'Index panel'] as const) {
+      expect(scan(replacement)).toEqual({ paths: [[99, 242]], truncated: true, unique: [false] })
+    }
   })
 })
 

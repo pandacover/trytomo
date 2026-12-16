@@ -2,7 +2,7 @@ import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, 
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
 import { makeDispatch, type Input, type Delivery, type DispatchFailure } from './dispatch'
-import { DesktopInputError, ElementLookupError } from './platform/types'
+import { DesktopInputError, ElementLookupError, UncertainClickError } from './platform/types'
 import type { FileHits, FocusedControl, Modifier, PathGuard, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
 
 export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string; readonly decision?: DispatchFailure; readonly lookupFailure?: ElementLookupError['reason'] }> {}
@@ -119,9 +119,11 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         if (e instanceof DesktopInputError) {
           inputCount--
           shot = null
+        } else trace?.input(false)
+        if (e instanceof DesktopInputError || e instanceof UncertainClickError) {
           const at = op.kind === 'click' ? op : delivery.point
           if (active() && at && e.moved?.x === at.x && e.moved.y === at.y) leave(e.moved)
-        } else trace?.input(false)
+        }
         throw e
       }
     }, mayInspect, trace?.nativeRecorder()).pipe(Effect.mapError((decision): ControlError | UserTookOver => paused
@@ -576,13 +578,15 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
           r = current
         } else r = live ?? (yield* lift(() => p.elementRect(id)))
         yield* pointer
+        let clickedAt = centre(r)
         const how = yield* guarded(window, { kind: 'invoke', id, ...(expected && { expected }) }, async ({ point, hitId, native }) => {
           if (!point) return p.invoke(id, native ?? expected ?? undefined)
           await p.click(point.x, point.y, 'left', 1, undefined, hitId, undefined, undefined, trace?.nativeRecorder())
+          clickedAt = point
           return 'clicked'
         })
         // Only a fallback click moves the cursor; UI Automation patterns don't.
-        if (how === 'clicked') leave(centre(r))
+        if (how === 'clicked') leave(clickedAt)
         return how
       }),
     setValue: (target: ElementTarget, text: string, matchValue = false): Act<string> =>

@@ -251,11 +251,17 @@ const MAC_SEARCH = `
         if (!head || !role) continue;
         const labels = [string(row.objectAtIndex(1)),string(row.objectAtIndex(2))];
         if (role === 'AXStaticText') labels.push(string(readAX(node,'AXValue')));
-        if (!['AXSheet','AXDialog','AXSystemDialog'].includes(role) &&
-            !labels.some(name => words.every(word => name.toLowerCase().includes(word)))) continue;
+        const modal = ['AXSheet','AXDialog','AXSystemDialog'].includes(role);
+        const candidates = labels.map(name => name.slice(0,120))
+          .filter(name => words.every(word => name.toLowerCase().includes(word)));
+        if (!modal && !candidates.length) continue;
         const el = atPath(root,path);
         if (el.role() !== role) { complete = false; continue; }
-        if (visit(el,role,path) === false) return false;
+        // A same-role sibling can now occupy this path, even one that also
+        // matches the query. A changed label invalidates uniqueness.
+        const name = modal ? undefined : label(el);
+        if (!modal && !candidates.includes(name)) { complete = false; continue; }
+        if (visit(el,role,path,name) === false) return false;
       } catch (_) { complete = false; }
     }
     return complete && Date.now() < deadline;

@@ -202,6 +202,7 @@ const mac = (front: { name: string; pid: number; title: string }, scene?: (owner
       CGEventSetFlags: (_: number, flags: number) => { state.flags.push(flags) },
       CGEventPost: (_: number, t: number) => {
         if (dead) throw Error('dead')
+        if (t === 5 && state.loseAfter === 'request') { dead = true; throw Error('helper terminated') }
         state.events.push(t)
         if (t === 5) state.afterHover()
         if (t === 1) state.held = true
@@ -616,6 +617,59 @@ describe('macOS native point lookup', () => {
       expect(state.held).toBe(false)
     }
   })
+
+  test('a physical row click without AX identity rechecks sheets after hover', async () => {
+    for (const sheet of [false, true]) {
+      const { p, state } = mac(notes)
+      state.contents = () => [{
+        role: () => 'AXRow', name: () => 'Clip', attributes: attributes({}),
+        position: () => [40, 0], size: () => [80, 20], enabled: () => true
+      }]
+      state.hitRole = 'AXButton'
+      state.hitId = ''
+      state.afterHover = () => { state.cursorX = 80; state.sheet = sheet }
+      const c = makeControl(p)
+      const row = (await Effect.runPromise(c.uiTree(10))).elements[0]!
+      expect(row.nativeId).toBeUndefined()
+      const result = await Effect.runPromise(Effect.result(c.invoke(row.id)))
+      if (sheet) expect(result).toMatchObject({ failure: { decision: { reason: 'target_changed' } } })
+      else expect(result).toMatchObject({ _tag: 'Success', success: 'clicked' })
+      expect(state.events).toEqual(sheet ? [5] : [5, 1, 2])
+    }
+  })
+
+  for (const loss of ['interval', 'ack', 'down', 'hover', 'request'] as const) {
+    test(`pointer tracking after ${loss} distinguishes Tomo movement from a takeover`, async () => {
+      for (const userMoved of [false, true]) {
+        const { p, state } = mac(notes)
+        const c = makeControl(p)
+        const click = (x: number, count = 1) => Effect.runPromise(Effect.result(c.click(x, 10, 'left', count)))
+        expect((await click(10))._tag).toBe('Success')
+        state.afterHover = () => { state.cursorX = 80 }
+        if (loss === 'interval') state.afterRelease = () => { state.windowCost = 600 }
+        else state.loseAfter = loss
+        const uncertain = loss !== 'hover' && loss !== 'request'
+        const count = loss === 'interval' ? 2 : 1
+        expect(await click(80, count)).toMatchObject({ failure: {
+          decision: { reason: uncertain ? 'uncertain_delivery' : 'provider_failed' }
+        } })
+        state.loseAfter = ''
+        state.windowCost = 0
+        state.afterRelease = () => {}
+        if (uncertain) {
+          await Effect.runPromise(c.screenshot())
+          expect(await click(80, count)).toMatchObject({ failure: { decision: { reason: 'repeat_blocked' } } })
+        }
+        await Effect.runPromise(c.screenshot(true))
+        // A move back to the previous point must also be detected.
+        if (userMoved) state.cursorX = loss === 'request' ? 160 : 10
+        const next = await click(80, count)
+        if (userMoved) expect(next).toMatchObject({ failure: { _tag: 'UserTookOver' } })
+        else expect(next._tag).toBe('Success')
+        expect(c.paused()).toBe(userMoved)
+      }
+    })
+  }
 
   test('repeat presses recheck a retained AX window even when System Events would miss the interval', async () => {
     for (const change of ['none', 'sheet', 'modal', 'geometry', 'owner', 'covered'] as const) {

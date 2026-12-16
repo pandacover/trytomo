@@ -152,6 +152,14 @@ export class DesktopInputError extends Error {
   }
 }
 
+/** Cursor movement can be confirmed even when a press cannot be ruled out.
+ * Keep this separate from DesktopInputError so dispatch locks equivalent retries. */
+export class UncertainClickError extends Error {
+  constructor(readonly moved?: { x: number; y: number }) {
+    super('The click may have been delivered. Check the screen before continuing.')
+  }
+}
+
 export interface DesktopTarget extends ScreenRect {
   type: string
   name: string

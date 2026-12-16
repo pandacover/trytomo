@@ -80,7 +80,12 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
         const check = () => { if (signal.aborted || !active()) reject('stopped') }
         check()
         if (window.blocked) reject('target_changed')
-        if (p.controls === false || !canInspect()) return {}
+        if (p.controls === false || !canInspect()) {
+          // Access may change during elementRect(). An empty Mac invocation
+          // would otherwise click the element without registering its point.
+          if (p.name === 'macos' && op.kind === 'invoke') reject('target_changed')
+          return {}
+        }
         const point = async (x: number, y: number, expected?: UiElement) => {
           // A full screen can include application menus or the system bar
           // beyond the foreground app. Those points have native pixel
@@ -122,8 +127,13 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
           (op.kind === 'entry' && (control.value !== '' || control.valueTruncated)))) reject('target_changed')
         if (op.kind === 'invoke' && p.prefersNativeInvoke?.(control)) return { native: control }
         if (op.kind === 'invoke' && op.expected?.canPress) return reject('stale_hit')
-        if (op.kind === 'invoke' && !op.expected && control.nativeId)
-          return point(Math.round(control.x + control.width / 2), Math.round(control.y + control.height / 2), control)
+        if (op.kind === 'invoke' && !op.expected && (control.nativeId || p.name === 'macos')) {
+          const x = Math.round(control.x + control.width / 2), y = Math.round(control.y + control.height / 2)
+          const hit = await point(x, y, control.nativeId ? control : undefined)
+          // A Mac element without a native press uses the same physical click
+          // and repeat key as its centre, even when AX supplies no hit token.
+          return p.name === 'macos' ? { ...hit, point: { x, y } } : hit
+        }
         return {}
       },
       catch: e => e instanceof DispatchFailure ? e.reason : 'provider_failed' as const

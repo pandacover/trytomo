@@ -11,7 +11,7 @@ import { runProcess } from './proc'
 import { withStroke } from './stroke'
 import { MAC_WINDOWS, MAC_CONTROLS, MAC_HISTORY, MAC_RESOLVE, MAC_TREE } from './macScripts'
 import { MAC_HIT, MAC_HIT_CLICK, MAC_MARKER } from './macHit'
-import { DesktopInputError, ElementLookupError, type NativeStep, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
+import { DesktopInputError, ElementLookupError, UncertainClickError, type NativeStep, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
 /** A command that runs longer than this is killed and fails (an Accessibility call can hang on a busy app). */
 export const MAC_TIMEOUT_MS = 20_000
@@ -45,8 +45,8 @@ const ELEMENT_BUDGET_MS = 3500
 const HIT_BUDGET_MS = 1500
 
 type RecordStep = (step: NativeStep) => void
-type ClickResult = { steps: NativeStep[] } & (
-  | { complete: true } | { uncertain: true } | { reason: LookupReason; moved?: { x: number; y: number } }
+type ClickResult = { steps: NativeStep[]; moved?: { x: number; y: number } } & (
+  | { complete: true } | { uncertain: true } | { reason: LookupReason }
 )
 
 // Receipts outlive the held-button marker. Read only our fixed names. No
@@ -265,6 +265,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     const form = expectedForm ? JSON.stringify(expectedForm.map(({id, ...item}) => item)) : null
     const timeout = 2 * HIT_BUDGET_MS + (form ? UI_TREE_BUDGET_MS : 0)
     const started = Date.now(), deadline = started + timeout
+    let moved: ClickResult['moved']
     try {
       await withStroke(stop.signal, async (marker, cancelled) => {
         let result: ClickResult
@@ -280,9 +281,21 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
           const timedOut = e instanceof MacTimeout || Date.now() >= deadline
           record?.({ ...last, path: signature ? 'ax' : 'pixel', elapsedMs,
             cause: gen !== generation ? 'cancelled' : timedOut ? 'timeout' : 'helper_failed' })
-          if (!pressed && last.phase !== 'helper') throw new DesktopInputError(timedOut ? 'budget_exhausted' : 'provider_failed')
+          // Down receipts follow a confirmed pointer check. The hover
+          // receipt precedes the move, so verify the destination separately
+          // if the helper died before confirming it. Never adopt drift.
+          if (pressed) moved = { x, y }
+          else if (gen === generation && (last.phase === 'hover' || (last.phase === 'check' && last.ordinal === 1))) {
+            const arrived = await jxa<boolean>(`ObjC.import('CoreGraphics');
+              const p = $.CGEventGetLocation($.CGEventCreate(null));
+              return p.x === ${x} && p.y === ${y} && ![0,1,2].some(b => $.CGEventSourceButtonState(0,b));`,
+              HIT_BUDGET_MS).catch(() => false)
+            if (arrived) moved = { x, y }
+          }
+          if (!pressed && last.phase !== 'helper') throw new DesktopInputError(timedOut ? 'budget_exhausted' : 'provider_failed', moved)
           throw e
         }
+        moved = result.moved
         if (record) result.steps.forEach(record)
         checkpoint(gen)
         if ('reason' in result) throw new DesktopInputError(result.reason, result.moved)
@@ -298,7 +311,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     } catch (e) {
       checkpoint(gen)
       if (e instanceof DesktopInputError) throw e
-      throw new Error('The click may have been delivered. Check the screen before continuing.')
+      throw new UncertainClickError(moved)
     } finally {
       stopPath = undefined
     }
