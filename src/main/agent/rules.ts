@@ -5,6 +5,7 @@ import type { Bot } from '@shared/types'
 import { isReadOnlyCommand } from '../computer/policy'
 import { DENIED, ownsTool, type RunContext, type ToolModuleFactory } from './module'
 import { pressedLabel, typedLabel } from './browserActivity'
+import { APPROVAL_TOOL } from './approval'
 import { scrubSecrets, shownText } from './secrets'
 
 export type AccessBot = Pick<Bot, 'name' | 'modules' | 'rules' | 'isPrimary'>
@@ -26,6 +27,7 @@ const TOOL_RULES: ReadonlyMap<string, RuleId> = new Map<string, RuleId>([
   ...mcp('computer', ['look_at_screen', 'ui_elements', 'list_windows', 'wait', 'teach_step', 'clear_highlight'], 'computer.look'),
   ...mcp('computer', ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'], 'computer.act'),
   ...mcp('computer', ['ask_approval'], 'computer.irreversible'),
+  [APPROVAL_TOOL, 'computer.irreversible'],
   ...mcp('computer', ['find_files', 'reveal_file'], 'files.read'),
   ...mcp('computer', ['remember'], 'memory.save'),
   ['Read', 'files.read'],
@@ -171,10 +173,10 @@ export const decide = (bot: AccessBot, tool: string, input: Record<string, unkno
   const rule = ruleOf(tool, input)
   const detail = callDetail(input, tool)
   if (!rule) return { verdict: 'block', rule: null, title: tool, detail, reason: `${tool} isn't available to ${bot.name}.` }
-  const verdict = rulesFor(bot)[rule]
+  const m = tool === APPROVAL_TOOL ? 'browser' : needs(rule)
+  const verdict = m && !bot.modules.includes(m) ? 'block' : ruleValue(bot.rules, rule)
   const title = TOOL_TITLES[tool] ?? ASK_TITLES[rule]
   if (verdict !== 'block') return { verdict, rule, title, detail }
-  const m = needs(rule)
   const label = RULE_ITEMS.get(rule)!.label.toLowerCase()
   const reason =
     m && !bot.modules.includes(m)

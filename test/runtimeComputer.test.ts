@@ -12,23 +12,27 @@ const { tempDir } = useTempDirs('tomo-batch-')
 afterEach(disposeAll)
 
 const desktop = (name: string, args: Record<string, unknown> = {}) => ({ name: 'mcp__computer__' + name, args })
+const sharedApproval = (approved: boolean) => ({ name: 'mcp__approval__ask_approval', args: { approved } })
+const browserPress = { name: 'mcp__browser__press', args: {} }
 const key = (combo: string) => desktop('press_keys', { combo })
 const response = (...steps: ReturnType<typeof desktop>[]) => calls(steps.map((step, i) => ({ ...step, id: 'call_' + i })), true)
 
-const runBatch = async (plan: Response, options: Partial<Options> = {}) => {
+const runBatch = async (plan: Response, options: Partial<Options> = {}, onApproval?: () => void) => {
   const executed: string[] = []
   const action = (name: string, details: Record<string, unknown> = {}) => {
     executed.push(name)
     return { content: [{ type: 'text' as const, text: name }], ...details }
   }
+  const askApproval = () => tool('ask_approval', 'Ask', { approved: z.boolean() }, async ({ approved }) => {
+    onApproval?.()
+    return action(approved ? 'approved' : 'denied', { _meta: { 'tomo/replan': !approved } })
+  })
   const computer = createSdkMcpServer({
     name: 'computer',
     preload: ['look_at_screen'],
     tools: [
       tool('look_at_screen', 'Look', {}, async () => action('look')),
-      tool('ask_approval', 'Ask', { approved: z.boolean() }, async ({ approved }) =>
-        action(approved ? 'approved' : 'denied', { _meta: { 'tomo/replan': !approved } })
-      ),
+      askApproval(),
       tool('wait', 'Wait', {}, async () => action('waited')),
       tool('press_keys', 'Press', { combo: z.string(), inspect: z.unknown().optional() }, async ({ combo }) =>
         action(combo, { isError: combo === 'error', _meta: { 'tomo/verified': combo === 'tab', 'tomo/replan': combo === 'pending' } })
@@ -36,8 +40,12 @@ const runBatch = async (plan: Response, options: Partial<Options> = {}) => {
       tool('click', 'Click', { x: z.number(), y: z.number() }, async () => action('clicked'))
     ]
   })
+  const approval = createSdkMcpServer({ name: 'approval', tools: [askApproval()] })
+  const browser = createSdkMcpServer({
+    name: 'browser', tools: [tool('press', 'Press', {}, async () => action('browser press'))]
+  })
   const api = fakeApi(plan, text('Review the result.'))
-  const messages = await run('test', opts(api.fetch, { mcpServers: { computer }, ...options }))
+  const messages = await run('test', opts(api.fetch, { mcpServers: { computer, approval, browser }, ...options }))
   return { executed, requests: api.requests, results: toolResults(messages) }
 }
 
@@ -113,6 +121,29 @@ describe('computer steps in one model response', () => {
     expect(entries.flatMap((e) => e.failed ?? [])).toEqual(['call_1', 'call_2'])
   })
 
+  test('a shared approval allows verified desktop steps and a browser action in order', async () => {
+    const { executed, requests } = await runBatch(response(sharedApproval(true), key('tab'), browserPress))
+    expect(executed).toEqual(['approved', 'tab', 'browser press'])
+    expect(requests).toHaveLength(2)
+  })
+
+  test('a denied shared approval skips both browser and desktop input', async () => {
+    const { executed, results } = await runBatch(response(sharedApproval(false), browserPress, key('enter')))
+    expect(executed).toEqual(['denied'])
+    expect(results.map((r) => r.skipped)).toEqual([undefined, true, true])
+  })
+
+  test('stopping during a shared approval prevents queued input from reaching either tool', async () => {
+    const abortController = new AbortController()
+    const started: string[] = []
+    await expect(runBatch(
+      response(sharedApproval(true), browserPress, key('enter')),
+      { abortController, onToolStart: (name) => { started.push(name) } },
+      () => abortController.abort()
+    )).rejects.toMatchObject({ name: 'AbortError' })
+    expect(started).toEqual([sharedApproval(true).name])
+  })
+
   test('a policy refusal, error or pending result prevents all subsequent input', async () => {
     const denied = await runBatch(response(key('tab'), key('enter')), { canUseTool: async () => ({ behavior: 'deny', message: 'No' }) })
     expect(denied.executed).toEqual([])
@@ -146,7 +177,7 @@ describe('computer steps in one model response', () => {
   })
 
   test('a queued click cannot use a screenshot the model has not seen, even after local verification', async () => {
-    for (const first of [key('tab'), desktop('look_at_screen'), desktop('wait'), desktop('ask_approval', { approved: true })]) {
+    for (const first of [key('tab'), desktop('look_at_screen'), desktop('wait'), desktop('ask_approval', { approved: true }), sharedApproval(true)]) {
       const inspect = { x: 3, y: 4, width: 12, height: 20 }
       for (const next of [desktop('click', { x: 3, y: 4 }), desktop('press_keys', { combo: 'enter', inspect })]) {
         const { executed, results } = await runBatch(response(first, next))

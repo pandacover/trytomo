@@ -10,6 +10,7 @@ export interface PlannedCall {
 
 const desktop = 'mcp__computer__'
 const browser = 'mcp__browser__'
+export const approvalRequest = (name: string) => name === 'mcp__approval__ask_approval' || name === desktop + 'ask_approval'
 // Only these reads have their own page. A read of the shared panel can depend
 // on a failed navigation, and must not report the previous page as its result.
 const independentRead = ({ name, input, def }: PlannedCall) =>
@@ -61,7 +62,7 @@ const focusStep = ({ name, input }: PlannedCall) =>
  * semantic step, but cannot reinterpret preplanned pixels on a new screen.
  */
 export const desktopBatch = (calls: PlannedCall[]) => {
-  if (!calls.some((c) => c.name.startsWith(desktop) || c.name.startsWith(browser))) return null
+  if (!calls.some(({ name }) => name.startsWith(desktop) || name.startsWith(browser) || approvalRequest(name))) return null
   const refs = draftRefs(calls)
   const deadline = refs || calls.some(liveStep) ? performance.now() + 12_000 : undefined
   let steps = 0
@@ -80,18 +81,19 @@ export const desktopBatch = (calls: PlannedCall[]) => {
       const { name, input, def } = call
       if (skipped) return skipped
       const tool = name.startsWith(desktop) ? name.slice(desktop.length) : ''
+      const approval = approvalRequest(name)
       if (changed && tool && (input.x != null || input.from_x != null || input.paths != null || input.region != null || input.inspect != null)) {
         reason = 'pixels'
         return (skipped = 'The screen may have changed since you chose these pixels. Inspect the latest frame and choose the target again.')
       }
-      if (needsCheck && !observation.has(tool) && !def?.readOnly) {
+      if (needsCheck && !observation.has(tool) && (approval || !def?.readOnly)) {
         reason = 'unverified'
         return (skipped = 'The preceding action has no verified outcome. Check its result before deciding what to do next.')
       }
       if (deadline != null) {
         if (++steps > 6 || performance.now() >= deadline)
           return (skipped = 'Plan limit reached. Review completed steps and plan again.')
-        if (tool === 'ask_approval' || tool === 'teach_step')
+        if (approval || tool === 'teach_step')
           return (skipped = 'End the plan before approval or guidance. Request it separately.')
         if (!refs && (!(liveStep(call) || focusStep(call)) || (changed && tool === 'focus_window')))
           return (skipped = 'Use a separate response for other actions. Only an initial window switch may precede named steps.')
@@ -107,9 +109,10 @@ export const desktopBatch = (calls: PlannedCall[]) => {
       const tool = name.startsWith(desktop) ? name.slice(desktop.length) : ''
       // An approval or wait may have taken minutes. A refresh can also replace
       // the coordinate frame even if no input was sent.
-      if (tool === 'ask_approval' || tool === 'look_at_screen' || tool === 'wait') {
+      const approval = approvalRequest(name)
+      if (approval || tool === 'look_at_screen' || tool === 'wait') {
         changed = true
-        if (tool !== 'ask_approval') needsCheck = true
+        if (!approval) needsCheck = true
         return
       }
       if (tool === 'clear_highlight' || tool === 'remember') return

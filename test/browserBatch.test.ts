@@ -54,7 +54,7 @@ for (const boundary of ['none', 'approval', 'denial', 'steering', 'unverified'] 
           verdict: tool.endsWith('__type') && ['approval', 'denial'].includes(boundary) ? 'ask' : 'allow' }),
         ask: async () => { prompts++; return boundary !== 'denial' }
       },
-      allowsSubmission: () => false, interrupted: () => null, intervention: () => new AbortController().signal
+      interrupted: () => null, intervention: () => new AbortController().signal
     })({ sessionId: 's', messageId: 'm', signal: new AbortController().signal, computerTrace: trace,
       step: async () => {}, attach: async () => {} })
     const model = fakeApi(calls(fields), text('Done'))

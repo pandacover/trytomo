@@ -69,12 +69,12 @@ Before sending, choose **Auto**, **Show me** or **Do it** in the **+** menu. You
 
 - **Show me** guides you through one action at a time. Drag the instruction box if it covers something. Choose **Done**, **Can’t find it** or **Do it for me** in the chat or on the overlay. You can also type what happened. Keyboard shortcuts appear without a pointer. If you choose **Do it for me**, Tomo checks the screen and finishes the remaining steps. Its report carries your choice back to chat.
 - **Do it** lets the bot operate your apps. It can run short sequences with local checks between steps. If you take over the mouse, tell the bot when to continue.
-- **Approvals** for submissions show the live destination and relevant details. Each decision covers one attempt. Changing the recipient, account or amount invalidates it. If Tomo cannot verify the action, it pauses for you. Check the app before retrying an interrupted send.
+- **Approvals** show the specific action and target before Tomo sends, submits, buys, deletes, overwrites, installs software or changes system settings. This applies in both the browser and desktop. Check the app before retrying an interrupted send.
 - **Progress** in chat and on the overlay shows when the worker is planning, waiting for the app, checking a result or recovering. [Local performance measurements](src/main/computer/README.md#local-worker-timings) are opt-in.
 - **Stop** in a reply stops that reply. When available, the global shortcut `Ctrl+Alt+Esc` (`⌃⌥Esc` on Mac) stops all running computer replies. Use the on-screen Stop button if the shortcut is unavailable.
 - **Screen sharing** can still show Tomo. On Windows and macOS Tomo requests window protection briefly for its captures. Avoid sharing sensitive content during a task. On Linux, Tomo itself may appear in captures.
 
-Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Tomo reads the active Linux window through AT-SPI. If it cannot verify a control, it pauses before sending a click or submission key. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
+Windows prevents input into elevated apps. On macOS grant Accessibility and Screen Recording permissions. Linux requires an X11 session and the [desktop utilities listed in the computer guide](src/main/computer/README.md). Tomo can use screenshots and the keyboard on Linux and read controls through AT-SPI when available. Its overlay and Point are off by default. Set `CHAT_V2_LINUX_OVERLAY=1` only with a compositor.
 
 Tomo can pass selected files from your current message to a worker. The originals remain in your chat. If a selected file becomes unavailable, the worker sees a notice. A deleted worker cannot resume the task under another bot’s permissions.
 
@@ -84,7 +84,7 @@ Auto caps the requested effort at Low on Sol and Luna and Medium on other models
 
 ## Built-in browser
 
-Search and direct URL reads can run two at a time in background views. They share the built-in browser’s cookies and storage. They leave the visible panel and its draft in place. One reply at a time can control the panel, and a changed page can require a fresh observation before the next input.
+Search and direct URL reads can run two at a time in background views. They share the built-in browser’s cookies and storage. They leave the visible panel and its draft in place. One reply at a time can control the panel. Tomo can use the latest screenshot for coordinate clicks and send ordinary keyboard input directly. It checks for a moved or replaced target before sending input.
 
 Tomo reports detected password, payment and one-time-code fields as filled or empty. It withholds screenshots and script results when it detects protected values. Scripts are limited to synchronous inspections. Field detection relies on page metadata. Avoid recording sensitive pages or sharing private information in ordinary fields.
 

@@ -86,11 +86,12 @@ describe('the browser service', () => {
       getElementsByTagName: () => [field], elementFromPoint: () => document.hit
     }
     field.ownerDocument = document
-    const pending: object[] = []
-    let deliver: (records: object[]) => void
+    const observers = new Set<{ notify: (records: object[]) => void; pending: object[] }>()
     const mutate = (target: object, immediate = true, removedNodes: object[] = []) => {
-      pending.push({ target, removedNodes })
-      if (immediate) deliver(pending.splice(0))
+      for (const { notify, pending } of observers) {
+        pending.push({ target, removedNodes })
+        if (immediate) notify(pending.splice(0))
+      }
     }
     const world = createContext({
       crypto, URLSearchParams, document, location: { href: 'https://example.com/' },
@@ -98,10 +99,11 @@ describe('the browser service', () => {
       getComputedStyle: () => ({ opacity: '1' }),
       addEventListener() {}, removeEventListener() {},
       MutationObserver: class {
-        constructor(callback: typeof deliver) { deliver = callback }
-        observe() {}
-        disconnect() { pending.length = 0 }
-        takeRecords() { return pending.splice(0) }
+        readonly pending: object[] = []
+        constructor(readonly notify: (records: object[]) => void) {}
+        observe() { observers.add(this) }
+        disconnect() { observers.delete(this); this.pending.length = 0 }
+        takeRecords() { return this.pending.splice(0) }
       }
     })
     let navigate = () => {}
@@ -247,7 +249,7 @@ describe('the browser service', () => {
     await rt.runPromise(b.release(by))
   })
 
-  for (const stage of ['before input', 'approval', 'hover'])
+  for (const stage of ['before input', 'target resolution', 'hover'])
     test('promoted startup references expire when the panel changes sessions during ' + stage, async () => {
       const p = page({ width: 800, height: 600 }, 1)
       const { rt, b } = await browserOn(p.wc)
@@ -269,10 +271,18 @@ describe('the browser service', () => {
         if (stage === 'hover' && p.commands.at(-1)?.params.type === 'mouseMoved') await switchPanel()
         return result
       }
-      const error = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async () => {
-        if (stage === 'approval') await switchPanel()
-        return true
-      } })))
+      if (stage === 'target resolution') {
+        const execute = p.wc.executeJavaScriptInIsolatedWorld.bind(p.wc)
+        p.wc.executeJavaScriptInIsolatedWorld = async (id, scripts) => {
+          const result = await execute(id, scripts)
+          if (scripts[0]?.code.includes('const check = "click"')) {
+            p.wc.executeJavaScriptInIsolatedWorld = execute
+            await switchPanel()
+          }
+          return result
+        }
+      }
+      const error = await rt.runPromise(Effect.flip(b.click({ ref })))
       expect(error.stale).toBe(true)
       expect(p.commands.map(c => c.params.type)).toEqual(stage === 'hover' ? ['mouseMoved'] : [])
       const fresh = await rt.runPromise(b.snapshot)
@@ -498,6 +508,51 @@ describe('the browser service', () => {
     expect(p.commands).toEqual([])
   })
 
+  test('a verified screenshot can supply several coordinate clicks across DOM snapshots', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    const shot = await rt.runPromise(b.screenshot())
+    const first = await rt.runPromise(b.click({ x: 100, y: 50 }))
+    expect(first.observation).not.toBe(shot.observation)
+    await rt.runPromise(b.click({ x: 120, y: 70 }, { observation: first.observation }))
+    const points = p.commands.filter(c => c.params.type === 'mousePressed').map(({ params: { x, y } }) => ({ x, y }))
+    expect(points).toEqual([{ x: 100, y: 50 }, { x: 120, y: 70 }])
+    expect(p.privacy.captures).toBe(1)
+  })
+
+  for (const change of ['layout', 'viewport', 'navigation', 'panel session', 'guest', 'reply', 'privacy'] as const)
+    test('retained screenshot coordinates expire after ' + change, async () => {
+      const p = page({ width: 800, height: 600 }, 1)
+      const { rt, b } = await browserOn(p.wc)
+      const by = { sessionId: 'job', messageId: 'reply' }
+      await rt.runPromise(b.status('Screenshot', by))
+      const shot = await rt.runPromise(b.screenshot())
+      await rt.runPromise(b.snapshot)
+      if (change === 'layout') {
+        const bounds = p.field.getBoundingClientRect()
+        p.field.getBoundingClientRect = () => ({ ...bounds, left: 25, right: bounds.right + 25 })
+      }
+      if (change === 'viewport') p.world.innerWidth = 900
+      if (change === 'navigation') p.navigate()
+      if (change === 'panel session') await rt.runPromise(b.setPanelSession!(1, 'other'))
+      if (change === 'guest') await rt.runPromise(b.attach(2))
+      if (change === 'reply') {
+        await rt.runPromise(b.release(by))
+        await rt.runPromise(b.status('Screenshot', { sessionId: 'other', messageId: 'new reply' }))
+      }
+      if (change === 'privacy') p.privacy.main = () => true
+      const click = b.click({ x: 100, y: 50, observation: shot.observation })
+      const error = await rt.runPromise(Effect.flip(click))
+      if (change === 'privacy') {
+        expect(error.message).toContain('protected field')
+        p.privacy.main = () => false
+        expect((await rt.runPromise(Effect.flip(click))).stale).toBe(true)
+      } else {
+        expect(error.stale).toBe(true)
+      }
+      expect(p.commands).toEqual([])
+    })
+
   test('sibling clock updates allow a live ref but invalidate screenshot coordinates', async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
@@ -512,99 +567,121 @@ describe('the browser service', () => {
     const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
     clock.textContent = '12:02'
     p.mutate(clock)
-    await rt.runPromise(b.click({ ref }, { authorize: async () => {
-      clock.textContent = '12:03'
-      p.mutate(clock, false)
-      return true
-    } }))
+    const send = p.wc.debugger.sendCommand.bind(p.wc.debugger)
+    p.wc.debugger.sendCommand = async (method, params) => {
+      if (params?.type === 'mouseMoved') {
+        clock.textContent = '12:03'
+        p.mutate(clock, false)
+      }
+      return send(method, params)
+    }
+    await rt.runPromise(b.click({ ref }))
     expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
   })
 
-  for (const change of ['covered', 'replaced', 'reinserted', 'form', 'account', 'label']) test('a clock tick cannot hide a changed target: ' + change, async () => {
+  for (const change of ['covered', 'replaced', 'reinserted', 'destination', 'label']) test('a clock tick cannot hide a target changed by hover: ' + change, async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    const account = { getAttribute: () => 'Alice' }
-    const form = { querySelectorAll: () => [p.field], querySelector: () => null }
-    p.document.querySelector = selector => selector === '[data-account]' ? account : null
+    const form = { action: 'https://example.com/save' }
     const label = { innerText: 'Recipient' }
     Object.assign(p.field, { form, parentNode: form, labels: [label] })
     const snap = await rt.runPromise(b.snapshot)
     const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
     p.mutate({ parentNode: p.document.body })
-    const result = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async () => {
-      if (change === 'covered') p.document.hit = { tagName: 'DIALOG' }
-      if (change === 'replaced') {
-        p.document.hit = { ...p.field }
-        p.field.isConnected = false
+    const send = p.wc.debugger.sendCommand.bind(p.wc.debugger)
+    p.wc.debugger.sendCommand = async (method, params) => {
+      if (params?.type === 'mouseMoved') {
+        if (change === 'covered') p.document.hit = { tagName: 'DIALOG' }
+        if (change === 'replaced') {
+          p.document.hit = { ...p.field }
+          p.field.isConnected = false
+        }
+        if (change === 'reinserted') p.mutate(p.document.body, false, [form])
+        if (change === 'destination') form.action = 'https://example.com/publish'
+        if (change === 'label') label.innerText = 'Subject'
       }
-      if (change === 'reinserted') p.mutate(p.document.body, false, [form])
-      if (change === 'form') p.mutate({ parentNode: form })
-      if (change === 'account') p.mutate({ parentNode: account })
-      if (change === 'label') label.innerText = 'Subject'
-      return true
-    } })))
-    expect(result.stale).toBe(true)
-    expect(p.commands).toEqual([])
+      return send(method, params)
+    }
+    expect((await rt.runPromise(Effect.flip(b.click({ ref })))).stale).toBe(true)
+    expect(p.commands.map(c => c.params.type)).toEqual(['mouseMoved'])
   })
 
-  test('a covered or replaced field, changed form content and lost focus block dispatch', async () => {
+  test('changes to other fields or account labels leave an unchanged target operable', async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    await rt.runPromise(b.shown(false))
+    const form = { action: 'https://example.com/save' }
+    Object.assign(p.field, { form, parentNode: form })
     const snap = await rt.runPromise(b.snapshot)
     const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
-    for (const change of [
-      () => { p.document.hit = {} },
-      () => { p.field.isConnected = false },
-      () => { p.field.value = 'changed' }
-    ]) {
-      const error = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async () => { change(); return true } })))
-      expect(error.stale).toBe(true)
-      p.document.hit = p.field
-      p.field.isConnected = true
-    }
+    p.mutate({ parentNode: form })
+    p.mutate({ parentNode: p.document.body })
+    await rt.runPromise(b.click({ ref }))
+    expect(pressedAt(p.commands)).toEqual({ x: 400, y: 300 })
+  })
+
+  test('keyboard input without an observation ID follows the observed focus', async () => {
+    const p = page({ width: 800, height: 600 }, 1)
+    const { rt, b } = await browserOn(p.wc)
+    // A keyboard target can receive Enter while covered by another element.
+    p.document.hit = {}
+    await rt.runPromise(b.snapshot)
+    await rt.runPromise(b.press('Enter'))
+    expect(p.commands.map(c => c.params.type)).toEqual(['keyDown', 'keyUp'])
     p.document.activeElement = {}
-    expect((await rt.runPromise(Effect.flip(b.press('Enter', snap.observation)))).stale).toBe(true)
-    expect(p.commands).toEqual([])
+    expect((await rt.runPromise(Effect.flip(b.press('Ctrl+Enter')))).stale).toBe(true)
+    expect(p.commands.map(c => c.params.type)).toEqual(['keyDown', 'keyUp'])
   })
 
-  test('an account ID or custom form destination changing during authorization invalidates the action', async () => {
+  test('a first keyboard action can observe focus internally, while navigation invalidates already observed focus', async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    await rt.runPromise(b.shown(false))
-    let account = 'Alice'
-    const active = { getAttribute: (key: string) => key === 'data-account' ? account : null }
-    p.document.querySelector = selector => selector === '[data-account]' ? active : null
-    p.field.formAction = 'https://example.com/save'
-    p.field.hasAttribute = () => true
-    for (const change of [() => { account = 'Bob' }, () => { p.field.formAction = 'https://example.com/publish' }]) {
-      const snap = await rt.runPromise(b.snapshot)
-      const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
-      const error = await rt.runPromise(Effect.flip(b.click({ ref }, { authorize: async proposal => {
-        expect(proposal.context).toContain('Account: ' + account)
-        expect(proposal.context).toContain('Destination: https://example.com/save')
-        change()
-        return true
-      } })))
-      expect(error.stale).toBe(true)
-      expect(p.commands).toEqual([])
-    }
+    await rt.runPromise(b.press('Tab', undefined, { canObserve: () => false }))
+    expect(p.commands.map(c => c.params.type)).toEqual(['rawKeyDown', 'keyUp'])
+    await rt.runPromise(b.snapshot)
+    p.navigate()
+    expect((await rt.runPromise(Effect.flip(b.press('Enter')))).stale).toBe(true)
+    expect(p.commands.map(c => c.params.type)).toEqual(['rawKeyDown', 'keyUp'])
   })
 
-  test('a correction arriving after approval still stops the input', async () => {
+  test('a correction during hover stops input before the mouse press', async () => {
     const p = page({ width: 800, height: 600 }, 1)
     const { rt, b } = await browserOn(p.wc)
-    await rt.runPromise(b.shown(false))
     const snap = await rt.runPromise(b.snapshot)
     const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
     let blocked = false
-    const error = await rt.runPromise(Effect.flip(b.click({ ref }, {
-      beforeInput: () => blocked ? 'New instruction' : null,
-      authorize: async () => { blocked = true; return true }
-    })))
+    const send = p.wc.debugger.sendCommand.bind(p.wc.debugger)
+    p.wc.debugger.sendCommand = async (method, params) => {
+      if (params?.type === 'mouseMoved') blocked = true
+      return send(method, params)
+    }
+    const error = await rt.runPromise(Effect.flip(b.click({ ref }, { beforeInput: () => blocked ? 'New instruction' : null })))
     expect(error.message).toContain('New instruction')
-    expect(p.commands).toEqual([])
+    expect(p.commands.map(c => c.params.type)).toEqual(['mouseMoved'])
   })
+
+  for (const down of ['mousePressed', 'keyDown'])
+    test('Stop releases browser input after ' + down, async () => {
+      const p = page({ width: 800, height: 600 }, 1)
+      const { rt, b } = await browserOn(p.wc)
+      const snap = await rt.runPromise(b.snapshot)
+      const ref = snap.elements.match(/^\[(.*?)\]/)![1]!
+      const controller = new AbortController()
+      const send = p.wc.debugger.sendCommand.bind(p.wc.debugger)
+      p.wc.debugger.sendCommand = async (method, params) => {
+        const result = await send(method, params)
+        if (params?.type === down) controller.abort()
+        return result
+      }
+      const guards = { beforeInput: () => controller.signal.aborted ? 'Stopped' : null }
+      const input = down === 'mousePressed' ? b.click({ ref }, guards) : b.press('Enter', undefined, guards)
+      await expect(rt.runPromise(input, { signal: controller.signal })).rejects.toThrow()
+      if (down === 'mousePressed') {
+        expect(p.commands.map(c => c.params.type)).toEqual(['mouseMoved', 'mousePressed', 'mouseReleased'])
+        expect(p.commands.at(-1)?.params).toMatchObject({ x: -1, y: -1 })
+      } else {
+        expect(p.commands.map(c => c.params.type)).toEqual(['keyDown', 'keyUp'])
+      }
+    })
 
   test('visible and recorded clicks give cursor feedback without holding input for a glide', async () => {
     const p = page({ width: 800, height: 600 }, 1)

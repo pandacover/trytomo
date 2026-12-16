@@ -207,11 +207,11 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     return {window: result.window, control: {...result.control, hitId}}
   }
 
-  const guardedClick = async (hitId: string, x: number, y: number, button: number, down: number, up: number,
+  const sendClick = async (hitId: string | undefined, x: number, y: number, button: number, down: number, up: number,
     count: number, flags: number, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[]) => {
-    const signature = signatures.get(hitId)
-    signatures.delete(hitId)
-    if (!signature || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isInteger(count) || count < 1 || count > 3)
+    const signature = hitId === undefined ? undefined : signatures.get(hitId)
+    if (hitId) signatures.delete(hitId)
+    if ((hitId !== undefined && !signature) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isInteger(count) || count < 1 || count > 3)
       throw new DesktopInputError('stale_hit')
     const gen = generation
     const stop = new AbortController()
@@ -224,7 +224,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         const failure = await jxa<{reason?: LookupReason; moved?: {x: number; y: number}} | null>(`
           const {ownerPid,x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline} =
             ${JSON.stringify({ownerPid: opts.ownerPid, x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline})};
-          ${MAC_WINDOWS} ${MAC_HIT} ${form ? MAC_CONTROLS + MAC_TREE : ''}
+          ${targetCheck(true)} ${prepared ? '' : MAC_WINDOWS} ${MAC_HIT} ${form ? MAC_CONTROLS + MAC_TREE : ''}
           ${MAC_HIT_CLICK}`, timeout + 250)
         checkpoint(gen)
         if (failure?.reason) throw new DesktopInputError(failure.reason, failure.moved)
@@ -486,12 +486,8 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     pointAt,
     click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence) => {
       const [down, up, btn] = button === 'right' ? [3, 4, 1] : button === 'middle' ? [25, 26, 2] : [1, 2, 0]
-      if (hitId !== undefined) return guardedClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence)
-      if (expectedForm || editorEvidence) throw new DesktopInputError('missing_identity')
-      const evs: Array<[number, number, number, number?]> = [[5, x, y]]
-      for (let i = 1; i <= Math.min(3, Math.max(1, count)); i++) evs.push([down, x, y, i], [up, x, y, i])
-      // The modifiers ride on the mouse events' flags, so no key is ever left held.
-      await mouse(evs, btn, mouseFlags(modifiers))
+      if (hitId === undefined && (expectedForm || editorEvidence)) throw new DesktopInputError('missing_identity')
+      return sendClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence)
     },
     pointerPath: async (points, _target, signal) => {
       const gen = generation
@@ -639,7 +635,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         if (reason) throw new DesktopInputError(reason)
         return
       }
-      await jxa(`${targetCheck(false)} checkTarget(); Application('System Events').${press}; return null`)
+      await jxa(`/* named action */ ${targetCheck(false)} checkTarget(); Application('System Events').${press}; return null`)
     },
     otherWindows: true,
     uiTree: async (max, o = {}) => {

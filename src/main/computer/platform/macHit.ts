@@ -226,9 +226,11 @@ export const MAC_HIT = `
     const r = rect(node);
     if (!contains(r,x,y)) throw 'stale_hit';
     const hit = summary(node), hitActions = actionsOf(node);
+    const enabled = scalar(node,'AXEnabled');
+    if (enabled === false) throw 'stale_hit';
     const passive = surface.includes(hit.type) && !hitActions.length;
     const control = Object.assign(hit,r,{
-      nativeId:identity(node,passive),modal:false,enabled:scalar(node,'AXEnabled') === true,actions:hitActions,ancestors
+      nativeId:identity(node,passive),modal:false,enabled,actions:hitActions,ancestors
     });
     const path = [];
     let current = node, target = node, special = false, strip = null, mount = -1;
@@ -384,12 +386,23 @@ export const MAC_HIT_CLICK = `
     if (flags) $.CGEventSetFlags(e,flags);
     $.CGEventPost(0,e);
   };
+  const windowAt = () => {
+    const target = visibleWindows().find(v => {
+      const b = v.kCGWindowBounds;
+      return (v.kCGWindowOwnerPID !== ownerPid || v.kCGWindowLayer === 0) && v.kCGWindowAlpha !== 0 &&
+        x >= b.X && y >= b.Y && x < b.X + b.Width && y < b.Y + b.Height;
+    });
+    if (!target || target.kCGWindowOwnerPID === ownerPid) throw 'target_changed';
+    return target.kCGWindowNumber;
+  };
+  const checkWindow = () => { try { checkTarget(); } catch (_) { throw 'target_changed'; } };
   let moved = false, pressed = false;
   try {
-    const before = resolve(x,y);
-    if (before.reason) throw before.reason;
-    if (before.special && !before.control.pointOnly && (button !== 0 || flags || count !== 1)) throw 'ambiguous';
-    if (held() || !before.control.enabled || signature !== before.signature) throw 'target_changed';
+    const before = signature && resolve(x,y);
+    if (before && before.reason) throw before.reason;
+    const rawWindow = before ? null : windowAt();
+    checkWindow();
+    if (held() || (before && (before.control.enabled === false || signature !== before.signature))) throw 'target_changed';
     post(5,0);
     moved = true;
     delay(0.03);
@@ -402,11 +415,15 @@ export const MAC_HIT_CLICK = `
           throw 'target_changed';
       }
       checkEditor(editorEvidence);
-      const now = resolve(x,y);
-      if (now.reason) throw now.reason;
-      if (!$.CFEqual(now.node,before.node) || !$.CFEqual(now.owner,before.owner) ||
-          now.refs.length !== before.refs.length || now.refs.some((item,i) => !$.CFEqual(item,before.refs[i])) ||
-          signature !== now.signature || held() || !atPoint()) throw 'target_changed';
+      if (before) {
+        const now = resolve(x,y);
+        if (now.reason) throw now.reason;
+        if (!$.CFEqual(now.node,before.node) || !$.CFEqual(now.owner,before.owner) ||
+            now.refs.length !== before.refs.length || now.refs.some((item,i) => !$.CFEqual(item,before.refs[i])) ||
+            signature !== now.signature) throw 'target_changed';
+      } else if (windowAt() !== rawWindow) throw 'target_changed';
+      checkWindow();
+      if (held() || !atPoint()) throw 'target_changed';
       checkBudget();
       pressed = true;
       post(down,n);

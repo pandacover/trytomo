@@ -1,6 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
 import { Effect } from 'effect'
-import { editorEvidence, editorTarget } from '../../src/main/computer/decision'
 import { makeControl } from '../../src/main/computer/control'
 import { DesktopInputError, lookupReasons, type DesktopTarget, type UiElement } from '../../src/main/computer/platform/types'
 import { ComputerTrace, desktopDecision } from '../../src/main/computer/trace'
@@ -52,17 +51,14 @@ for (const outcome of ['verified move', 'user moved', 'Stop', 'uncertain']) {
   })
 }
 
-for (const reason of [...lookupReasons, 'exception'] as const) {
-  test('worker receives a sanitized lookup result for ' + reason, async () => {
-    const h = await harness({ ...base, pointAt: async () => {
-      if (reason === 'exception') throw Error('private provider label')
-      return { window, control: null, reason }
-    } })
+for (const reason of lookupReasons) {
+  test('worker receives a sanitized native input result for ' + reason, async () => {
+    const h = await harness({ ...base, click: async () => { throw new DesktopInputError(reason) } })
     const r = await h.reply()
     await r.tool('look_at_screen')
     const failure = await r.tool('click', { x: 3, y: 4 })
     expect(failure).toMatchObject({ isError: true, _meta: { 'tomo/decision': {
-      reason: reason === 'exception' ? 'provider_failed' : reason, inputSent: 'no', inspections: 0
+      reason, inputSent: 'no', inspections: 0
     } } })
     expect(textOf(failure)).not.toContain('private')
     expect(h.calls).not.toContain('click 6,8')
@@ -74,20 +70,6 @@ const button: DesktopTarget = {
   hitId: 'private-hit', enabled: true, ancestors: [{type: 'ToolBar', name: 'Tools'}], actions: ['invoke']
 }
 const pen: UiElement = { id: 1, nativeId: 'brush', type: 'RadioButton', name: 'Brush', selected: true, x: 65, y: 15, width: 20, height: 20 }
-const timeline: UiElement = { ...pen, id: 2, nativeId: 'panel', type: 'Group', name: 'Timeline', selected: false }
-
-test('a process name cannot substitute for either the active tool or the editor workspace', () => {
-  for (const process of ['Resolve', 'mspaint.exe', 'Krita', 'chrome', 'unfamiliar-editor']) {
-    const owner = { ...window, process }
-    for (const tree of [[pen], [timeline], [pen, { ...timeline, nativeId: undefined }], [pen, timeline, { ...timeline, id: 3 }]]) {
-      expect(editorTarget(owner, button, editorEvidence(owner, button, tree))).toBe(false)
-    }
-    const context = editorEvidence(owner, button, [pen, timeline])
-    expect(context).toEqual([pen, timeline])
-    expect(editorTarget(owner, button, context)).toBe(true)
-  }
-})
-
 for (const name of ['windows', 'macos', 'linux'] as const) {
   test(name + ' direct Inspector checks ignore unrelated status text without scanning 650 controls', async () => {
     for (const sheet of [false, true]) {
@@ -113,7 +95,7 @@ for (const name of ['windows', 'macos', 'linux'] as const) {
         }
       })
       const c = makeControl(p)
-      c.bind(() => true, () => true, () => Effect.succeed(false), trace)
+      c.bind(() => true, () => true, trace)
       const result = await run(Effect.result(c.click(10, 10, 'left', 1)))
       expect(result._tag).toBe(sheet ? 'Failure' : 'Success')
       expect(status.name).toBe('Rendering 20%')
@@ -121,53 +103,28 @@ for (const name of ['windows', 'macos', 'linux'] as const) {
       expect(presses).toBe(sheet ? 0 : 1)
       const decisions = trace.finish().responses[0]!.decisions!
       expect(decisions).toHaveLength(1)
-      expect(decisions[0]).toMatchObject({ platform: name, inspections: 0, reason: sheet ? 'unsafe_ancestor' : 'routine' })
+      expect(decisions[0]).toMatchObject({ platform: name, inspections: 1, reason: sheet ? 'unsafe_ancestor' : 'routine' })
       expect(decisions[0]!.elapsedMs).toBeGreaterThanOrEqual(0)
     }
   })
 }
 
-for (const mode of ['recover', 'ambiguous', 'replaced', 'timeout', 'stopped', 'denied', 'modal', 'user']) {
-  test('bounded read-only inspection and decision trace, ' + mode, async () => {
-    const trace = new ComputerTrace()
-    trace.model()
-    let scans = 0, hits = 0, presses = 0, cursor = 0
-    const {p} = fakePlatform({
-      ...base, cursor: async () => ({x:cursor,y:0}),
-      pointAt: async () => {
-        hits++
-        return { window, control: mode === 'replaced' && hits > 1 ? { ...button, hitId:'changed' } : button }
-      },
-      uiTree: async (_, options) => {
-        expect(options?.editorContext).toBe(true)
-        scans++
-        if (mode === 'timeout') await new Promise(() => {})
-        if (mode === 'stopped') c.cancel()
-        if (mode === 'user') cursor += 100
-        return { window: {...window, modal: mode === 'modal'}, elements: mode === 'ambiguous' ? [] : [pen, timeline] }
-      },
-      click: async (_,__,___,____,_____,id,form,evidence) => {
-        expect(id).toBe(button.hitId)
-        expect(form).toBeUndefined()
-        expect(evidence).toEqual([pen, timeline])
-        presses++
-      }
-    })
-    const c = makeControl(p)
-    c.bind(() => true, () => mode !== 'denied', () => Effect.succeed(false), trace)
-    if (mode === 'user') await run(c.move(0,0))
-    const r = await run(Effect.result(c.click(10, 10, 'left', 1)))
-    expect(r._tag).toBe(mode === 'recover' ? 'Success' : 'Failure')
-    expect(scans).toBe(mode === 'denied' ? 0 : 1)
-    expect(hits).toBeLessThanOrEqual(2)
-    expect(presses).toBe(mode === 'recover' ? 1 : 0)
-    const decisions = trace.finish().responses[0]?.decisions
-    expect(decisions).toHaveLength(1)
-    expect(decisions![0]).toMatchObject({
-      platform: 'windows', outcome: mode === 'recover' ? 'allowed' : 'blocked', inspections: mode === 'denied' ? 0 : 1
-    })
-    if (mode === 'timeout') expect(decisions![0]?.reason).toBe('budget_exhausted')
-    expect(JSON.stringify(decisions)).not.toMatch(/private|Inspector|Brush/)
-    expect(desktopDecision.safeParse({...decisions![0], label: 'private'}).success).toBe(false)
+test('authorized hit lookup is cancelled on Stop, and decision traces omit private details', async () => {
+  const trace = new ComputerTrace()
+  trace.model()
+  let presses = 0
+  const {p} = fakePlatform({
+    ...base,
+    pointAt: async () => { c.cancel(); return { window, control: button } },
+    click: async () => { presses++ }
   })
-}
+  const c = makeControl(p)
+  c.bind(() => true, () => true, trace)
+  expect((await run(Effect.result(c.click(10, 10, 'left', 1))))._tag).toBe('Failure')
+  expect(presses).toBe(0)
+  const decisions = trace.finish().responses[0]?.decisions
+  expect(decisions).toHaveLength(1)
+  expect(decisions?.[0]).toMatchObject({ platform: 'windows', outcome: 'blocked', inspections: 1 })
+  expect(JSON.stringify(decisions)).not.toMatch(/private|Inspector|Brush/)
+  expect(desktopDecision.safeParse({...decisions![0], label: 'private'}).success).toBe(false)
+})
