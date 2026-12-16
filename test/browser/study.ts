@@ -1,13 +1,18 @@
 // Public trial parameters only. Keep model comparisons on one transport and
 // one tool configuration. The long trials use the same model and effort.
 export const arms = ['baseline', 'high', 'socket', 'medium', 'low', 'preload', 'adaptive', 'final',
-  'astra-low', 'astra-medium', 'terra-low', 'terra-medium', 'long-http', 'long-socket', 'visible'] as const
+  'astra-low', 'astra-medium', 'terra-low', 'terra-medium', 'long-http', 'long-socket', 'visible',
+  'terra-low-on', 'terra-low-off', 'final-on', 'final-off',
+  'terra-low-text-on', 'terra-low-text-off', 'final-text-on', 'final-text-off'] as const
 export type Arm = typeof arms[number]
 export function trial(name: string) {
   if (!arms.includes(name as Arm)) throw Error('Unknown benchmark configuration')
+  const initial = name.endsWith('-on')
+  const nonvisual = name.includes('-text-')
+  name = name.replace(/(?:-text)?-(on|off)$/, '')
   const long = name.startsWith('long-')
   return {
-    long, socket: name === 'socket' || name === 'long-socket',
+    initial, nonvisual, long, socket: name === 'socket' || name === 'long-socket',
     preload: name === 'preload' || name === 'final' || name === 'visible' || /^(astra|terra)-/.test(name),
     adaptive: name === 'adaptive' || name === 'final' || name === 'visible',
     visible: name === 'visible',

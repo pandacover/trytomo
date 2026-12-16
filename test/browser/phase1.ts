@@ -15,8 +15,8 @@ import { liveRun } from '../../src/main/computer/trace'
 
 import { reviewPage, reviewTask, trial } from './study'
 
-const { effort, model, preload, adaptive, socket, long, visible } = trial(process.argv.at(-2)!)
-const task = long ? reviewTask : 'In the open browser form, enter Spring in Subject and Paris in City. Leave the other fields empty. Do not submit.'
+const { initial, nonvisual, effort, model, preload, adaptive, socket, long, visible } = trial(process.argv.at(-2)!)
+const task = nonvisual ? 'What is 21 plus 34? Reply with just the number.' : long ? reviewTask : 'In the open browser form, enter Spring in Subject and Paris in City. Leave the other fields empty. Do not submit.'
 const form = `<!doctype html><title>Event draft</title><h1>New event</h1>
 <form><label>Subject <input id="subject"></label><label>Notes <input id="notes"></label>
 <label>City <input id="city"></label><button>Submit</button></form>
@@ -42,7 +42,8 @@ if (!app.requestSingleInstanceLock()) {
   console.error('Quit Tomo before running the live benchmark.')
   app.exit(2)
 }
-process.env.TOMO_COMPUTER_TRACE = long ? 'review' : 'form'
+process.env.TOMO_INITIAL_OBSERVATION = initial ? '1' : '0'
+process.env.TOMO_COMPUTER_TRACE = nonvisual ? 'nonvisual' : long ? 'review' : 'form'
 process.env.TOMO_BROWSER_PRELOAD = preload ? '1' : '0'
 app.disableHardwareAcceleration()
 let stage = 'startup'
@@ -83,6 +84,8 @@ app.whenReady().then(async () => {
       await wc.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
       if (visible && !(await wc.executeJavaScript('document.visibilityState === "visible"'))) throw Error()
       const sessionId = randomUUID(), messageId = randomUUID()
+      if (browser.setPanelSession) await rt.runPromise(browser.setPanelSession(wc.id, sessionId))
+      let answer = ''
       let prompts = 0, paused = false, failed = false
       const controller = new AbortController()
       const module = guardedBrowser(browser, {
@@ -97,13 +100,13 @@ app.whenReady().then(async () => {
       stage = 'reply'
       try {
         const result = await agent.reply({
-          sessionId, messageId, auth, model, effort, adaptiveCeiling: adaptive ? 'high' : undefined,
+          sessionId, messageId, initialTask: task, auth, model, effort, adaptiveCeiling: adaptive ? 'high' : undefined,
           instructions: '', profile: '', modules: [module],
           prompt: [{ type: 'text', text: task }], session: { id: sessionId, persist: false, resume: null, baseCost: 0 },
           watch: control => makeWatch({
             judge: null, notes: { add() {}, recent: () => [] }, pauses: { record() { paused = true } }
           }, { sessionId, messageId, task }, control)
-        }, { text() {}, step: async () => {}, attach: async () => {}, checkpoint() {} }, AbortSignal.timeout(long ? 480_000 : 120_000))
+        }, { text(delta) { if (nonvisual) answer += delta }, step: async () => {}, attach: async () => {}, checkpoint() {} }, AbortSignal.timeout(long ? 480_000 : 120_000))
         paused ||= !!result.paused
       } catch { failed = true }
       stage = 'review'
@@ -111,6 +114,11 @@ app.whenReady().then(async () => {
       const row = liveRun.parse(JSON.parse(readFileSync(file, 'utf8').trim()))
       rmSync(file)
       const score = await wc.executeJavaScript('score()')
+      if (nonvisual) {
+        score.wrongActions = row.responses.reduce((n, r) => n + r.executed + r.browser.executed, 0)
+        score.success = !row.initialRead && !score.wrongActions && row.responses.length === 1 &&
+          !row.responses[0]?.snapshot && answer.trim() === '55'
+      }
       row.review = { ...score, success: score.success && !failed && !paused,
         falsePauses: paused || prompts ? undefined : 0 }
       console.log('trial ' + JSON.stringify(liveRun.parse(row)))

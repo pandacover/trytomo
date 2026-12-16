@@ -1,3 +1,4 @@
+import { initialSource } from './initialObservation'
 import { liveTrace } from '../computer/trace'
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
@@ -60,6 +61,8 @@ export interface SessionPlan {
 }
 
 export interface ReplyRequest {
+  /** Current worker task only, excluding profile, history and other jobs. */
+  initialTask?: string
   sessionId: string
   messageId: string
   jobId?: string | null
@@ -482,7 +485,11 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         .join('\n\n')
       const { resume } = req.session
       const steer = hooks.steer && (() => (abort.signal.aborted ? null : hooks.steer!()))
+      const source = process.env.TOMO_INITIAL_OBSERVATION === '1' && req.initialTask
+        ? initialSource(req.initialTask) : undefined
+      const prepare = source && modules.find(m => !m.external && m.name === source)?.initialObservation
       const options: Options = {
+        initialObservation: source && prepare ? { source, prepare } : undefined,
         ...base(req.auth),
         model: req.model,
         effort: req.effort,

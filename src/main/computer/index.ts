@@ -5,6 +5,7 @@ import { type Step, stepText } from '@shared/steps'
 import type { RunContext, ToolModule } from '../agent/module'
 import { replyActivity } from './activity'
 import { makeControl } from './control'
+import { prepareDesktop } from './initial'
 import { type ApprovalKind, type Deputy, makeInteraction, type Owner, type TeachOutcome, type TeachTarget, type Waiting } from './interaction'
 import type { Platform } from './platform/types'
 import { callDetail, DEFAULT_ACCESS, decide as decideAccess } from '../agent/rules'
@@ -324,10 +325,15 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       turned = true
       void Effect.runPromise(userTurn)
     }
+    let preparing: AbortSignal | undefined
     const claim = (): string | null => {
       if (ended || revoked.has(ctx.messageId)) return STOPPED_TEXT
       if (demonstration) return 'A skill demonstration is recording. Wait for the user to finish before using the computer.'
-      if (holder === owner) return null
+      if (holder === owner) {
+        // A real tool has taken over the provisional startup claim.
+        preparing = undefined
+        return null
+      }
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
       control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, trace)
@@ -338,6 +344,48 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         if (control.stopped() && stoppedWith && stoppedWith !== owner) control.resume()
       }
       return null
+    }
+    const initialObservation: NonNullable<ToolModule['initialObservation']> = async signal => {
+      const intervention = opts.intervention?.()
+      const stop = AbortSignal.any([signal, ctx.signal, input.signal, ...(intervention ? [intervention] : [])])
+      const allowed = () => !stop.aborted && !ended && !revoked.has(ctx.messageId) &&
+        opts.mode() === 'do' && !control.stopped() && !control.paused() && !control.pointing() &&
+        canObserve() && decide('mcp__computer__ui_elements', {}).verdict === 'allow'
+      if (!control.controls || holder || !allowed() || claim()) return null
+      preparing = stop
+      const active = () => preparing === stop && holder === owner && allowed()
+      // Release the temporary claim immediately on timeout, even while a
+      // native read is unwinding. Never release a real tool's claim.
+      const discard = () => {
+        stop.removeEventListener('abort', discard)
+        if (preparing !== stop) return
+        preparing = undefined
+        if (holder === owner) {
+          control.releaseTrace()
+          holder = null
+        }
+      }
+      stop.addEventListener('abort', discard, { once: true })
+      const validate = await prepareDesktop(control, stop, active).catch(() => null)
+      if (!validate || !active()) {
+        discard()
+        return null
+      }
+      return {
+        discard,
+        read: async () => {
+          const text = await validate().catch(() => null)
+          if (!text || !active()) {
+            discard()
+            return null
+          }
+          // A delivered observation, like an explicit ui_elements read,
+          // keeps the computer with this reply until it ends.
+          preparing = undefined
+          stop.removeEventListener('abort', discard)
+          return text
+        }
+      }
     }
     const stopReply = opts.stop ?? (() => {})
     const step = (s: Step) => { void ctx.step(s).catch(() => undefined) }
@@ -406,6 +454,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     progress.show()
     return {
       name: SERVER,
+      initialObservation,
       activity: progress.activity,
       instructions: instructions(control),
       server: makeServer({
