@@ -745,7 +745,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let pending = ''
     let resumedBlock = false
     let shortened = false
-    trace?.model()
+    trace?.model(mainReasoning.reasoning?.effort)
     // The client retries a request that fails before its stream opens. A stream that breaks after
     // opening is tried again here: from scratch before any text was shown, as a continuation after.
     for (let attempt = 0; ; attempt++) {
@@ -877,7 +877,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     for (const i of kept)
       if (i.type === 'message')
         for (const p of (i.content as Array<{ type: string; text?: string }>) ?? []) if (p.type === 'output_text') text += (text ? '\n\n' : '') + (p.text ?? '')
-    cost += costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
+    const callCost = costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
+    cost += callCost
+    if (trace && priceOf(model)) trace.pricedCall(callCost)
     if (o.onPromptSample && !calls.length && !incomplete && text.trim() && o.credentials) {
       const { credentials, baseURL, fetch, clientApp } = o
       o.onPromptSample(predictNext({ credentials, baseURL, fetch, clientApp }, body, model, kept, supportedEffort(levels, 'low')))

@@ -25,7 +25,19 @@ export const liveExpectation = checks.extend({
 }).refine(e => !e.element && !e.focus && !e.window, 'Use the window scope on the target itself.')
 export type Expectation = z.infer<typeof checks> & { target?: z.infer<typeof liveTarget> }
 export type Verdict = 'verified' | 'mismatch' | 'unknown'
+export type VerificationReason = 'timeout' | 'stale_reference' | 'state_unavailable' | 'observed_mismatch'
+export interface VerificationResult {
+  verdict: Verdict
+  reason?: VerificationReason
+}
 
+// An element check on macOS includes a targeted AX read and two foreground
+// probes, each in a separate helper. Allow one full tree budget for reflow
+// plus the former 750 ms foreground budget. Named plans own their deadlines.
+const checkBudget = (c: Control, e: Expectation) =>
+  e.target ? 3000 : c.platform === 'macos' && e.element ? 3250 : 750
+const mismatch: VerificationResult = { verdict: 'mismatch', reason: 'observed_mismatch' }
+const unknown = (reason: VerificationReason): VerificationResult => ({ verdict: 'unknown', reason })
 
 /** Compact evidence requires an identifiable, unchanged foreground and display. */
 export const sameContext = (a: WindowInfo, b: WindowInfo) =>
@@ -70,38 +82,50 @@ const recheck = (c: Control, e: Expectation, window: WindowInfo, identity: Focus
     if (identity && (!field || !sameField(identity, field))) return false
     const end = yield* c.actualForeground()
     return sameContext(fg, end) && compareState(e, end, field, el) === 'verified'
-  }).pipe(Effect.timeout(e.target ? 3000 : 750), Effect.orElseSucceed(() => false))
+  }).pipe(Effect.timeout(checkBudget(c, e)), Effect.orElseSucceed(() => false))
 
 /** Only live state can authorize the next call. Poll briefly for delayed UI updates.
  * Neither the actual field value nor the expected text is included in the verdict. */
-export const verify = (c: Control, expected: Expectation, initial: WindowInfo | null, budget = 750) =>
+export const verifyDetailed = (c: Control, expected: Expectation, initial: WindowInfo | null, budget = checkBudget(c, expected)): Effect.Effect<VerificationResult> =>
   Effect.gen(function* () {
     const deadline = Date.now() + budget
     let delay = 30
     for (;;) {
+      const sampleStarted = Date.now()
       const w = yield* c.actualForeground()
-      if (expected.target && w.modal) return 'mismatch' as const
-      if (w.blocked || !(w.id || w.title)) return 'unknown' as const
+      if (expected.target && w.modal) return mismatch
+      if (w.blocked || !(w.id || w.title)) return unknown('state_unavailable')
       // A changed owner must be an explicitly requested new destination.
       // The old process or title could also describe a new dialog.
       if (initial && !sameContext(initial, w)) {
         const target = expected.window
         if (!target || exact(initial.process, target) || exact(initial.title, target) ||
-          !(exact(w.title, target) || exact(w.process, target))) return 'mismatch' as const
+          !(exact(w.title, target) || exact(w.process, target))) return mismatch
       }
       const { field, el } = yield* readState(c, expected, w)
+      if (expected.element && (!el || el.id !== expected.element)) return unknown('stale_reference')
       const state = compareState(expected, w, field, el)
       if (state === 'verified') {
         const end = yield* c.actualForeground()
-        if (!sameContext(w, end) || compareState(expected, end, field, el) !== 'verified') return 'mismatch' as const
+        if (!sameContext(w, end) || compareState(expected, end, field, el) !== 'verified') return mismatch
         c.rememberVerified(recheck(c, expected, w, field && { id: field.id, type: field.type, name: field.name }))
-        return state
+        return { verdict: state }
       }
-      if (Date.now() + delay >= deadline) return state
+      // Don't discard an observed mismatch by starting another slow read
+      // when the last sample already took longer than the remaining time.
+      const now = Date.now()
+      if (now + delay + (now - sampleStarted) >= deadline)
+        return state === 'mismatch' ? mismatch : unknown('state_unavailable')
       yield* Effect.sleep(delay)
       delay = Math.min(150, delay * 2)
     }
-  }).pipe(Effect.timeout(budget), Effect.orElseSucceed(() => 'unknown' as const))
+  }).pipe(
+    Effect.timeoutOrElse({ duration: budget, orElse: () => Effect.succeed(unknown('timeout')) }),
+    Effect.catch(error => Effect.succeed(unknown(error.lookupFailure ?? 'state_unavailable')))
+  )
+
+export const verify = (c: Control, expected: Expectation, initial: WindowInfo | null, budget?: number) =>
+  verifyDetailed(c, expected, initial, budget).pipe(Effect.map(result => result.verdict))
 
 const sameFocus = (a: FocusedControl, b: FocusedControl) =>
   a.id === b.id && a.type === b.type && a.name === b.name && a.value === b.value && a.valueTruncated === b.valueTruncated

@@ -8,17 +8,24 @@ export const MAC_WINDOWS = `
     ObjC.import('CoreGraphics');
     return ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo(1 | 16, 0))) || [];
   };
-  const windowRef = (p, w) => {
+  const windowRef = (p, w, details) => {
     const pid = p.unixId();
     const title = titleOf(w);
     const number = attr(w, 'AXWindowNumber');
+    if (details) details.number = number;
     return { pid, process:p.name(), title, id:pid + ':' + (number || title) };
   };
   const frontProcess = () => se.processes.whose({ frontmost:true })[0];
-  const describe = (p,w) => {
-    const info = windowRef(p,w);
-    if (attr(w,'AXModal') === true || ['AXDialog','AXSystemDialog'].includes(attr(w,'AXSubrole'))) info.modal = true;
-    try { if (w.sheets().length) info.modal = true } catch (_) {}
+  const describe = (p,w,details) => {
+    const info = windowRef(p,w,details);
+    const modal = attr(w,'AXModal'), subrole = attr(w,'AXSubrole');
+    if (modal === true || ['AXDialog','AXSystemDialog'].includes(subrole)) info.modal = true;
+    if (details) details.modal = [modal,subrole];
+    try {
+      const sheets = w.sheets();
+      if (details) details.sheets = sheets;
+      if (sheets.length) info.modal = true;
+    } catch (_) {}
     ObjC.import('AppKit');
     const screens = $.NSScreen.screens;
     const top = screens.objectAtIndex(0).frame.size.height;
@@ -140,46 +147,121 @@ export const MAC_HISTORY = `
   };
 `
 
-/** Find the retained control by its original location in the accessibility tree, then
- * validate its identity. Never use its old display coordinates as a fallback. */
-export const MAC_RESOLVE = `
-  const {p,w} = findWindow(ref.window);
-  const all = w.entireContents();
-  const el = all[ref.index];
-  if (!el || el.role() !== ref.role || label(el) !== ref.name ||
-      (ref.identifier && attr(el,'AXIdentifier') !== ref.identifier)) return null;
-  const current = readControl(el,ref.role,ref.name);
+// System Events' entireContents() materializes every descendant before giving
+// the caller a single result. Walk one level at a time instead. Keep a path of
+// child offsets so a later state read can go straight back to this control.
+const MAC_SEARCH = `
+  const walkControls = (root, deadline, visit) => {
+    const queue = [{node:root,path:[]}];
+    let complete = true;
+    for (let head = 0; head < queue.length; head++) {
+      if (Date.now() >= deadline) return false;
+      const {node,path} = queue[head];
+      let children;
+      try { children = node.uiElements(); }
+      catch (_) { complete = false; continue; }
+      if (!Array.isArray(children)) { complete = false; continue; }
+      if (!children.length) continue;
+      if (path.length >= 64 || queue.length + children.length > 20000) return false;
+      // Read sibling roles together where supported. Some providers expose
+      // only per-object reads, which are still subject to the same deadline.
+      let roles, names;
+      if (children.length > 2) {
+        try { roles = node.uiElements.role(); } catch (_) {}
+        try { names = node.uiElements.name(); } catch (_) {}
+      }
+      for (let i = 0; i < children.length; i++) {
+        if (Date.now() >= deadline) return false;
+        const el = children[i], childPath = path.concat(i);
+        queue.push({node:el,path:childPath});
+        try {
+          const role = roles && roles.length === children.length && roles[i] || el.role();
+          const name = names && names.length === children.length && names[i];
+          if (!role) complete = false;
+          else if (visit(el,role,childPath,name) === false) return false;
+        } catch (_) { complete = false; }
+      }
+    }
+    return complete && Date.now() < deadline;
+  };
+  const identityKey = (role,name,identifier) => JSON.stringify([role,name,identifier || null]);
+`
+
+/** A retained path is a hint. Verify its identity, and after a reflow accept
+ * only one matching role, label and identifier in a complete window scan. */
+export const MAC_RESOLVE = MAC_SEARCH + `
+  const {w} = findWindow(ref.window);
+  const matches = (el,role) => role === ref.role && label(el) === ref.name &&
+    (attr(el,'AXIdentifier') || null) === ref.identifier;
+  let el, current, newPath;
+  try {
+    el = w;
+    for (const index of ref.path) el = el.uiElements[index] || el.uiElements()[index];
+    if (el && matches(el,el.role())) current = readControl(el,ref.role,ref.name);
+  } catch (_) {}
+  const moved = !current || ['x','y','width','height'].some(key => current[key] !== ref.bounds[key]);
+  // The retained path, bounds and role/label/id agree on the fast path.
+  // Never infer uniqueness from a truncated scan, even for a named operation.
+  if (named && !ref.unique) return null;
+  if (moved) {
+    if (!ref.unique) return null;
+    let match, duplicate = false;
+    const complete = walkControls(w,deadline,(candidate,role,path) => {
+      if (!matches(candidate,role)) return;
+      if (match) { duplicate = true; return false; }
+      match = candidate;
+      newPath = path;
+    });
+    if (Date.now() >= deadline) return {timeout:true};
+    if (duplicate) return null;
+    if (!complete) return {unavailable:true};
+    if (!match) return null;
+    el = match;
+    current = readControl(el,ref.role,ref.name);
+  }
   if (!current || attr(el,'AXHidden') === true || attr(w,'AXMinimized') === true) return null;
   const cx = current.x + current.width/2, cy = current.y + current.height/2;
   const [wx,wy] = w.position(), [ww,wh] = w.size();
   if (cx<wx || cx>=wx+ww || cy<wy || cy>=wy+wh) return null;
   if (acting) {
     const front = frontProcess();
-    if (windowRef(front,front.windows[0]).id !== ref.window.id || current.disabled) return null;
+    if (windowRef(front,front.windows[0]).id !== ref.window.id || current.disabled ||
+        (!ref.window.modal && (w.sheets().length || attr(w,'AXModal') === true))) return null;
     const top = visibleWindows().find(v => {
       const b = v.kCGWindowBounds;
       return v.kCGWindowLayer === 0 && v.kCGWindowAlpha !== 0 &&
         cx >= b.X && cy >= b.Y && cx < b.X+b.Width && cy < b.Y+b.Height;
     });
-    if (!top || top.kCGWindowOwnerPID !== ref.window.pid) return null;
+    const number = attr(w,'AXWindowNumber');
+    if (!top || top.kCGWindowOwnerPID !== ref.window.pid ||
+        (number != null && top.kCGWindowNumber !== number)) return null;
   }
-  // Named actions stay on the freshly resolved accessibility object. A
-  // coordinate fallback could press another control or replace a new draft.
+  if (acting && ref.unique && !current.disabled &&
+      ['AXButton','AXCheckBox','AXToggleButton','AXRadioButton','AXTab','AXPopUpButton','AXMenuButton'].includes(ref.role)) {
+    try { if (el.actions.byName('AXPress').exists()) current.canPress = true; } catch (_) {}
+  }
+  // Recheck before a native operation. An exception from perform() does not
+  // prove that the press failed, so it must never trigger a fallback click.
   if (named) {
     const fresh = readControl(el,el.role(),label(el));
-    if (!fresh || fresh.disabled || ['type','name','x','y','width','height','checked','selected','expanded']
+    if (!fresh || fresh.disabled || !matches(el,el.role()) ||
+        ['type','name','x','y','width','height','checked','selected','expanded']
         .some(key => fresh[key] !== named.expected[key])) return null;
+    if (Date.now() >= deadline) return {timeout:true};
     if (named.text !== undefined) {
       if (fresh.value !== '' || fresh.valueTruncated) return null;
       el.value = named.text;
-    } else el.actions.byName('AXPress').perform();
+    } else {
+      if (named.expected.canPress && !current.canPress) return null;
+      el.actions.byName('AXPress').perform();
+    }
   }
-  return current;
+  return {current,newPath};
 `
 
 /** Keep form revalidation and ui_elements on exactly the same projection. The
  * deadline must already be running when System Events enumerates the window. */
-export const MAC_TREE = `
+export const MAC_TREE = MAC_SEARCH + `
   // Read the whole window first so a sibling sheet, duplicate control or
   // incomplete scan cannot disappear when we narrow to the local panel.
   const panelElements = (out, all, panelFor, deadline) => {
@@ -187,7 +269,7 @@ export const MAC_TREE = `
     if (matches.length !== 1) return out;
     const target = matches[0];
     const parents = item => {
-      let node = all[item.ref.index];
+      let node = all.get(item);
       const path = [];
       for (let depth = 0; depth < 32 && Date.now() < deadline; depth++) {
         node = attr(node,'AXParent');
@@ -217,24 +299,28 @@ export const MAC_TREE = `
     return local;
   };
   const enumerate = (w, target, words, max, deadline, panelFor) => {
-    const out = []; let truncated = false, modal = !!target.modal;
+    const out = [], all = new Map(), counts = new Map(); let modal = !!target.modal;
     const want = new Set(['AXButton','AXToggleButton','AXCheckBox','AXRadioButton','AXTextField','AXTextArea','AXPopUpButton','AXMenuItem','AXMenuButton','AXLink','AXTab','AXRow','AXCell','AXSlider','AXComboBox','AXStaticText','AXGroup','AXImage','AXToolbar','AXForm']);
-    const all = w.entireContents();
-    for (let index = 0; index < all.length; index++) {
-      if (Date.now() >= deadline) { truncated = true; break; }
-      try {
-        const el = all[index];
-        const role = el.role();
-        if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
-        if (!want.has(role)) continue;
-        const name = label(el);
-        if (!words.every(word => name.toLowerCase().includes(word))) continue;
-        const item = readControl(el,role,name);
-        if (!item) continue;
-        if (out.length >= max) { truncated = true; break; }
-        item.ref = { window:target, index, role, name, identifier:item.nativeId || null };
-        out.push(item);
-      } catch (_) { truncated = true; }
+    const complete = walkControls(w,deadline,(el,role,path,bulkName) => {
+      if (role === 'AXSheet' || role === 'AXDialog' || role === 'AXSystemDialog') modal = true;
+      if (!want.has(role)) return;
+      const name = typeof bulkName === 'string' && bulkName ? bulkName.slice(0,120) : label(el);
+      if (!words.every(word => name.toLowerCase().includes(word))) return;
+      const item = readControl(el,role,name);
+      if (!item) return;
+      if (out.length >= max) return false;
+      const identifier = item.nativeId || null;
+      const key = identityKey(role,name,identifier);
+      counts.set(key,(counts.get(key) || 0) + 1);
+      const {x,y,width,height} = item;
+      item.ref = {window:target,path,role,name,identifier,bounds:{x,y,width,height}};
+      all.set(item,el);
+      out.push(item);
+    });
+    const truncated = !complete;
+    for (const {ref} of out) {
+      ref.unique = complete && !!(ref.identifier || (ref.name && ref.name.length < 120)) &&
+        counts.get(identityKey(ref.role,ref.name,ref.identifier)) === 1;
     }
     const elements = panelFor && !truncated && !modal ? panelElements(out, all, panelFor, deadline) : out;
     return { elements, truncated:truncated || Date.now() >= deadline, modal };

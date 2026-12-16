@@ -4,8 +4,9 @@ import { inProcess } from '../../src/main/agent/module'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { decide, DEFAULT_ACCESS } from '../../src/main/agent/rules'
 import { setSecretVault } from '../../src/main/agent/secrets'
+import { DesktopInputError } from '../../src/main/computer/platform/types'
 import { calls, fakeApi, opts, run, text, toolResults } from '../fakeResponses'
-import { disposeAll, fakeShot, harness, textOf } from './fakes'
+import { disposeAll, fakeShot, harness, textOf, until } from './fakes'
 
 afterEach(disposeAll)
 const ctx = () => ({ sessionId: 's', messageId: 'm', step: async () => {}, attach: async () => {}, signal: new AbortController().signal })
@@ -13,6 +14,138 @@ const images = (r: unknown) => (r as { content: { type: string; data?: string }[
 const toggle = { id: 7, name: 'Grid', type: 'CheckBox', x: 10, y: 12, width: 20, height: 20 }
 const select = { from_x: 220, from_y: 196, to_x: 380, to_y: 204 }
 const modal = { id: 'dialog', title: 'Confirm', process: fakeShot.window.process }
+
+describe('recovery after failed input', () => {
+  test('returns a protected full frame after the helper settles, without clearing the uncertain repeat guard', async () => {
+    const events: string[] = []
+    const h = await harness({
+      name: 'macos',
+      screenshot: async (_, options) => {
+        expect(h.overlay.protect.at(-1)).toBe(true)
+        events.push(options?.region ? 'crop' : 'full')
+        return { ...fakeShot, data: events.length === 1 ? 'YmVmb3Jl' : 'YWZ0ZXI=' }
+      },
+      click: async () => {
+        events.push('press')
+        if (events.length === 2) {
+          await Promise.resolve()
+          events.push('release')
+          throw Error('private-native-message')
+        }
+      }
+    })
+    const r = await h.reply()
+    const target = { x: 20, y: 20, double: true, screenshot: true }
+    await r.tool('look_at_screen')
+    const failure = await r.tool('click', target)
+    expect(failure).toMatchObject({ isError: true, _meta: { 'tomo/replan': true,
+      'tomo/decision': { reason: 'uncertain_delivery', inputSent: 'unknown' } } })
+    expect(textOf(failure)).toContain('look_at_screen')
+    expect(textOf(failure)).not.toContain('private')
+    expect(images(failure)).toEqual(['YWZ0ZXI='])
+    expect(events).toEqual(['full', 'press', 'release', 'full'])
+    expect(textOf(await r.tool('click', target))).toContain('repeat_blocked')
+    expect(events).toEqual(['full', 'press', 'release', 'full'])
+    await r.tool('look_at_screen')
+    expect(await r.tool('click', target)).not.toHaveProperty('isError', true)
+    expect(events).toEqual(['full', 'press', 'release', 'full', 'full', 'press', 'full'])
+  })
+
+  test('a stale reference after a delivered toggle leaves the visible result for review', async () => {
+    let clicks = 0
+    const h = await harness({
+      elementState: async () => clicks ? null : { ...toggle, checked: false },
+      invoke: async () => { clicks++; return 'clicked' }
+    })
+    const r = await h.reply()
+    const result = await r.tool('click', { element: toggle.id, expect: { element: toggle.id, checked: true } })
+    expect(textOf(result)).toContain('clicked')
+    expect(textOf(result)).toContain('Local check: unknown (stale_reference)')
+    expect(result).toMatchObject({ _meta: { 'tomo/replan': true } })
+    expect(images(result)).toHaveLength(1)
+    expect(clicks).toBe(1)
+  })
+
+  test('a rejected press gives the worker a fresh frame but cannot authorize queued input', async () => {
+    const h = await harness({
+      keys: async () => { throw new DesktopInputError('target_changed') },
+      screenshot: async () => ({ ...fakeShot, data: 'YWZ0ZXI=' })
+    })
+    const m = h.cu.module(ctx(), { mode: h.mode })
+    const api = fakeApi(calls([
+      { id: 'key', name: 'mcp__computer__press_keys', args: { combo: 'tab', expect: { focus: 'Search' } } },
+      { id: 'type', name: 'mcp__computer__type_text', args: { text: 'draft' } }
+    ]), text('Review'))
+    const results = toolResults(await run('test', opts(api.fetch, {
+      mcpServers: { computer: m.server }, canUseTool: async (n, i, o) => (await m.canUseTool!(n, i, o.signal))!
+    })))
+    expect(results[0]?.is_error).toBe(true)
+    expect(textOf(results[0])).toContain('input sent=no')
+    expect(textOf(results[0])).toContain('Local check: not run')
+    expect(JSON.stringify(api.requests[1]?.body.input)).toContain('data:image/jpeg;base64,YWZ0ZXI=')
+    expect(results[1]?.skipped).toBe(true)
+    expect(h.calls).not.toContain('type draft')
+    await m.end!()
+  })
+
+  test('a failed capture preserves the delivery result and invalidates the old frame', async () => {
+    let shots = 0
+    const h = await harness({
+      screenshot: async () => { if (++shots > 1) throw Error('private capture error'); return fakeShot },
+      click: async () => { throw Error('private input error') }
+    })
+    const r = await h.reply()
+    await r.tool('look_at_screen')
+    const result = await r.tool('click', { x: 1, y: 1 })
+    expect(textOf(result)).toContain('uncertain_delivery')
+    expect(textOf(result)).toContain('No fresh frame')
+    expect(textOf(result)).not.toContain('private')
+    expect(textOf(await r.tool('move_mouse', { x: 1, y: 1 }))).toContain('look_at_screen first')
+  })
+
+  test('Stop during protection cancels recovery before capture', async () => {
+    let shots = 0
+    const h = await harness({
+      keys: async () => { throw new DesktopInputError('target_changed') },
+      screenshot: async () => { shots++; return fakeShot }
+    }, { protectMs: 100 })
+    const r = await h.reply()
+    const pending = r.tool('press_keys', { combo: 'tab' })
+    await until(() => h.overlay.protect.at(-1) === true)
+    await h.run(h.cu.stop)
+    expect(textOf(await pending)).toContain('stopped')
+    expect(shots).toBe(0)
+    expect(h.overlay.protect.at(-1)).toBe(false)
+  })
+
+  test('screen access revoked during recovery discards the new frame', async () => {
+    let allowed = true
+    const h = await harness({
+      keys: async () => { throw new DesktopInputError('target_changed') },
+      screenshot: async () => { allowed = false; return { ...fakeShot, data: 'private' } }
+    })
+    const m = h.cu.module(ctx(), {
+      mode: h.mode,
+      decide: (n, i) => decide({ ...DEFAULT_ACCESS, rules: { 'computer.look': allowed ? 'allow' : 'block' } }, n, i)
+    })
+    const [a, b] = InMemoryTransport.createLinkedPair()
+    await inProcess(m).connect(a)
+    const client = new Client({ name: 'test', version: '0' })
+    await client.connect(b)
+    try {
+      const result = await client.callTool({ name: 'press_keys', arguments: { combo: 'tab' } })
+      expect(allowed).toBe(false)
+      expect(images(result)).toEqual([])
+      expect(textOf(result)).toContain('target_changed')
+      allowed = true
+      const move = await client.callTool({ name: 'move_mouse', arguments: { x: 4, y: 4, screenshot: false } })
+      expect(textOf(move)).toContain('look_at_screen first')
+    } finally {
+      await client.close()
+      await m.end!()
+    }
+  })
+})
 
 describe('automatic desktop observations', () => {
   test('an exact outcome needs no screenshot by default and can still request a full frame', async () => {
@@ -119,6 +252,7 @@ describe('automatic desktop observations', () => {
       let captures = 0
       const h = await harness({
         screenshot: async () => { captures++; return fakeShot },
+        keys: async combo => { if (combo === 'enter') throw Error('lost acknowledgement') },
         uiTree: async () => ({ window: fakeShot.window, elements: [{ ...toggle, type: 'Edit', name: secret, value: secret }] })
       })
       const r = await h.reply()
@@ -126,6 +260,9 @@ describe('automatic desktop observations', () => {
       const fields = await r.tool('ui_elements')
       expect(textOf(fields)).toContain('Edit')
       expect(textOf(fields)).not.toContain('long-synthetic')
+      const failed = await r.tool('press_keys', { combo: 'enter' })
+      expect(textOf(failed)).toContain('uncertain_delivery')
+      expect(images(failed)).toEqual([])
       for (const result of [
         await r.tool('press_keys', { combo: 'tab', screenshot: true }),
         await r.tool('look_at_screen'),

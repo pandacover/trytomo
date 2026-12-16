@@ -2,20 +2,22 @@ import { makeElementIds } from './elementIds'
 // Experimental macOS adapter. Coordinates are points. Tomo needs Accessibility and Screen Recording permissions.
 import { createHash } from 'node:crypto'
 import type { ChildProcess } from 'node:child_process'
+import { readdirSync, statSync } from 'node:fs'
 import { mkdtemp, open, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { jpegSize } from './linux'
 import { runProcess } from './proc'
 import { withStroke } from './stroke'
 import { MAC_WINDOWS, MAC_CONTROLS, MAC_HISTORY, MAC_RESOLVE, MAC_TREE } from './macScripts'
 import { MAC_HIT, MAC_HIT_CLICK } from './macHit'
-import { DesktopInputError, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
+import { DesktopInputError, ElementLookupError, type NativeStep, type PointHit, type LookupReason, type ScreenRect, type FocusedControl, type FileHit, type Modifier, type Platform, type SearchQuery, type UiElement, type WindowInfo, comboParts, fileHit } from './types'
 
 /** A command that runs longer than this is killed and fails (an Accessibility call can hang on a busy app). */
 export const MAC_TIMEOUT_MS = 20_000
 /** After a timeout's SIGKILL, how long before the call stops waiting for the pipes to close. */
 const MAC_KILL_GRACE_MS = 2_000
+class MacTimeout extends Error {}
 
 /** Runs one of the OS's tools and gives back what it printed. SIGKILL at the timeout: nothing here has anything to save. */
 const makeTool = (track?: (p: ChildProcess) => void, typing?: Set<ChildProcess>) => async (cmd: string, args: string[], input?: string, timeoutMs = MAC_TIMEOUT_MS): Promise<string> => {
@@ -28,7 +30,7 @@ const makeTool = (track?: (p: ChildProcess) => void, typing?: Set<ChildProcess>)
     ended: (p) => typing?.delete(p)
   })
   if (r.timedOut)
-    throw new Error(`${cmd} didn't finish within ${Math.round(timeoutMs / 1000)} s (the app may be showing a dialog or not responding), so it was stopped. Look at the screen before going on.`)
+    throw new MacTimeout(`${cmd} didn't finish within ${Math.round(timeoutMs / 1000)} s (the app may be showing a dialog or not responding), so it was stopped. Look at the screen before going on.`)
   if (r.code !== 0) throw new Error(r.err.trim() || `${cmd} failed`)
   return r.out.toString('utf8').trim()
 }
@@ -38,6 +40,33 @@ export type MacTool = typeof runMacTool
 /** ui_elements stops looking after this long and says the list is cut short, as on Windows. */
 const UI_TREE_BUDGET_MS = 2500
 const HIT_BUDGET_MS = 1500
+
+type RecordStep = (step: NativeStep) => void
+type ClickResult = { steps: NativeStep[] } & (
+  | { complete: true } | { uncertain: true } | { reason: LookupReason; moved?: { x: number; y: number } }
+)
+
+// Receipts outlive the held-button marker. Read only our fixed names. No
+// directory, unrecognised progress or a lost post-press reply is inconclusive.
+const clickProgress = (marker: string, count: number, started: number) => {
+  const files = new Set(readdirSync(dirname(marker)))
+  let last: Pick<NativeStep, 'phase' | 'ordinal'> = { phase: 'helper' }
+  let pressed = files.has(basename(marker))
+  const seen = (ordinal: number, phase: NativeStep['phase']) => {
+    if (!files.has(`${basename(marker)}.${ordinal}.${phase}`)) return
+    last = { phase, ordinal: ordinal || undefined }
+    if (phase === 'down' || phase === 'up') pressed = true
+  }
+  seen(0, 'check')
+  seen(1, 'hover')
+  for (let n = 1; n <= count; n++) {
+    seen(n, 'check')
+    seen(n, 'down')
+    seen(n, 'up')
+  }
+  const since = last.phase === 'helper' ? started : statSync(`${marker}.${last.ordinal ?? 0}.${last.phase}`).mtimeMs
+  return { last, pressed, elapsedMs: Math.max(0, Date.now() - since) }
+}
 
 const KEY_CODES: Record<string, number> = {
   enter: 36, return: 36, tab: 48, space: 49, backspace: 51, delete: 117, del: 117, esc: 53, escape: 53,
@@ -116,7 +145,9 @@ interface MacWindow extends WindowInfo {
 interface MacElement extends UiElement {
   ref: {
     window: WindowInfo & { pid: number }
-    index: number
+    path: number[]
+    bounds: ScreenRect
+    unique: boolean
     role: string
     name: string
     identifier: string | null
@@ -165,32 +196,45 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
         throw new Error('The active window moved or changed. Call look_at_screen again before acting.');
     };` : 'const checkTarget = () => {};'
 
-  const pointAt: NonNullable<Platform['pointAt']> = async (x, y, budgetMs = HIT_BUDGET_MS, purpose) => {
+  const pointAt: NonNullable<Platform['pointAt']> = async (x, y, budgetMs = HIT_BUDGET_MS, purpose, record) => {
     // The teaching overlay stays pixel-only on macOS.
     if (purpose !== 'click') return null
     const gen = generation
     const budget = Math.min(HIT_BUDGET_MS, Math.max(0, Math.floor(budgetMs)))
-    const deadline = Date.now() + budget
+    const started = Date.now(), deadline = started + budget
     const unavailable = (reason: LookupReason): PointHit => ({
       window: prepared ?? { title: '', process: '' }, control: null, reason
     })
     if (!Number.isFinite(x) || !Number.isFinite(y)) return unavailable('ambiguous')
     if (!budget) return unavailable('budget_exhausted')
-    let result: Partial<PointHit> & { signature?: string }
+    let result: Partial<PointHit> & { signature?: string; cause?: NativeStep['cause']; windowMs: number; ready: number }
     try {
       result = await jxa(`/* read AX */
         const ownerPid = ${opts.ownerPid}, deadline = ${deadline}, cancelled = null;
         ${MAC_WINDOWS} ${MAC_HIT}
+        const ready = Date.now();
         try {
           const {window,control,signature,reason} = resolve(${x},${y});
-          return {window,control,signature,reason};
-        } catch (e) { return {reason:reasonOf(e)}; }`, budget)
-    } catch {
+          return {window,control,signature,reason,cause:hitCause,ready,windowMs};
+        } catch (e) { return {reason:reasonOf(e),cause:hitCause,ready,windowMs}; }`, budget)
+      if (!result) throw new Error()
+    } catch (e) {
+      const timedOut = e instanceof MacTimeout || Date.now() >= deadline
+      record?.({ phase: 'lookup', path: 'ax', elapsedMs: Date.now() - started,
+        cause: gen !== generation ? 'cancelled' : timedOut ? 'timeout' : 'helper_failed' })
       checkpoint(gen)
-      return unavailable(Date.now() >= deadline ? 'budget_exhausted' : 'provider_failed')
+      return unavailable(timedOut ? 'budget_exhausted' : 'provider_failed')
     }
+    const ended = Date.now()
+    const conflict = result.reason === 'target_changed' || result.reason === 'stale_hit'
+    record?.({ phase: 'helper', path: 'ax', elapsedMs: Math.max(0, result.ready - started) })
+    record?.({ phase: 'window', path: 'ax', elapsedMs: result.windowMs })
+    record?.({ phase: 'lookup', path: 'ax', elapsedMs: Math.max(0, ended - result.ready - result.windowMs),
+      cause: gen !== generation ? 'cancelled' : ended >= deadline && !conflict ? 'timeout' : result.cause ?? result.reason })
     checkpoint(gen)
-    if (Date.now() >= deadline) return unavailable('budget_exhausted')
+    // Do not downgrade a positive contradiction to an unavailable observation
+    // merely because the helper's reply crossed the lookup deadline.
+    if (ended >= deadline && !conflict) return unavailable('budget_exhausted')
     if (!result?.window) return unavailable(result?.reason ?? 'provider_failed')
     if (result.reason || !result.control || typeof result.signature !== 'string' || !result.signature)
       return {window: result.window, control: null, reason: result.reason ?? 'missing_identity'}
@@ -207,7 +251,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
 
   const sendClick = async (hitId: string | undefined, x: number, y: number, button: number, down: number, up: number,
-    count: number, flags: number, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[]) => {
+    count: number, flags: number, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[], record?: RecordStep) => {
     const signature = hitId === undefined ? undefined : signatures.get(hitId)
     if (hitId) signatures.delete(hitId)
     if ((hitId !== undefined && !signature) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isInteger(count) || count < 1 || count > 3)
@@ -217,17 +261,29 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     stopPath = () => stop.abort()
     const form = expectedForm ? JSON.stringify(expectedForm.map(({id, ...item}) => item)) : null
     const timeout = 2 * HIT_BUDGET_MS + (form ? UI_TREE_BUDGET_MS : 0)
-    const deadline = Date.now() + timeout
+    const started = Date.now(), deadline = started + timeout
     try {
       await withStroke(stop.signal, async (marker, cancelled) => {
-        const failure = await jxa<{reason?: LookupReason; moved?: {x: number; y: number}} | null>(`
-          const {ownerPid,x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline} =
-            ${JSON.stringify({ownerPid: opts.ownerPid, x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,deadline})};
-          ${targetCheck(true)} ${prepared ? '' : MAC_WINDOWS} ${MAC_HIT} ${form ? MAC_CONTROLS + MAC_TREE : ''}
-          ${MAC_HIT_CLICK}`, timeout + 250)
+        let result: ClickResult
+        try {
+          result = await jxa<ClickResult>(`
+            const {ownerPid,x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,started,deadline,expected} =
+              ${JSON.stringify({ownerPid: opts.ownerPid, x,y,button,down,up,count,flags,signature,form,editorEvidence,marker,cancelled,started,deadline,expected:prepared})};
+            ${MAC_WINDOWS} ${MAC_HIT} ${form ? MAC_CONTROLS + MAC_TREE : ''}
+            ${MAC_HIT_CLICK}`, timeout + 250)
+          if (!Array.isArray(result?.steps)) throw new Error()
+        } catch (e) {
+          const { last, pressed, elapsedMs } = clickProgress(marker, count, started)
+          const timedOut = e instanceof MacTimeout || Date.now() >= deadline
+          record?.({ ...last, path: signature ? 'ax' : 'pixel', elapsedMs,
+            cause: gen !== generation ? 'cancelled' : timedOut ? 'timeout' : 'helper_failed' })
+          if (!pressed && last.phase !== 'helper') throw new DesktopInputError(timedOut ? 'budget_exhausted' : 'provider_failed')
+          throw e
+        }
+        if (record) result.steps.forEach(record)
         checkpoint(gen)
-        if (failure?.reason) throw new DesktopInputError(failure.reason, failure.moved)
-        if (failure) throw Error()
+        if ('reason' in result) throw new DesktopInputError(result.reason, result.moved)
+        if (!('complete' in result && result.complete)) throw Error()
       }, async () => {
         await jxa(`ObjC.import('CoreGraphics');
           if ($.CGEventSourceButtonState(0,${button})) {
@@ -321,14 +377,33 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
   }
 
   const live = async (id: number, acting = false, expected?: UiElement, text?: string): Promise<UiElement> => {
-    const { ref } = ids.get(id)
-    if (expected && expected.id !== id) throw new Error('The named control changed.')
-    const el = await jxa<UiElement | null>(`${expected ? '/* named action */' : ''} ${MAC_WINDOWS} ${MAC_CONTROLS}
+    let ref: MacElement['ref']
+    try { ref = ids.get(id).ref }
+    catch { throw new ElementLookupError('stale_reference', `Element ${id} is stale or unknown. Check ui_elements again.`) }
+    if (expected && expected.id !== id) throw new DesktopInputError('stale_hit')
+    const el = await jxa<{ current: UiElement; newPath?: number[] } | { timeout: true } | { unavailable: true } | null>(`${expected ? '/* named action */' : '/* read AX */'} ${MAC_WINDOWS} ${MAC_CONTROLS}
       const named = ${JSON.stringify(expected ? { expected, text } : null)};
-      const ref = ${JSON.stringify(ref)}, acting = ${acting};
-      ${MAC_RESOLVE}`, 5000)
-    if (!el) throw new Error(`Element ${id} is stale, disabled or covered. Check ui_elements again.`)
-    return { ...el, id }
+      const ref = ${JSON.stringify(ref)}, acting = ${acting}, deadline = ${Date.now() + UI_TREE_BUDGET_MS};
+      ${MAC_RESOLVE}`, expected ? 5000 : UI_TREE_BUDGET_MS + 100).catch(error => {
+        // A killed action helper can have pressed the control already.
+        if (!expected && error instanceof MacTimeout) throw new ElementLookupError('timeout', 'Control lookup timed out.')
+        throw error
+      })
+    if (el && 'unavailable' in el) {
+      if (expected) throw new DesktopInputError('provider_failed')
+      throw new Error('Control lookup was incomplete. Inspect the screen.')
+    }
+    if (!el || 'timeout' in el) {
+      const message = el ? 'Control lookup timed out.' : `Element ${id} is stale, disabled or covered. Check ui_elements again.`
+      if (expected) throw Object.assign(new DesktopInputError(el ? 'budget_exhausted' : 'stale_hit'), { message })
+      throw new ElementLookupError(el ? 'timeout' : 'stale_reference', message)
+    }
+    if (el.newPath) {
+      const { x, y, width, height } = el.current
+      ref.path = el.newPath
+      ref.bounds = { x, y, width, height }
+    }
+    return { ...el.current, id }
   }
   const clickElement = async (id: number, gen: number) => {
     const el = await live(id, true)
@@ -430,10 +505,10 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
     cursor: () => jxa(`ObjC.import('CoreGraphics'); const p = $.CGEventGetLocation($.CGEventCreate(null)); return { x: p.x, y: p.y };`),
     move: async (x, y) => void (await mouse([[5, x, y]])),
     pointAt,
-    click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence) => {
+    click: async (x, y, button, count, modifiers = [], hitId, expectedForm, editorEvidence, record) => {
       const [down, up, btn] = button === 'right' ? [3, 4, 1] : button === 'middle' ? [25, 26, 2] : [1, 2, 0]
       if (hitId === undefined && (expectedForm || editorEvidence)) throw new DesktopInputError('missing_identity')
-      return sendClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence)
+      return sendClick(hitId, x, y, btn, down, up, count, mouseFlags(modifiers), expectedForm, editorEvidence, record)
     },
     pointerPath: async (points, _target, signal) => {
       const gen = generation
@@ -618,6 +693,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       return { ...field, scopeId }
     },
     elementState: (id) => live(id, true),
+    prefersNativeInvoke: element => element.canPress === true,
     invoke: async (id, expected) => {
       if (expected) {
         await live(id, true, expected)

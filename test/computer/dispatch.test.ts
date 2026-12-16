@@ -124,6 +124,47 @@ test('two retained element IDs for one native control cannot repeat the same unc
 const invokeAtPoint: Input = { kind: 'invoke', id: 1 }
 const clickAtPoint: Input = { kind: 'click', x: 50, y: 50, button: 'left', count: 1, modifiers: [] }
 
+test('an asynchronous checkbox update before dispatch cannot toggle the goal back off', async () => {
+  let reads = 0, presses = 0
+  const { p } = fakePlatform({
+    name: 'macos',
+    elementState: async id => ({ ...control, type: 'CheckBox', id, checked: ++reads > 1, canPress: true }),
+    prefersNativeInvoke: el => !!el.canPress,
+    invoke: async () => { presses++; return 'invoked' }
+  })
+  const c = makeControl(p)
+  expect(await Effect.runPromise(Effect.result(c.invoke(1, { checked: true }))))
+    .toMatchObject({ failure: { decision: { reason: 'target_changed' } } })
+  expect(await Effect.runPromise(c.invoke(1, { checked: true }))).toBe('already set')
+  expect(presses).toBe(0)
+})
+
+test('a native press is bound to live state and cannot be retried by clicking its centre after a lost response', async () => {
+  const live = { ...control, id: 1, canPress: true }
+  const calls: string[] = []
+  let invoked: unknown
+  const { p } = fakePlatform({
+    name: 'macos',
+    elementState: async () => live,
+    prefersNativeInvoke: el => el.canPress === true,
+    pointAt: async () => { calls.push('lookup'); return { window, control } },
+    restoreFocus: async () => window,
+    invoke: async (id, expected) => {
+      calls.push('invoke')
+      invoked = { id, expected }
+      throw Error('Lost native response')
+    },
+    click: async () => { calls.push('click') }
+  })
+  const c = makeControl(p)
+  expect(await Effect.runPromise(Effect.result(c.invoke(1))))
+    .toMatchObject({ failure: { decision: { reason: 'uncertain_delivery' } } })
+  expect(await Effect.runPromise(Effect.result(c.click(50, 50, 'left', 1))))
+    .toMatchObject({ failure: { decision: { reason: 'repeat_blocked' } } })
+  expect(calls).toEqual(['invoke', 'lookup'])
+  expect(invoked).toEqual({ id: 1, expected: live })
+})
+
 for (const [first, retry] of [[invokeAtPoint, clickAtPoint], [clickAtPoint, invokeAtPoint]] as const) {
   test(`uncertain ${first.kind} blocks an equivalent ${retry.kind} until the outcome is checked`, async () => {
     const { p } = fakePlatform({

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { Effect } from 'effect'
 import { sameControl } from './paths'
 import type { Decision, DecisionReason } from './decision'
-import { DesktopInputError, type KeyCheck, type Platform, type ScreenRect, type UiElement, type WindowInfo } from './platform/types'
+import { DesktopInputError, type KeyCheck, type NativeStep, type Platform, type ScreenRect, type UiElement, type WindowInfo } from './platform/types'
 
 export type Input =
   | { kind: 'invoke'; id: number; expected?: UiElement }
@@ -10,7 +10,7 @@ export type Input =
   | { kind: 'keys'; combo: string }
   | { kind: 'entry'; id?: number; text: string; expected?: UiElement }
 
-export type Delivery = { keyCheck?: KeyCheck; hitId?: string; point?: { x: number; y: number } }
+export type Delivery = { keyCheck?: KeyCheck; hitId?: string; point?: { x: number; y: number }; native?: UiElement }
 
 const sameRect = (a?: ScreenRect, b?: ScreenRect) =>
   !a || !b || (a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
@@ -64,7 +64,7 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
     return createHash('sha256').update(JSON.stringify([op.kind, key])).digest('hex')
   }
   const dispatch = <A>(window: WindowInfo, op: Input, active: () => boolean, send: (delivery: Delivery) => Promise<A>,
-    canInspect = () => true) => Effect.gen(function* () {
+    canInspect = () => true, recordNative?: (step: NativeStep) => void) => Effect.gen(function* () {
     const start = now()
     let inspections: 0 | 1 = 0
     let usedObservation = false
@@ -88,7 +88,7 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
           if (!p.pointAt || (!expected && window.bounds && !contains(window.bounds, x, y))) return {}
           inspections = 1
           usedObservation = true
-          const hit = await p.pointAt(x, y, 750, 'click').catch(() => null)
+          const hit = await p.pointAt(x, y, 750, 'click', recordNative).catch(() => null)
           check()
           if (!canInspect()) return reject('target_changed')
           if (!hit) return {}
@@ -120,6 +120,8 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
         nativeId ??= control.nativeId
         if (op.expected && (!sameControl(op.expected, control) ||
           (op.kind === 'entry' && (control.value !== '' || control.valueTruncated)))) reject('target_changed')
+        if (op.kind === 'invoke' && p.prefersNativeInvoke?.(control)) return { native: control }
+        if (op.kind === 'invoke' && op.expected?.canPress) return reject('stale_hit')
         if (op.kind === 'invoke' && !op.expected && control.nativeId)
           return point(Math.round(control.x + control.width / 2), Math.round(control.y + control.height / 2), control)
         return {}
@@ -129,10 +131,14 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
     const delivery: Delivery = yield* read
     const owner = ownerKey(window)
     const actions = [actionKey(op, nativeId)]
-    // A point-resolved invocation sends an ordinary left click. Keep its
-    // element key too, in case a later lookup cannot resolve the point.
-    if (op.kind === 'invoke' && delivery.point)
-      actions.push(actionKey({ kind: 'click', ...delivery.point, button: 'left', count: 1, modifiers: [] }))
+    // A native press and a left click at the control's centre are equivalent
+    // retries, even if the adapter loses native press support on the next read.
+    const element = delivery.native
+    const equivalent = delivery.point ?? (element && {
+      x: Math.round(element.x + element.width / 2), y: Math.round(element.y + element.height / 2)
+    })
+    if (op.kind === 'invoke' && equivalent)
+      actions.push(actionKey({ kind: 'click', ...equivalent, button: 'left', count: 1, modifiers: [] }))
     const sent = yield* Effect.tryPromise({
       try: async signal => {
         const check = () => { if (signal.aborted || !active()) reject('stopped') }

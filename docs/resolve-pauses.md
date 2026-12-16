@@ -1,6 +1,6 @@
 # Investigating a pause in DaVinci Resolve
 
-## Native evidence
+## Original investigation
 
 | System | Resolve version | Result |
 | --- | --- | --- |
@@ -8,6 +8,19 @@
 | macOS | Unavailable | No Mac available for this investigation. |
 
 Neither system has a confirmed failure location. A matching synthetic failure cannot establish the cause of a pause in Resolve.
+
+## macOS recovery checks
+
+Run `bun test test/computer/macElements.test.ts test/computer/macos.test.ts test/computer/observation.test.ts` for simulated AX reflow, helper loss, hover, verification and recovery. These tests do not operate the desktop.
+
+On an idle Mac with Accessibility and System Events access, run `TOMO_MAC_INPUT_TEST=1 bun test test/computer/macNative.test.ts`. This opt-in test compiles and opens a disposable AppKit window, moves the pointer and sends actual clicks. It checks the receiving process for exactly one checkbox toggle, a selection on the first custom row and a double-click on the second. The test stops if the fixture loses focus or moves. The default suite skips this test.
+
+For the Resolve check, use a separate test project with generated media on V1, three short Text+ titles on V2, a second title layer, two fonts and visible safe guides. Use a known script and cue times. Start the test build with `TOMO_COMPUTER_TRACE=editor` and follow the [local trace instructions](../src/main/computer/README.md#local-worker-timings).
+
+1. Reset the layout before each attempt. Select the last V2 title, open Index once and double-click its row. Verify selection and panel state in the app. Repeat ten times each with Resolve and Tomo initially in front. Record partial double-clicks separately. Compare the same layout on `8362912` and the candidate. Use `1cef197` only as a historical comparison in the disposable project.
+2. Repeat with an obscuring dialog, a changed target, Stop and pointer takeover. Require zero input on a known wrong target, zero duplicate actions and zero input after Stop. A lost reply after the first press requires review before a retry.
+3. Separately ask the worker to continue the sequence by two captions without giving coordinates. Check both fonts, timing, placement inside the guides and preservation of the originals. Count handoffs, wrong targets and exports independently. Aim for at least nine of ten runs with correct edits, no manual clicks and no export or shell fallback.
+4. Hold the model and fixture constant while alternating explicit low and medium worker effort. Compare reviewed completion and handoffs, action time and model cost. Keep the effort defaults unchanged until this comparison has live results.
 
 ## Capturing an authorized reproduction
 

@@ -51,6 +51,8 @@ export interface ShotOptions {
 export type Modifier = 'ctrl' | 'shift' | 'alt' | 'cmd'
 
 export interface UiElement {
+  /** The adapter can press this uniquely identified control without moving the pointer. */
+  canPress?: boolean
   /** Only on the unique target of a native panel read. Recheck the same scope before pressing. */
   panelId?: string
   nativeId?: string
@@ -73,6 +75,12 @@ export interface UiElement {
   selected?: boolean
   /** Menus, combo boxes, tree items: absent when the control can't expand. */
   expanded?: boolean
+}
+
+export class ElementLookupError extends Error {
+  constructor(readonly reason: 'stale_reference' | 'timeout', message: string) {
+    super(message)
+  }
 }
 
 export interface FocusedControl {
@@ -124,6 +132,18 @@ export const lookupReasons = [
   'ambiguous', 'stale_hit', 'provider_failed', 'missing_identity', 'budget_exhausted', 'unsafe_ancestor', 'target_changed'
 ] as const
 export type LookupReason = typeof lookupReasons[number]
+
+/** Only fixed categories and durations may cross the native diagnostics boundary. */
+export const nativePhases = ['focus', 'lookup', 'window', 'hover', 'check', 'down', 'up', 'helper'] as const
+export const nativeCauses = [...lookupReasons, 'missing_window', 'owner', 'geometry', 'obscured', 'pointer',
+  'held', 'cancelled', 'timeout', 'helper_failed', 'replacement', 'modal', 'interval'] as const
+export interface NativeStep {
+  phase: typeof nativePhases[number]
+  path?: 'ax' | 'pixel'
+  cause?: typeof nativeCauses[number]
+  ordinal?: number
+  elapsedMs: number
+}
 
 /** Native confirmation that the press never started. Other errors cannot make that guarantee. */
 export class DesktopInputError extends Error {
@@ -207,7 +227,7 @@ export interface Platform {
    * Hold modifiers for 1–3 clicks and always release them. When hitId is provided,
    * recheck the exact native hit after hover and before button down.
    */
-  click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>, hitId?: string, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[]): Promise<void>
+  click(x: number, y: number, button: 'left' | 'right' | 'middle', count: number, modifiers?: ReadonlyArray<Modifier>, hitId?: string, expectedForm?: readonly UiElement[], editorEvidence?: readonly UiElement[], record?: (step: NativeStep) => void): Promise<void>
   drag(x1: number, y1: number, x2: number, y2: number): Promise<void>
   /** The native adapter checks the exact surface hit and selected toolbar item immediately before each grouped press. */
   readonly checksPathSurface?: boolean
@@ -236,6 +256,8 @@ export interface Platform {
   readonly otherWindows?: boolean
   /** The control with keyboard focus in the target app, where it's cheap to read (absent: unknown). */
   focused?(purpose?: 'history'): Promise<FocusedControl | null>
+  /** Revalidate and press the element directly instead of clicking its bounding box. */
+  prefersNativeInvoke?(element: UiElement): boolean
   /** For a named action, recheck the resolved control in the native operation. */
   invoke(id: number, expected?: UiElement): Promise<string>
   /**
@@ -254,7 +276,7 @@ export interface Platform {
    * stops after about `budgetMs`. With purpose 'click', also check for a labelled
    * target that needs a native recheck. An unsupported observation returns null.
    */
-  pointAt?(x: number, y: number, budgetMs?: number, purpose?: 'click'): Promise<PointHit | null>
+  pointAt?(x: number, y: number, budgetMs?: number, purpose?: 'click', record?: (step: NativeStep) => void): Promise<PointHit | null>
   search(q: SearchQuery): Promise<FileHits>
   open(target: string): Promise<void>
   reveal(path: string): Promise<void>

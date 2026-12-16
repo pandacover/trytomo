@@ -14,9 +14,18 @@ export const MAC_HIT = `
   ObjC.bindFunction('AXUIElementGetPid', ['int', ['id','int*']]);
   ObjC.bindFunction('AXValueGetValue', ['bool', ['id','int','void*']]);
   const system = $.AXUIElementCreateSystemWide();
+  let hitCause, windowMs = 0;
+  const refuse = (cause, reason = 'target_changed') => { hitCause = cause; throw reason; };
+  const readWindow = () => {
+    const start = Date.now(), details = {};
+    try {
+      const front = frontProcess(), win = front.windows[0];
+      return {win,window:describe(front,win,details),details};
+    } finally { windowMs += Math.max(0,Date.now()-start); }
+  };
   const checkBudget = () => {
-    if (Date.now() >= deadline) throw 'budget_exhausted';
-    if (cancelled && $.NSFileManager.defaultManager.fileExistsAtPath(cancelled)) throw 'target_changed';
+    if (cancelled && $.NSFileManager.defaultManager.fileExistsAtPath(cancelled)) refuse('cancelled');
+    if (Date.now() >= deadline) refuse('timeout','budget_exhausted');
   };
   const failure = error => {
     if (error === -25202) throw 'stale_hit'; // kAXErrorInvalidUIElement
@@ -203,16 +212,23 @@ export const MAC_HIT = `
     if (err) failure(err);
     const node = found[0];
     if (!node || $.AXUIElementGetPid(node,pid)) throw 'provider_failed';
-    const front = frontProcess(), win = front.windows[0], window = describe(front,win);
-    if (window.pid !== pid[0] || window.pid === ownerPid || !window.bounds) throw 'target_changed';
+    const {win,window,details} = readWindow();
+    if (window.pid !== pid[0] || window.pid === ownerPid) refuse('owner');
     const owner = read(node,'AXWindow'), app = $.AXUIElementCreateApplication(window.pid);
     const focused = read(app,'AXFocusedWindow');
-    if (!owner || !focused || !$.CFEqual(owner,focused)) throw 'target_changed';
-    const winRect = rect(owner);
-    if (JSON.stringify(winRect) !== JSON.stringify(window.bounds)) throw 'target_changed';
+    // A missing AX relationship is common on custom drawing surfaces. Only
+    // contradictory evidence rules out a separately checked pixel click.
+    if (owner && focused && !$.CFEqual(owner,focused)) refuse('owner');
+    const candidate = owner || focused, winRect = window.bounds;
+    if (!candidate || !winRect) refuse('missing_window','missing_identity');
+    const pos = read(candidate,'AXPosition'), size = read(candidate,'AXSize');
+    const origin = pos && pair(pos,1), extent = size && pair(size,2);
+    if ((origin && (origin[0] !== winRect.x || origin[1] !== winRect.y)) ||
+        (extent && (extent[0] !== winRect.width || extent[1] !== winRect.height))) refuse('geometry');
+    if (!owner || !focused || !origin || !extent) refuse('missing_window','missing_identity');
     // An attached sheet may be a sibling of the target. Check it even when
     // the hit itself is a toolbar control outside the sheet's rectangle.
-    if (win.sheets().length || scalar(owner,'AXModal') ||
+    if (scalar(owner,'AXModal') ||
         ['AXDialog','AXSystemDialog','AXSheet'].includes(scalar(owner,'AXSubrole'))) window.modal = true;
     const ancestors = [], refs = [], evidence = [];
     const inspect = (child,parent) => {
@@ -333,20 +349,23 @@ export const MAC_HIT = `
     // a press on an arbitrary interactive image outside a document.
     if (control.type === 'Canvas' && control.actions.length &&
         (!special || !ancestors.some(a => a.type === 'Document'))) throw 'unsafe_ancestor';
-    if (window.modal) return {window,control:null,reason:'unsafe_ancestor'};
+    if (window.modal) { hitCause = 'modal'; return {window,control:null,reason:'unsafe_ancestor'}; }
     const top = topmostAt(x,y);
-    const number = attr(win,'AXWindowNumber');
+    const number = details.number;
     if (!top || top.kCGWindowOwnerPID !== window.pid || !top.kCGWindowNumber ||
-        (number != null && number !== top.kCGWindowNumber)) throw 'target_changed';
+        (number != null && number !== top.kCGWindowNumber)) refuse('obscured');
     const bounds = top.kCGWindowBounds;
     if (bounds.X !== winRect.x || bounds.Y !== winRect.y || bounds.Width !== winRect.width || bounds.Height !== winRect.height)
-      throw 'target_changed';
+      refuse('geometry');
     const signature = JSON.stringify([window,top.kCGWindowNumber,control,x,y,evidence]);
     // The provider may have yielded while reading attributes. Re-hit as
     // the final native check, including for the first read-only observation.
     const last = Ref();
-    if (win.sheets().length || $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== window.pid ||
-        $.AXUIElementCopyElementAtPosition(system,x,y,last) || !$.CFEqual(last[0],node)) throw 'target_changed';
+    if (win.sheets().length) refuse('modal');
+    if ($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== window.pid) refuse('owner');
+    const lastError = $.AXUIElementCopyElementAtPosition(system,x,y,last);
+    if (lastError) failure(lastError);
+    if (!$.CFEqual(last[0],node)) refuse('replacement');
     checkBudget();
     return {window,control,signature,node,owner,refs,target,special};
   };
@@ -386,70 +405,129 @@ export const MAC_HIT_CLICK = `
     if (flags) $.CGEventSetFlags(e,flags);
     $.CGEventPost(0,e);
   };
-  const rawTarget = () => {
-    const front = frontProcess(), win = front.windows[0], owner = describe(front,win);
-    // A sheet can obscure the point without changing the parent CG window
-    // number. A sheet already present when the click starts can receive it.
-    const modal = [attr(win,'AXModal'), attr(win,'AXSubrole')];
-    let sheets = null;
-    try {
-      sheets = win.sheets().map(sheet => {
-        let bounds = null;
-        try { bounds = [sheet.position(), sheet.size()]; } catch (_) {}
-        return [attr(sheet,'AXWindowNumber'), attr(sheet,'AXIdentifier'), bounds];
-      });
-    } catch (_) {}
-    const top = topmostAt(x,y);
-    const inside = !owner.bounds || contains(owner.bounds,x,y);
-    if (owner.pid === ownerPid || (inside && (!top || !top.kCGWindowNumber || top.kCGWindowOwnerPID !== owner.pid)) ||
-        $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== owner.pid) throw 'target_changed';
-    // Outside the app, preserve the observed destination for native UI such as the menu bar.
-    return JSON.stringify([owner.id,top?.kCGWindowOwnerPID,top?.kCGWindowNumber,modal,sheets]);
+  const checkTarget = owner => {
+    if (!expected) return;
+    if (owner.id !== expected.id) refuse('owner');
+    if (!!owner.modal !== !!expected.modal) refuse('modal');
+    if (JSON.stringify(owner.bounds) !== JSON.stringify(expected.bounds) ||
+        JSON.stringify(owner.screen) !== JSON.stringify(expected.screen)) refuse('geometry');
   };
-  const checkWindow = () => { try { checkTarget(); } catch (_) { throw 'target_changed'; } };
-  let moved = false, pressed = false;
+  const rawTarget = () => {
+    const {window:owner,details} = readWindow();
+    checkTarget(owner);
+    // Do not infer an unobscured destination from a missing AX hit. Check
+    // the foreground independently against Quartz and the prepared frame.
+    if (!expected || !owner.bounds || !owner.screen || !details.sheets) refuse('missing_window','missing_identity');
+    const sheets = details.sheets.map(sheet => {
+      let bounds = null;
+      try { bounds = [sheet.position(), sheet.size()]; } catch (_) {}
+      return [attr(sheet,'AXWindowNumber'), attr(sheet,'AXIdentifier'), bounds];
+    });
+    const top = topmostAt(x,y);
+    if (owner.pid === ownerPid || $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !== owner.pid)
+      refuse('owner');
+    if (contains(owner.bounds,x,y)) {
+      if (!top || !top.kCGWindowNumber || top.kCGWindowOwnerPID !== owner.pid) refuse('obscured');
+      const b = top.kCGWindowBounds, r = owner.bounds;
+      const expectedWindow = details.number != null ? top.kCGWindowNumber === details.number :
+        b.X === r.x && b.Y === r.y && b.Width === r.width && b.Height === r.height;
+      if (!expectedWindow && !sheets.some(([id]) => id === top.kCGWindowNumber)) refuse('obscured');
+    }
+    // Outside the app, preserve the observed destination for native UI such as the menu bar.
+    return {top:top && top.kCGWindowNumber, pid:top && top.kCGWindowOwnerPID,
+      modal:JSON.stringify([details.modal,sheets])};
+  };
+  // Keep a receipt for every phase until Node has read the acknowledgement.
+  // The held-button marker alone disappears on release. A down receipt is
+  // written BEFORE posting, so helper death after that is always uncertain.
+  const steps = [], path = signature ? 'ax' : 'pixel';
+  let phase = 'helper', ordinal, since = started;
+  const finish = cause => {
+    const now = Date.now();
+    if (windowMs) steps.push({phase:'window',path,ordinal,elapsedMs:windowMs});
+    steps.push({phase,path,ordinal,elapsedMs:Math.max(0,now-since-windowMs),cause});
+    since = now;
+    windowMs = 0;
+  };
+  const begin = (name,n) => {
+    if (!files.createFileAtPathContentsAttributes(marker+'.'+n+'.'+name,null,null)) throw 'provider_failed';
+    finish();
+    phase = name;
+    ordinal = n || undefined;
+  };
+  let moved = false, pressed = false, lastDown;
   try {
+    begin('check',0);
+    checkBudget();
     const before = signature && resolve(x,y);
     if (before && before.reason) throw before.reason;
-    checkWindow();
+    if (before) checkTarget(before.window);
     const rawWindow = before ? null : rawTarget();
-    if (held() || (before && (before.control.enabled === false || signature !== before.signature))) throw 'target_changed';
+    if (held()) refuse('held');
+    if (before && (before.control.enabled === false || signature !== before.signature)) refuse('replacement');
+    const interval = count > 1 ? $.NSEvent.doubleClickInterval * 1000 : 0;
+    begin('hover',1);
+    checkBudget();
     post(5,0);
     moved = true;
     delay(0.03);
     for (let n = 1; n <= count; n++) {
+      begin('check',n);
+      checkBudget();
       if (form) {
         const {w} = findWindow(before.window);
         const local = JSON.parse(form).find(e => e.panelId);
         const tree = enumerate(w,before.window,[],400,deadline,local && local.nativeId);
         if (tree.truncated || tree.modal || JSON.stringify(tree.elements.map(({ref,...item}) => item)) !== form)
-          throw 'target_changed';
+          refuse('replacement');
       }
       checkEditor(editorEvidence);
-      checkWindow();
       if (before) {
         const now = resolve(x,y);
         if (now.reason) throw now.reason;
+        checkTarget(now.window);
         if (!$.CFEqual(now.node,before.node) || !$.CFEqual(now.owner,before.owner) ||
             now.refs.length !== before.refs.length || now.refs.some((item,i) => !$.CFEqual(item,before.refs[i])) ||
-            signature !== now.signature) throw 'target_changed';
-      } else if (rawTarget() !== rawWindow) throw 'target_changed';
-      if (held() || !atPoint()) throw 'target_changed';
+            signature !== now.signature) refuse('replacement');
+      } else {
+        const now = rawTarget();
+        if (now.modal !== rawWindow.modal) refuse('modal');
+        if (now.top !== rawWindow.top || now.pid !== rawWindow.pid) refuse('obscured');
+      }
+      if (held()) refuse('held');
+      if (!atPoint()) refuse('pointer');
+      if (n > 1 && !(Date.now()-lastDown < interval)) refuse('interval');
       checkBudget();
-      pressed = true;
-      post(down,n);
+      begin('down',n);
+      if (!files.createFileAtPathContentsAttributes(marker,null,null)) throw 'provider_failed';
+      // File I/O can yield. Recheck takeover and timing immediately before
+      // posting, and never clean up a button we haven't claimed.
       try {
-        if (!files.createFileAtPathContentsAttributes(marker,null,null)) throw 'provider_failed';
+        if (held()) refuse('held');
+        if (!atPoint()) refuse('pointer');
+        if (n > 1 && !(Date.now()-lastDown < interval)) refuse('interval');
+        checkBudget();
+      } catch (e) {
+        files.removeItemAtPathError(marker,null);
+        throw e;
+      }
+      lastDown = Date.now();
+      pressed = true;
+      try {
+        post(down,n);
       } finally {
-        post(up,n);
+        try { begin('up',n); } finally { post(up,n); }
         delay(0.03);
         if ($.CGEventSourceButtonState(0,button)) throw 'provider_failed';
         files.removeItemAtPathError(marker,null);
       }
     }
-    return null;
+    finish();
+    return {complete:true,steps};
   } catch (e) {
-    if (pressed) return {uncertain:true};
-    return {reason:reasonOf(e),moved:moved && atPoint() && !held() ? {x,y} : undefined};
+    const reason = reasonOf(e);
+    finish(hitCause || reason);
+    if (pressed) return {uncertain:true,steps};
+    return {reason,steps,moved:moved && atPoint() && !held() ? {x,y} : undefined};
   }
 `
