@@ -2,7 +2,7 @@ import { appendFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { QueryDiagnostic } from '../agent/runtime'
-import { verification, type Action, type Expectation, type Verification } from './desktop'
+import { expectation, unknownVerification, verification, type Action, type Expectation, type Verification } from './desktop'
 import type { Permissions } from './tools'
 
 export const diagnosticsRoot = () =>
@@ -85,11 +85,11 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   }
 
   function recordVerification(callId: string, actionIndex: number, check: Expectation | undefined, raw: Verification) {
-    const expected = (['window', 'focus', 'value'] as const).filter(key => check?.[key] !== undefined)
+    const expected = expectation.keyof().options.filter(key => check?.[key] !== undefined)
     const parsed = verification.safeParse(raw)
     record({
       event: 'desktop.verify', callId, actionIndex, expected,
-      result: parsed.success ? parsed.data : { verified: raw.verified === true, reason: 'unavailable' }
+      result: parsed.success ? parsed.data : unknownVerification()
     })
   }
 

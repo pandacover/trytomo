@@ -1,3 +1,5 @@
+import { expectation } from '../../computer/desktop'
+
 // Individual printable keys can reconstruct a password or a split verification code.
 const shortcut = /^(?:(?:alt|option|control|ctrl|meta|cmd|command|win|super|shift)\+)*(?:enter|return|tab|escape|esc|backspace|delete|del|insert|ins|(?:arrow)?(?:up|down|left|right)|home|end|pageup|pgup|pagedown|pgdn|space|spacebar|f(?:[1-9]|1[0-2]))$|^(?:ctrl|control|cmd|command|meta|alt)\+[a-z]$/i
 const pressedLabel = (keys: string) => shortcut.test(keys) ? keys : '[key hidden]'
@@ -7,10 +9,15 @@ const pressedLabel = (keys: string) => shortcut.test(keys) ? keys : '[key hidden
 function maskExpectation(logged: Record<string, unknown>) {
   if (!('expect' in logged)) return
   const check = logged.expect
-  const masked: Record<string, string> = {}
+  const masked: Record<string, string | boolean> = {}
   if (check && typeof check === 'object' && !Array.isArray(check)) {
-    for (const field of ['window', 'focus', 'value'])
+    for (const field of ['window', 'focus', 'value', 'application'])
       if (Object.hasOwn(check, field)) masked[field] = '[text hidden]'
+    for (const field of ['mode', 'role', 'editable', 'focused', 'selected', 'enabled'] as const) {
+      if (!Object.hasOwn(check, field)) continue
+      const result = expectation.shape[field].safeParse(Reflect.get(check, field))
+      if (result.success && result.data !== undefined) masked[field] = result.data
+    }
   }
   logged.expect = masked
 }

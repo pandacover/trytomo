@@ -22,6 +22,7 @@ public static class TomoDesktop
         public string[] keys;
         public int x, y, from_x, from_y, amount, count;
         public Expectation expect;
+        public string baseline;
         public PointerPath[] paths;
     }
 
@@ -30,7 +31,15 @@ public static class TomoDesktop
 
     public class Expectation
     {
-        public string window, focus, value;
+        public string mode, application, window, role, focus, value;
+        public bool? editable, focused, selected, enabled;
+
+        public bool Legacy {
+            get {
+                return mode == null && application == null && role == null && editable == null &&
+                    focused == null && selected == null && enabled == null;
+            }
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)] struct MouseInput { public int x, y, data; public uint flags, time; public IntPtr extra; }
@@ -127,7 +136,9 @@ public static class TomoDesktop
     static bool Busy()
     {
         var window = GetForegroundWindow();
-        if (window == IntPtr.Zero || !IsWindowEnabled(window) || IsHungAppWindow(window)) return true;
+        // A windowless overlay may own keyboard focus. Only check HWND
+        // responsiveness when there is a foreground window to query.
+        if (window != IntPtr.Zero && (!IsWindowEnabled(window) || IsHungAppWindow(window))) return true;
         var cursor = new CursorInfo { size = Marshal.SizeOf(typeof(CursorInfo)) };
         return GetCursorInfo(ref cursor) && cursor.flags == 1 &&
             (cursor.handle == Cursors.WaitCursor.Handle || cursor.handle == Cursors.AppStarting.Handle);
@@ -180,10 +191,15 @@ public static class TomoDesktop
         }
     }
 
+    static string ApplicationName(int processId)
+    {
+        using (var owner = Process.GetProcessById(processId)) return owner.ProcessName;
+    }
+
     // UI Automation may block in another app. Use one bounded MTA worker and
     // keep observed titles, control names and values inside this process.
     static Task<Verification> checking;
-    static IntPtr inputWindow, verifiedWindow;
+    static Target baseline, verifiedTarget;
     static IntPtr frameWindow;
     static WindowRect frameBounds;
 
@@ -225,17 +241,33 @@ public static class TomoDesktop
         }
     }
 
+    // Kept only until the next input or screenshot. Never serialized.
+    class Target
+    {
+        public Expectation expected;
+        public IntPtr foreground, window;
+        public int processId;
+        public int[] runtimeId;
+    }
+
     // Only fixed comparison outcomes and UIA metadata cross the helper boundary.
     class Verification
     {
-        public string reason = "unavailable", window, focus, value;
-        public bool? enabled, hasKeyboardFocus;
+        public string reason = "unavailable", application, window, role, focus, value;
+        public bool? enabled, hasKeyboardFocus, password, sameWindow, transitioned, editable, selected;
         public int? controlTypeId;
         public bool verified { get { return reason == "matched"; } }
+        public string outcome {
+            get {
+                if (verified) return "confirmed";
+                return reason == "unavailable" || reason == "timeout" || reason == "missing_check"
+                    ? "unknown" : "contradicted";
+            }
+        }
 
-        public Verification Result(string outcome)
+        public Verification Result(string code)
         {
-            reason = outcome;
+            reason = code;
             return this;
         }
     }
@@ -248,66 +280,178 @@ public static class TomoDesktop
         return text.Length == 0 ? "empty" : "mismatch";
     }
 
-    static Verification Inspect(IntPtr window, Expectation expect)
+    static readonly Dictionary<ControlType, string> roles = new Dictionary<ControlType, string> {
+        { ControlType.Edit, "text_field" }, { ControlType.Button, "button" },
+        { ControlType.CheckBox, "checkbox" }, { ControlType.RadioButton, "radio_button" },
+        { ControlType.ComboBox, "combo_box" }, { ControlType.ListItem, "list_item" },
+        { ControlType.MenuItem, "menu_item" }, { ControlType.TabItem, "tab" },
+        { ControlType.Hyperlink, "link" }, { ControlType.Menu, "menu" }, { ControlType.List, "list" }
+    };
+
+    // Hosted controls may have a different PID than their top-level window.
+    // Walk the raw tree to find the nearest HWND, excluding the desktop itself.
+    static IntPtr FocusWindow(AutomationElement field)
+    {
+        var root = AutomationElement.RootElement;
+        for (var node = field; node != null && !Automation.Compare(node, root);
+             node = TreeWalker.RawViewWalker.GetParent(node)) {
+            var handle = node.Current.NativeWindowHandle;
+            if (handle != 0) return GetAncestor(new IntPtr(handle), 2);
+        }
+        return IntPtr.Zero;
+    }
+
+    static Verification Inspect(Target target, Target previous, Target before, bool typing)
     {
         var check = new Verification();
+        var expect = target.expected;
         try {
-            if (expect.window != null) {
+            var field = AutomationElement.FocusedElement;
+            if (field == null) return check;
+            target.processId = field.Current.ProcessId;
+            target.runtimeId = field.GetRuntimeId();
+            if (target.processId <= 0 || target.runtimeId == null || target.runtimeId.Length == 0) return check;
+            target.window = FocusWindow(field);
+            // The pre-input baseline needs identity only, never private control data.
+            if (expect == null) return check.Result("matched");
+            if (previous != null && (target.window != previous.window || target.processId != previous.processId ||
+                !Automation.Compare(target.runtimeId, previous.runtimeId))) return check.Result("target_changed");
+
+            // App transitions can identify a focused overlay independently of
+            // the foreground HWND. Never borrow its background window's title.
+            if (expect.mode == "transition" && previous == null) {
+                if (before == null) return check;
+                if (before.runtimeId != null) {
+                    var changed = target.processId != before.processId ||
+                        !Automation.Compare(target.runtimeId, before.runtimeId);
+                    if (!changed) {
+                        if (target.window == before.window) return check.Result("unchanged");
+                        // Losing access to a window does not establish a change.
+                        if (target.window == IntPtr.Zero || before.window == IntPtr.Zero) return check;
+                    }
+                } else {
+                    // Only fall back to the foreground when the original
+                    // focus was unavailable and the new HWND owns focus.
+                    if (before.foreground == IntPtr.Zero || target.window == IntPtr.Zero ||
+                        target.window != target.foreground || before.foreground == target.foreground) return check;
+                }
+                check.transitioned = true;
+            } else if (expect.mode != "transition") {
+                if (target.window == IntPtr.Zero || target.foreground == IntPtr.Zero) return check;
+                if (expect.Legacy && target.window != target.foreground) return check.Result("window_changed");
+                if (previous == null && !(expect.Legacy && expect.window != null)) {
+                    // A disappearing overlay can reveal an unchanged foreground
+                    // window. Compare the window that actually owned focus.
+                    if (before == null || before.window == IntPtr.Zero) return check;
+                    check.sameWindow = target.window == before.window;
+                    if (check.sameWindow == false) return check.Result("window_changed");
+                }
+            }
+            check.enabled = field.GetCurrentPropertyValue(AutomationElement.IsEnabledProperty, true) as bool?;
+            if (check.enabled == null) return check;
+            if (check.enabled == false) return check.Result("disabled");
+            if (expect.enabled == false) return check.Result("enabled_mismatch");
+            check.password = field.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true) as bool?;
+            if (check.password == true) return check.Result("password");
+            if (check.password == null) return check;
+            check.hasKeyboardFocus = field.GetCurrentPropertyValue(AutomationElement.HasKeyboardFocusProperty, true) as bool?;
+            if (check.hasKeyboardFocus == null) return check;
+            if (check.hasKeyboardFocus == false) return check.Result("no_keyboard_focus");
+            if (expect.focused == false) return check.Result("focused_mismatch");
+
+            if (expect.application != null) {
+                check.application = Compare(expect.application, ApplicationName(target.processId));
+                if (check.application == "unavailable") return check;
+                if (check.application != "match") return check.Result("application_mismatch");
+            }
+            if (!typing && expect.window != null) {
+                if (target.window == IntPtr.Zero) return check;
                 // Leave room for one extra character to reject a matching prefix.
                 var title = new StringBuilder(expect.window.Length + 2);
-                check.window = GetWindowText(window, title, title.Capacity) == 0
+                check.window = GetWindowText(target.window, title, title.Capacity) == 0
                     ? "unavailable" : Compare(expect.window, title.ToString());
                 if (check.window == "unavailable") return check;
                 if (check.window != "match") return check.Result("window_mismatch");
             }
-            var field = AutomationElement.FocusedElement;
-            if (field == null) return check;
-            check.enabled = field.Current.IsEnabled;
-            if (check.enabled == false) return check.Result("disabled");
-            var password = field.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true);
-            if (true.Equals(password)) return check.Result("password");
-            if (!false.Equals(password)) return check;
-            if (expect.focus != null) {
+            if (expect.role != null) {
+                string role;
+                if (!roles.TryGetValue(field.Current.ControlType, out role)) return check;
+                check.role = Compare(expect.role, role);
+                if (check.role != "match") return check.Result("role_mismatch");
+            }
+            if (expect.editable != null) {
+                // Other controls may expose a writable, non-text value.
+                var type = field.Current.ControlType;
+                if (type != ControlType.Edit && type != ControlType.ComboBox) return check;
+                var readOnly = field.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) as bool?;
+                check.editable = !readOnly;
+                if (check.editable == null) return check;
+                if (check.editable != expect.editable) return check.Result("editable_mismatch");
+            }
+            if (expect.selected != null) {
+                check.selected = field.GetCurrentPropertyValue(SelectionItemPattern.IsSelectedProperty, true) as bool?;
+                if (check.selected == null) return check;
+                if (check.selected != expect.selected) return check.Result("selected_mismatch");
+            }
+            if (!typing && expect.focus != null) {
                 check.focus = "unavailable";
                 check.focus = Compare(expect.focus, field.GetCurrentPropertyValue(AutomationElement.NameProperty, true));
                 if (check.focus != "match")
                     return DescribeMismatch(check, field, check.focus == "unavailable" ? "unavailable" : "focus_mismatch");
             }
-            if (expect.value != null) {
+            if (!typing && expect.value != null) {
                 check.value = "unavailable";
                 check.value = Compare(expect.value, field.GetCurrentPropertyValue(ValuePattern.ValueProperty, true));
                 if (check.value != "match")
                     return DescribeMismatch(check, field, check.value == "unavailable" ? "unavailable" : "value_mismatch");
             }
-            check.hasKeyboardFocus = field.Current.HasKeyboardFocus;
-            return check.Result(check.hasKeyboardFocus == true ? "matched" : "no_keyboard_focus");
+            var current = AutomationElement.FocusedElement;
+            if (current == null) return check;
+            return check.Result(Automation.Compare(field, current) ? "matched" : "target_changed");
         } catch (Exception) { return check; }
     }
 
-    // A caret can be visible even when the accessible name doesn't match.
-    // Read extra metadata only after a failed comparison, never to decide a match.
     static Verification DescribeMismatch(Verification check, AutomationElement field, string reason)
     {
-        try { check.hasKeyboardFocus = field.Current.HasKeyboardFocus; } catch (Exception) { }
         try { check.controlTypeId = field.Current.ControlType.Id; } catch (Exception) { }
         return check.Result(reason);
     }
 
-    static Verification Verify(Expectation expect)
+    static Verification CheckTarget(Target target, Target previous, bool typing)
     {
-        var window = GetForegroundWindow();
-        if (expect == null || (expect.focus == null && (expect.window == null || expect.value != null)))
-            return new Verification { reason = "missing_check" };
-        if (window == IntPtr.Zero) return new Verification { window = "unavailable" };
         if (checking != null && !checking.IsCompleted) return new Verification { reason = "timeout" };
-        if (expect.window == null && window != inputWindow) return new Verification { reason = "window_changed" };
-        checking = Task.Run(() => Inspect(window, expect));
+        if (previous != null && target.foreground != previous.foreground)
+            return new Verification { reason = "window_changed" };
+        var before = baseline;
+        checking = Task.Run(() => Inspect(target, previous, before, typing));
         if (!checking.Wait(1500, stop.Token)) return new Verification { reason = "timeout" };
         var check = checking.Result;
-        if (!check.verified) return check;
-        if (window != GetForegroundWindow()) return check.Result("window_changed");
-        verifiedWindow = window;
+        if (check.verified && target.foreground != GetForegroundWindow()) return check.Result("window_changed");
         return check;
+    }
+
+    static Verification Verify(Expectation expect)
+    {
+        verifiedTarget = null;
+        if (expect == null || (expect.mode != null && expect.mode != "same" && expect.mode != "transition") ||
+            (expect.application != null && String.IsNullOrWhiteSpace(expect.application)) ||
+            expect.window == "" || expect.focus == "" ||
+            (expect.mode == "transition" && expect.application == null && String.IsNullOrWhiteSpace(expect.window)) ||
+            (expect.value != null && expect.focus == null && expect.role != "text_field") ||
+            (expect.application == null && expect.window == null && expect.focus == null && expect.role == null &&
+                expect.editable == null && expect.selected == null && expect.enabled == null && expect.focused == null))
+            return new Verification { reason = "missing_check" };
+        var target = new Target { expected = expect, foreground = GetForegroundWindow() };
+        var check = CheckTarget(target, null, false);
+        if (check.verified) verifiedTarget = target;
+        return check;
+    }
+
+    static void Recheck(Target previous, bool typing)
+    {
+        var target = new Target { expected = previous.expected, foreground = GetForegroundWindow() };
+        if (!CheckTarget(target, previous, typing).verified)
+            throw new Exception("Window or focused control changed after verification or became unavailable. Check for partial input.");
     }
 
     static Input Mouse(uint flags, int data = 0)
@@ -389,12 +533,14 @@ public static class TomoDesktop
         Send(events);
     }
 
-    static void TypeText(string text)
+    static void TypeText(string text, Target previous, IntPtr window)
     {
-        var window = GetForegroundWindow();
         text = text.Replace("\r\n", "\n").Replace('\r', '\n');
         for (int i = 0; i < text.Length;) {
-            if (window == IntPtr.Zero || GetForegroundWindow() != window)
+            // The value and title may change as we type. Keep checking the
+            // same control and safety properties between input packets.
+            if (previous != null && i > 0) Recheck(previous, true);
+            if ((previous == null && window == IntPtr.Zero) || GetForegroundWindow() != window)
                 throw new Exception("Focus changed. Check for partial text.");
             char c = text[i];
             if (c == '\n' || c == '\t') {
@@ -492,19 +638,31 @@ public static class TomoDesktop
     static object Perform(Action a)
     {
         stop.Token.ThrowIfCancellationRequested();
-        var previous = verifiedWindow;
-        verifiedWindow = IntPtr.Zero;
+        var previous = verifiedTarget;
+        verifiedTarget = null;
         if (a.kind == "look_at_screen") {
+            baseline = null;
             frameWindow = GetForegroundWindow();
             if (!GetWindowRect(frameWindow, out frameBounds)) frameWindow = IntPtr.Zero;
             return Capture();
         }
-        inputWindow = GetForegroundWindow();
-        if (previous != IntPtr.Zero && previous != inputWindow)
-            throw new Exception("Window changed after verification. Check the screen before continuing.");
+        if (previous != null) Recheck(previous, false);
+        baseline = null;
+        var inputForeground = previous != null ? previous.foreground : GetForegroundWindow();
+        if (a.baseline == "same" || a.baseline == "transition") {
+            if (previous != null) baseline = previous;
+            else {
+                var before = new Target { foreground = inputForeground };
+                // A timed-out worker might still write to before. Keep only
+                // the foreground HWND if UIA could not establish identity.
+                baseline = CheckTarget(before, null, false).verified ? before : new Target { foreground = inputForeground };
+                if (inputForeground != GetForegroundWindow())
+                    throw new Exception("Window changed before input. Check the screen before continuing.");
+            }
+        }
         switch (a.kind) {
             case "press_keys": Shortcut(a.keys); break;
-            case "type_text": TypeText(a.text); break;
+            case "type_text": TypeText(a.text, previous, inputForeground); break;
             case "move_mouse": Send(Move(a.x, a.y)); break;
             case "pointer_path": FollowPaths(a); break;
             case "click":

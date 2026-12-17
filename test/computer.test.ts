@@ -15,8 +15,11 @@ const batch = (...actions: object[]) => call('mcp__computer__computer', { action
 const action = (kind: string, args = {}) => batch({ kind, ...args })
 const look = () => call('mcp__computer__look_at_screen', {})
 const type = (text: string) => action('type_text', { text })
-const matched = { verified: true, reason: 'matched' } as const
-const mismatch = { verified: false, reason: 'focus_mismatch', focus: 'mismatch' } as const
+const confirmed = {
+  outcome: 'confirmed', verified: true, reason: 'matched', enabled: true, hasKeyboardFocus: true, password: false
+} as const
+const matched = { ...confirmed, sameWindow: true, focus: 'match' } as const
+const mismatch = { outcome: 'contradicted', verified: false, reason: 'focus_mismatch', focus: 'mismatch' } as const
 
 function fixture(...responses: Responder[]) {
   const api = fakeApi(...responses)
@@ -63,6 +66,8 @@ test('each model request gets Windows navigation and verification advice', async
     expect(prompt).toContain('Win+S')
     expect(prompt).toContain('Win+Tab')
     expect(prompt).toContain('expect.focus')
+    expect(prompt).toContain('process name without .exe')
+    expect(prompt).toContain('mode: "observe"')
   }
 })
 
@@ -75,7 +80,7 @@ test('the Mac desktop gets Spotlight guidance, Command shortcuts and exact focus
   await f.run()
   for (const { body } of f.api.requests) {
     expect(body.instructions).toContain('Cmd+Space')
-    expect(body.instructions).toContain('Spotlight')
+    expect(body.instructions).toContain('mode: "transition", application: "Spotlight", role: "text_field"')
     expect(body.instructions).toContain('Cmd+Tab')
     expect(body.instructions).not.toMatch(/Win\+|Windows Search/)
     expect(JSON.stringify(body.tools)).toContain('Cmd+Space')
@@ -85,20 +90,150 @@ test('the Mac desktop gets Spotlight guidance, Command shortcuts and exact focus
   expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 1')
 })
 
+test('a confirmed overlay transition allows typing before a single screenshot', async () => {
+  const target = { mode: 'transition', application: 'Spotlight', role: 'text_field', editable: true, focused: true } as const
+  const f = fixture(batch(
+    { kind: 'press_keys', combo: 'Cmd+Space', expect: target },
+    { kind: 'type_text', text: 'Mail' }
+  ), text('Ready.'))
+  f.request.open = async () => ({ ...f.desktop, platform: 'macos' })
+  const order: string[] = []
+  let observedCheck: unknown
+  const perform = f.desktop.perform
+  f.desktop.perform = async (action, signal, baseline) => {
+    order.push(baseline ? `track ${baseline}` : action.kind)
+    return perform(action, signal)
+  }
+  f.desktop.waitForUpdate = async () => { order.push('wait') }
+  f.desktop.verify = async check => {
+    order.push('verify')
+    observedCheck = check
+    return { ...confirmed, transitioned: true, application: 'match', role: 'match', editable: true }
+  }
+  await f.run()
+  expect(observedCheck).toEqual(target)
+  expect(order).toEqual(['track transition', 'wait', 'verify', 'type_text', 'wait', 'look_at_screen'])
+  expect(f.sent).toEqual([
+    { kind: 'press_keys', keys: ['cmd', 'space'] },
+    { kind: 'type_text', text: 'Mail' },
+    { kind: 'look_at_screen' }
+  ])
+  expect(f.api.requests).toHaveLength(2)
+  expect(f.api.requests[1]!.body.input.at(-1).output[0].text).toContain('confirmed')
+})
+
+test('only matching evidence of a changed destination allows a transition, with private strings kept local', async () => {
+  const target = { mode: 'transition', application: 'Private app', role: 'text_field', editable: true, focused: true }
+  const proof = { ...confirmed, application: 'match', role: 'match', editable: true } as const
+  for (const result of [
+    { outcome: 'contradicted', verified: false, reason: 'application_mismatch', application: 'mismatch' },
+    { outcome: 'contradicted', verified: false, reason: 'unchanged' },
+    { outcome: 'unknown', verified: false, reason: 'unavailable' },
+    proof,
+    { ...proof, transitioned: false },
+    { ...proof, transitioned: true, editable: undefined },
+    { ...proof, transitioned: true, password: undefined },
+    { ...proof, transitioned: true, hasKeyboardFocus: false },
+    { ...proof, transitioned: true, enabled: false },
+    { ...proof, transitioned: true, application: 'unavailable' }
+  ] as const) {
+    const f = fixture(batch(
+      { kind: 'press_keys', combo: 'Win+S', expect: target },
+      { kind: 'type_text', text: 'Private query' }
+    ), text('Stopped.'))
+    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+    f.desktop.verify = async () => ({ ...result, observed: 'Private observed name' })
+    await f.run()
+    expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
+    const output = f.api.requests.at(-1)!.body.input.at(-1).output
+    const outcome = result.outcome === 'contradicted' ? 'contradicted' : 'unknown'
+    expect(output[0].text).toContain(outcome)
+    expect(output[0].text).toContain('Skipped 1')
+    expect(output.at(-1).type).toBe('input_image')
+    const rows = events(log)
+    expect(rows.find(r => r.event === 'desktop.verify')).toMatchObject({
+      expected: ['mode', 'application', 'role', 'editable', 'focused'], result: { outcome }
+    })
+    expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
+  }
+})
+
+test('same-window checks compare semantic state including false and require window evidence even with a title', async () => {
+  const check = { mode: 'same', window: 'Private title', role: 'list_item', selected: false, enabled: true }
+  const tab = { kind: 'press_keys', combo: 'Tab', expect: check }
+  const next = { kind: 'press_keys', combo: 'Enter' }
+  const f = fixture(batch(tab, next), batch(tab, next), batch(tab, next), text('Stopped.'))
+  const checks: unknown[] = []
+  f.desktop.verify = async actual => {
+    checks.push(actual)
+    return { ...confirmed, window: 'match', role: 'match', selected: checks.length === 2, sameWindow: checks.length !== 3 }
+  }
+  await f.run()
+  expect(checks).toEqual([check, check, check])
+  expect(f.sent.map(a => a.kind)).toEqual([
+    'press_keys', 'press_keys', 'look_at_screen', 'press_keys', 'look_at_screen', 'press_keys', 'look_at_screen'
+  ])
+})
+
+test('observe waits for readiness, skips queued actions and returns a single screenshot for visual judgment', async () => {
+  const f = fixture(batch(
+    { kind: 'press_keys', combo: 'Win+S', expect: { mode: 'observe' } },
+    { kind: 'type_text', text: 'Private query' }
+  ), text('Stopped.'))
+  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+  let waits = 0, checks = 0
+  f.desktop.waitForUpdate = async () => { waits++ }
+  f.desktop.verify = async () => { checks++; return matched }
+  await f.run()
+  expect(waits).toBe(1)
+  expect(checks).toBe(0)
+  expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
+  expect(f.api.requests).toHaveLength(2)
+  const output = f.api.requests[1]!.body.input.at(-1).output
+  expect(output[0].text).toContain('Skipped 1')
+  expect(output[0].text).not.toMatch(/verified|confirmed/)
+  expect(output.at(-1).type).toBe('input_image')
+  expect(events(log).find(r => r.event === 'tool.result').status).toBe('ok')
+})
+
+test('observe without screenshot permission sends no input', async () => {
+  const f = fixture(action('press_keys', { combo: 'Win+S', expect: { mode: 'observe' } }), text('Stopped.'))
+  f.request.permissions.screenshots = false
+  await f.run()
+  expect(f.sent).toEqual([])
+  expect(f.api.requests[1]!.body.input.at(-1).output).toContain('screenshot permission')
+})
+
+test('invalid checks and unidentifiable transitions are rejected before any input', async () => {
+  const invalid = [
+    {}, { mode: 'same' }, { mode: 'observe', focus: 'Private name' },
+    { mode: 'transition', focused: true, role: 'text_field', editable: true },
+    { mode: 'transition', focus: 'Private name' }, { mode: 'transition', application: ' ' },
+    { mode: 'transition', window: ' ' }, { mode: 'Private mode' }, { role: 'Private role' },
+    { window: 'Private title', value: 'Private value' }
+  ]
+  const f = fixture(...invalid.map(check => action('press_keys', { combo: 'Tab', expect: check })), text('Stopped.'))
+  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+  await f.run()
+  expect(f.sent).toEqual([])
+  expect(JSON.stringify([events(log), f.api.requests])).not.toContain('Private')
+})
+
 test('Mac readiness replies gate verification, queued input and automatic screenshots across the native pipe', async () => {
   const tab = { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Name' } }
   const enter = { kind: 'press_keys', combo: 'Enter' }
-  const f = fixture(batch(tab, { kind: 'type_text', text: 'Ada', expect: { focus: 'Name', value: 'Ada' } }, enter),
+  const switchApp = { kind: 'press_keys', combo: 'Cmd+Tab', expect: { mode: 'transition', window: 'Editor', focus: 'Name' } }
+  const f = fixture(batch(switchApp, { kind: 'type_text', text: 'Ada', expect: { focus: 'Name', value: 'Ada' } }, enter),
     batch(tab, enter))
   // Script only the helper's responses. Run the real batch and JSON transport.
   const steps = [
-    ['press_keys', {}],
+    ['press_keys', {}, 'transition'],
     ['waitForUpdate', {}],
-    ['verify', { verification: matched }],
-    ['type_text', {}],
+    ['verify', { verification: { ...confirmed, transitioned: true, window: 'match', focus: 'match' } }],
+    ['type_text', {}, 'same'],
     ['waitForUpdate', { error: 'The foreground app is still busy.' }],
     ['look_at_screen', { frame: f.frame }],
-    ['press_keys', {}],
+    ['press_keys', {}, 'same'],
     ['waitForUpdate', { takeover: true }]
   ]
   const helper = `
@@ -107,8 +242,8 @@ test('Mac readiness replies gate verification, queued input and automatic screen
     createInterface({ input: process.stdin }).on('line', line => {
       const action = JSON.parse(line)
       if (action.input) return console.log('{"ready":true}')
-      const [kind, result] = steps.shift()
-      if (action.kind !== kind) throw new Error('Expected ' + kind + ', got ' + action.kind)
+      const [kind, result, baseline] = steps.shift()
+      if (action.kind !== kind || action.baseline !== baseline) throw new Error('Unexpected action')
       console.log(JSON.stringify(result))
     })`
   f.request.open = stop => openNative('macos', process.execPath, ['-e', helper], '{"input":true}', stop)
@@ -198,7 +333,7 @@ test('verified inputs execute in order and return one screenshot under the batch
   const checks: unknown[] = []
   f.desktop.verify = async check => {
     checks.push([waits.length, check])
-    return matched
+    return check.value === undefined ? matched : { ...matched, value: 'match' }
   }
   await f.run()
   expect(waits).toEqual([1, 2, 3])
@@ -217,7 +352,7 @@ test('verified inputs execute in order and return one screenshot under the batch
   expect(rows.filter(r => r.event === 'tool.result').map(r => r.status)).toEqual(['ok'])
   expect(rows.filter(r => r.event === 'desktop.verify').map(r => [r.callId, r.actionIndex, r.expected, r.result])).toEqual([
     ['go', 1, ['focus'], matched],
-    ['go', 2, ['focus', 'value'], matched]
+    ['go', 2, ['focus', 'value'], { ...matched, value: 'match' }]
   ])
   expect(JSON.stringify(rows)).not.toContain(value)
   expect(JSON.stringify(rows)).not.toContain(focus)
@@ -250,6 +385,19 @@ test('a focused control with a different accessible name stops input and leaves 
   expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
   expect(JSON.stringify(f.api.requests)).not.toMatch(/focus_mismatch|hasKeyboardFocus|50004/)
   expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 2')
+})
+
+test('replay preserves validated verification metadata and hides private strings', () => {
+  const safe = { mode: 'transition', role: 'text_field', editable: true, focused: true, enabled: true, selected: false }
+  const check = { ...safe, application: 'Private app', window: 'Private title', focus: 'Private name', value: 'Private text' }
+  const key = { kind: 'press_keys', combo: 'Tab' }
+  const logged = toolLogInput('mcp__computer__computer', { actions: [{ ...key, expect: check }] })
+  const hidden = '[text hidden]'
+  expect(logged).toEqual({ actions: [{ ...key, expect: { ...safe, application: hidden, window: hidden, focus: hidden, value: hidden } }] })
+  for (const field of Object.keys(safe)) {
+    const invalid = toolLogInput('mcp__computer__press_keys', { expect: { ...check, [field]: 'Private text' } })
+    expect(JSON.stringify(invalid)).not.toContain('Private')
+  }
 })
 
 test('malformed expectations and unknown fields stay out of replay, validation errors and legacy tool logs', async () => {
@@ -308,7 +456,7 @@ test('without diagnostics a protected field still stops the batch without extra 
     { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Private label', value: 'Private value' } },
     { kind: 'type_text', text: 'Private text' }
   ), text('Stopped.'))
-  f.desktop.verify = async () => ({ verified: false, reason: 'password', enabled: true })
+  f.desktop.verify = async () => ({ outcome: 'contradicted', verified: false, reason: 'password', enabled: true })
   await f.run()
   expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
   expect(f.api.requests).toHaveLength(2)
@@ -321,7 +469,7 @@ test('even a verified action cannot authorize stale pixel targets', async () => 
     { kind: 'click', x: 2, y: 5, expect: { window: 'Editor' } },
     { kind: 'click', x: 4, y: 6 }
   ), text('Stopped.'))
-  f.desktop.verify = async () => matched
+  f.desktop.verify = async () => ({ ...confirmed, window: 'match' })
   await f.run()
   expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'click', 'look_at_screen'])
   expect(f.api.requests.at(-1)!.body.input.at(-1).output[1].text).toContain('screen may have changed')
@@ -639,7 +787,7 @@ test('paths require permission, a fresh frame and in-bounds waypoints throughout
   const invalid = { ...route, points: [...route.points, { x: 800, y: 10 }] }
   const f = fixture(batch(hover), look(), batch({ ...hover, paths: [route, invalid] }),
     batch({ kind: 'press_keys', combo: 'Tab', expect: { window: 'Editor' } }, hover), text('Stopped.'))
-  f.desktop.verify = async () => matched
+  f.desktop.verify = async () => ({ ...confirmed, window: 'match' })
   await f.run()
   expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
   expect(f.api.requests[1]!.body.input.at(-1).output).toContain('Look at the screen first')

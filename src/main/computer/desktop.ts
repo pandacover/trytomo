@@ -18,30 +18,104 @@ export interface Frame {
   data: string
 }
 
-/** Exact postconditions for continuing a sequence of desktop inputs. */
-export interface Expectation {
-  window?: string
-  focus?: string
-  value?: string
-}
+const roles = [
+  'text_field', 'button', 'checkbox', 'radio_button', 'combo_box',
+  'list', 'list_item', 'menu', 'menu_item', 'tab', 'link'
+] as const
+
+/** Checks describe the destination after the input. Observe ends the batch. */
+export const expectation = z.strictObject({
+  mode: z.enum(['same', 'transition', 'observe']).optional(),
+  application: z.string().regex(/\S/).optional(),
+  window: z.string().min(1).optional(),
+  focus: z.string().min(1).optional(),
+  value: z.string().optional(),
+  role: z.enum(roles).optional(),
+  editable: z.boolean().optional(),
+  focused: z.boolean().optional(),
+  selected: z.boolean().optional(),
+  enabled: z.boolean().optional()
+}, { error: 'Unsupported expectation.' })
+  .refine(({ mode, ...checks }) => {
+    const hasChecks = Object.values(checks).some(v => v !== undefined)
+    return mode === 'observe' ? !hasChecks : hasChecks
+  }, 'Specify at least one check or use observe alone.')
+  .refine(e => e.mode !== 'transition' || e.application || e.window?.trim(),
+    'Identify the transition destination by application or window.')
+  .refine(e => e.value === undefined || e.focus || e.role === 'text_field',
+    'A value requires focus or the text_field role.')
+export type Expectation = z.infer<typeof expectation>
 
 // Only these comparisons and fixed accessibility metadata may leave the
 // verifier. Strip unknown fields, including anything added by a native helper.
 const comparison = z.enum(['match', 'mismatch', 'unavailable', 'empty']).nullish()
 export const verification = z.object({
   verified: z.boolean(),
+  outcome: z.enum(['confirmed', 'contradicted', 'unknown']),
   reason: z.enum([
     'matched', 'window_changed', 'window_mismatch', 'focus_mismatch', 'value_mismatch',
+    'application_mismatch', 'role_mismatch', 'editable_mismatch', 'selected_mismatch',
+    'focused_mismatch', 'enabled_mismatch', 'target_changed', 'unchanged',
     'disabled', 'password', 'no_keyboard_focus', 'unavailable', 'timeout', 'missing_check'
   ]),
+  sameWindow: z.boolean().nullish(),
+  transitioned: z.boolean().nullish(),
+  application: comparison,
+  role: comparison,
   window: comparison,
   focus: comparison,
   value: comparison,
+  editable: z.boolean().nullish(),
+  selected: z.boolean().nullish(),
   controlTypeId: z.number().int().min(50000).max(50040).nullish(),
+  password: z.boolean().nullish(),
   enabled: z.boolean().nullish(),
   hasKeyboardFocus: z.boolean().nullish()
 })
 export type Verification = z.infer<typeof verification>
+
+export type Baseline = 'same' | 'transition'
+
+// Only a legacy exact title can authorize a different window without explicit
+// transition intent. A new predicate without a mode defaults to the same window.
+export function baselineFor(check?: Expectation): Baseline | undefined {
+  if (!check || check.mode === 'observe') return
+  if (check.mode) return check.mode
+  if (check.window !== undefined && check.application === undefined && check.role === undefined &&
+      check.editable === undefined && check.selected === undefined &&
+      check.enabled === undefined && check.focused === undefined) return
+  return 'same'
+}
+
+function matches(check: Expectation, proof: Verification) {
+  if (check.mode === 'observe' || proof.password !== false ||
+      proof.enabled !== true || proof.hasKeyboardFocus !== true ||
+      check.enabled === false || check.focused === false) return false
+  const baseline = baselineFor(check)
+  if (baseline === 'transition' && proof.transitioned !== true) return false
+  if (baseline === 'same' && proof.sameWindow !== true) return false
+  for (const key of ['window', 'application', 'focus', 'value', 'role'] as const) {
+    if ((check[key] !== undefined || proof[key] != null) && proof[key] !== 'match') return false
+  }
+  return (check.editable === undefined || proof.editable === check.editable) &&
+    (check.selected === undefined || proof.selected === check.selected)
+}
+
+export function unknownVerification(reason: 'missing_check' | 'timeout' | 'unavailable' = 'unavailable'): Verification {
+  return { verified: false, outcome: 'unknown', reason }
+}
+
+/** An incomplete or inconsistent helper reply never authorizes another input. */
+export function normalizeVerification(raw: unknown, check: Expectation): Verification {
+  const parsed = verification.safeParse(raw)
+  if (!parsed.success) return unknownVerification()
+  const result = parsed.data
+  const outcome = result.reason === 'matched' ? 'confirmed'
+    : ['unavailable', 'timeout', 'missing_check'].includes(result.reason) ? 'unknown' : 'contradicted'
+  if (result.outcome !== outcome || result.verified !== (outcome === 'confirmed')) return unknownVerification()
+  if (result.verified && (!expectation.safeParse(check).success || !matches(check, result))) return unknownVerification()
+  return result
+}
 
 export type DesktopPlatform = 'windows' | 'macos'
 
@@ -53,7 +127,8 @@ export function desktopPlatform(host = process.platform, wsl = process.env.WSL_D
 
 export interface Desktop {
   readonly platform: DesktopPlatform
-  perform(action: Action, signal: AbortSignal): Promise<Frame | void>
+  /** Capture focus before input only when the check needs a comparison. */
+  perform(action: Action, signal: AbortSignal, baseline?: Baseline): Promise<Frame | void>
   /** Wait for the app to process the last input before verifying or capturing. */
   waitForUpdate?(signal: AbortSignal): Promise<void>
   verify?(expect: Expectation, signal: AbortSignal): Promise<Verification>

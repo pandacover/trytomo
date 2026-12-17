@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { TimedOut, within } from '../bounded'
-import type { Action, Desktop, DesktopPlatform, Expectation, Frame, Verification } from './desktop'
+import type { Action, Baseline, Desktop, DesktopPlatform, Expectation, Frame, Verification } from './desktop'
 import type { PointerPath } from './paths'
 import { armPathTimeout } from './pathTimeout'
 
@@ -24,7 +24,7 @@ export async function openNative(
   const child = spawn(command, args,
     { env, windowsHide: true, detached: true, stdio: 'pipe' })
   const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
-  let stderr = ''
+  let startupError: string | undefined = ''
   let failure: Error | undefined
   let pending: ReturnType<typeof Promise.withResolvers<Response>> | undefined
   const stop = () => { if (!child.stdin.writableEnded) child.stdin.end() }
@@ -35,8 +35,12 @@ export async function openNative(
   }
   child.on('error', fail)
   child.stdin.on('error', fail)
-  child.stderr.setEncoding('utf8').on('data', chunk => { if (stderr.length < 500) stderr += chunk })
-  child.on('close', () => fail(new Error(`${label} desktop helper exited. ${stderr.trim().slice(0, 500)}`)))
+  // Compiler diagnostics are useful before startup. After that, stderr can
+  // contain private request data and the failure is reused on later inputs.
+  child.stderr.setEncoding('utf8').on('data', chunk => {
+    if (startupError !== undefined && startupError.length < 500) startupError += chunk
+  })
+  child.on('close', () => fail(new Error(`${label} desktop helper exited. ${startupError?.trim().slice(0, 500) ?? ''}`.trim())))
   createInterface({ input: child.stdout }).on('line', line => {
     let message: Response
     try { message = JSON.parse(line) }
@@ -69,11 +73,13 @@ export async function openNative(
 
   try {
     if (!(await request(startup)).ready) throw new Error(`${label} desktop helper failed to start.`)
+    startupError = undefined
   } catch (error) {
     await close()
     throw error
   }
-  async function send(action: Action | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }, signal: AbortSignal) {
+  type Request = (Action & { baseline?: Baseline }) | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }
+  async function send(action: Request, signal: AbortSignal) {
     signal.throwIfAborted()
     const cancel = () => fail(new Error(`${label} desktop stopped.`))
     signal.addEventListener('abort', cancel, { once: true })
@@ -86,14 +92,15 @@ export async function openNative(
   }
   return {
     platform,
-    async perform(action, signal) {
-      return (await send(action, signal)).frame ?? undefined
+    async perform(action, signal, baseline) {
+      return (await send(baseline ? { ...action, baseline } : action, signal)).frame ?? undefined
     },
     async waitForUpdate(signal) {
       await send({ kind: 'waitForUpdate' }, signal)
     },
     async verify(expect, signal) {
-      return (await send({ kind: 'verify', expect }, signal)).verification ?? { verified: false, reason: 'unavailable' }
+      return (await send({ kind: 'verify', expect }, signal)).verification ??
+        { verified: false, outcome: 'unknown', reason: 'unavailable' }
     },
     close
   }

@@ -34,9 +34,37 @@ The model sends a single ordered array of actions to the `computer` tool. Tomo r
 
 On both platforms, Tomo starts listening for app switches and accessibility changes before sending input. After input, it waits for 32 ms of quiet following a change, or 250 ms if no event arrives. It then checks whether the foreground app responds. Windows also checks for busy cursors. The wait and readiness checks share a one-second limit. If the app stays busy, Tomo stops the batch and returns the current screen. A responsive app can still be loading, so the model must check the result.
 
-Tomo can check the exact foreground window title, the accessible name of the focused control and its value when the app exposes them. A title check alone cannot confirm which field has focus or whether an edit succeeded.
-
 For a single key or shortcut, Tomo uses `press_keys`. To select the previous word, use `Ctrl+Shift+Left` on Windows or `Option+Shift+Left` on macOS. For literal text, Tomo uses `type_text`. If a shortcut is invalid, Tomo rejects the entire batch before sending input and reports the reason without echoing the rejected keys.
+
+### Verify a batch
+
+The wait after an action gives the app time to respond. The action’s `expect` describes the result Tomo needs to verify before sending the next input. The model can choose one of three modes.
+
+| Mode | When to use it |
+| --- | --- |
+| `same` | The action should leave the same window active, such as pressing Tab to move to a named field. |
+| `transition` | The action should open a particular app, window or overlay. Include the app name when the same title could appear in another app. |
+| `observe` | The next decision needs visual evidence. End the batch here, skip any remaining inputs and return the current screenshot. |
+
+For a transition, Tomo compares the target before and after input. The app, window or focused control must change, and the new target must match an exact `application` or `window`. A windowless overlay needs an application name. Use the localized app name on macOS and the process name without `.exe` on Windows. If the destination is uncertain, use `observe` by itself.
+
+For example, the model can put this `expect` on Cmd+Space before typing a search query. The app name is part of the action plan. The same comparison applies to any app.
+
+```json
+{
+  "mode": "transition",
+  "application": "Spotlight",
+  "role": "text_field",
+  "editable": true,
+  "focused": true
+}
+```
+
+Tomo checks what the operating system exposes through accessibility. It can compare the exact window title (`window`), accessible control name (`focus`) and non-sensitive field contents (`value`). Use `value` with a control name or the `text_field` role. The boolean `focused` asks whether the control has keyboard focus. Tomo can also check `editable`, `selected` and `enabled`. A title alone cannot prove that the intended field has focus.
+
+Omitting `mode` normally requires the same window. For compatibility, a check with just an exact window title and optional `focus` and `value` still allows the named window to become active. Specify `same` to require the original window even when two windows share a title.
+
+Only a **confirmed** check allows the next input. The target must be enabled, have keyboard focus and pass the password-field check. Tomo rechecks the target before delivering the next input. **Contradicted** means the observed state conflicts with the expectation. **Unknown** means Tomo lacks enough evidence, for example when a canvas does not expose its selected item. Both stop the remaining inputs and return a screenshot. The model can use that screenshot to decide what to do next.
 
 ### Pointer paths
 
@@ -67,9 +95,9 @@ Each automatic screenshot belongs to the single batch call. The result lists whi
 
 For timing comparisons, use `durationMs` on each `desktop.wait` event. It measures the wait after input, including communication with the native helper. It excludes input delivery, verification, screenshot capture and model time. A `returned` outcome means the wait ended normally. Check the verification and screenshot to see whether the action succeeded.
 
-For a stopped batch, find `desktop.verify` by `turn`, `callId` and one-based `actionIndex`. The `expected` list names the properties requested. The `result` gives comparison outcomes and a reason. For example, `focus_mismatch` with `hasKeyboardFocus: true` means a control had keyboard focus but its accessible name differed from the expected name. A null or omitted comparison means it wasn't made. A missing intermediate check returns `missing_check`.
+For a stopped batch, find `desktop.verify` by `turn`, `callId` and one-based `actionIndex`. The `expected` list names the properties requested. Check `result.outcome` and `result.reason`. For example, `focus_mismatch` with `hasKeyboardFocus: true` means a control had keyboard focus but its accessible name differed from the expected name. A null or omitted comparison means it wasn't made. A missing intermediate check returns `missing_check`. An intentional `observe` ends the batch without a verification event.
 
-The runner masks expected titles, control names and values in tool arguments before logging or replay. It keeps comparison details local and omits raw accessibility text. **Screenshots and conversation text can contain private information.** These local files are unencrypted and remain until you delete the run folder. Review them before sharing. Use `bun run computer --no-diagnostics` to skip saving them for a run.
+The runner masks expected application names, titles, control names and values in tool arguments before logging or replay. It keeps comparison details local and omits raw accessibility text. **Screenshots and conversation text can contain private information.** These local files are unencrypted and remain until you delete the run folder. Review them before sharing. Use `bun run computer --no-diagnostics` to skip saving them for a run.
 
 ## Verify the baseline
 

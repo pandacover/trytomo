@@ -38,19 +38,47 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         var title = "Editor";
         return text.Append(title, 0, Math.Min(title.Length, size - 1)).Length;
     }
-    class ValuePattern { public const int ValueProperty = 1; }
-    class ControlType { public int Id = 50004; }
+    static string ApplicationName(int processId) {
+        if (processId == 3) throw new Exception("Sensitive process message");
+        return processId == 2 ? "PrivateOverlay" : "PrivateEditor";
+    }
+    class ValuePattern { public const int ValueProperty = 1, IsReadOnlyProperty = 4; }
+    class SelectionItemPattern { public const int IsSelectedProperty = 5; }
+    class ControlType {
+        public int Id = 50004;
+        public static ControlType Edit = new ControlType(), Button = new ControlType(), CheckBox = new ControlType(),
+            RadioButton = new ControlType(), ComboBox = new ControlType(), ListItem = new ControlType(),
+            MenuItem = new ControlType(), List = new ControlType(), Menu = new ControlType(),
+            TabItem = new ControlType(), Hyperlink = new ControlType();
+    }
+    class Automation {
+        public static bool Compare(int[] a, int[] b) { return a[0] == b[0]; }
+        public static bool Compare(AutomationElement a, AutomationElement b) { return a == b; }
+    }
+    class TreeWalker {
+        public static TreeWalker RawViewWalker = new TreeWalker();
+        public AutomationElement GetParent(AutomationElement node) { return node.Parent ?? AutomationElement.RootElement; }
+    }
     class AutomationElement {
-        public const int IsPasswordProperty = 2, NameProperty = 3;
-        public static AutomationElement FocusedElement = new AutomationElement();
+        public const int IsPasswordProperty = 2, NameProperty = 3, IsEnabledProperty = 6, HasKeyboardFocusProperty = 7;
+        public static AutomationElement FocusedElement = new AutomationElement(), RootElement = new AutomationElement();
         public AutomationElement Current { get { return this; } }
-        public bool IsEnabled = true, HasKeyboardFocus = true;
+        public AutomationElement Parent;
+        public int NativeWindowHandle = 1, ProcessId = 1;
+        public int[] runtimeId = new[] { 101 };
+        public int[] GetRuntimeId() { return runtimeId; }
+        public object IsEnabled = true, HasKeyboardFocus = true, ReadOnly = false, Selected = false;
         public object IsPassword = false, Name = "Search", Value = "cats";
-        public ControlType ControlType = new ControlType();
+        public ControlType ControlType = ControlType.Edit;
         public int reads;
         public ManualResetEvent block;
         public object GetCurrentPropertyValue(int property, bool exact) {
+            if (!exact) throw new Exception("Requested default values");
             if (property == IsPasswordProperty) return IsPassword;
+            if (property == IsEnabledProperty) return IsEnabled;
+            if (property == HasKeyboardFocusProperty) return HasKeyboardFocus;
+            if (property == ValuePattern.IsReadOnlyProperty) return ReadOnly;
+            if (property == SelectionItemPattern.IsSelectedProperty) return Selected;
             reads++;
             if (block != null) block.WaitOne();
             if (property == NameProperty) return Name;
@@ -154,12 +182,17 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         stop = new CancellationTokenSource();
         captured = null;
     }
+    static int checkCount;
     static Verification Check(Expectation expected, string reason) {
+        checkCount++;
         var check = Verify(expected);
         if (check.reason != reason || check.verified != (reason == "matched"))
-            throw new Exception("Expected " + reason + " but got " + check.reason);
+            throw new Exception("Check " + checkCount + " expected " + reason + " but got " + check.reason);
         var json = new JavaScriptSerializer().Serialize(check);
-        foreach (var secret in new[] { "Editor", "Search", "Other", "cat", "Sensitive" })
+        var outcome = reason == "matched" ? "confirmed" :
+            (reason == "unavailable" || reason == "timeout" || reason == "missing_check") ? "unknown" : "contradicted";
+        if (check.outcome != outcome) throw new Exception("Wrong outcome for " + reason);
+        foreach (var secret in new[] { "Editor", "Search", "Other", "Sensitive", "Private", "cats" })
             if (json.Contains(secret)) throw new Exception("Exposed a private string");
         return check;
     }
@@ -170,7 +203,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Check(new Expectation { window = "Editor", value = "cats" }, "missing_check");
         foreground = IntPtr.Zero;
         Check(expected, "unavailable");
-        foreground = inputWindow;
+        foreground = baseline.foreground;
         AutomationElement.FocusedElement = null;
         Check(expected, "unavailable");
         AutomationElement.FocusedElement = field;
@@ -219,10 +252,129 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Check(new Expectation { window = "Editor" }, "matched");
         foreground = new IntPtr(2);
         Check(expected, "window_changed");
+        Check(new Expectation { window = "Editor" }, "window_changed"); // unrelated focused window
+        field.NativeWindowHandle = 2;
+        Check(new Expectation { mode = "same", window = "Editor" }, "window_changed");
+        Check(new Expectation { window = "Editor", enabled = true }, "window_changed");
+        Check(new Expectation { window = "Editor" }, "matched"); // legacy title allows window change
+        foreground = new IntPtr(1);
+    }
+    static void TestTransitions() {
+        captured = new List<Input>();
+        var shortcut = new Action { kind = "press_keys", keys = new[] { "Enter" }, baseline = "transition" };
+        var type = new Action { kind = "type_text", text = "A" };
+        var field = AutomationElement.FocusedElement = new AutomationElement();
+        var expected = new JavaScriptSerializer().Deserialize<Expectation>(@"{
+            ""mode"":""transition"",""application"":""PrivateOverlay"",""role"":""text_field"",
+            ""editable"":true,""focused"":true,""enabled"":true,""selected"":false}");
+        Check(new Expectation { mode = "transition", role = "text_field" }, "missing_check");
+        Check(new Expectation { mode = "observe" }, "missing_check");
+        Check(new Expectation { mode = "same" }, "missing_check");
+        Check(new Expectation { mode = "transition", application = " " }, "missing_check");
+        Check(new Expectation { window = "" }, "missing_check");
+        Check(new Expectation { focus = "" }, "missing_check");
+        var same = new Action { kind = "press_keys", keys = new[] { "Escape" }, baseline = "same" };
+        field.NativeWindowHandle = 0;
+        Dispatch(same);
+        field.NativeWindowHandle = 1;
+        Check(new Expectation { mode = "same", role = "text_field" }, "unavailable");
+        field.NativeWindowHandle = 2;
+        Dispatch(same);
+        field.NativeWindowHandle = 1;
+        Check(new Expectation { focus = "Search" }, "window_changed");
+        Dispatch(same);
+        Check(new Expectation { focus = "Search" }, "matched");
+        Dispatch(new Action { kind = "type_text", text = "123456789" });
+        Dispatch(shortcut);
+        Check(new Expectation { mode = "transition", application = "PrivateEditor" }, "unchanged");
+        field.NativeWindowHandle = 0;
+        Check(new Expectation { mode = "transition", application = "PrivateEditor" }, "unavailable");
+        field.NativeWindowHandle = 1;
+        foreground = new IntPtr(2);
+        Dispatch(shortcut); // a focused overlay already owns the same control
+        foreground = new IntPtr(1);
+        Check(new Expectation { mode = "transition", application = "PrivateEditor" }, "unchanged");
+        Dispatch(shortcut);
+        field.runtimeId = new[] { 102 };
+        Check(expected, "application_mismatch"); // a different field alone does not identify the app
+        Check(new Expectation { mode = "transition", window = "Editor" }, "matched");
+        Check(new Expectation { mode = "same", role = "text_field", value = "cats" }, "matched");
+        field.ProcessId = 3;
+        Check(expected, "unavailable");
+        field.ProcessId = 2;
+        field.NativeWindowHandle = 0;
+        Check(new Expectation { window = "Editor" }, "unavailable"); // no borrowing background titles
+        field.Parent = new AutomationElement();
+        var hosted = Check(new Expectation { mode = "same", application = "PrivateOverlay" }, "matched");
+        if (hosted.sameWindow != true) throw new Exception("Hosted control lost its window");
+        field.Parent = null;
+        field.ControlType = ControlType.Button;
+        Check(expected, "role_mismatch");
+        Check(new Expectation { mode = "transition", application = "PrivateOverlay", editable = true }, "unavailable");
+        field.ControlType = new ControlType();
+        Check(expected, "unavailable");
+        field.ControlType = ControlType.Edit;
+        field.ReadOnly = true;
+        Check(expected, "editable_mismatch");
+        field.ReadOnly = new object();
+        Check(expected, "unavailable");
+        field.ReadOnly = false;
+        field.Selected = true;
+        Check(expected, "selected_mismatch");
+        field.Selected = new object();
+        Check(expected, "unavailable");
+        field.Selected = false;
+        field.HasKeyboardFocus = new object();
+        Check(expected, "unavailable");
+        field.HasKeyboardFocus = true;
+        field.IsEnabled = new object();
+        Check(expected, "unavailable");
+        field.IsEnabled = true;
+        var proof = Check(expected, "matched");
+        if (proof.application != "match" || proof.role != "match" || proof.enabled != true ||
+            proof.editable != true || proof.selected != false || proof.hasKeyboardFocus != true ||
+            proof.password != false || proof.transitioned != true) throw new Exception("Incomplete overlay proof");
+        captured.Clear();
+        field.runtimeId = new[] { 103 };
+        ExpectFailure(type, "after verification");
+        Check(expected, "matched");
+        field.IsPassword = true;
+        ExpectFailure(shortcut, "after verification");
+        field.IsPassword = false;
+        Check(expected, "matched");
+        field.ProcessId = 3;
+        ExpectFailure(shortcut, "after verification");
+        if (captured.Count != 0) throw new Exception("Sent input after a silent target change");
+        field.ProcessId = 2;
+        foreground = IntPtr.Zero;
+        Check(expected, "matched");
+        Dispatch(type);
+        if (captured.Count != 2) throw new Exception("Windowless overlay did not receive text");
+        field.runtimeId = new[] { 104 };
+        Dispatch(shortcut);
+        field.runtimeId = new[] { 105 };
+        captured.Clear();
+        Check(expected, "matched");
+        onInput = e => { field.HasKeyboardFocus = false; };
+        ExpectFailure(new Action { kind = "type_text", text = "123456789" }, "after verification");
+        if (captured.Count != 16) throw new Exception("Missed focus change while typing");
+        onInput = null;
+        foreground = new IntPtr(1);
+        AutomationElement.FocusedElement = null;
+        Dispatch(shortcut);
+        AutomationElement.FocusedElement = field;
+        field.HasKeyboardFocus = true;
+        Check(expected, "unavailable"); // unknown pre-action identity
+        foreground = new IntPtr(2);
+        Check(expected, "unavailable"); // changed HWND unrelated to focused control
+        field.NativeWindowHandle = 2;
+        Check(expected, "matched");
+        Dispatch(type);
+        captured = null;
     }
     public static void Test() {
         var settle = new Action { kind = "waitForUpdate" };
-        Dispatch(new Action { kind = "press_keys", keys = new[] { "ctrl", "shift", "left" } });
+        Dispatch(new Action { kind = "press_keys", keys = new[] { "ctrl", "shift", "left" }, baseline = "same" });
         if (!armed) throw new Exception("Observation stopped before wait");
         captured = new List<Input>();
         Shortcut(new[] { "ctrl", "shift", "=" });
@@ -241,7 +393,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         try {
             Dispatch(new Action { kind = "press_keys", keys = new[] { "Enter" } });
             throw new Exception("Entered dialog");
-        } catch (Exception e) { if (!e.Message.StartsWith("Window changed")) throw; }
+        } catch (Exception e) { if (!e.Message.Contains("after verification")) throw; }
         if (armed) throw new Exception("Leaked hooks on failed input");
         Dispatch(new Action { kind = "type_text", text = "🐾" });
         busyChecks = int.MaxValue;
@@ -254,6 +406,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Arm();
         Dispatch(settle); // responsive app with no events
         if (armed || busyChecks != -1) throw new Exception("Missing readiness check");
+        TestTransitions();
         TestPaths();
         try {
             Dispatch(new Action { kind = "drag", from_x = 480, from_y = 270, x = 10, y = 10 });
@@ -267,7 +420,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         if (armed) throw new Exception("Leaked hooks on cancelled wait");
     }
 `)
-  expect(fixture).not.toMatch(/DllImport|static extern|CopyFromScreen/)
+  expect(fixture).not.toMatch(/DllImport|static extern|CopyFromScreen|GetProcessById/)
   const env = { ...process.env }
   delete env.OPENAI_API_KEY
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
@@ -286,8 +439,9 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
   expect(events).toEqual([
     'key 17 0 0', 'key 16 0 0', 'key 37 0 1', 'key 37 0 3', 'key 16 0 2', 'key 17 0 2',
     { verification: {
-      verified: false, reason: 'focus_mismatch', window: 'match', focus: 'mismatch',
-      value: null, enabled: true, hasKeyboardFocus: true, controlTypeId: 50004
+      verified: false, outcome: 'contradicted', reason: 'focus_mismatch', window: 'match', focus: 'mismatch',
+      value: null, enabled: true, hasKeyboardFocus: true, password: false, controlTypeId: 50004,
+      sameWindow: null, transitioned: null, application: null, role: null, editable: null, selected: null
     } },
     'key 0 55357 4', 'key 0 55357 6', 'key 0 56382 4', 'key 0 56382 6',
     'mouse 32769 32802 32828', 'mouse 2 0 0', 'mouse 4 0 0', 'stopped'

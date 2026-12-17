@@ -8,7 +8,23 @@ struct Failure: Error {
     init(_ message: String) { self.message = message }
 }
 
-struct Expectation: Decodable { let window, focus, value: String? }
+struct Expectation: Decodable {
+    let mode, application, window, focus, role, value: String?
+    let editable, focused, selected, enabled: Bool?
+
+    var semantic: Bool {
+        application != nil || role != nil || editable != nil || focused != nil || selected != nil || enabled != nil
+    }
+    var valid: Bool {
+        guard mode == nil || mode == "same" || mode == "transition",
+              semantic || window != nil || focus != nil,
+              value == nil || focus != nil || role == "text_field",
+              focus?.isEmpty != true, window?.isEmpty != true,
+              application?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != true else { return false }
+        return mode != "transition" || application != nil ||
+            window?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+}
 struct Sample: Decodable { let x, y: Int; let ms: Int64 }
 struct Path: Decodable { let points: [Sample] }
 struct Action: Decodable {
@@ -18,6 +34,7 @@ struct Action: Decodable {
     let keys: [String]?
     let paths: [Path]?
     let expect: Expectation?
+    let baseline: String?
 }
 
 typealias Object = [String: Any]
@@ -73,13 +90,18 @@ func monitor() throws -> CFMachPort {
 }
 
 // AX failures only return fixed codes. Never serialize titles, names or field values.
-func attribute(_ element: AXUIElement, _ key: String) throws -> CFTypeRef {
+func optionalAttribute(_ element: AXUIElement, _ key: String) throws -> CFTypeRef? {
     var value: CFTypeRef?
     let status = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+    if status == .attributeUnsupported || status == .noValue { return nil }
     guard status == .success, let result = value else {
         throw Failure(status == .cannotComplete ? "timeout" : "unavailable")
     }
     return result
+}
+func attribute(_ element: AXUIElement, _ key: String) throws -> CFTypeRef {
+    guard let value = try optionalAttribute(element, key) else { throw Failure("unavailable") }
+    return value
 }
 func element(_ parent: AXUIElement, _ key: String) throws -> AXUIElement {
     let value = try attribute(parent, key)
@@ -398,12 +420,18 @@ func shortcut(_ keys: [String]) throws {
     if ["left","right","up","down"].contains(last) { flags.formUnion([.maskSecondaryFn, .maskNumericPad]) }
     try key(code, flags)
 }
-func typeText(_ text: String, window: AXUIElement?) throws {
-    let app = try frontApp()
+func typeText(_ text: String, window: AXUIElement?, verified: FocusTarget?) throws {
+    let app = try verified == nil && window == nil ? frontApp() : nil
     for character in text {
-        if let window = window {
+        if let target = verified {
+            var info: Object = [:]
+            do {
+                _ = try target.checkSafety(&info)
+                guard try target.matches(focusedTarget()) else { throw Failure("target_changed") }
+            } catch { throw Failure("Target changed or unavailable. Check for partial text.") }
+        } else if let window = window {
             guard try CFEqual(window, frontWindow()) else { throw Failure("Window changed. Check for partial text.") }
-        } else {
+        } else if let app = app {
             guard try CFEqual(app, frontApp()) else { throw Failure("Application changed. Check for partial text.") }
         }
         switch character {
@@ -420,50 +448,173 @@ func compare(_ expected: String, _ observed: String) -> String {
     return observed.isEmpty ? "empty" : "mismatch"
 }
 
-// One serial worker owns the frame and verified window. The reader stays free
-// to detect EOF while an action runs.
-final class Desktop {
-    let input: Bool
-    var frame: Frame?
-    var inputWindow: AXUIElement?
-    var verifiedWindow: AXUIElement?
-    init(input: Bool) { self.input = input }
+// AXFocusedApplication can remain the underlying app during an overlay.
+// Resolve every property, including any window, from the system's keyboard target.
+struct FocusTarget {
+    let pid: pid_t
+    let field: AXUIElement
+    let window: AXUIElement?
 
-    func verify(_ expected: Expectation) -> Object {
-        verifiedWindow = nil
+    func matches(_ other: FocusTarget) -> Bool {
+        guard pid == other.pid, CFEqual(field, other.field) else { return false }
+        if let a = window, let b = other.window { return CFEqual(a, b) }
+        return window == nil && other.window == nil
+    }
+
+    func checkSafety(_ info: inout Object) throws -> String? {
+        guard let enabled = try attribute(field, "AXEnabled") as? Bool else { throw Failure("unavailable") }
+        info["enabled"] = enabled
+        if !enabled { throw Failure("disabled") }
+        let raw = try optionalAttribute(field, "AXSubrole")
+        guard raw == nil || raw is String else { throw Failure("unavailable") }
+        let subrole = raw as? String
+        info["password"] = subrole == "AXSecureTextField"
+        if subrole == "AXSecureTextField" { throw Failure("password") }
+        guard let focused = try attribute(field, "AXFocused") as? Bool else { throw Failure("unavailable") }
+        info["hasKeyboardFocus"] = focused
+        if !focused { throw Failure("no_keyboard_focus") }
+        return subrole
+    }
+}
+
+func focusedTarget() throws -> FocusTarget {
+    let field = try element(AXUIElementCreateSystemWide(), "AXFocusedUIElement")
+    var pid: pid_t = 0
+    guard AXUIElementGetPid(field, &pid) == .success, pid > 0 else { throw Failure("unavailable") }
+    var window: AXUIElement?
+    if let value = try optionalAttribute(field, "AXWindow") {
+        guard CFGetTypeID(value) == AXUIElementGetTypeID() else { throw Failure("unavailable") }
+        window = (value as! AXUIElement)
+    }
+    return FocusTarget(pid: pid, field: field, window: window)
+}
+
+func semanticRole(_ role: String, _ subrole: String?) -> String? {
+    if subrole == "AXTabButton" { return "tab" }
+    switch role {
+    case "AXTextField", "AXTextArea", "AXSearchField": return "text_field"
+    case "AXButton": return "button"
+    case "AXCheckBox": return "checkbox"
+    case "AXRadioButton": return "radio_button"
+    case "AXComboBox": return "combo_box"
+    case "AXList": return "list"
+    case "AXListItem": return "list_item"
+    case "AXMenu": return "menu"
+    case "AXMenuItem": return "menu_item"
+    case "AXTab", "AXTabButton": return "tab"
+    case "AXLink": return "link"
+    default: return nil
+    }
+}
+
+final class Verifier {
+    private var inputTarget: FocusTarget?
+    private(set) var inputWindow: AXUIElement?
+    private var verified: (target: FocusTarget, expected: Expectation)?
+
+    func reset() { verified = nil }
+
+    // Consume the binding exactly once. Recheck the predicates too, since
+    // the same control can become disabled or protected without losing focus.
+    func beforeInput(baseline: String?) throws -> FocusTarget? {
+        let previous = verified
+        if let previous = previous {
+            _ = verify(previous.expected, bound: previous.target)
+            guard verified != nil else { throw Failure("Target changed after verification. Check the screen.") }
+            reset()
+        }
+        inputTarget = nil
+        if baseline == "same" || baseline == "transition" {
+            inputTarget = previous?.target ?? (try? focusedTarget())
+        }
+        inputWindow = previous == nil ? try? frontWindow() : previous?.target.window
+        return previous?.target
+    }
+
+    func verify(_ expected: Expectation, bound: FocusTarget? = nil) -> Object {
+        reset()
         var info: Object = [:]
         func result(_ reason: String) -> Object {
             info["reason"] = reason
             info["verified"] = reason == "matched"
+            switch reason {
+            case "matched": info["outcome"] = "confirmed"
+            case "timeout", "unavailable", "missing_check": info["outcome"] = "unknown"
+            default: info["outcome"] = "contradicted"
+            }
             return ["verification": info]
         }
+        guard expected.valid else { return result("missing_check") }
         do {
-            let app = try frontApp()
-            let window = try element(app, "AXFocusedWindow")
+            let current = try focusedTarget()
+            if let bound = bound, !current.matches(bound) { return result("target_changed") }
+            if expected.mode == "transition" {
+                if let previous = inputTarget {
+                    if previous.matches(current) { return result("unchanged") }
+                    // Losing access to a window is not positive evidence of a change.
+                    if previous.pid == current.pid && CFEqual(previous.field, current.field) &&
+                        (previous.window == nil || current.window == nil) { return result("unavailable") }
+                } else {
+                    // A desktop without a focused control may still expose a foreground window.
+                    guard let previous = inputWindow, let window = current.window,
+                          !CFEqual(previous, window), try CFEqual(window, frontWindow()) else {
+                        return result("unavailable")
+                    }
+                }
+                info["transitioned"] = true
+            } else if expected.mode == "same" || expected.semantic || expected.window == nil {
+                // A disappearing overlay can reveal an unchanged foreground
+                // window. Compare the window that actually owned focus.
+                guard let previous = inputTarget?.window, let window = current.window else { return result("unavailable") }
+                let same = CFEqual(previous, window)
+                info["sameWindow"] = same
+                if !same { return result("window_changed") }
+            }
+            if let application = expected.application {
+                guard let name = NSRunningApplication(processIdentifier: current.pid)?.localizedName,
+                      !name.isEmpty else { return result("unavailable") }
+                info["application"] = compare(application, name)
+                if application != name { return result("application_mismatch") }
+            }
             if let title = expected.window {
-                guard let actual = try attribute(window, "AXTitle") as? String else { return result("unavailable") }
+                guard let window = current.window, let actual = try attribute(window, "AXTitle") as? String
+                    else { return result("unavailable") }
                 info["window"] = compare(title, actual)
                 if title != actual { return result("window_mismatch") }
-            } else {
-                guard let previous = inputWindow, CFEqual(previous, window) else { return result("window_changed") }
             }
-            let field = try element(app, "AXFocusedUIElement")
-            guard let enabled = try attribute(field, "AXEnabled") as? Bool else { return result("unavailable") }
-            info["enabled"] = enabled
-            if !enabled { return result("disabled") }
-            var subrole: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(field, "AXSubrole" as CFString, &subrole)
-            guard status == .success || status == .attributeUnsupported || status == .noValue else {
-                return result(status == .cannotComplete ? "timeout" : "unavailable")
+            let field = current.field
+            let subrole = try current.checkSafety(&info)
+            if expected.enabled == false { return result("enabled_mismatch") }
+            if expected.focused == false { return result("focused_mismatch") }
+            if expected.role != nil || expected.editable != nil {
+                guard let raw = try attribute(field, "AXRole") as? String,
+                      let role = semanticRole(raw, subrole) else { return result("unavailable") }
+                if let wanted = expected.role {
+                    info["role"] = compare(wanted, role)
+                    if wanted != role { return result("role_mismatch") }
+                }
+                if let editable = expected.editable {
+                    // A settable value on a checkbox or slider does not allow text input.
+                    guard role == "text_field" || role == "combo_box" else { return result("unavailable") }
+                    var settable: DarwinBoolean = false
+                    let status = AXUIElementIsAttributeSettable(field, "AXValue" as CFString, &settable)
+                    guard status == .success else { return result(status == .cannotComplete ? "timeout" : "unavailable") }
+                    info["editable"] = settable.boolValue
+                    if editable != settable.boolValue { return result("editable_mismatch") }
+                }
             }
-            if (subrole as? String) == "AXSecureTextField" { return result("password") }
-            guard let focused = try attribute(field, "AXFocused") as? Bool else { return result("unavailable") }
-            info["hasKeyboardFocus"] = focused
+            if let selected = expected.selected {
+                guard let actual = try attribute(field, "AXSelected") as? Bool else { return result("unavailable") }
+                info["selected"] = actual
+                if selected != actual { return result("selected_mismatch") }
+            }
             if let name = expected.focus {
                 info["focus"] = "unavailable"
-                let label = (try? attribute(field, "AXTitle")) as? String
-                let description = (try? attribute(field, "AXDescription")) as? String
-                guard let actual = label?.isEmpty == false ? label : description ?? label else { return result("unavailable") }
+                var label = try optionalAttribute(field, "AXTitle") as? String
+                if label?.isEmpty != false {
+                    label = try optionalAttribute(field, "AXDescription") as? String ?? label
+                }
+                guard let actual = label else { return result("unavailable") }
                 info["focus"] = compare(name, actual)
                 if name != actual { return result("focus_mismatch") }
             }
@@ -473,13 +624,26 @@ final class Desktop {
                 info["value"] = compare(value, actual)
                 if value != actual { return result("value_mismatch") }
             }
-            if !focused { return result("no_keyboard_focus") }
-            guard try CFEqual(window, frontWindow()) else { return result("window_changed") }
-            verifiedWindow = window
+            // Legacy checks are always tied to the foreground window.
+            if expected.mode == nil && !expected.semantic {
+                guard let window = current.window else { return result("unavailable") }
+                guard try CFEqual(window, frontWindow()) else { return result("window_changed") }
+            }
+            guard try current.matches(focusedTarget()) else { return result("target_changed") }
+            verified = (current, expected)
             return result("matched")
         } catch let failure as Failure { return result(failure.message) }
         catch { return result("unavailable") }
     }
+}
+
+// One serial worker owns the frame and verifier. The reader stays free
+// to detect EOF while an action runs.
+final class Desktop {
+    let input: Bool
+    var frame: Frame?
+    let verifier = Verifier()
+    init(input: Bool) { self.input = input }
 
     func perform(_ a: Action) throws -> Object {
         if a.kind == "waitForUpdate" && input {
@@ -490,7 +654,7 @@ final class Desktop {
         updates.disarm()
         try checkStop()
         if a.kind == "look_at_screen" {
-            verifiedWindow = nil
+            verifier.reset()
             let id = CGMainDisplayID()
             let current = Frame(screen: CGDisplayBounds(id), id: id, window: input ? try? frontWindow() : nil)
             guard #available(macOS 14.0, *) else { throw Failure("Screen capture requires macOS 14 or newer.") }
@@ -499,19 +663,15 @@ final class Desktop {
             return ["frame": image]
         }
         guard input else { throw Failure("Input permission unavailable.") }
-        if a.kind == "verify", let expected = a.expect { return verify(expected) }
+        if a.kind == "verify", let expected = a.expect { return verifier.verify(expected) }
         try updates.arm()
         try checkStop()
-        inputWindow = try? frontWindow()
-        if let previous = verifiedWindow {
-            verifiedWindow = nil
-            guard let current = inputWindow, CFEqual(previous, current) else { throw Failure("Window changed after verification.") }
-        }
+        let verified = try verifier.beforeInput(baseline: a.baseline)
         try checkStop()
         switch a.kind {
         case "type_text":
             guard let text = a.text else { throw Failure("Missing text.") }
-            try typeText(text, window: inputWindow)
+            try typeText(text, window: verifier.inputWindow, verified: verified)
         case "press_keys":
             guard let keys = a.keys else { throw Failure("Missing keys.") }
             try shortcut(keys)
