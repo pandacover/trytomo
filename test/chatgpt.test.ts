@@ -1,6 +1,13 @@
 import { afterAll, beforeEach, describe, expect, test } from 'bun:test'
-import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto'
+import { generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto'
 import { createServer, type Server } from 'node:http'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { Effect } from 'effect'
+import { makeChatGpt } from '../src/main/services/ChatGpt'
+import { desktopPlatform } from '../src/main/computer/desktop'
+import { ensureLogin, profileCipher, windowsCipher } from '../src/main/computer/auth'
+import { useTempDirs } from './kit'
 import {
   AUTH_BASE,
   ChatGptAuthError,
@@ -126,6 +133,55 @@ const codeOf = async (p: Promise<unknown>) => {
   }
   throw new Error('expected a ChatGptAuthError')
 }
+
+const { tempDir } = useTempDirs('tomo-signin-')
+
+test.skipIf(!Bun.which('powershell.exe'))('the Windows profile cipher round-trips synthetic sign-in data', () => {
+  const value = JSON.stringify({ token: 'fixture'.repeat(750), name: 'Zoë' })
+  const stored = windowsCipher.encrypt(value)
+  expect(stored).not.toContain('fixture')
+  expect(windowsCipher.decrypt(stored)).toBe(value)
+}, 20_000)
+
+test('desktop targets are Windows, WSL controlling Windows, and macOS', () => {
+  expect(desktopPlatform('win32', '')).toBe('windows')
+  expect(desktopPlatform('linux', 'Debian')).toBe('windows')
+  expect(desktopPlatform('darwin', '')).toBe('macos')
+  expect(() => desktopPlatform('linux', '')).toThrow('Windows')
+})
+
+test('computer sign-in reuses a saved profile, refreshes it and signs out', async () => {
+  const file = join(tempDir(), 'chatgpt.json')
+  const fixtureCipher = profileCipher(randomBytes(32))
+  const b = browser(q => ok(q))
+  const load = () => makeChatGpt(file, fixtureCipher, deps(b.openExternal))
+  const signal = new AbortController().signal
+  tokenHandler = tokens(b.seen)
+  await ensureLogin(load(), signal)
+  expect(b.seen).toHaveLength(1)
+  const saved = readFileSync(file, 'utf8')
+  expect(saved).not.toContain('rt-1')
+  expect(saved).not.toContain('a@example.com')
+  const restored = load()
+  await ensureLogin(restored, signal)
+  expect(b.seen).toHaveLength(1)
+  expect(await restored.token()).toBe('at-1')
+  tokenHandler = () => ({ status: 200, body: { access_token: 'at-2', refresh_token: 'rt-2', expires_in: 3600 } })
+  await restored.refresh('at-1')
+  expect(await load().token()).toBe('at-2')
+  await Effect.runPromise(load().signOut)
+  expect(load().account()).toBeNull()
+  expect(revokeRequests[0]?.get('token')).toBe('rt-2')
+})
+
+test('cancelling computer sign-in leaves the profile signed out', async () => {
+  const controller = new AbortController()
+  const account = makeChatGpt(join(tempDir(), 'chatgpt.json'), profileCipher(randomBytes(32)),
+    deps(() => controller.abort()))
+  await expect(ensureLogin(account, controller.signal)).rejects.toThrow('cancelled')
+  expect(account.account()).toBeNull()
+  expect(tokenRequests).toHaveLength(0)
+})
 
 describe('signIn', () => {
   test('first sign-in registers and returns the issued oaiapp_ id', async () => {

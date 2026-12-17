@@ -1,0 +1,668 @@
+import { expect, test } from 'bun:test'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { TimedOut } from '../src/main/bounded'
+import { toolLogInput } from '../src/main/agent/runtime/toolLog'
+import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
+import type { Action, Desktop, Frame } from '../src/main/computer/desktop'
+import { openNative } from '../src/main/computer/native'
+import { runComputer, type ComputerRequest } from '../src/main/computer/run'
+import { call, calls, fakeApi, hanging, httpError, text, type Responder } from './fakeResponses'
+import { useTempDirs } from './kit'
+
+const { tempDir } = useTempDirs('tomo-computer-')
+const batch = (...actions: object[]) => call('mcp__computer__computer', { actions })
+const action = (kind: string, args = {}) => batch({ kind, ...args })
+const look = () => call('mcp__computer__look_at_screen', {})
+const type = (text: string) => action('type_text', { text })
+const matched = { verified: true, reason: 'matched' } as const
+const mismatch = { verified: false, reason: 'focus_mismatch', focus: 'mismatch' } as const
+
+function fixture(...responses: Responder[]) {
+  const api = fakeApi(...responses)
+  const controller = new AbortController()
+  const sent: Action[] = []
+  const frame: Frame = { width: 800, height: 600, mimeType: 'image/png', data: 'YWJj' }
+  let closed = false
+  let answer = ''
+  let takeover: () => void
+  const desktop: Desktop = {
+    platform: 'windows',
+    async perform(a) {
+      sent.push(a)
+      if (a.kind === 'look_at_screen') return frame
+    },
+    async close() { closed = true }
+  }
+  const request: ComputerRequest = {
+    instruction: 'Replace moon with sun.', auth: { kind: 'apiKey', key: 'fixture' },
+    sessionsDir: tempDir(), fetch: api.fetch, signal: controller.signal,
+    permissions: { input: true, screenshots: true },
+    open: async stop => { takeover = stop; return desktop },
+    onText: delta => { answer += delta }
+  }
+  return {
+    request, desktop, sent, controller, api, frame,
+    run: () => runComputer(request),
+    takeover: () => takeover(),
+    closed: () => closed,
+    answer: () => answer
+  }
+}
+
+test('each model request gets Windows navigation and verification advice', async () => {
+  const f = fixture(look(), text('Ready.'))
+  await f.run()
+  for (const { body } of f.api.requests) {
+    const prompt = body.instructions
+    expect(prompt).toContain('unlabeled icons')
+    expect(prompt).toContain('Windows Search')
+    expect(prompt).toContain('right name before launching')
+    expect(prompt).toContain('account or profile')
+    expect(prompt).toContain('Alt+Tab')
+    expect(prompt).toContain('Win+S')
+    expect(prompt).toContain('Win+Tab')
+    expect(prompt).toContain('expect.focus')
+  }
+})
+
+test('the Mac desktop gets Spotlight guidance, Command shortcuts and exact focus checks', async () => {
+  const f = fixture(look(), action('press_keys', { combo: 'Cmd+Space' }), batch(
+    { kind: 'type_text', text: 'Mail', expect: { focus: 'Spotlight', value: 'Mail' } },
+    { kind: 'press_keys', combo: 'Escape' }
+  ), text('Ready.'))
+  f.request.open = async () => ({ ...f.desktop, platform: 'macos', verify: async () => mismatch })
+  await f.run()
+  for (const { body } of f.api.requests) {
+    expect(body.instructions).toContain('Cmd+Space')
+    expect(body.instructions).toContain('Spotlight')
+    expect(body.instructions).toContain('Cmd+Tab')
+    expect(body.instructions).not.toMatch(/Win\+|Windows Search/)
+    expect(JSON.stringify(body.tools)).toContain('Cmd+Space')
+  }
+  expect(f.sent[1]).toEqual({ kind: 'press_keys', keys: ['cmd', 'space'] })
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen', 'type_text', 'look_at_screen'])
+  expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 1')
+})
+
+test('Mac readiness replies gate verification, queued input and automatic screenshots across the native pipe', async () => {
+  const tab = { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Name' } }
+  const enter = { kind: 'press_keys', combo: 'Enter' }
+  const f = fixture(batch(tab, { kind: 'type_text', text: 'Ada', expect: { focus: 'Name', value: 'Ada' } }, enter),
+    batch(tab, enter))
+  // Script only the helper's responses. Run the real batch and JSON transport.
+  const steps = [
+    ['press_keys', {}],
+    ['waitForUpdate', {}],
+    ['verify', { verification: matched }],
+    ['type_text', {}],
+    ['waitForUpdate', { error: 'The foreground app is still busy.' }],
+    ['look_at_screen', { frame: f.frame }],
+    ['press_keys', {}],
+    ['waitForUpdate', { takeover: true }]
+  ]
+  const helper = `
+    import { createInterface } from 'node:readline'
+    const steps = ${JSON.stringify(steps)}
+    createInterface({ input: process.stdin }).on('line', line => {
+      const action = JSON.parse(line)
+      if (action.input) return console.log('{"ready":true}')
+      const [kind, result] = steps.shift()
+      if (action.kind !== kind) throw new Error('Expected ' + kind + ', got ' + action.kind)
+      console.log(JSON.stringify(result))
+    })`
+  f.request.open = stop => openNative('macos', process.execPath, ['-e', helper], '{"input":true}', stop)
+  await expect(f.run()).rejects.toThrow('took over')
+  expect(f.api.requests).toHaveLength(2)
+  const result = f.api.requests[1]!.body.input.at(-1).output
+  expect(result[1].text).toContain('still busy. Skipped 1')
+  expect(result.at(-1).type).toBe('input_image')
+  expect(JSON.stringify(f.api.requests)).not.toContain('Ada')
+}, 15_000)
+
+test('single inputs return an automatic frame, and look_at_screen still refreshes it', async () => {
+  const p = { x: 20, y: 30 }
+  const f = fixture(look(), action('move_mouse', p), action('click', p), type('Blue moon'),
+    action('press_keys', { combo: 'Ctrl+Shift+Left' }), type('sun'),
+    action('scroll', { ...p, direction: 'up', amount: 2 }), action('drag', { from_x: 10, from_y: 15, ...p }),
+    look(), text('Finished.'))
+  await f.run()
+  const inputs: Action[] = [
+    { kind: 'move_mouse', ...p }, { kind: 'click', ...p, button: 'left', count: 1 },
+    { kind: 'type_text', text: 'Blue moon' }, { kind: 'press_keys', keys: ['ctrl', 'shift', 'left'] },
+    { kind: 'type_text', text: 'sun' }, { kind: 'scroll', ...p, direction: 'up', amount: 2 },
+    { kind: 'drag', ...p, from_x: 10, from_y: 15 }
+  ]
+  const screen: Action = { kind: 'look_at_screen' }
+  expect(f.sent).toEqual([screen, ...inputs.flatMap(a => [a, screen]), screen])
+  for (const req of f.api.requests.slice(1)) {
+    expect(req.body.input.at(-1).output.at(-1)).toMatchObject({ type: 'input_image', image_url: 'data:image/png;base64,YWJj' })
+  }
+  const first = f.api.requests[0]!.body
+  expect(first.tools.map((t: { name: string }) => t.name).sort()).toEqual(
+    ['mcp__computer__computer', 'mcp__computer__look_at_screen'])
+  expect(first).toMatchObject({ model: 'gpt-6.1-terra', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
+  expect(first.tools.find((t: { name: string }) => t.name === 'mcp__computer__computer')
+    .parameters.properties.actions).toMatchObject({ type: 'array', minItems: 1 })
+  expect(first.store).toBe(false)
+  expect(JSON.stringify(f.api.requests.at(-1)!.body.input)).not.toContain('Blue moon')
+  expect(f.answer()).toBe('Finished.')
+  expect(f.closed()).toBe(true)
+  expect(readdirSync(f.request.sessionsDir)).toEqual([])
+})
+
+test('no input permission, even when the model claims success', async () => {
+  const f = fixture(look(), type('disallowed'), text('Done!'))
+  f.request.permissions.input = false
+  await f.run()
+  expect(f.api.requests[0]!.body.instructions).toContain('not authorized')
+  expect(f.api.requests[0]!.body.instructions).not.toContain('Win+S')
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
+  expect(f.api.requests[2]!.body.input.at(-1).output).toContain('permission unavailable')
+  expect(f.answer()).toBe('Done!')
+})
+
+test('no screenshot permission, bad inputs and unknown tools never reach the desktop', async () => {
+  const f = fixture(look(), action('click', { x: 2, y: 1 }), action('click', { x: -1, y: 2 }), action('open'), text('Stopped.'))
+  f.request.permissions.screenshots = false
+  await f.run()
+  expect(f.sent).toEqual([])
+})
+
+test('check both drag endpoints against the observed screenshot', async () => {
+  const f = fixture(look(), action('drag', { x: 0, y: 0, from_x: 800, from_y: 0 }), action('click', { x: 0, y: 600 }), text('Stopped.'))
+  await f.run()
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
+})
+
+test('an extra tool call cannot duplicate an automatic screenshot', async () => {
+  const f = fixture(calls([
+    { name: 'mcp__computer__computer', args: { actions: [{ kind: 'type_text', text: 'Blue moon' }] }, id: 'type' },
+    { name: 'mcp__computer__look_at_screen', id: 'inspect' }
+  ]), text('Finished.'))
+  await f.run()
+  expect(f.sent.map(a => a.kind)).toEqual(['type_text', 'look_at_screen'])
+})
+
+test('verified inputs execute in order and return one screenshot under the batch ID', async () => {
+  const focus = 'Address and search bar'
+  const value = 'example.org'
+  const f = fixture(call('mcp__computer__computer', { actions: [
+    { kind: 'press_keys', combo: 'Ctrl+L', expect: { focus } },
+    { kind: 'type_text', text: value, expect: { focus, value } },
+    { kind: 'press_keys', combo: 'Enter' }
+  ] }, 'go'), text('Finished.'))
+  const waits: number[] = []
+  f.desktop.waitForUpdate = async () => { waits.push(f.sent.length) }
+  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+  const checks: unknown[] = []
+  f.desktop.verify = async check => {
+    checks.push([waits.length, check])
+    return matched
+  }
+  await f.run()
+  expect(waits).toEqual([1, 2, 3])
+  expect(checks).toEqual([[1, { focus }], [2, { focus, value }]])
+  expect(f.sent).toEqual([
+    { kind: 'press_keys', keys: ['ctrl', 'l'] }, { kind: 'type_text', text: value },
+    { kind: 'press_keys', keys: ['enter'] }, { kind: 'look_at_screen' }
+  ])
+  const rows = events(log)
+  expect(rows.filter(r => r.event === 'model.request').at(-1).imageCallIds).toEqual(['go'])
+  const timing = rows.filter(r => r.event === 'desktop.wait')
+  expect(timing.map(r => [r.callId, r.actionIndex, r.kind, r.outcome])).toEqual([
+    ['go', 1, 'press_keys', 'returned'], ['go', 2, 'type_text', 'returned'], ['go', 3, 'press_keys', 'returned']
+  ])
+  for (const row of timing) expect(row.durationMs).toBeGreaterThanOrEqual(0)
+  expect(rows.filter(r => r.event === 'tool.result').map(r => r.status)).toEqual(['ok'])
+  expect(rows.filter(r => r.event === 'desktop.verify').map(r => [r.callId, r.actionIndex, r.expected, r.result])).toEqual([
+    ['go', 1, ['focus'], matched],
+    ['go', 2, ['focus', 'value'], matched]
+  ])
+  expect(JSON.stringify(rows)).not.toContain(value)
+  expect(JSON.stringify(rows)).not.toContain(focus)
+  expect(JSON.stringify(f.api.requests.at(-1)!.body.input)).not.toContain(value)
+})
+
+test('a focused control with a different accessible name stops input and leaves only local comparison evidence', async () => {
+  const check = { window: 'Private title', focus: 'Private recipient', value: 'Private value' }
+  const f = fixture(look(), call('mcp__computer__computer', { actions: [
+    { kind: 'click', x: 22, y: 17, expect: check },
+    { kind: 'type_text', text: 'Private text', expect: { window: 'Private skipped title', focus: 'Private skipped label' } },
+    { kind: 'press_keys', combo: 'Enter' }
+  ] }, 'recipient'), text('Stopped.'))
+  const log = f.request.diagnostics = await createDiagnostics('windows', tempDir())
+  const result = { ...mismatch, window: 'match' as const, enabled: true, hasKeyboardFocus: true, controlTypeId: 50004 }
+  let received: unknown
+  f.desktop.verify = async expected => {
+    received = expected
+    return { ...result, name: 'Private observed label', title: 'Private observed window' }
+  }
+  await f.run()
+  expect(received).toEqual(check)
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'click', 'look_at_screen'])
+  expect(f.api.requests).toHaveLength(3)
+  const rows = events(log)
+  const checks = rows.filter(r => r.event === 'desktop.verify')
+  expect(checks).toHaveLength(1)
+  expect(checks[0]).toMatchObject({ turn: 2, request: 2, callId: 'recipient', actionIndex: 1, expected: ['window', 'focus', 'value'] })
+  expect(checks[0].result).toEqual(result)
+  expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
+  expect(JSON.stringify(f.api.requests)).not.toMatch(/focus_mismatch|hasKeyboardFocus|50004/)
+  expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 2')
+})
+
+test('malformed expectations and unknown fields stay out of replay, validation errors and legacy tool logs', async () => {
+  const invalid = ['Private text', ['Private entry'], { 'Private key': 'Private value' }, { focus: { name: 'Private name' } }]
+  for (const check of [...invalid, { focus: 'Private control', window: 'Private window', value: 'Private value' }]) {
+    const logged = toolLogInput('mcp__computer__press_keys', { combo: 'Tab', expect: check })
+    expect(JSON.stringify(logged)).not.toContain('Private')
+  }
+  const f = fixture(...invalid.map(check => action('press_keys', { combo: 'Tab', expect: check })), text('Stopped.'))
+  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+  await f.run()
+  expect(f.sent).toEqual([])
+  expect(JSON.stringify([events(log), f.api.requests])).not.toContain('Private')
+})
+
+test('missing, unavailable and mismatched checks stop the batch and show the last attempted input', async () => {
+  for (const mode of ['missing', 'unavailable', 'mismatch', 'error', 'timeout']) {
+    const f = fixture(batch(
+      { kind: 'press_keys', combo: 'Ctrl+L', expect: mode === 'missing' ? undefined : { focus: 'Address' } },
+      { kind: 'type_text', text: 'unwanted' },
+      { kind: 'press_keys', combo: 'Enter' }
+    ), text('Stopped.'))
+    if (mode === 'mismatch') f.desktop.verify = async () => mismatch
+    if (mode === 'error') f.desktop.verify = async () => { throw new Error('Private verification error') }
+    if (mode === 'timeout') f.desktop.verify = async () => { throw new TimedOut('Private check', 100) }
+    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+    await f.run()
+    const rows = events(log)
+    const reason = mode === 'missing' ? 'missing_check' : mode === 'mismatch' ? 'focus_mismatch'
+      : mode === 'timeout' ? 'timeout' : 'unavailable'
+    expect(rows.find(r => r.event === 'desktop.verify').result).toMatchObject({ verified: false, reason })
+    expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
+    expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
+    const attempt = f.api.requests.at(-1)!.body.input.at(-1)
+    expect(attempt.output.at(-1).type).toBe('input_image')
+    expect(attempt.output[0].text).toContain('Skipped 2')
+  }
+})
+
+test('takeover during verification prevents both queued input and automatic capture', async () => {
+  const f = fixture(batch(
+    { kind: 'press_keys', combo: 'Ctrl+L', expect: { focus: 'Address' } },
+    { kind: 'type_text', text: 'unwanted' }
+  ))
+  f.desktop.verify = async () => {
+    f.takeover()
+    return matched
+  }
+  await expect(f.run()).rejects.toThrow('took over')
+  expect(f.sent.map(a => a.kind)).toEqual(['press_keys'])
+  expect(f.closed()).toBe(true)
+})
+
+test('without diagnostics a protected field still stops the batch without extra captures, requests or saved history', async () => {
+  const f = fixture(batch(
+    { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Private label', value: 'Private value' } },
+    { kind: 'type_text', text: 'Private text' }
+  ), text('Stopped.'))
+  f.desktop.verify = async () => ({ verified: false, reason: 'password', enabled: true })
+  await f.run()
+  expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
+  expect(f.api.requests).toHaveLength(2)
+  expect(JSON.stringify(f.api.requests)).not.toMatch(/Private|password|desktop\.verify/)
+  expect(readdirSync(f.request.sessionsDir)).toEqual([])
+})
+
+test('even a verified action cannot authorize stale pixel targets', async () => {
+  const f = fixture(look(), batch(
+    { kind: 'click', x: 2, y: 5, expect: { window: 'Editor' } },
+    { kind: 'click', x: 4, y: 6 }
+  ), text('Stopped.'))
+  f.desktop.verify = async () => matched
+  await f.run()
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'click', 'look_at_screen'])
+  expect(f.api.requests.at(-1)!.body.input.at(-1).output[1].text).toContain('screen may have changed')
+})
+
+test('partial input returns a frame, while failed capture leaves no usable pixel coordinates', async () => {
+  const f = fixture(look(), type('partial'), type('next'), action('click', { x: 5, y: 5 }), text('Stopped.'))
+  const perform = f.desktop.perform
+  f.desktop.perform = async (a, signal) => {
+    const result = await perform(a, signal)
+    if (a.kind === 'type_text' && a.text === 'partial') throw new Error('Partial input')
+    if (f.sent.length === 5) throw new Error('Capture failed')
+    return result
+  }
+  await f.run()
+  const partial = f.api.requests[2]!.body.input.at(-1).output
+  expect(partial[0].text).toContain('Partial input')
+  expect(partial.at(-1).type).toBe('input_image')
+  expect(f.api.requests[3]!.body.input.at(-1).output).toContain('Screenshot failed')
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'type_text', 'look_at_screen', 'type_text', 'look_at_screen'])
+})
+
+test('automatic feedback requires screenshot permission and stops on takeover', async () => {
+  const f = fixture(type('allowed'), text('Sent.'))
+  f.request.permissions.screenshots = false
+  await f.run()
+  expect(f.sent.map(a => a.kind)).toEqual(['type_text'])
+
+  const stopped = fixture(type('allowed'))
+  const perform = stopped.desktop.perform
+  stopped.desktop.perform = async (a, signal) => {
+    if (a.kind === 'look_at_screen') stopped.takeover()
+    return perform(a, signal)
+  }
+  await expect(stopped.run()).rejects.toThrow('took over')
+  expect(stopped.api.requests).toHaveLength(1)
+  expect(stopped.closed()).toBe(true)
+})
+
+test('Stop during an action aborts it, skips subsequent calls and closes the desktop', async () => {
+  const f = fixture(calls([
+    { name: 'mcp__computer__computer', args: { actions: [{ kind: 'type_text', text: 'Blue moon' }] }, id: 'type' },
+    { name: 'mcp__computer__look_at_screen', id: 'inspect' }
+  ]))
+  let aborted = false
+  f.desktop.perform = async (a, signal) => {
+    f.sent.push(a)
+    signal.addEventListener('abort', () => { aborted = true })
+    f.controller.abort(new Error('Stopped by user'))
+  }
+  await expect(f.run()).rejects.toThrow('Stopped by user')
+  expect(aborted).toBe(true)
+  expect(f.sent).toHaveLength(1)
+  expect(f.closed()).toBe(true)
+})
+
+test('user takeover cancels a pending model stream and releases the desktop', async () => {
+  const f = fixture(look(), () => {
+    setTimeout(f.takeover, 10)
+    return hanging([])
+  })
+  await expect(f.run()).rejects.toThrow('took over')
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
+  expect(f.closed()).toBe(true)
+})
+
+test('the runner uses the ChatGPT session throughout the tool loop, including after a 401', async () => {
+  const f = fixture(httpError(401, { code: null, type: 'invalid_request_error', message: 'Expired' }), look(), text('Ready.'))
+  const log = await createDiagnostics('fixture', tempDir())
+  f.request.diagnostics = log
+  let token = 'stale'
+  let stale: string | undefined
+  f.request.auth = { kind: 'login', account: {
+    token: async () => token,
+    refresh: async value => { stale = value; token = 'fresh'; return token },
+    invalidate() { throw new Error('Unexpected invalidation') }
+  } }
+  await f.run()
+  expect(stale).toBe('stale')
+  expect(f.api.requests.map(r => r.headers.get('authorization'))).toEqual(['Bearer stale', 'Bearer fresh', 'Bearer fresh'])
+  expect(f.api.requests[0]!.body.truncation).toBeUndefined()
+  const rows = events(log)
+  expect(rows.filter(r => r.event === 'model.request').map(r => [r.turn, r.request])).toEqual([[1, 1], [1, 2], [2, 3]])
+  expect(rows.filter(r => r.event === 'model.retry')).toHaveLength(1)
+  expect(JSON.stringify(rows)).not.toMatch(/Bearer stale|Bearer fresh/)
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
+})
+
+test('a disconnected ChatGPT account is invalidated without switching to an API key', async () => {
+  const f = fixture(httpError(401, { code: 'subscription_sharing_invalid_user', type: 'invalid_request_error', message: 'Disconnected' }))
+  let invalidated = false
+  f.request.auth = { kind: 'login', account: {
+    token: async () => 'disconnected',
+    refresh: async () => { throw new Error('Unexpected refresh') },
+    invalidate() { invalidated = true }
+  } }
+  await expect(f.run()).rejects.toThrow()
+  expect(invalidated).toBe(true)
+  expect(f.api.requests).toHaveLength(1)
+  expect(f.sent).toEqual([])
+  expect(f.closed()).toBe(true)
+})
+
+function events(log: Diagnostics) {
+  return readFileSync(join(log.directory, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
+}
+
+test('diagnostics link screenshot files to the requests that actually included them', async () => {
+  const f = fixture(call('mcp__computer__look_at_screen', {}, 'screen1'), action('click', { x: 43, y: 57 }),
+    type('private typed content'), action('press_keys', { combo: 'Ctrl+Z' }), look(), text('I checked.'))
+  const log = await createDiagnostics('fixture', tempDir())
+  f.request.diagnostics = log
+  f.request.auth = { kind: 'apiKey', key: 'never-log-this-credential' }
+  await f.run()
+  const rows = events(log)
+  expect(rows[0]).toMatchObject({ event: 'run.start', instruction: f.request.instruction, desktop: 'fixture' })
+  expect(rows.at(-1)).toMatchObject({ event: 'run.end', outcome: 'returned', turn: 6 })
+  expect(rows.every((r, i) => Number.isFinite(Date.parse(r.at)) && r.elapsedMs >= (rows[i - 1]?.elapsedMs ?? 0))).toBe(true)
+  const requests = rows.filter(r => r.event === 'model.request')
+  expect(requests).toHaveLength(f.api.requests.length)
+  expect(requests[0].imageCallIds).toEqual([])
+  expect(requests[1].imageCallIds).toEqual(['screen1'])
+  const replies = rows.filter(r => r.event === 'model.response')
+  expect(replies[1].calls[0].input.actions).toEqual([{ kind: 'click', x: 43, y: 57 }])
+  expect(replies[3].calls[0].input.actions[0].combo).toBe('Ctrl+Z')
+  expect(replies.at(-1).text).toBe('I checked.')
+  const capture = rows.find(r => r.event === 'tool.result' && r.callId === 'screen1')
+  expect(capture.durationMs).toBeGreaterThanOrEqual(0)
+  expect(capture.content[1]).toEqual({ screenshot: '001.png' })
+  const click = replies[1].calls[0].id
+  expect(rows.find(r => r.event === 'tool.result' && r.callId === click).content.at(-1)).toEqual({ screenshot: '002.png' })
+  expect(requests[2].imageCallIds).toEqual(['screen1', click])
+  expect(readdirSync(log.directory).sort()).toEqual(['001.png', '002.png', '003.png', '004.png', '005.png', 'events.jsonl'])
+  const png = join(log.directory, '001.png')
+  expect(readFileSync(png).toString('base64')).toBe(f.api.requests[1]!.body.input.at(-1).output[1].image_url.split(',')[1])
+  if (process.platform !== 'win32') {
+    expect(statSync(log.directory).mode & 0o077).toBe(0)
+    expect(statSync(png).mode & 0o077).toBe(0)
+    expect(statSync(join(log.directory, 'events.jsonl')).mode & 0o077).toBe(0)
+  }
+  expect(JSON.stringify(rows)).not.toMatch(/never-log-this-credential|private typed content|YWJj|data:image/)
+})
+
+test('an interrupted stream retains the last completed screenshot and the unfinished request', async () => {
+  const f = fixture(look(), () => {
+    setTimeout(f.takeover, 20)
+    return hanging([])
+  })
+  const log = await createDiagnostics('windows', tempDir())
+  f.request.diagnostics = log
+  f.frame.mimeType = 'image/jpeg'
+  await expect(f.run()).rejects.toThrow('took over')
+  const rows = events(log)
+  expect(rows.find(r => r.event === 'run.stop')).toMatchObject({ lastEvent: 'model.stream', turn: 2, request: 2 })
+  expect(rows.at(-1).outcome).toBe('takeover')
+  expect(readFileSync(join(log.directory, '001.jpg')).toString('base64')).toBe(f.frame.data)
+  expect(rows.filter(r => r.event === 'model.response')).toHaveLength(1)
+})
+
+test('takeover during capture leaves a start and stop without inventing a screenshot', async () => {
+  const f = fixture(look())
+  const log = await createDiagnostics('fixture', tempDir())
+  f.request.diagnostics = log
+  f.desktop.perform = async () => { f.takeover() }
+  await expect(f.run()).rejects.toThrow('took over')
+  expect(events(log).find(r => r.event === 'run.stop')).toMatchObject({ lastEvent: 'tool.start', request: 1 })
+  expect(readdirSync(log.directory)).toEqual(['events.jsonl'])
+})
+
+test('diagnostics distinguish denied, skipped and failed calls and failed model requests', async () => {
+  const f = fixture(calls([
+    { name: 'mcp__computer__computer', id: 'deny', args: { actions: [{ kind: 'click', x: 2, y: 5 }] } },
+    { name: 'mcp__computer__look_at_screen', id: 'skip' }
+  ]), look(), httpError(400, { type: 'invalid_request_error', code: 'invalid_request', message: 'Invalid request' }))
+  f.request.permissions.input = false
+  f.desktop.perform = async () => { throw new Error('Capture failed') }
+  const log = await createDiagnostics('fixture', tempDir())
+  f.request.diagnostics = log
+  await expect(f.run()).rejects.toThrow()
+  const rows = events(log)
+  const results = rows.filter(r => r.event === 'tool.result')
+  expect(results.map(r => r.status)).toEqual(['denied', 'skipped', 'error'])
+  expect(results[2].content.join(' ')).toContain('Capture failed')
+  expect(rows.find(r => r.event === 'model.error').status).toBe(400)
+  expect(rows.at(-1).outcome).toBe('failed')
+})
+
+test('a busy app stops the array and returns the current screen for a new decision', async () => {
+  const f = fixture(batch(
+    { kind: 'press_keys', combo: 'Enter', expect: { window: 'Editor' } },
+    { kind: 'type_text', text: 'unwanted' }
+  ), text('Still loading.'))
+  f.desktop.waitForUpdate = async () => { throw new Error('Still loading') }
+  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+  f.desktop.verify = async () => matched
+  await f.run()
+  expect(events(log).filter(r => r.event === 'desktop.wait').map(r => r.outcome)).toEqual(['failed'])
+  expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
+  const result = f.api.requests[1]!.body.input.at(-1).output
+  expect(result[0].text).toContain('Still loading')
+  expect(result.at(-1).type).toBe('input_image')
+})
+
+test('takeover during readiness checks cancels queued actions and the capture', async () => {
+  const f = fixture(batch(
+    { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Name' } },
+    { kind: 'type_text', text: 'unwanted' }
+  ))
+  f.desktop.waitForUpdate = async () => { f.takeover() }
+  await expect(f.run()).rejects.toThrow('took over')
+  expect(f.sent.map(a => a.kind)).toEqual(['press_keys'])
+})
+
+test('malformed arrays are rejected before dispatch and nested text and printable keys stay private', async () => {
+  const f = fixture(batch(), batch(
+    { kind: 'type_text', text: 'secret', expect: { focus: 'Test', value: 'private' } },
+    { kind: 'press_keys', combo: 'z' },
+    { kind: 'click', x: -1, y: 1 }
+  ), text('Stopped.'))
+  f.request.model = 'gpt-6.2-sol'
+  await f.run()
+  expect(f.api.requests[0]!.body.model).toBe('gpt-6.2-sol')
+  expect(f.sent).toEqual([])
+  const history = f.api.requests.at(-1)!.body.input
+  const plan = JSON.parse(history.at(-2).arguments)
+  expect(plan.actions[0]).toMatchObject({ text: '[text hidden]', expect: { value: '[text hidden]' } })
+  expect(plan.actions[1].combo).toBe('[key hidden]')
+  expect(JSON.stringify(history)).not.toMatch(/secret|private/)
+})
+
+test('invalid shortcuts stop the entire batch and give a private, actionable diagnostic', async () => {
+  const f = fixture(batch(
+    { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Name' } },
+    { kind: 'press_keys', combo: 'Ctrl+privateValue' }
+  ), text('Stopped.'))
+  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+  f.desktop.verify = async () => matched
+  await f.run()
+  expect(f.sent).toEqual([])
+  const history = f.api.requests[1]!.body.input
+  const reason = history.at(-1).output
+  expect(reason).toContain('Input 2 (press_keys)')
+  expect(reason).toContain('type_text')
+  expect(reason).toContain('No inputs sent')
+  const rows = events(log)
+  expect(rows.find(r => r.event === 'tool.result').content[0]).toContain('Unsupported shortcut key')
+  expect(JSON.stringify([history, rows])).not.toContain('privateValue')
+})
+
+test('the tool accepts compact paths with local timing and long explicit overrides', async () => {
+  const paths = [
+    { points: [[10, 20], [50, 20], [50, 60]] },
+    { points: [[10, 20], [50, 20]], duration_ms: 7600 }
+  ]
+  const f = fixture(look(), action('pointer_path', { mode: 'drag', paths }), text('Finished.'))
+  await f.run()
+  const sent = f.sent[1]!
+  if (sent.kind !== 'pointer_path') throw new Error('Expected a pointer path')
+  expect(sent.paths[0]!.points.at(-1)).toMatchObject({ x: 50, y: 60 })
+  expect(sent.paths[0]!.points.at(-1)!.ms).toBeGreaterThan(0)
+  expect(sent.paths[1]!.points.at(-1)).toEqual({ x: 50, y: 20, ms: 7600 })
+  const tool = f.api.requests[0]!.body.tools.find((t: { name: string }) => t.name === 'mcp__computer__computer')
+  const variants = tool.parameters.properties.actions.items.oneOf
+  const schema = (kind: string) => variants.find((v: { properties: { kind: { const: string } } }) =>
+    v.properties.kind.const === kind).properties
+  const pathList = schema('pointer_path').paths
+  expect(pathList.maxItems).toBeUndefined()
+  const path = pathList.items
+  expect(path.required).toEqual(['points'])
+  expect(path.properties.points.maxItems).toBeUndefined()
+  expect(path.properties.points.items.anyOf).toContainEqual(expect.objectContaining({
+    type: 'array', minItems: 2, maxItems: 2
+  }))
+  expect(schema('press_keys').combo.description).toContain('Ctrl+Plus')
+})
+
+const route = { points: [{ x: 10, y: 20 }, { x: 50, y: 20 }, { x: 50, y: 60 }], duration_ms: 160 }
+const hover = { kind: 'pointer_path', mode: 'move', paths: [route] }
+
+test('the computer tool runs 11 strokes in one dispatch with one wait and one automatic frame', async () => {
+  const paths = Array.from({ length: 11 }, (_, i) => ({
+    points: [{ x: 120, y: 140 + i * 10 }, { x: 250, y: 140 + i * 10 }], duration_ms: 200
+  }))
+  const draw = { kind: 'pointer_path', mode: 'drag', paths }
+  const f = fixture(look(), batch(draw), text('Finished.'))
+  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+  let waits = 0
+  f.desktop.waitForUpdate = async () => { waits++ }
+  await f.run()
+  expect(JSON.stringify(f.api.requests[0]!.body.tools)).toContain('pointer_path')
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
+  expect(waits).toBe(1)
+  const sent = f.sent[1]!
+  if (sent.kind !== 'pointer_path') throw new Error('Expected a pointer path')
+  expect(sent.mode).toBe('drag')
+  expect(sent.paths).toHaveLength(11)
+  expect(sent.paths[10]!.points.at(-1)).toEqual({ x: 250, y: 240, ms: 200 })
+  const last = f.api.requests.at(-1)!.body.input.at(-1)
+  expect(last.output.filter((b: { type: string }) => b.type === 'input_image')).toHaveLength(1)
+  const rows = events(log)
+  // Log model waypoints, not every native motion sample.
+  expect(rows.find(r => r.event === 'model.response' && r.turn === 2).calls[0].input.actions).toEqual([draw])
+  expect(rows.find(r => r.event === 'tool.result' && r.turn === 2).content.at(-1)).toEqual({ screenshot: '002.png' })
+})
+
+test('a verified hover path can precede a keyboard action without reusing pixels', async () => {
+  const f = fixture(look(), batch({ ...hover, expect: { focus: 'Menu' } }, { kind: 'press_keys', combo: 'Enter' }), text('Done.'))
+  f.desktop.verify = async check => check.focus === 'Menu' ? matched : mismatch
+  await f.run()
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'press_keys', 'look_at_screen'])
+  expect(f.sent[1]).toMatchObject({ mode: 'move' })
+})
+
+test('paths require permission, a fresh frame and in-bounds waypoints throughout the group', async () => {
+  const invalid = { ...route, points: [...route.points, { x: 800, y: 10 }] }
+  const f = fixture(batch(hover), look(), batch({ ...hover, paths: [route, invalid] }),
+    batch({ kind: 'press_keys', combo: 'Tab', expect: { window: 'Editor' } }, hover), text('Stopped.'))
+  f.desktop.verify = async () => matched
+  await f.run()
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
+  expect(f.api.requests[1]!.body.input.at(-1).output).toContain('Look at the screen first')
+  expect(f.api.requests[3]!.body.input.at(-1).output).toContain('outside the screenshot')
+  expect(f.api.requests[4]!.body.input.at(-1).output[1].text).toContain('screen may have changed')
+  const denied = fixture(look(), batch(hover), text('No permission.'))
+  denied.request.permissions.input = false
+  await denied.run()
+  expect(denied.sent.map(a => a.kind)).toEqual(['look_at_screen'])
+})
+
+test('partial strokes stop the batch and return a fresh screenshot without replaying input', async () => {
+  const f = fixture(look(), batch({ ...hover, mode: 'drag', paths: [route, route], expect: { window: 'Editor' } },
+    { kind: 'press_keys', combo: 'Tab' }), text('Stopped.'))
+  const perform = f.desktop.perform
+  f.desktop.perform = async (a, signal) => {
+    const result = await perform(a, signal)
+    if (a.kind === 'pointer_path') throw new Error('Window changed. Completed 1 of 2 paths.')
+    return result
+  }
+  await f.run()
+  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
+  const result = f.api.requests[2]!.body.input.at(-1).output
+  expect(result[0].text).toContain('Completed 1 of 2 paths.')
+  expect(result.at(-1).type).toBe('input_image')
+})

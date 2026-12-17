@@ -1,6 +1,75 @@
 # Tomo
 
-This branch is a headless starting point for the [shared foundation](docs/shared-foundation.md). It has no app entry point, renderer, desktop controller or running service. No model, tool, account or database connects at startup.
+Tomo targets two desktop operating systems, **Windows and macOS**. WSL runs the Windows adapter. Native Linux desktops are outside the project scope.
+
+This branch has a headless model runtime and a [terminal runner](src/main/computer/cli.ts) for trying one instruction on a visible desktop. The [shared foundation](docs/shared-foundation.md) is an earlier design proposal. The runner starts no persistent service and keeps its ChatGPT sign-in separate from the desktop app.
+
+## Try computer use
+
+Tomo detects your desktop automatically. Keep the target on the primary display.
+
+- **Windows** requires Windows PowerShell (`powershell.exe`), including when running from WSL. Avoid elevated apps.
+- **macOS 14 or later** requires Swift from Xcode or the Command Line Tools (`xcode-select --install`). In System Settings → Privacy & Security, allow your terminal to use Screen Recording for screenshots and Input Monitoring for takeover, even in `look` mode. For `allow`, also enable Accessibility for input and local checks. Restart the terminal after changing permissions.
+
+Use a **disposable desktop**. Tomo sends the instruction and screenshots to OpenAI. With input permission, it shares your mouse and keyboard and can affect any focused app, including a terminal. Keep private content and signed-in accounts off the test desktop.
+
+1. Install dependencies with `bun install --frozen-lockfile`. Run `bun run computer`. The first time, sign in with your ChatGPT account in the browser and authorize Tomo. No API key is required.
+2. Close the sign-in tab, open a blank editor and return to the terminal. Enter an instruction such as “Type Blue moon, select the last word and replace it with sun. Check the result.”
+3. Type `allow` for screenshots and input or `look` for screenshots alone. Anything else cancels. You have five seconds to bring the editor to the front.
+4. Watch the editor. **Move the mouse or press a physical key to take over.** Ctrl+C in the terminal also stops the attempt. Check the editor for partial changes. Input already sent cannot be undone by Stop.
+
+The runner reuses the sign-in across attempts. Use `bun run computer --login` to sign in separately or `bun run computer --logout` to sign out. Neither command enables desktop access. The encrypted account file lives in `~/.config/tomo-computer/` (or under `XDG_CONFIG_HOME`). Windows protects the sign-in with your user account through DPAPI. On macOS, Tomo encrypts it with a key stored in Keychain.
+
+Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-in never switches to API billing. Computer use defaults to `gpt-6.1-terra` with medium reasoning. To override the model, set `TOMO_MODEL` to a model available to your account that accepts images and tool calls. The runner ignores `OPENAI_BASE_URL`.
+
+A short typing chunk can finish after Stop. Synthetic or remote input may not trigger takeover.
+
+Each attempt has a fresh model session and limits of 40 model turns and five minutes. Tomo reuses one WebSocket for the attempt, sending just the latest tool result when the prior context still matches. It sends the current history again when masking action arguments or removing older screenshots changes that context. If the connection fails, Tomo can continue over streaming HTTP with the same sign-in.
+
+On Windows, Tomo can inspect open windows with Win+Tab and search with Win+S. On macOS, it can switch apps with Cmd+Tab, cycle windows with Cmd+Backquote and search Spotlight with Cmd+Space. On both platforms, Tomo is prompted to prefer identifiable open apps, check search results by name before launching and confirm the relevant account or profile.
+
+The model chooses when to look, move, click, type, press a shortcut, scroll or drag. The terminal shows action names and model text. Check the actual result in the app.
+
+The model sends a single ordered array of actions to the `computer` tool. Tomo returns one screenshot after the batch, even for a single input. It can request another screenshot while an app loads. Within a batch, Tomo runs actions in order and checks the expected state locally before sending the next input. A missing or failed check stops the remaining inputs and returns the current screen. Tomo needs a fresh image before choosing another pixel target. Stop and takeover cancel the run without a final capture.
+
+On both platforms, Tomo starts listening for app switches and accessibility changes before sending input. After input, it waits for 32 ms of quiet following a change, or 250 ms if no event arrives. It then checks whether the foreground app responds. Windows also checks for busy cursors. The wait and readiness checks share a one-second limit. If the app stays busy, Tomo stops the batch and returns the current screen. A responsive app can still be loading, so the model must check the result.
+
+Tomo can check the exact foreground window title, the accessible name of the focused control and its value when the app exposes them. A title check alone cannot confirm which field has focus or whether an edit succeeded.
+
+For a single key or shortcut, Tomo uses `press_keys`. To select the previous word, use `Ctrl+Shift+Left` on Windows or `Option+Shift+Left` on macOS. For literal text, Tomo uses `type_text`. If a shortcut is invalid, Tomo rejects the entire batch before sending input and reports the reason without echoing the rejected keys.
+
+### Pointer paths
+
+Try “Draw six whiskers, three on each side, in one group” on a canvas with a persistent drawing tool selected. Tomo can use a single `pointer_path` action in the `computer` tool. In `move` mode the pointer follows a route without pressing a button. In `drag` mode Tomo presses the left button at the first point of each stroke and releases it at the last. Separate strokes leave no connecting line. To close an outline, repeat the starting point at the end.
+
+Give each path at least two distinct waypoints in screenshot pixels, for example `{"points":[[100,120],[160,120],[180,140]]}`. Tomo also accepts `{"x":100,"y":120}` points. Tomo places no cap on the number of strokes or waypoints in a `pointer_path` action.
+
+Tomo calculates timing locally from distance and changes of direction. It speeds up on straight sections and slows down near sharp corners. To specify a path’s duration, set `duration_ms` to a positive whole number of milliseconds. The time is then divided in proportion to segment length. There is no per-path or group duration cap. The overall five-minute attempt limit still applies.
+
+Paths use the latest screenshot and must come first in the action array. Tomo checks the focused window and its geometry during motion. A change interrupts the group and releases any held button. The model checks the selected tool visually. A tool change inside the same window can still affect later strokes, so group strokes only when the tool stays selected. After a partial result, inspect the new screenshot before retrying.
+
+### Diagnose a stalled run
+
+The terminal prints a new folder for each run under `~/.local/state/tomo-computer/runs/` (or `$XDG_STATE_HOME/tomo-computer/runs/`). Open `events.jsonl` for the timestamped sequence and the numbered JPEG or PNG files for the screenshots returned by the desktop tool. Logging takes no additional screenshots.
+
+After takeover, find `run.stop`. It gives the last event and the time since that event in milliseconds.
+
+| Last event | What was happening |
+| --- | --- |
+| `tool.start` | The tool was dispatched and hadn't returned a result. |
+| `desktop.wait` | The wait for an app update ended. Check its duration and outcome. |
+| `desktop.verify` | A local check finished. Look at its result and the next tool event. |
+| `model.request` | Tomo started a request and was waiting for a response stream. |
+| `model.stream` | The stream opened and the model response was still incomplete. |
+| `model.retry` | The runtime reported a retry. Check the reason and timing. |
+
+Each automatic screenshot belongs to the single batch call. The result lists which inputs ran and where execution stopped. Match a screenshot's `tool.result` call ID to `imageCallIds` on the next `model.request` to see whether the image was included. The `transport` and `incremental` fields identify the connection and whether Tomo sent only new input. Request metadata excludes raw request bodies and authentication headers. The log includes your instruction, completed model replies, tool arguments and outcomes, including denied and skipped calls. Typed text and sensitive keys are masked in tool arguments.
+
+For timing comparisons, use `durationMs` on each `desktop.wait` event. It measures the wait after input, including communication with the native helper. It excludes input delivery, verification, screenshot capture and model time. A `returned` outcome means the wait ended normally. Check the verification and screenshot to see whether the action succeeded.
+
+For a stopped batch, find `desktop.verify` by `turn`, `callId` and one-based `actionIndex`. The `expected` list names the properties requested. The `result` gives comparison outcomes and a reason. For example, `focus_mismatch` with `hasKeyboardFocus: true` means a control had keyboard focus but its accessible name differed from the expected name. A null or omitted comparison means it wasn't made. A missing intermediate check returns `missing_check`.
+
+The runner masks expected titles, control names and values in tool arguments before logging or replay. It keeps comparison details local and omits raw accessibility text. **Screenshots and conversation text can contain private information.** These local files are unencrypted and remain until you delete the run folder. Review them before sharing. Use `bun run computer --no-diagnostics` to skip saving them for a run.
 
 ## Verify the baseline
 
@@ -14,7 +83,9 @@ bun test
 
 The tests use scripted provider responses, local fixtures and temporary directories. No API key or desktop session is required. [The driver test](test/driver.test.ts) shows the retained pieces working together.
 
-## What remains
+When Windows PowerShell is available, the [Windows tests](test/windows.test.ts) compile the desktop helper and exercise it with simulated input and accessibility controls. On macOS, the [Mac tests](test/macos.test.ts) compile and run the Swift helper’s self-test for decoding, scaling, input permissions and simulated update timing. Neither test suite controls the live desktop.
+
+## Runtime components
 
 - [Model driver](src/main/agent/driver.ts) and [Responses runtime](src/main/agent/runtime/) with streaming, retries, model discovery, usage, cancellation, optional provider transcripts and MCP tool transport.
 - [ChatGPT authentication](src/main/services/ChatGpt.ts), [model settings](src/main/services/SettingsStore.ts) and [profile paths](src/main/services/AppPaths.ts). The host supplies the profile root and secret cipher.
@@ -25,8 +96,8 @@ Use a dedicated Core profile directory. The trimmed settings and reset utilities
 
 ## Integration boundaries
 
-The runtime offers tools only when supplied by a caller. It retains MCP transport, batch checks and log masking. No desktop, browser, shell, file or web search tools are bundled. Register only trusted modules with explicit permission callbacks. The low-level driver allows a module’s own tools when that callback is absent.
+The runtime offers tools only when supplied by a caller. It retains MCP transport, batch checks and log masking. The computer runner registers only its [desktop tools](src/main/computer/tools.ts). There is no embedded browser, shell, file or web search tool. Register only trusted modules with explicit permission callbacks. The low-level driver allows a module’s own tools when that callback is absent.
 
 Use a fresh provider session with `persist: false` and `resume: null` when the host owns history. A completed model response says nothing about whether an external action succeeded.
 
-The next implementation starts with durable tasks and linked conversation turns. Storage, application policy, scheduling, recovery and client interfaces remain open work. The original application is preserved at `25d8598`. The pre-extraction audit is available with `git show f80d69f:docs/foundation-reuse.md`.
+The original proposal starts with durable tasks and linked interactions. Storage, application policy, scheduling, recovery and client interfaces remain open work. The original application is preserved at `25d8598`. The pre-extraction audit is available with `git show f80d69f:docs/foundation-reuse.md`.

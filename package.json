@@ -6,6 +6,7 @@
   "license": "MIT",
   "private": true,
   "scripts": {
+    "computer": "bun src/main/computer/cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

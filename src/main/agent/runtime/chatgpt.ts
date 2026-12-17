@@ -433,7 +433,7 @@ export const signIn = async (
   callback.catch(() => {})
 
   try {
-    // A browser launch that never returns (a stuck xdg-open) can't hold sign-in past its timeout or a cancel.
+    // A browser launch that never returns can't hold sign-in past its timeout or a cancel.
     const cb = await Promise.race([Promise.resolve(deps.openExternal(url)).then(() => callback), callback])
     cleanup()
     const tok = await tokenRequest(

@@ -1,0 +1,100 @@
+import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+import { TimedOut, within } from '../bounded'
+import type { Action, Desktop, DesktopPlatform, Expectation, Frame, Verification } from './desktop'
+import type { PointerPath } from './paths'
+import { armPathTimeout } from './pathTimeout'
+
+interface Response {
+  ready?: boolean
+  takeover?: boolean
+  error?: string
+  frame?: Frame | null
+  verification?: Verification
+}
+
+// The native helper receives one JSON request per line after startup. EOF
+// cancels work and lets the helper release held input before it exits.
+export async function openNative(
+  platform: DesktopPlatform, command: string, args: string[], startup: string, takeover: () => void
+): Promise<Desktop> {
+  const label = platform === 'macos' ? 'macOS' : 'Windows'
+  const env = { ...process.env }
+  delete env.OPENAI_API_KEY
+  const child = spawn(command, args,
+    { env, windowsHide: true, detached: true, stdio: 'pipe' })
+  const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
+  let stderr = ''
+  let failure: Error | undefined
+  let pending: ReturnType<typeof Promise.withResolvers<Response>> | undefined
+  const stop = () => { if (!child.stdin.writableEnded) child.stdin.end() }
+  const fail = (error: Error) => {
+    failure ??= error
+    pending?.reject(failure)
+    stop()
+  }
+  child.on('error', fail)
+  child.stdin.on('error', fail)
+  child.stderr.setEncoding('utf8').on('data', chunk => { if (stderr.length < 500) stderr += chunk })
+  child.on('close', () => fail(new Error(`${label} desktop helper exited. ${stderr.trim().slice(0, 500)}`)))
+  createInterface({ input: child.stdout }).on('line', line => {
+    let message: Response
+    try { message = JSON.parse(line) }
+    catch { return fail(new Error(`Unexpected response from ${label} desktop helper.`)) }
+    if (message.takeover) {
+      takeover()
+      fail(new Error('User took over.'))
+    } else if (message.error) pending?.reject(new Error(message.error))
+    else pending?.resolve(message)
+  })
+
+  async function request(line: string, path?: PointerPath) {
+    if (failure) throw failure
+    if (pending || child.stdin.writableEnded) throw new Error(`${label} desktop is busy or closed.`)
+    pending = Promise.withResolvers<Response>()
+    const clear = armPathTimeout(path, 30_000, ms => fail(new TimedOut(`${label} desktop helper`, ms)))
+    try {
+      child.stdin.write(line + '\n')
+      return await pending.promise
+    } finally {
+      clear()
+      pending = undefined
+    }
+  }
+
+  async function close() {
+    stop()
+    await within(exited, 5000, `${label} desktop shutdown`, () => child.kill())
+  }
+
+  try {
+    if (!(await request(startup)).ready) throw new Error(`${label} desktop helper failed to start.`)
+  } catch (error) {
+    await close()
+    throw error
+  }
+  async function send(action: Action | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }, signal: AbortSignal) {
+    signal.throwIfAborted()
+    const cancel = () => fail(new Error(`${label} desktop stopped.`))
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await request(JSON.stringify(action), action.kind === 'pointer_path' ? action : undefined)
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      signal.throwIfAborted()
+    }
+  }
+  return {
+    platform,
+    async perform(action, signal) {
+      return (await send(action, signal)).frame ?? undefined
+    },
+    async waitForUpdate(signal) {
+      await send({ kind: 'waitForUpdate' }, signal)
+    },
+    async verify(expect, signal) {
+      return (await send({ kind: 'verify', expect }, signal)).verification ?? { verified: false, reason: 'unavailable' }
+    },
+    close
+  }
+}

@@ -1,4 +1,6 @@
 // Retry connection failures here. Once streaming starts, query.ts handles continuation.
+import { isDeepStrictEqual } from 'node:util'
+import { exchange } from './websocket'
 import { makeLineBuffer } from '@shared/lines'
 import type { Credentials, FetchFn, SDKAssistantMessageError } from './types'
 import { ChatGptAuthError } from './chatgpt'
@@ -25,7 +27,7 @@ export interface ClientOptions {
   /** Called once the response's stream has opened (every retry of the request is behind it). */
   onOpen?: () => void
   /** Credentials are ready and the request is about to be sent. */
-  onRequest?: () => void
+  onRequest?: (transport: 'http' | 'websocket', input: unknown, previousResponseId?: string) => void
   headersTimeoutMs?: number
   idleTimeoutMs?: number
 }
@@ -184,7 +186,7 @@ interface Opened {
 }
 
 // Each attempt has its own timeout controller so a retry can reuse the parent signal.
-const open = async (path: string, body: unknown, o: ClientOptions): Promise<Opened> => {
+const open = async (path: string, body: Record<string, unknown>, o: ClientOptions): Promise<Opened> => {
   const f = o.fetch ?? fetch
   const url = `${(o.baseURL ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}${path}`
   const max = o.maxRetries ?? 8
@@ -204,7 +206,7 @@ const open = async (path: string, body: unknown, o: ClientOptions): Promise<Open
     try {
       token = await bearer(o.credentials)
       if (request.signal.aborted) throw abortError()
-      o.onRequest?.()
+      o.onRequest?.('http', body.input)
       const res = await f(url, {
         method: 'POST',
         headers: {
@@ -267,22 +269,100 @@ export async function* streamResponse(body: Record<string, unknown>, o: ClientOp
   const opened = await open('/responses', { ...body, stream: true, store: false }, o)
   try {
     o.onOpen?.()
-    yield* events(opened.body, o)
+    yield* events(sseEvents(opened.body, o.signal, o.idleTimeoutMs ?? idleTimeoutMs()))
   } finally {
     opened.close()
   }
 }
 
-async function* events(stream: ReadableStream<Uint8Array>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
-  const failed = (err: { code?: string; message?: string } | undefined, fallback: string) => {
-    const { kind, retryable } = classify(null, err?.code ?? null, err?.message ?? '')
-    return new ApiError(kind, err?.message ?? fallback, null, err?.code ?? null, retryable)
-  }
-  for await (const e of sseEvents(stream, o.signal, o.idleTimeoutMs ?? idleTimeoutMs())) {
-    if (e.type === 'error') throw failed(e as { code?: string; message?: string }, 'The API stopped with an error.')
-    if (e.type === 'response.failed') throw failed((e.response as { error?: { code?: string; message?: string } } | undefined)?.error, 'The response failed.')
+async function* events(source: AsyncIterable<ResponseEvent>): AsyncGenerator<ResponseEvent> {
+  for await (const e of source) {
+    if (e.type === 'error' || e.type === 'response.failed') {
+      const failure = e.type === 'error' ? e : e.response as ResponseEvent
+      const err = (failure?.error ?? failure) as { code?: string; message?: string } | undefined
+      const status = typeof e.status === 'number' ? e.status : null
+      const { kind, retryable } = classify(status, err?.code ?? null, err?.message ?? '')
+      throw new ApiError(kind, err?.message ?? 'The response failed.', status, err?.code ?? null, retryable)
+    }
     yield e
     if (e.type === 'response.completed' || e.type === 'response.incomplete') return
   }
   throw new ApiError('server_error', 'The connection closed before the response finished.', null, null, true)
+}
+
+type Item = Record<string, unknown>
+
+// The journal may reserialize or redact arguments. Only continue a matching prefix.
+function sameItem(a: Item, b: Item) {
+  if (a === b || isDeepStrictEqual(a, b)) return true
+  if (a.type !== 'function_call' || b.type !== 'function_call') return false
+  try {
+    return isDeepStrictEqual({ ...a, arguments: JSON.parse(String(a.arguments)) }, { ...b, arguments: JSON.parse(String(b.arguments)) })
+  } catch {
+    return false
+  }
+}
+
+/** One query owns the connection, its authentication and its last completed response. */
+export function createResponseStream() {
+  let socket: WebSocket | undefined
+  let previous: { id: string; prefix: Item[] } | undefined
+  let http = false
+  const close = () => {
+    previous = undefined
+    socket?.close()
+    socket = undefined
+    http = true
+  }
+
+  const stream: typeof streamResponse = async function* (body, o) {
+    if (o.signal.aborted) throw abortError()
+    if (http || o.fetch || !Array.isArray(body.input)) return yield* streamResponse(body, o)
+    const full = body.input as Item[]
+    const prior = previous && full.length > previous.prefix.length && previous.prefix.every((item, i) => sameItem(item, full[i]!))
+      ? previous : undefined
+    const input = prior ? full.slice(prior.prefix.length) : full
+    const payload = JSON.stringify({ ...body, type: 'response.create', store: false, input, previous_response_id: prior?.id })
+    let emitted = false
+    let finished = false
+    try {
+      if (!socket) {
+        const token = await bearer(o.credentials)
+        if (o.signal.aborted) throw abortError()
+        const url = (o.baseURL ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '').replace(/^http/, 'ws')
+        socket = new WebSocket(url + '/responses', {
+          headers: { authorization: `Bearer ${token}`, ...(o.clientApp ? { 'user-agent': o.clientApp } : {}) }
+        })
+      }
+      const frames = exchange(socket, payload, o.signal, o.headersTimeoutMs ?? 12_000, o.idleTimeoutMs ?? idleTimeoutMs(),
+        () => o.onRequest?.('websocket', input, prior?.id))
+      for await (const e of events(frames)) {
+        if (!emitted) o.onOpen?.()
+        emitted = true
+        if (e.type === 'response.completed' || e.type === 'response.incomplete') {
+          finished = true
+          const r = e.response as { id?: string; output?: Item[] }
+          // Snapshot the output before query.ts masks arguments in place for the journal.
+          previous = e.type === 'response.completed' && r?.id && Array.isArray(r.output)
+            ? { id: r.id, prefix: [...full, ...r.output.map(item => ({ ...item }))] } : undefined
+        }
+        yield e
+      }
+      return
+    } catch (error) {
+      if (o.signal.aborted) throw abortError()
+      if (error instanceof ApiError && error.code === 'subscription_sharing_invalid_user') {
+        if (o.credentials.kind === 'chatgpt') o.credentials.invalidate?.()
+        throw error
+      }
+      // Never replay an exposed stream here. The query handles partial text and discards partial tool calls.
+      if (emitted) throw error
+      if (error instanceof ApiError && !error.retryable && error.code !== 'previous_response_not_found' && error.status !== 401) throw error
+    } finally {
+      if (!finished) close()
+    }
+    o.onRetry?.(1, 'WebSocket unavailable. Retrying over HTTP with full context.')
+    yield* streamResponse(body, o)
+  }
+  return { stream, close }
 }

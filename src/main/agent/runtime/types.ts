@@ -174,7 +174,19 @@ export interface McpServerStatus {
 // A single, isolated generation from the just-completed turn. Never adds a journal entry.
 export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost: number; model: string }>
 
+/** Ordered at the source, before SDK messages are consumed. Tool results may contain images. */
+export type QueryDiagnostic =
+  | { event: 'model.start'; turn: number }
+  | { event: 'model.request'; model: string; effort: Effort | null; transport: 'websocket' | 'http'; incremental: boolean; imageCallIds: string[] }
+  | { event: 'model.stream' }
+  | { event: 'model.error'; kind: SDKAssistantMessageError; status: number | null }
+  | { event: 'model.retry'; attempt: number; reason: string }
+  | { event: 'model.response'; id: string; text: string; calls: ToolUseBlock[]; usage: CallUsage; incomplete: string | null }
+  | { event: 'tool.start'; callId: string; name: string }
+  | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
+
 export interface Options {
+  onDiagnostic?: (event: QueryDiagnostic) => void
   onPromptSample?: (sample: PromptSample) => void
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */
@@ -202,6 +214,10 @@ export interface Options {
   onToolStart?: (name: string) => void
   /** A worker may have received new directions while the model was replying or a card was open. */
   beforeDesktopAction?: () => string | null
+  /** Reuse a Responses connection for this query, with streaming HTTP fallback. */
+  websocket?: boolean
+  /** Set false for tools that already express an ordered plan in one call. */
+  parallelToolCalls?: boolean
   hooks?: Hooks
   /** Stream text as it is written (stream_event). */
   includePartialMessages?: boolean
