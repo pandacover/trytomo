@@ -44,6 +44,8 @@ If your shell sets `ELECTRON_RUN_AS_NODE=1`, unset it first. Otherwise Electron 
 
 ### Try the Tomo Core prototype
 
+For the proposed next stage, see the [shared foundation architecture](docs/shared-foundation.md) and [code reuse audit](docs/foundation-reuse.md). The instructions below run the existing Phase 1 experiment.
+
 In Bash, run `TOMO_CORE_PHASE1=1 bun run dev`. On Windows, use PowerShell in a native Windows checkout with its own dependencies. The Node command downloads Electron on first use.
 
 ```powershell

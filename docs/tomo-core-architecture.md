@@ -2,6 +2,8 @@
 
 **Status** Opt-in Phase 1 prototype · 17 December 2026 · Implementation base `8362912`
 
+> **Planning update.** The [shared foundation proposal](shared-foundation.md) and [reuse audit](foundation-reuse.md) replace the build order below for future work. Start with a headless runtime, then live interaction, then the companion. This document preserves the Phase 1 design, behavior and benchmark evidence.
+
 **Recommendation** — Keep [Phase 1](#phase-1-working-prototype) opt-in. The [synthetic comparison](#synthetic-comparison) exercises routing and recovery in the existing app. Real desktop, model and voice trials are still needed before a rollout or rewrite decision.
 
 Tomo is one persistent assistant. A person can point at a form, ask Tomo to fill it, correct the second field mid-edit and ask about an overnight report without losing either task. They choose the work to address. They never have to choose who does it.
