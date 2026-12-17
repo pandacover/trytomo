@@ -41,6 +41,23 @@ If your shell sets `ELECTRON_RUN_AS_NODE=1`, unset it first. Otherwise Electron 
 | `bun scripts/bench.ts` | Measures local database, device status, stream parsing and renderer store latency on synthetic data. |
 | `bun scripts/bench-computer.ts --runs 5` | Runs synthetic desktop tasks and reports latency, calls, captures and accuracy. |
 
+### Try the Tomo Core prototype
+
+In Bash, run `TOMO_CORE_PHASE1=1 bun run dev`. On Windows, use PowerShell in a native Windows checkout with its own dependencies. The Node command downloads Electron on first use.
+
+```powershell
+bun install --frozen-lockfile
+node -e "require('electron')"
+$env:TOMO_CORE_PHASE1 = "1"
+try { bun run dev } finally { Remove-Item Env:TOMO_CORE_PHASE1 }
+```
+
+The prototype uses a fresh local profile by default. Sign in there and enable **Computer** for Tomo in **Settings → Bots** before trying desktop actions. The profile isolates app data only. Desktop actions still affect your real apps, so use a disposable document.
+
+Click the orb to type or hold it to speak. Choose **Background** to draft a report from text you supply, **Do it** to work in the current app, or **Chat** to ask a separate question. **Point** attaches a screen target. On Linux it requires X11, a compositor and `CHAT_V2_LINUX_OVERLAY=1`. Use **Correct** to redirect the active edit or **Stop** to end only the selected session. Background and chat sessions use the model without desktop access. Orb history lasts for this run.
+
+To test the [Phase 1 scenario](docs/tomo-core-architecture.md#phase-1-working-prototype) with a scripted model and simulated desktop, run `bun run build` and then `node test/core/orb.mjs <path-to-playwright-core>`. Launch normally without the flag to return to the regular app.
+
 ## Models and reasoning
 
 Tomo reads the active account’s model list at startup, when account settings change and whenever you open a model picker. New models appear when the provider lists them. If refresh fails, the picker keeps the last list for this session or shows built-in choices. ChatGPT controls which models are visible. API keys return models for multiple endpoints, so Tomo filters known non-chat models. Some models may have limited tool or reasoning support.

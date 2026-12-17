@@ -18,6 +18,7 @@ export interface ElectronOverlayOptions {
   page?: string
   /** Gives focus back to the app the user was in, after they pressed or dragged something on the overlay. */
   refocus?: () => void
+  hideNotch?: () => boolean
   onShortcut?: (registered: boolean) => void
 }
 
@@ -26,6 +27,7 @@ export interface ElectronOverlayOptions {
  * that counts, shows or tells "the app's windows" means them.
  */
 const overlays = new WeakSet<BrowserWindow>()
+export const markOverlayWindow = (w: BrowserWindow) => overlays.add(w)
 export const isOverlayWindow = (w: BrowserWindow) => overlays.has(w)
 
 const POLL_MS = 40
@@ -42,6 +44,8 @@ export interface ElectronOverlay extends OverlayPort {
   /** Called when the overlay's page is lost (it crashed, hung or failed to load) and so let go of the mouse. */
   readonly onPageLost: (listener: () => void) => void
   readonly showChat: () => void
+  /** Hold Stop across Point consent and replacement of an interrupted driver. */
+  readonly coreStopKey: (on: boolean) => void
 }
 
 export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): ElectronOverlay => {
@@ -61,6 +65,8 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     for (const f of stopListeners) f()
   }
   const shortcut = stopBinding(globalShortcut, pressed, opts.onShortcut)
+  let moduleKey = false
+  let coreKey = false
   /** The overlay's controls as the renderer last reported them (DIPs, window-relative). */
   let hits: OverlayRect[] = []
   let taking = false
@@ -95,7 +101,7 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
   }
 
   const showChat = () => {
-    const chat = BrowserWindow.getAllWindows().find((w) => w !== win && !w.isDestroyed())
+    const chat = BrowserWindow.getAllWindows().find((w) => !isOverlayWindow(w) && !w.isDestroyed())
     if (!chat || headless) return
     if (chat.isMinimized()) chat.restore()
     chat.show()
@@ -183,7 +189,7 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
   })
 
   const sync = () => {
-    const notch = activity !== null && !chatFocused()
+    const notch = activity !== null && !chatFocused() && !opts.hideNotch?.()
     const show = acting || teach !== null || notch || pointOn !== null
     if (!show && !win) return
     win ??= create()
@@ -217,7 +223,7 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
   app.on('browser-window-blur', refocused)
 
   const protectOne = (w: BrowserWindow) => {
-    if (!w.isDestroyed()) w.setContentProtection(protecting || w === win)
+    if (!w.isDestroyed()) w.setContentProtection(protecting || isOverlayWindow(w))
   }
   const onCreated = (_e: unknown, w: BrowserWindow) => protectOne(w)
 
@@ -252,7 +258,15 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
     onPointPress: (f) => void pointListeners.push(f),
     onPageLost: (f) => void lostListeners.push(f),
     showChat,
-    ...shortcut,
+    hasStopKey: shortcut.hasStopKey,
+    stopKey: on => {
+      moduleKey = on
+      shortcut.stopKey(moduleKey || coreKey)
+    },
+    coreStopKey: on => {
+      coreKey = on
+      shortcut.stopKey(moduleKey || coreKey)
+    },
     onStopKey: (f) => void stopListeners.push(f),
     dispose: () => {
       shortcut.stopKey(false)

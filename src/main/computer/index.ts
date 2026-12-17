@@ -5,12 +5,13 @@ import { type Step, stepText } from '@shared/steps'
 import type { RunContext, ToolModule } from '../agent/module'
 import { replyActivity } from './activity'
 import { makeControl } from './control'
+import { makeDirectRevision } from './direct'
 import { type ApprovalKind, type Deputy, makeInteraction, type Owner, type TeachOutcome, type TeachTarget, type Waiting } from './interaction'
-import type { Platform } from './platform/types'
+import type { Platform, WindowInfo } from './platform/types'
 import { callDetail, DEFAULT_ACCESS, decide as decideAccess } from '../agent/rules'
 import { makePolicy, builtinStep, BUILTIN_TOOLS, type PolicyDecision } from './policy'
 import type { Activity, OverlayPort } from './port'
-import { instructions } from './prompt'
+import { directInstructions, instructions } from './prompt'
 import { MAX_TASK_READS, MAX_TASK_TOOLS, SERVER, STOPPED_TEXT, makeServer, type Mode } from './tools'
 
 export { supported, makePlatform } from './platform'
@@ -25,6 +26,8 @@ export type { Platform } from './platform/types'
 export { computerEffort as effortFor } from '@shared/models'
 
 export interface ModuleOptions {
+  /** A single Core attempt. Use a unique messageId and a fixed intervention signal per revision. */
+  readonly direct?: { readonly revision: number; readonly window?: WindowInfo }
   /** A correction invalidates pending input even if the model consumes it in another result. */
   readonly intervention?: () => AbortSignal
   readonly mode: () => Mode
@@ -135,6 +138,9 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   const stops = new Set<() => void>()
   const owners = new Map<string, Owner>()
   const revoked = new Set<string>()
+  const directStops = new Map<Owner, AbortController>()
+  // Admission retains the original mark object through corrections only.
+  const pointIds = new WeakMap<WindowInfo, string>()
   const switches = new Map<string, () => void>()
   const modeSetters = new Map<string, (mode: Mode) => void>()
   const doingListeners = new Set<(e: { sessionId: string; messageId: string; doing: ComputerDoing | null }) => void>()
@@ -268,6 +274,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     demonstration?.()
     stoppedWith = holder
     control?.cancel()
+    for (const lifetime of directStops.values()) lifetime.abort()
     for (const owner of statuses.keys()) publish(owner, null)
     acting = null
     draw()
@@ -285,6 +292,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       acting = null
       draw()
     }
+    directStops.get(owner)?.abort()
     return interaction.cancelAll(owner)
   })
 
@@ -296,13 +304,18 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   const module = (ctx: RunContext, opts: ModuleOptions): ToolModule => {
     if (!control || !p) throw new Error('Computer use needs Windows, macOS, or Linux with an X11 display.')
     const owner: Owner = { sessionId: ctx.sessionId, messageId: ctx.messageId }
+    const decide = opts.decide ?? defaultDecide
+    const lifetime = opts.direct ? new AbortController() : undefined
+    const direct = opts.direct && lifetime ? makeDirectRevision(opts.direct.revision,
+      AbortSignal.any([ctx.signal, opts.intervention?.() ?? ctx.signal, lifetime.signal]), control, decide, pointIds, opts.direct.window) : undefined
+    const signal = direct?.signal ?? ctx.signal
+    if (lifetime) directStops.set(owner, lifetime)
     const trace = ctx.computerTrace
     const unsubscribe = trace && interaction.subscribe(w => trace.userWait(w?.messageId === owner.messageId && w.sessionId === owner.sessionId))
     owners.set(ctx.messageId, owner)
-    const decide = opts.decide ?? defaultDecide
-    const canObserve = () => decide('mcp__computer__look_at_screen', {}).verdict === 'allow'
+    const canObserve = direct?.canObserve ?? (() => decide('mcp__computer__look_at_screen', {}).verdict === 'allow')
     let input = new AbortController()
-    switches.set(ctx.messageId, () => {
+    if (!direct) switches.set(ctx.messageId, () => {
       input.abort()
       input = new AbortController()
       if (holder === owner) {
@@ -325,12 +338,13 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       void Effect.runPromise(userTurn)
     }
     const claim = (): string | null => {
-      if (ended || revoked.has(ctx.messageId)) return STOPPED_TEXT
+      if (ended || signal.aborted || revoked.has(ctx.messageId)) return STOPPED_TEXT
       if (demonstration) return 'A skill demonstration is recording. Wait for the user to finish before using the computer.'
       if (holder === owner) return null
       if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
       holder = owner
-      control.bind(() => opts.mode() === 'do' && !ended && !ctx.signal.aborted, canObserve, trace)
+      control.bind(() => opts.mode() === 'do' && !ended && !signal.aborted && (!direct || direct.mayAct()),
+        canObserve, trace, direct)
       if (!turned) turn()
       else {
         control.resetTakeover()
@@ -343,14 +357,14 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const step = (s: Step) => { void ctx.step(s).catch(() => undefined) }
     const progress = replyActivity(
       (doing) => {
-        if (!ended && !ctx.signal.aborted && !revoked.has(owner.messageId) && !control.stopped()) {
+        if (!ended && !signal.aborted && !revoked.has(owner.messageId) && !control.stopped()) {
           trace?.activity()
           publish(owner, doing)
         }
       },
       () => holder === owner && control.paused()
     )
-    if (opts.setMode) modeSetters.set(owner.messageId, opts.setMode)
+    if (!direct && opts.setMode) modeSetters.set(owner.messageId, opts.setMode)
     const setActing = (on: boolean) => {
       if (on) acting = owner
       else if (acting === owner) acting = null
@@ -371,15 +385,32 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       return false
     }
     let ending: Promise<void> | undefined
-    const end = () => ending ??= finish()
+    const onAbort = () => { void end() }
+    const end = () => {
+      if (!ending) {
+        const done = Promise.withResolvers<void>()
+        ending = done.promise
+        void finish().then(done.resolve, done.reject)
+      }
+      return ending
+    }
     const finish = async () => {
       ended = true
+      signal.removeEventListener('abort', onAbort)
+      lifetime?.abort()
+      directStops.delete(owner)
+      if (direct) {
+        // Release the user's card synchronously, even while a native call drains.
+        Effect.runSync(interaction.cancelAll(owner))
+        publish(owner, null)
+        setActing(false)
+      }
       unsubscribe?.()
       trace?.userWait(false)
       if (holder === owner) {
-        if (ctx.signal.aborted && !control.stopped()) control.interrupt()
-        const release = control.pathRelease()
-        if (release) await release
+        if (signal.aborted && !control.stopped()) control.interrupt()
+        if (direct) await direct.idle()
+        await control.idle()
         control.releaseTrace()
         holder = null
       }
@@ -401,15 +432,38 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     if (live++ === 0 && !demonstration) overlay.stopKey(true)
     stops.add(stopReply)
     // The reply's waits resolve as denied or stopped the moment it ends, even before `end` is called.
-    ctx.signal.addEventListener('abort', () => void end(), { once: true })
-    if (!holder) turn()
-    progress.show()
+    signal.addEventListener('abort', onAbort, { once: true })
+    if (signal.aborted) onAbort()
+    else {
+      if (!holder && !direct) turn()
+      progress.show()
+    }
+    const policy = makePolicy({
+      control,
+      interaction,
+      owner,
+      mode: opts.mode,
+      ended: () => ended || signal.aborted,
+      count,
+      claim,
+      inputSignal: () => input.signal,
+      decide: (name, args) => {
+        let rule = decide(name, args)
+        if (rule.rule === 'computer.act' && (rule.verdict === 'ask' || direct)) {
+          const context = holder === owner ? { window: (control.lastWindow() ?? direct?.observed())?.title, elementName: typeof args.element === 'number' ? control.elementName(args.element) : undefined } : {}
+          rule = { ...rule, detail: callDetail(args, name, context) }
+        }
+        return direct?.withScreenCheck(name, rule) ?? rule
+      },
+      ask: direct ? (owner, title, detail) => interaction.requestApproval(owner, title, detail, signal) : approval
+    })
     return {
       name: SERVER,
       activity: progress.activity,
-      instructions: instructions(control),
+      instructions: direct ? directInstructions(control, direct.revision) : instructions(control),
       server: makeServer({
-        intervention: opts.intervention,
+        direct,
+        intervention: direct ? undefined : opts.intervention,
         trace,
         control,
         interaction,
@@ -422,32 +476,15 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         canObserve,
         inputSignal: () => input.signal,
         preload: canObserve() ? ['look_at_screen', ...(control.controls ? ['ui_elements'] : [])] : [],
-        signal: ctx.signal,
+        signal,
         count,
         ...(o.settleMs != null ? { settleMs: o.settleMs } : {}),
         decodeFrame: o.decodeFrame,
         shield: { leadMs: protectMs, hold: shield },
         claim
       }),
-      builtins: BUILTIN_TOOLS,
-      stepFor: builtinStep,
-      canUseTool: makePolicy({
-        control,
-        interaction,
-        owner,
-        mode: opts.mode,
-        ended: () => ended || ctx.signal.aborted,
-        count,
-        claim,
-        inputSignal: () => input.signal,
-        decide: (name, args) => {
-          const rule = decide(name, args)
-          if (rule.rule !== 'computer.act' || rule.verdict !== 'ask') return rule
-          const context = holder === owner ? { window: control.lastWindow()?.title, elementName: typeof args.element === 'number' ? control.elementName(args.element) : undefined } : {}
-          return { ...rule, detail: callDetail(args, name, context) }
-        },
-        ask: approval
-      }),
+      ...(direct ? { builtins: [] } : { builtins: BUILTIN_TOOLS, stepFor: builtinStep }),
+      canUseTool: direct ? direct.policy(policy) : policy,
       end
     }
   }

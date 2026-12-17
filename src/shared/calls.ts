@@ -3,7 +3,10 @@
 // build those forwarders from this table, then put their own few methods on top.
 // Only preload/index.ts may import it among the preloads: a module the sandboxed preloads shared
 // would be split into a chunk of its own, and each of them must stay one file.
-import type { Api } from './types'
+import type { Api as LocalApi } from './types'
+
+// Core has no remote forwarding surface. Its preload methods are local only.
+type Api = Omit<LocalApi, 'core'>
 
 type Calls<T> = { [K in keyof T]: T[K] extends (...args: never[]) => Promise<unknown> ? K : never }[keyof T]
 type Forwards = { [N in keyof Api]: Pick<Api[N], Calls<Api[N]>> }

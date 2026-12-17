@@ -21,6 +21,7 @@ import { Browser } from './services/Browser'
 import { Chat, NEW_SESSION_TITLE, authWith } from './services/Chat'
 import { Agent } from './agent/driver'
 import { ComputerUse } from './computer'
+import { isOverlayWindow } from './computer/overlay'
 import { Db, type DbApi } from './services/Db'
 import { isSensitive } from './memory'
 import { ElevenLabs } from './services/ElevenLabs'
@@ -204,7 +205,7 @@ const microphoneAccess = async (): Promise<boolean> => {
  * desktop only and below full-screen apps; Windows has a single topmost band.
  */
 export const pinWindow = (win: BrowserWindow, on: boolean) => {
-  if (!win.isDestroyed() && win.isAlwaysOnTop() !== on) win.setAlwaysOnTop(on)
+  if (!win.isDestroyed() && !isOverlayWindow(win) && win.isAlwaysOnTop() !== on) win.setAlwaysOnTop(on)
 }
 
 const handlers: Record<string, Handler> = {
@@ -582,11 +583,14 @@ export const makeInvoke =
           .catch((e: unknown) => (quitting() ? unanswered : Promise.reject(e)))
   }
 
-export const registerIpc = (invoke: Invoke, demonstrate: ReturnType<typeof import('./recording/desktop').desktopDemonstrations>['invoke']) => {
+export const registerIpc = (
+  invoke: (channel: string, args: unknown[], event: Electron.IpcMainInvokeEvent) => ReturnType<Invoke>,
+  demonstrate: ReturnType<typeof import('./recording/desktop').desktopDemonstrations>['invoke']
+) => {
   // Keep recorder consent and captured steps out of the shared remote invocation path.
   ipcMain.handle('skills:demonstrate', async (event, action) => {
     try { return { ok: true, value: await demonstrate(event, action) } }
     catch (e) { return { ok: false, error: { tag: 'InvalidInput', message: errorMessage(e) } } }
   })
-  for (const channel of Object.keys(handlers)) ipcMain.handle(channel, (_event, ...args: unknown[]) => invoke(channel, args))
+  for (const channel of Object.keys(handlers)) ipcMain.handle(channel, (event, ...args: unknown[]) => invoke(channel, args, event))
 }

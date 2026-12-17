@@ -11,6 +11,7 @@ import type { ComputerDoing } from '@shared/computer'
 import type { Step } from '@shared/steps'
 import { ControlError, type Control, centre, whenAborted } from './control'
 import type { Interaction, Owner } from './interaction'
+import type { DirectRevision } from './direct'
 import { shownText, hasSecretRef, scrubSecrets, withSecrets } from '../agent/secrets'
 import type { FocusedControl, ScreenRect, Screenshot, UiElement, WindowInfo } from './platform/types'
 
@@ -19,6 +20,7 @@ type CallToolResult = Awaited<ReturnType<Parameters<typeof tool>[3]>>
 export type Mode = 'do' | 'teach'
 
 export interface ToolDeps {
+  readonly direct?: DirectRevision
   readonly intervention?: (() => AbortSignal) | undefined
   readonly trace?: import('./trace').ComputerTrace
   readonly control: Control
@@ -94,16 +96,17 @@ export const formatElements = (
   elements: ReadonlyArray<UiElement>,
   toImage: (r: ScreenRect) => ScreenRect | null,
   opts: { filter?: string | undefined; max: number }
-): { lines: string[]; total: number } => {
+): { lines: string[]; total: number; ids: number[] } => {
   const words = (opts.filter ?? '').toLowerCase().split(/\s+/).filter(Boolean)
   const hits = words.length ? elements.filter((e) => words.every((w) => e.name.toLowerCase().includes(w))) : elements
-  const lines = hits.slice(0, opts.max).map((e) => {
+  const shown = hits.slice(0, opts.max)
+  const lines = shown.map((e) => {
     const r = toImage(e)
     const name = clip(safeText(e.name), 60)
     const at = r ? ` ${Math.round(r.x + r.width / 2)},${Math.round(r.y + r.height / 2)}` : ''
     return `${e.id} ${e.type}${name ? ` "${name}"` : ''}${at}${stateOf(e)}`
   })
-  return { lines, total: hits.length }
+  return { lines, total: hits.length, ids: shown.map(e => e.id) }
 }
 
 export const shotText = (s: Screenshot, pointer: { x: number; y: number } | null, before?: WindowInfo | null): string => {
@@ -391,7 +394,7 @@ const allToolDefs = (d: ToolDeps) => {
     const summary = () => scrubSecrets((o.expect?.target && verdict === 'verified' ? 'Completed. ' : '') + did + (verdict ? ` Local check: ${verdict}.` : ''))
     if (o.expect?.target && verdict !== 'verified')
       return { ...text('Uncertain. ' + summary() + ' Inspect the current state before retrying.', true), _meta: review }
-    if (o.screenshot === false && !first && !verdict) return r
+    if (o.screenshot === false && !first && !verdict && !d.direct) return r
     if (verdict === 'verified' && (o.screenshot !== true || secret) && allowed())
       return { ...text(summary()), _meta: { 'tomo/verified': true } }
     if (watch) {
@@ -501,6 +504,7 @@ const allToolDefs = (d: ToolDeps) => {
             : d.control
                 .screenshot(true)
                 .pipe(
+                  Effect.tap(s => Effect.sync(() => d.direct?.observe(s.window))),
                   Effect.map((s): CallToolResult => ({ content: [image(s), { type: 'text', text: `${shotText(s, pointerIn(s))} Coordinates you give are pixels in this image.` }] }))
                 ),
           { quiet: true, read: true, live: region ? 'Looking closer' : 'Looking at the screen' }
@@ -530,11 +534,16 @@ const allToolDefs = (d: ToolDeps) => {
             const limit = max ?? UI_DEFAULT
             // Read more than is shown, so the note below can say how many there are.
             const t = yield* d.control.uiTree(Math.max(limit, UI_SCAN), other, name?.trim() || undefined)
+            // A fresh foreground tree can replace a stale window observation,
+            // but cannot supply pixel coordinates for that new window.
+            const frame = d.control.lastWindow()
+            if (d.direct && !other && frame && !sameContext(frame, t.window)) d.control.forgetShot()
             const elements = sensitiveEntry ? t.elements.map(e => ({ ...e, value: undefined })) : t.elements
-            const { lines, total } = formatElements(elements, d.control.rectToImage, { filter: name, max: limit })
+            const { lines, total, ids } = formatElements(elements, d.control.rectToImage, { filter: name, max: limit })
             const head = `Window "${t.window.title}" (${t.window.process})${other ? ", which may not be in front: call focus_window before you click in it (centres are where it sits on screen, and other windows may cover it)" : ''}`
             // The host stopped early (time budget or size): what isn't listed may still be there.
             const cut = t.truncated ? 'The list was cut short (time or size limit), so more controls may exist: narrow by name or inspect the screen.' : ''
+            if (!other) d.direct?.observe(t.window, ids)
             if (!lines.length) {
               const none = name ? `${head}: no control named like "${name}"${t.truncated ? ' among those read' : ''}.` : `${head}: no controls found.`
               return text(cut ? `${none} ${cut}` : none)
@@ -973,7 +982,7 @@ const allToolDefs = (d: ToolDeps) => {
           action,
           Effect.gen(function* () {
             d.setActing(false)
-            const ok = yield* d.interaction.requestApproval(d.owner, action, detail).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
+            const ok = yield* d.interaction.requestApproval(d.owner, action, detail, d.direct?.signal).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
             denied = !ok
             return ok ? text('Approved. Go ahead.') : { ...text("Denied. Don't do it; ask what they'd like instead."), _meta: { 'tomo/replan': true } }
           }),
@@ -1002,4 +1011,7 @@ const allToolDefs = (d: ToolDeps) => {
   ]
 }
 
-export const makeServer = (d: ToolDeps) => createSdkMcpServer({ name: SERVER, preload: d.preload, version: '0.1.0', tools: toolDefs(d) })
+export const makeServer = (d: ToolDeps) => {
+  const defs = toolDefs(d)
+  return createSdkMcpServer({ name: SERVER, preload: d.preload, version: '0.1.0', tools: d.direct ? d.direct.wrap(defs) : defs })
+}

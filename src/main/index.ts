@@ -1,9 +1,12 @@
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { query } from './agent/runtime'
+import { makeCoreExecutor } from './core/executor'
+import { installCore } from './core/local'
+import type { ComputerSnapshot, ComputerWait } from '@shared/computer'
 import { BrowserWindow, type WebContents, WebContentsView, app, ipcMain, autoUpdater as nativeUpdater, nativeTheme, net, safeStorage, session, shell, webContents, dialog } from 'electron'
 import { Cause, Effect, Layer, ManagedRuntime } from 'effect'
 import { adUrlPatterns } from '@shared/blocklist'
@@ -54,7 +57,18 @@ import { type SecretCipher, SettingsStore } from './services/SettingsStore'
 // The app was called chat-v2, and its data (chats, settings, keys) lives in a folder of that name.
 // Renamed Tomo, Electron would default to a new, empty "Tomo" folder: keep the old one. Not when
 // --user-data-dir is passed (tests pass a temp folder and must never touch real data).
-if (!app.commandLine.hasSwitch('user-data-dir')) app.setPath('userData', join(app.getPath('appData'), 'chat-v2'))
+const coreEnabled = process.env.TOMO_CORE_PHASE1 === '1'
+let core: ReturnType<typeof installCore> | undefined
+if (!app.commandLine.hasSwitch('user-data-dir')) {
+  if (coreEnabled) {
+    const temporary = mkdtempSync(join(app.getPath('temp'), 'tomo-phase1-'))
+    app.setPath('userData', temporary)
+    app.setPath('sessionData', temporary)
+    process.once('exit', () => {
+      try { rmSync(temporary, { recursive: true, force: true }) } catch { /* The OS may still hold browser files open. */ }
+    })
+  } else app.setPath('userData', join(app.getPath('appData'), 'chat-v2'))
+}
 // On macOS and Linux the key that encrypts saved API keys (safeStorage) is kept in the OS keychain
 // under the app's name ("chat-v2 Safe Storage"), read at startup: renamed, the app could no longer
 // decrypt them. So the name stays chat-v2 there, and the Mac menu says Tomo itself (menu.ts).
@@ -101,6 +115,7 @@ const quitLog = (step: string) => console.log(`[quit] ${step} +${Math.round(perf
 const beginQuit = (why: string) => {
   if (quitting) return
   quitting = true
+  core?.dispose?.()
   quitStarted = performance.now()
   quitLog(`${why}, ${runningChildren()} child processes`)
   for (const win of BrowserWindow.getAllWindows()) if (!win.isDestroyed()) win.hide()
@@ -136,7 +151,16 @@ const withoutRemoteSettings = (patch: unknown): unknown => {
 
 let remote: RemoteAccess | null = null
 
-const broadcaster = Broadcaster.of({ send: (event: StreamEvent) => sendAll('chat:event', event) })
+const broadcaster = Broadcaster.of({
+  send: (event: StreamEvent) => {
+    if (event.type === 'computer' && core?.owns) {
+      // Direct approvals belong to the local orb alone. Never put them in the remote log.
+      if (core.owns(event.waiting)) return core.sendOrb(event)
+      core.sendOrb({ type: 'computer', waiting: null })
+    }
+    sendAll('chat:event', event)
+  }
+})
 
 const emitBrowser = (event: BrowserEvent) => sendAll('browser:event', event)
 
@@ -246,6 +270,7 @@ const computerLayer = Layer.unwrap(
     const linuxNoOverlay = !overlayEnabled()
     overlay = makeElectronOverlay({
       refocus,
+      hideNotch: () => core?.active?.() ?? false,
       onShortcut: (registered) => broadcaster.send({ type: 'computerShortcut', registered }),
       ...(linuxNoOverlay ? { headless: true } : {})
     })
@@ -266,7 +291,7 @@ const computerLayer = Layer.unwrap(
  */
 const raiseForApproval = () => {
   for (const win of BrowserWindow.getAllWindows()) {
-    if (win === overlay?.window || win.isDestroyed() || !win.isVisible()) continue
+    if (isOverlayWindow(win) || win.isDestroyed() || !win.isVisible()) continue
     if (win.isMinimized()) win.showInactive()
     win.moveTop()
   }
@@ -343,7 +368,7 @@ const barOverlay = (dark: boolean, dimmed = false) => {
 const isMac = process.platform === 'darwin'
 ipcMain.on('window:theme', (event, theme: unknown, dimmed: unknown) => {
   const win = BrowserWindow.fromWebContents(event.sender)
-  if (!win || (theme !== 'dark' && theme !== 'light')) return
+  if (!win || isOverlayWindow(win) || (theme !== 'dark' && theme !== 'light')) return
   win.setBackgroundColor(barOverlay(theme === 'dark').color)
   if (!isMac) win.setTitleBarOverlay(barOverlay(theme === 'dark', dimmed === true))
 })
@@ -371,6 +396,7 @@ const createWindow = async () => {
       backgroundThrottling: !headless
     }
   })
+  core?.attach(win)
   demonstrations?.attach(win.webContents)
   // Every <webview> gets locked-down preferences regardless of what the renderer asked for.
   win.webContents.on('will-attach-webview', (event, prefs, params) => {
@@ -479,20 +505,35 @@ app.whenReady().then(async () => {
   })
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === 'media')
   const computer = await rt.runPromise(ComputerUse.use(Effect.succeed))
+  const renderer = new URL(process.env.ELECTRON_RENDERER_URL || pathToFileURL(join(__dirname, '../renderer/index.html')).href)
+  const attachments = await rt.runPromise(Attachments.use(Effect.succeed))
+  core = installCore(renderer, coreEnabled ? {
+    execute: await rt.runPromise(makeCoreExecutor),
+    desktopActive: on => overlay?.coreStopKey(on),
+    discard: id => void Effect.runPromise(attachments.discard(id).pipe(Effect.ignore)),
+    headless,
+    open: () => {
+      const chat = BrowserWindow.getAllWindows().find(w => !isOverlayWindow(w) && !w.isDestroyed())
+      if (chat) overlay?.showChat()
+      else void createWindow()
+    }
+  } : undefined)
+  if (core.stopDesktop) overlay?.onStopKey(core.stopDesktop)
   computer.subscribe((waiting) => {
-    if (waiting?.kind === 'approval') raiseForApproval()
+    if (waiting?.kind === 'approval' && !core?.owns?.(waiting)) raiseForApproval()
   })
   // Point: the user marks part of the screen; the mark goes into the next message as attachments.
   if (overlay && pointDeps) {
-    const attachments = await rt.runPromise(Attachments.use(Effect.succeed))
     pointer = makePointer({
+      orb: core.orb,
       overlay,
       ...pointDeps,
       attach: (file) => Effect.runPromise(attachments.add(file)),
-      tell: (e) => {
+      tell: (e, fromOrb = false, target) => {
         // While the user points, a computer reply's input would land on Point's layer: it pauses.
         computer.pointing(e.active)
-        broadcaster.send({ type: 'point', ...e })
+        core?.point?.({ type: 'point', ...e }, fromOrb, target)
+        if (!fromOrb) broadcaster.send({ type: 'point', ...e })
       }
     })
   }
@@ -500,12 +541,21 @@ app.whenReady().then(async () => {
   const invoke = makeInvoke(rt, isQuitting)
   // What a call changed is told to the other places Tomo is open (remoteChannels.ts `echoes`): the
   // window's calls to the devices, a device's to the window and the other devices.
-  const telling = (origin: string) => async (channel: string, args: unknown[]) => {
+  const telling = (origin: string) => async (channel: string, args: unknown[], event?: Electron.IpcMainInvokeEvent) => {
+    if (channel === 'computer:approve' && core?.owns?.(computer.waiting()) && !core.fromOrb(event))
+      return { ok: false as const, error: { tag: 'InvalidInput', message: 'Answer this request on the computer.' } }
     const result = await invoke(channel, args)
+    if (result.ok && core?.owns) {
+      if (channel === 'computer:snapshot') {
+        const snapshot = result.value as ComputerSnapshot
+        if (core.owns(snapshot.waiting)) snapshot.waiting = null
+      }
+      if (channel === 'computer:waiting' && core.owns(result.value as ComputerWait) && !core.fromOrb(event)) result.value = null
+    }
     if (result.ok) for (const e of echoes(channel, args, result.value)) sendAll('chat:event', e, origin)
     return result
   }
-  demonstrations = desktopDemonstrations(computer, new URL(process.env.ELECTRON_RENDERER_URL || pathToFileURL(join(__dirname, '../renderer/index.html')).href))
+  demonstrations = desktopDemonstrations(computer, renderer)
   registerIpc(telling(DESK), demonstrations.invoke)
   handleProtocols(rt, isQuitting)
   remote = makeRemote({
@@ -532,6 +582,7 @@ app.whenReady().then(async () => {
     )
   setAppMenu()
   await createWindow()
+  core.launch?.()
   initUpdater()
   void offerMoveToApplications()
   if (process.env.CHAT_V2_QUIT_TEST) quitTest()

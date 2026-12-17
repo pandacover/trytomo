@@ -112,11 +112,13 @@ export const makeInteraction = (hooks: {
 
   return {
     /** Replace this reply's previous approval, but queue behind another reply's. */
-    requestApproval: (owner: Owner, title: string, detail: string) =>
+    requestApproval: (owner: Owner, title: string, detail: string, signal?: AbortSignal) =>
       Effect.gen(function* () {
-        while (approval && !mine(owner, approval.wait)) yield* nextChange
+        while (approval && !mine(owner, approval.wait) && !signal?.aborted) yield* nextChange
+        if (signal?.aborted) return false
         if (approval) yield* resolveApproval(approval.wait.id, false)
         const done = yield* Deferred.make<boolean>()
+        if (signal?.aborted) return false
         const entry = { wait: { kind: 'approval' as const, id: `ap_${randomUUID()}`, title, detail, ...owner }, done }
         approval = entry
         hooks.notActing()

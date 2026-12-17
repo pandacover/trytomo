@@ -610,6 +610,7 @@ export interface LogExport {
 }
 
 export interface Api {
+  core?: import('./core').CoreApi
   sessions: {
     list(): Promise<ListedSession[]>
     markRead(id: string): Promise<void>

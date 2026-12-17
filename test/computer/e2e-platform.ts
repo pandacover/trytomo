@@ -4,7 +4,8 @@ import type { Platform, ScreenRect } from '../../src/main/computer/platform/type
 
 const log = (line: string) => console.log(`[fake-computer] ${line}`)
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-const win = { title: 'Notepad', process: 'notepad' }
+// Foreground checks and Point must identify the same test window before a click.
+const win = { title: 'Untitled - Notepad', process: 'notepad' }
 let cursor = { x: 0, y: 0 }
 // The test moves the pointer and element 4 through app.evaluate.
 const g = globalThis as { e2eUserCursor?: { x: number; y: number } | null; e2ePressed?: boolean; e2eRect?: { x: number; y: number; width: number; height: number } }
@@ -61,7 +62,7 @@ export const platform: Platform = {
     if (x === 188 && y === 188) return { window: win, control: { x: 160, y: 160, width: 80, height: 40, type: 'Button', name: 'Settings' } }
     const b = saveButton()
     const on = x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height
-    return { window: { title: 'Untitled - Notepad', process: 'notepad' }, control: on ? { ...b, type: 'Button', name: 'Save' } : null }
+    return { window: win, control: on ? { ...b, type: 'Button', name: 'Save' } : null }
   },
   search: async () => [],
   open: async (target) => log(`open ${target}`),

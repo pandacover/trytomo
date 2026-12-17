@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Api, BrowserEvent, IpcResult, StreamEvent, UpdateState } from '@shared/types'
 import type { UsageEvent } from '@shared/usage'
+import type { CoreSnapshot } from '@shared/core'
 import { forward } from '@shared/calls'
 
 /** Unwraps the main process's `IpcResult`, rethrowing failures with their tag. */
@@ -25,6 +26,14 @@ const on =
 
 const api: Api = {
   ...calls,
+  core: {
+    snapshot: () => call('core:snapshot'),
+    command: (input) => call('core:command', input),
+    onEvent: on<CoreSnapshot>('core:event'),
+    orbBounds: (width, height) => ipcRenderer.send('core:bounds', width, height),
+    orbHits: (rects) => ipcRenderer.send('core:hits', rects),
+    openCompanion: () => ipcRenderer.send('core:open')
+  },
   chat: { ...calls.chat, onEvent: on<StreamEvent>('chat:event') },
   attachments: {
     ...calls.attachments,
@@ -49,3 +58,12 @@ const api: Api = {
 }
 
 contextBridge.exposeInMainWorld('api', api)
+
+// Keep native hit testing enabled for the whole press, including hold-to-talk drags
+// that leave the visible orb before release.
+declare const window: { location: { search: string }; addEventListener(name: string, fn: () => void, capture: boolean): void }
+if (new URLSearchParams(window.location.search).has('coreOrb')) {
+  window.addEventListener('pointerdown', () => ipcRenderer.send('core:pressed', true), true)
+  for (const event of ['pointerup', 'pointercancel', 'blur'])
+    window.addEventListener(event, () => ipcRenderer.send('core:pressed', false), true)
+}

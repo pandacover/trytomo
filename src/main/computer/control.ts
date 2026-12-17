@@ -1,6 +1,7 @@
 import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
+import type { DirectRevision } from './direct'
 import { makeDispatch, type Input, type Delivery, type DispatchFailure } from './dispatch'
 import { DesktopInputError } from './platform/types'
 import type { FileHits, FocusedControl, Modifier, PathGuard, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
@@ -29,13 +30,12 @@ export const TYPE_CHUNK = 16
 const MAX_NAMES = 2000
 
 export const whenAborted = (signal: AbortSignal): Effect.Effect<void> =>
-  signal.aborted
-    ? Effect.void
-    : Effect.callback<void>((resume) => {
-        const on = () => resume(Effect.void)
-        signal.addEventListener('abort', on, { once: true })
-        return Effect.sync(() => signal.removeEventListener('abort', on))
-      })
+  Effect.callback<void>((resume) => {
+    const on = () => resume(Effect.void)
+    if (signal.aborted) return on()
+    signal.addEventListener('abort', on, { once: true })
+    return Effect.sync(() => signal.removeEventListener('abort', on))
+  })
 
 export const centre = (r: ScreenRect) => ({ x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) })
 
@@ -89,12 +89,27 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   let paused = false
   let mayAct = () => true
   let mayInspect = () => true
+  let direct: DirectRevision | undefined
   let generation = 0
   let inputCount = 0
   const authorizeInput = makeDispatch(p, Date.now, d => trace?.decision(d))
+  // Interrupting an Effect stops waiting for its promise. The platform can
+  // still be sending input, restoring focus or processing the cancellation.
+  const pending = new Set<Promise<unknown>>()
+  const native = <A>(operation: Promise<A>) => {
+    pending.add(operation)
+    const done = () => pending.delete(operation)
+    void operation.then(done, done)
+    return operation
+  }
   const interrupt = () => {
     generation++
-    void p.cancel?.().catch(() => undefined)
+    if (p.cancel) native(p.cancel())
+  }
+  const checkPoint = async (matches: (window: WindowInfo) => boolean, at?: { x: number; y: number }) => {
+    const current = await (p.actualForeground?.() ?? p.foreground()).catch(() => null)
+    if (!current || !matches(current) || (at && current.bounds && !containsPath(current.bounds, [at])))
+      throw new DesktopInputError('target_changed')
   }
   const guarded = <A>(window: WindowInfo, op: Input, send: (delivery: Delivery) => Promise<A>): Act<A> => {
     const start = generation
@@ -103,16 +118,18 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       const initial = leftAt
       if (initial) {
         const now = await p.cursor().catch(() => { throw new DesktopInputError('provider_failed') })
+        if (!active()) throw new DesktopInputError('target_changed')
         if (Math.hypot(now.x - initial.x, now.y - initial.y) > TAKEOVER_PX) {
           paused = true
           shot = null
           throw new DesktopInputError('target_changed')
         }
       }
+      if (direct?.matchesPoint) await checkPoint(direct.matchesPoint, op.kind === 'click' ? op : delivery.point)
       if (!active()) throw new DesktopInputError('target_changed')
       inputCount++
       try {
-        const result = await send(delivery)
+        const result = await native(send(delivery))
         trace?.input(false)
         return result
       } catch (e) {
@@ -141,10 +158,13 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       catch: (e) => new ControlError({ message: e instanceof Error ? e.message : String(e) })
     })
 
-  const dispatch = <A>(f: () => Promise<A>) => lift(() => {
+  const dispatch = <A>(f: () => Promise<A>, at?: { x: number; y: number }) => lift(async signal => {
+    const start = generation
+    if (direct?.matchesPoint) await checkPoint(direct.matchesPoint, at)
+    if (signal.aborted || start !== generation || gate.signal.aborted || !mayAct() || held || paused) throw new Error('Input was interrupted.')
     inputCount++
     trace?.input(gate.signal.aborted)
-    return f()
+    return native(f())
   })
 
   const checkInput = Effect.gen(function* () {
@@ -182,11 +202,14 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   const focused = () => p.controls !== false && p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
   const preflight = Effect.gen(function* () {
     yield* pointer
-    const fg = yield* lift(() => p.restoreFocus())
+    const fg = yield* lift(() => native(p.restoreFocus()))
     if (fg.blocked) return yield* new ControlError({
       message: `"${fg.title || fg.process}" is running as administrator, so Windows blocks Tomo's input to it. Tell the user; they can run Tomo as administrator to allow it.`
     })
     yield* checkFrame(fg)
+    const observed = direct?.observed()
+    if (direct?.matchesPoint ? !direct.matchesPoint(fg) : !shot && observed && !sameWindow(observed, fg))
+      return yield* new ControlError({ message: 'The observed window changed. Inspect it again before acting.' })
     const prior = verified
     verified = null
     if (prior && (!mayInspect() || !(yield* prior(fg)))) {
@@ -212,7 +235,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
 
   const act = <A>(f: () => Promise<A>, cursorAfter?: { x: number; y: number }): Act<A> =>
     preflight.pipe(
-      Effect.andThen(dispatch(f)),
+      Effect.andThen(dispatch(f, cursorAfter)),
       Effect.tap(() => Effect.sync(() => cursorAfter && leave(cursorAfter)))
     )
 
@@ -379,13 +402,18 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   return {
     inputCount: () => inputCount,
     pathRelease: () => pathRelease,
+    idle: async () => {
+      if (pathRelease) await pathRelease
+      while (pending.size) await Promise.allSettled(pending)
+    },
     releaseTrace: () => { trace = undefined },
-    bind: (act: () => boolean, inspect: () => boolean, timing?: ComputerTrace) => {
+    bind: (act: () => boolean, inspect: () => boolean, timing?: ComputerTrace, attempt?: DirectRevision) => {
       trace = timing
       generation++
       verified = null
       mayAct = act
       mayInspect = inspect
+      direct = attempt
       shot = null
       names.clear()
     },
@@ -406,7 +434,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     checkInput,
     platform: p.name,
     controls: p.controls !== false,
-    remember: (): Ctl<WindowInfo> => lift(() => p.remember()),
+    remember: (): Ctl<WindowInfo> => lift(() => native(p.remember())),
     otherWindows: p.otherWindows === true,
     /** A full screenshot; it becomes the frame pixel coordinates are read in. */
     screenshot: (explicit = false): Ctl<Screenshot> =>

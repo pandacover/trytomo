@@ -4,7 +4,7 @@ import { BrowserWindow, desktopCapturer, globalShortcut, ipcMain, nativeImage, s
 import type { Attachment, IpcResult, NewAttachmentInput } from '@shared/types'
 import type { OverlayPointHit, OverlayPointMark } from '../../preload/computer-overlay'
 import type { ElectronOverlay } from './overlay'
-import type { Platform, PointHit } from './platform/types'
+import type { Platform, PointHit, WindowInfo } from './platform/types'
 import { orAfter, sleep, within } from '../bounded'
 import { cropFor, describePoint, dipToInput, drawMark, inputToDip, type PointDisplay } from './pointing'
 
@@ -20,7 +20,8 @@ export interface PointerOptions {
   /** Null where computer use isn't supported: Point is off too. */
   readonly platform: Platform | null
   readonly attach: (file: NewAttachmentInput) => Promise<Attachment>
-  readonly tell: (event: { active: boolean; attachments: Attachment[]; error?: string }) => void
+  readonly orb?: () => BrowserWindow | undefined
+  readonly tell: (event: { active: boolean; attachments: Attachment[]; error?: string }, fromOrb?: boolean, target?: WindowInfo) => void
   readonly refocus?: () => void
   /** Captures a whole display; the default asks Electron's desktopCapturer. Tests pass a fake. */
   readonly capture?: (display: Display) => Promise<Bitmap>
@@ -81,7 +82,7 @@ export const makePointer = (o: PointerOptions) => {
   const capture = o.capture ?? captureDisplay
   type Session = {
     display: Display
-    from: 'chat' | 'overlay'
+    from: 'chat' | 'overlay' | 'orb'
     minimized: BrowserWindow[]
     dragging: boolean
     finishing: boolean
@@ -131,7 +132,7 @@ export const makePointer = (o: PointerOptions) => {
     if (showChat) o.overlay.showChat()
   }
 
-  const start = (from: 'chat' | 'overlay'): boolean => {
+  const start = (from: 'chat' | 'overlay' | 'orb'): boolean => {
     if (session) return true
     if (saving) return false
     if (o.unavailable) throw new Error(o.unavailable)
@@ -140,7 +141,7 @@ export const makePointer = (o: PointerOptions) => {
     const minimized: BrowserWindow[] = []
     if (from === 'chat' && !headless) {
       for (const w of BrowserWindow.getAllWindows()) {
-        if (w === o.overlay.window || w.isDestroyed() || !w.isVisible() || w.isMinimized()) continue
+        if (w === o.overlay.window || w === o.orb?.() || w.isDestroyed() || !w.isVisible() || w.isMinimized()) continue
         w.minimize()
         minimized.push(w)
       }
@@ -167,7 +168,7 @@ export const makePointer = (o: PointerOptions) => {
       if (w && !w.isDestroyed()) w.focus()
       holdEscape(true)
     }
-    o.tell({ active: true, attachments: [] })
+    o.tell({ active: true, attachments: [] }, from === 'orb')
     return true
   }
 
@@ -177,11 +178,11 @@ export const makePointer = (o: PointerOptions) => {
     end(s)
     restore(s, s.from === 'chat')
     if (s.from === 'overlay' && !headless) o.refocus?.()
-    o.tell({ active: false, attachments: [] })
+    o.tell({ active: false, attachments: [] }, s.from === 'orb')
   }
 
   /** Point from the chat: starts it, or cancels the one under way. True while it is on. */
-  const toggle = (from: 'chat' | 'overlay'): boolean => {
+  const toggle = (from: 'chat' | 'overlay' | 'orb'): boolean => {
     if (!session) return start(from)
     if (!session.finishing) cancel()
     return false
@@ -273,12 +274,12 @@ export const makePointer = (o: PointerOptions) => {
         hit
       })
       out.push(await o.attach({ name: `${name}.md`, mime: 'text/markdown', data: new TextEncoder().encode(note).buffer as ArrayBuffer }))
-      o.tell({ active: false, attachments: out, ...(error ? { error } : {}) })
+      o.tell({ active: false, attachments: out, ...(error ? { error } : {}) }, s.from === 'orb', hit?.window)
     } catch (e) {
-      o.tell({ active: false, attachments: [], error: `Couldn't add the mark: ${message(e)}` })
+      o.tell({ active: false, attachments: [], error: `Couldn't add the mark: ${message(e)}` }, s.from === 'orb')
     } finally {
       saving = false
-      restore(s, true)
+      restore(s, s.from !== 'orb')
     }
   }
 
@@ -309,9 +310,9 @@ export const makePointer = (o: PointerOptions) => {
   })
   // Losing the overlay must release global Esc and restore the chat windows.
   o.overlay.onPageLost(() => cancel())
-  ipcMain.handle('computer:point', (): IpcResult<boolean> => {
+  ipcMain.handle('computer:point', (event): IpcResult<boolean> => {
     try {
-      return { ok: true, value: toggle('chat') }
+      return { ok: true, value: toggle(o.orb?.()?.webContents === event.sender ? 'orb' : 'chat') }
     } catch (e) {
       return { ok: false, error: { tag: 'PointError', message: message(e) } }
     }

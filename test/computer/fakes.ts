@@ -4,7 +4,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { Effect, ManagedRuntime } from 'effect'
 import type { Step } from '@shared/steps'
 import { type RunContext, type ToolModule, inProcess } from '../../src/main/agent/module'
-import { ComputerUse, type Mode } from '../../src/main/computer'
+import { ComputerUse, type Mode, type ModuleOptions } from '../../src/main/computer'
 import type { TeachTarget } from '../../src/main/computer/interaction'
 import type { Activity, OverlayAnswer, OverlayPort } from '../../src/main/computer/port'
 import type { Platform } from '../../src/main/computer/platform/types'
@@ -135,7 +135,7 @@ export const harness = async (over: Partial<Platform> = {}, opts: { settleMs?: n
   let seq = 0
 
   /** One reply: its module, the steps it showed, and an MCP client wired to its server. */
-  const reply = async () => {
+  const reply = async (options?: Partial<ModuleOptions>) => {
     const steps: Step[] = []
     const abort = new AbortController()
     const ctx: RunContext = {
@@ -145,7 +145,7 @@ export const harness = async (over: Partial<Platform> = {}, opts: { settleMs?: n
       attach: async () => {},
       signal: abort.signal
     }
-    const mod: ToolModule = cu.module(ctx, { mode: () => mode, setMode: (m) => void (mode = m) })
+    const mod: ToolModule = cu.module(ctx, { mode: () => mode, setMode: (m) => void (mode = m), ...options })
     const [a, b] = InMemoryTransport.createLinkedPair()
     await inProcess(mod).connect(a)
     const client = new Client({ name: 'test', version: '0' })
