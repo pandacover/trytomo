@@ -1,4 +1,3 @@
-import { liveTrace } from '../computer/trace'
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
 import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
@@ -12,7 +11,6 @@ import type { Effort, NewAttachmentInput, Usage } from '@shared/types'
 import { errorMessage } from '../errors'
 import { ownsTool, type ReplyActivity, type RunContext, type ToolModule, type ToolModuleFactory } from './module'
 import type { HookAnswer, Pause, Watch, WatchControl } from './watch'
-import { REJECTED } from '../usage/sdk'
 
 export type { QueryFn }
 
@@ -28,11 +26,6 @@ export const MODULE_END_MS = 10_000
 export interface AgentDeps {
   query: QueryFn
   sessionsDir: string
-  /**
-   * The working directory of every query. It names the sessions folder, so it never changes; a
-   * computer chat's shell commands start here too.
-   */
-  cwd: string
   /** "tomo/<version>", sent with every request. */
   clientApp: string
   chatgptToken: () => Promise<string>
@@ -41,8 +34,6 @@ export interface AgentDeps {
   /** A new ChatGPT access token now, when the API refused `stale` before its expiry. */
   chatgptRefresh?: (stale: string) => Promise<string>
   fetch?: FetchFn
-  /** Told of every process a reply's commands start (the app stops them on quit). */
-  trackProcess?: Options['trackProcess']
   baseURL?: string
   /** How long a reply waits for its tool sets to clean up once it ends (default MODULE_END_MS). */
   moduleEndMs?: number
@@ -50,7 +41,7 @@ export interface AgentDeps {
 
 export interface SessionPlan {
   id: string
-  /** A group turn has its own bounded transcript in SQLite and needs no second copy on disk. */
+  /** Set to false when the host manages its own history. */
   persist?: false
   /** Continues `session` from its entry `at`, on a copy (`fork`) when other turns came after it. */
   resume: { session: string; at: string; fork: boolean } | null
@@ -61,7 +52,6 @@ export interface SessionPlan {
 export interface ReplyRequest {
   sessionId: string
   messageId: string
-  jobId?: string | null
   model: string
   effort: Effort
   /** The system prompt; each tool set's section follows it, then `profile` (what memory knows). */
@@ -82,9 +72,9 @@ export interface ReplyHooks {
   attach(file: NewAttachmentInput): Promise<void>
   /** The newest entry of this reply in its session: where the next turn continues from. */
   checkpoint(uuid: string): void
-  /** A failure on a rate limit (usage/sdk.ts REJECTED). */
+  /** A failure on a rate limit. */
   rateLimit?(info: unknown): void
-  /** A tool call started (true) or the last one running ended (false): the bot is working, or thinking again. */
+  /** A tool call started (true) or the last one running ended (false): used for activity indicators. */
   tool?(running: boolean): void
   retry?(attempt: number): void
   /** What came for the reply while it ran (steering), taken once: it reaches the model with the next tool result. */
@@ -362,12 +352,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             ...(deps.chatgptInvalidate ? { invalidate: deps.chatgptInvalidate } : {}),
             ...(deps.chatgptRefresh ? { refresh: deps.chatgptRefresh } : {})
           },
-    cwd: deps.cwd,
     sessionsDir: deps.sessionsDir,
     clientApp: deps.clientApp,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
-    ...(deps.baseURL ? { baseURL: deps.baseURL } : {}),
-    ...(deps.trackProcess ? { trackProcess: deps.trackProcess } : {})
+    ...(deps.baseURL ? { baseURL: deps.baseURL } : {})
   })
 
   // Keep only public capability metadata. Cold workers may start before a picker has ever opened.
@@ -396,26 +384,21 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
     const stop = () => abort.abort()
     signal.addEventListener('abort', stop)
     if (signal.aborted) stop()
-    const timing = liveTrace()
     // A new text block after earlier text starts a new paragraph (a step between them already did).
     let wroteText = false
     let endsWithNewline = true
     const text = (delta: string) => {
       if (delta === '' || abort.signal.aborted) return
-      timing?.trace.activity()
       hooks.text(delta)
       wroteText = true
       endsWithNewline = delta.endsWith('\n')
     }
     const ctx: RunContext = {
-      computerTrace: timing?.trace,
       sessionId: req.sessionId,
       messageId: req.messageId,
-      jobId: req.jobId ?? null,
       signal: abort.signal,
       step: async (step) => {
         if (abort.signal.aborted) return
-        timing?.trace.activity()
         await hooks.step(step)
         wroteText = false
       },
@@ -490,12 +473,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
           await models(req.auth)
           return catalog?.find((m) => m.id === req.model)?.efforts
         } : undefined,
-        computerTrace: timing?.trace,
         // Rendered on every request rather than kept from the first: a chat's instructions and
         // tools can change between turns.
         systemPrompt: { type: 'custom', prompt: system },
-        // No built-in tools but what a tool set asks for, and ToolSearch to load the sets' tools.
-        tools: modules.length > 0 ? ['ToolSearch', ...new Set(modules.flatMap((m) => m.builtins ?? []))] : [],
+        tools: modules.length ? ['ToolSearch'] : [],
         mcpServers: Object.fromEntries(modules.map((m) => [m.name, m.server])),
         canUseTool: permit(modules),
         onToolStart: (name) => activity({ kind: 'tool', name }),
@@ -511,10 +492,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       }
       let result: SDKResultMessage | null = null
       let failure: Failure | null = null
-      const builtinCalls = new Map<string, Step>()
-      // Tool calls waiting for their result, for the bot's presence.
+      const externalCalls = new Map<string, Step>()
+      // Tool calls waiting for their result, for activity reporting.
       const pendingCalls = new Set<string>()
-      // A failure on a rate limit pauses the reply (services/Chat.ts).
+      // Report a rate-limit rejection only once per invocation.
       let rejected = false
       let retries = 0
       let reconnecting = false
@@ -527,7 +508,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       const limited = (said: string) => {
         if (rejected || (failure?.kind ?? kindOf(said)) !== 'rate_limit') return
         rejected = true
-        hooks.rateLimit?.(REJECTED)
+        hooks.rateLimit?.({ status: 'rejected' })
       }
       try {
         const stream = deps.query({ prompt: once(req.prompt), options })
@@ -575,9 +556,9 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
               if (pendingCalls.size === 0) hooks.tool?.(true)
               pendingCalls.add(b.id)
               watch?.call(b.id, b.name, b.input)
-              const owner = modules.find((x) => x.builtins?.includes(b.name) || (x.external && b.name.startsWith(`mcp__${x.name}__`)))
+              const owner = modules.find((x) => x.external && ownsTool(x, b.name))
               const step = owner?.stepFor?.(b.name, (b.input ?? {}) as Record<string, unknown>)
-              if (step) builtinCalls.set(b.id, step)
+              if (step) externalCalls.set(b.id, step)
             }
           } else if (m.type === 'user') {
             // Tool results: a reply stopped after one continues from there.
@@ -594,11 +575,11 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
                 else watch?.result(b.tool_use_id, b.content, b.is_error ?? false)
                 if (pendingCalls.delete(b.tool_use_id) && pendingCalls.size === 0) hooks.tool?.(false)
               }
-              const step = b.type === 'tool_result' ? builtinCalls.get(b.tool_use_id) : undefined
+              const step = b.type === 'tool_result' ? externalCalls.get(b.tool_use_id) : undefined
               if (!step || b.type !== 'tool_result') continue
-              builtinCalls.delete(b.tool_use_id)
+              externalCalls.delete(b.tool_use_id)
               if (b.skipped) continue
-              // A failed built-in says why on its step line, not only that it failed.
+              // A failed tool says why on its step line, not only that it failed.
               const why = b.is_error ? failureLine(b.content) : null
               await ctx.step({ ...step, ok: step.ok && !b.is_error, ...(why ? { detail: step.detail ? `${step.detail} · ${why}` : why } : {}) })
             }
@@ -629,13 +610,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       signal.removeEventListener('abort', stop)
       if (grace) clearTimeout(grace)
       watch?.end()
-      const saving = timing && modules.some(m => !m.external && (m.name === 'computer' || m.name === 'browser'))
-        ? timing.save(deps.cwd, abort.signal.aborted || !!pausing) : undefined
       abort.abort()
       // A cleanup that stalls (a page that never answers) can't keep the reply from ending: its
       // thread would hold every later message, and Stop couldn't end it either.
       const cleaned = await orAfter(Promise.allSettled(modules.map((m) => m.end?.())), deps.moduleEndMs ?? MODULE_END_MS, 'stalled' as const)
-      if (saving) await saving
       if (cleaned === 'stalled') console.warn(`A tool set's cleanup took over ${deps.moduleEndMs ?? MODULE_END_MS} ms; the reply ended without waiting for it.`)
     }
   }
@@ -700,6 +678,6 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
   }
 }
 
-export class Agent extends Context.Service<Agent, AgentApi>()('chat-v2/Agent') {
+export class Agent extends Context.Service<Agent, AgentApi>()('tomo/Agent') {
   static readonly layer = (deps: AgentDeps) => Layer.sync(Agent, () => Agent.of(makeAgent(deps)))
 }

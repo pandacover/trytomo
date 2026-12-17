@@ -1,38 +1,19 @@
 import { writeAtomic } from '../atomic'
-import { cleanUrl } from '@shared/devices'
 import { existsSync, readFileSync } from 'node:fs'
 import { Context, Effect, Layer } from 'effect'
-import { DEFAULT_MODEL, SMALL_MODEL, isOpenAIModel, EFFORTS } from '@shared/models'
+import { DEFAULT_MODEL, isOpenAIModel, EFFORTS } from '@shared/models'
 import type { Settings, SettingsPatch, SettingsView } from '@shared/types'
 import { ConfigError, MissingApiKey, errorMessage } from '../errors'
-import { ELEVENLABS_STT_MODEL, OPENAI_STT_MODEL, isElevenLabsModel } from '../stt'
 import { AppPaths } from './AppPaths'
 
 export const DEFAULT_SETTINGS: Settings = {
   defaultModel: DEFAULT_MODEL,
   systemPrompt: 'You are a helpful, concise assistant. Format answers with Markdown.',
   effort: 'medium',
-  auth: 'login',
-  sttProvider: 'openai',
-  sttModel: OPENAI_STT_MODEL,
-  sttLanguage: '',
-  artifactsEnabled: true,
-  promptSuggestionsEnabled: true,
-  titleModel: SMALL_MODEL,
-  memoryModel: SMALL_MODEL,
-  alwaysOnTop: false,
-  // zero, beside it on the same machine, listens on 8137.
-  remotePort: 8138,
-  remoteTailscale: false,
-  remoteCloudflare: false,
-  remoteLan: false,
-  remoteUrls: []
+  auth: 'login'
 }
 
 export { EFFORTS }
-
-/** A port a user's app may listen on: a whole number from 1024 to 65535. */
-const port = (v: unknown): number | undefined => (Number.isInteger(v) && (v as number) >= 1024 && (v as number) <= 65535 ? (v as number) : undefined)
 
 /**
  * Merges whatever is in config.json over the defaults. Values of the wrong type fall back to the
@@ -41,57 +22,26 @@ const port = (v: unknown): number | undefined => (Number.isInteger(v) && (v as n
 export const normalizeSettings = (raw: unknown): Settings => {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const str = (k: keyof Settings, fallback: string) => (typeof input[k] === 'string' ? (input[k] as string) : fallback)
-  const bool = (k: keyof Settings, fallback: boolean) => (typeof input[k] === 'boolean' ? (input[k] as boolean) : fallback)
-  // '' turns titles or memory off; a model that isn't OpenAI's (Claude's, from before) is replaced.
-  const optionalModel = (k: 'titleModel' | 'memoryModel') => {
-    const v = str(k, DEFAULT_SETTINGS[k]).trim()
-    return v === '' || isOpenAIModel(v) ? v : DEFAULT_SETTINGS[k]
-  }
   const model = str('defaultModel', '').trim()
-  // Voice moved from ElevenLabs to OpenAI: a Scribe model kept from before goes with ElevenLabs only.
-  const sttProvider = input.sttProvider === 'elevenlabs' ? 'elevenlabs' : 'openai'
-  const sttModel = str('sttModel', '').trim()
   return {
     defaultModel: isOpenAIModel(model) ? model : DEFAULT_SETTINGS.defaultModel,
     systemPrompt: str('systemPrompt', DEFAULT_SETTINGS.systemPrompt),
     effort: EFFORTS.find((e) => e === input.effort) ?? DEFAULT_SETTINGS.effort,
-    auth: input.auth === 'apiKey' ? 'apiKey' : 'login',
-    sttProvider,
-    sttModel:
-      sttProvider === 'elevenlabs'
-        ? isElevenLabsModel(sttModel)
-          ? sttModel
-          : ELEVENLABS_STT_MODEL
-        : sttModel && !isElevenLabsModel(sttModel)
-          ? sttModel
-          : OPENAI_STT_MODEL,
-    sttLanguage: str('sttLanguage', DEFAULT_SETTINGS.sttLanguage).trim(),
-    artifactsEnabled: bool('artifactsEnabled', DEFAULT_SETTINGS.artifactsEnabled),
-    promptSuggestionsEnabled: bool('promptSuggestionsEnabled', DEFAULT_SETTINGS.promptSuggestionsEnabled),
-    titleModel: optionalModel('titleModel'),
-    memoryModel: optionalModel('memoryModel'),
-    alwaysOnTop: bool('alwaysOnTop', DEFAULT_SETTINGS.alwaysOnTop),
-    remotePort: port(input.remotePort) ?? DEFAULT_SETTINGS.remotePort,
-    remoteTailscale: bool('remoteTailscale', DEFAULT_SETTINGS.remoteTailscale),
-    remoteCloudflare: bool('remoteCloudflare', DEFAULT_SETTINGS.remoteCloudflare),
-    remoteLan: bool('remoteLan', DEFAULT_SETTINGS.remoteLan),
-    remoteUrls: Array.isArray(input.remoteUrls)
-      ? [...new Set(input.remoteUrls.flatMap((u) => (typeof u === 'string' ? (cleanUrl(u) ?? []) : [])))].slice(0, 8)
-      : DEFAULT_SETTINGS.remoteUrls
+    auth: input.auth === 'apiKey' ? 'apiKey' : 'login'
   }
 }
 
-/** Encrypts secrets at rest (Electron `safeStorage` in the app, identity in tests). */
+/** The host provides encryption for saved API keys. */
 export interface SecretCipher {
   encrypt(plain: string): string
   decrypt(cipher: string): string
 }
 
-export type KeyName = 'openai' | 'elevenlabs'
+export type KeyName = 'openai'
 
-const KEY_NAMES: readonly KeyName[] = ['openai', 'elevenlabs']
-const ENV_KEYS: Record<KeyName, string> = { openai: 'OPENAI_API_KEY', elevenlabs: 'ELEVENLABS_API_KEY' }
-const LABELS: Record<KeyName, string> = { openai: 'OpenAI', elevenlabs: 'ElevenLabs' }
+const KEY_NAMES: readonly KeyName[] = ['openai']
+const ENV_KEYS: Record<KeyName, string> = { openai: 'OPENAI_API_KEY' }
+const LABELS: Record<KeyName, string> = { openai: 'OpenAI' }
 
 const configText = (settings: Settings) => JSON.stringify(settings, null, 2) + '\n'
 
@@ -103,7 +53,7 @@ export class SettingsStore extends Context.Service<
     readonly update: (patch: SettingsPatch) => Effect.Effect<SettingsView, ConfigError>
     readonly apiKey: (name: KeyName) => Effect.Effect<string, MissingApiKey | ConfigError>
   }
->()('chat-v2/SettingsStore') {
+>()('tomo/SettingsStore') {
   static readonly layer = (cipher: SecretCipher) =>
     Layer.effect(
       SettingsStore,
@@ -141,9 +91,6 @@ export class SettingsStore extends Context.Service<
           return {
             settings,
             hasOpenAIKey: resolveKey(secrets, 'openai') !== '',
-            // Filled in by whoever has the sign-in (ipc.ts): the store doesn't keep it.
-            chatgpt: null,
-            hasElevenLabsKey: resolveKey(secrets, 'elevenlabs') !== '',
             configPath: paths.configFile
           } satisfies SettingsView
         })
@@ -154,11 +101,10 @@ export class SettingsStore extends Context.Service<
             const next = normalizeSettings({ ...current, ...patch.settings })
             yield* attempt('Could not write config.json', () => writeAtomic(paths.configFile, configText(next)))
           }
-          if (patch.openaiKey !== undefined || patch.elevenLabsKey !== undefined) {
+          if (patch.openaiKey !== undefined) {
             const secrets = yield* readSecrets
             const next: Partial<Record<KeyName, string>> = { ...secrets }
-            if (patch.openaiKey !== undefined) next.openai = patch.openaiKey.trim()
-            if (patch.elevenLabsKey !== undefined) next.elevenlabs = patch.elevenLabsKey.trim()
+            next.openai = patch.openaiKey.trim()
             yield* attempt('Could not write secrets.json', () => {
               const encrypted: Record<string, string> = {}
               for (const [k, v] of Object.entries(next)) if (v) encrypted[k] = cipher.encrypt(v)

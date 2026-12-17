@@ -15,11 +15,6 @@ export const approvalRequest = (name: string) => name === 'mcp__approval__ask_ap
 const independentRead = ({ name, input, def }: PlannedCall) =>
   def?.readOnly && (name === browser + 'search' ||
     (name === browser + 'read' && typeof input.url === 'string' && input.url.trim().length > 0))
-const ACT = ['click', 'type_text', 'press_keys', 'scroll', 'drag', 'pointer_path', 'move_mouse', 'open', 'focus_window'] as const
-export const ACT_TOOLS = new Set<string>(ACT.map(n => desktop + n))
-export const desktopAction = (call: PlannedCall) => ACT_TOOLS.has(call.name) || call.name === desktop + 'reveal_file'
-const browserInputs = new Set(['navigate', 'history', 'click', 'type', 'press', 'scroll'].map(name => browser + name))
-export const browserAction = (call: PlannedCall) => browserInputs.has(call.name)
 const observation = new Set(['look_at_screen', 'ui_elements', 'list_windows', 'find_files', 'wait'])
 
 const liveStep = ({ name, input }: PlannedCall) =>
@@ -38,10 +33,8 @@ export const desktopBatch = (calls: PlannedCall[]) => {
   let changed = false
   let needsCheck = false
   let skipped: string | undefined
-  let reason: 'pixels' | 'unverified' | 'failed' | 'replan' = 'replan'
   return {
     deadline,
-    get reason() { return reason },
     before(call: PlannedCall): string | undefined {
       if (independentRead(call)) return undefined
       const { name, input, def } = call
@@ -49,11 +42,9 @@ export const desktopBatch = (calls: PlannedCall[]) => {
       const tool = name.startsWith(desktop) ? name.slice(desktop.length) : ''
       const approval = approvalRequest(name)
       if (changed && tool && (input.x != null || input.from_x != null || input.paths != null || input.region != null || input.inspect != null)) {
-        reason = 'pixels'
         return (skipped = 'The screen may have changed since you chose these pixels. Inspect the latest frame and choose the target again.')
       }
       if (needsCheck && !observation.has(tool) && (approval || !def?.readOnly)) {
-        reason = 'unverified'
         return (skipped = 'The preceding action has no verified outcome. Check its result before deciding what to do next.')
       }
       if (deadline != null) {
@@ -68,7 +59,6 @@ export const desktopBatch = (calls: PlannedCall[]) => {
     },
     after({ name, def }: PlannedCall, result: { failed?: boolean; replan?: boolean; verified?: boolean }) {
       if (result.failed || result.replan) {
-        reason = result.failed ? 'failed' : 'replan'
         skipped = 'Review the preceding result and any new instructions before deciding what to do next.'
         return
       }

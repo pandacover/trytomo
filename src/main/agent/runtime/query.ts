@@ -4,9 +4,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
-import { toolLogInput } from '../browserActivity'
-import { BUILTINS } from './builtins'
-import { approvalRequest, browserAction, desktopAction, desktopBatch, type PlannedCall } from './batch'
+import { toolLogInput } from './toolLog'
+import { approvalRequest, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, sleep, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
@@ -339,26 +338,6 @@ const usageOf = (u: Record<string, unknown> | undefined): CallUsage => {
   }
 }
 
-const BUILTIN_NAMES = new Set(['Read', 'Glob', 'Grep', 'Bash'])
-
-const WEB_SEARCH_DEF: ToolDef = {
-  name: 'WebSearch',
-  kind: 'websearch',
-  deferred: false,
-  readOnly: true,
-  description: 'Searches the web and answers with what it found, with the source URLs. Use it for anything current or outside what you know.',
-  parameters: {
-    type: 'object',
-    properties: {
-      query: { type: 'string', description: 'What to search for' },
-      allowed_domains: { type: 'array', items: { type: 'string' }, description: 'Only results from these domains' },
-      blocked_domains: { type: 'array', items: { type: 'string' }, description: 'No results from these domains' }
-    },
-    required: ['query'],
-    additionalProperties: false
-  }
-}
-
 interface CallOutcome {
   block: ToolResultBlock
   item: Item
@@ -370,7 +349,6 @@ interface CallOutcome {
 }
 
 export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): Query => {
-  const trace = o.computerTrace
   const out = new Channel<SDKMessage>()
   const userAbort = o.abortController ?? new AbortController()
   /** Aborted by interrupt() (the reply ends with its work kept) or by the user's abort. */
@@ -421,17 +399,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
 
   const servers = Object.entries(o.mcpServers ?? {}).map(([name, config]) => connectServer(name, config, toolSearch, CONNECT_TIMEOUT_MS))
 
-  const builtins: ToolDef[] = [...offered]
-    .filter((n) => BUILTIN_NAMES.has(n))
-    .map((n) => {
-      const b = BUILTINS[n]!
-      return { name: n, kind: 'builtin' as const, description: b.description, parameters: b.parameters, readOnly: n !== 'Bash', deferred: false }
-    })
   const allMcp = () => servers.flatMap((s) => (s.status === 'connected' ? s.tools : []))
   const toolsNow = () => {
     const mcp = allMcp()
-    const visible: ToolDef[] = [...builtins]
-    if (offered.has('WebSearch')) visible.push(WEB_SEARCH_DEF)
+    const visible: ToolDef[] = []
     if (toolSearch) visible.push(toolSearchDef(mcp.filter((t) => t.deferred)))
     visible.push(...mcp.filter((t) => !t.deferred || loaded.has(t.name)))
     return visible
@@ -439,7 +410,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
 
   let reconnecting = false
   const retried = (attempt: number, error: string) => {
-    trace?.retry()
     reconnecting = true
     out.push({ type: 'system', subtype: 'api_retry', attempt, error, session_id: sessionId, uuid: randomUUID() })
   }
@@ -464,8 +434,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   let levels = modelEfforts(model, o.supportedEfforts)
-  const reasoning = (quick = false) => {
-    const effort = supportedEffort(levels, quick || o.thinking?.type === 'disabled' ? 'none' : o.effort ?? 'medium')
+  const reasoning = () => {
+    const effort = supportedEffort(levels, o.thinking?.type === 'disabled' ? 'none' : o.effort ?? 'medium')
     return effort ? { reasoning: { effort }, include: ['reasoning.encrypted_content'] } : {}
   }
 
@@ -482,53 +452,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         }
       }
     return answers
-  }
-
-  const webSearch = async (input: Record<string, unknown>, signal: AbortSignal): Promise<{ blocks: ContentBlock[]; isError: boolean }> => {
-    const q = String(input.query ?? '').trim()
-    if (!q) return { blocks: [{ type: 'text', text: 'Give a query to search for.' }], isError: true }
-    const allowed = Array.isArray(input.allowed_domains) ? (input.allowed_domains as string[]) : []
-    const blocked = Array.isArray(input.blocked_domains) ? (input.blocked_domains as string[]) : []
-    let text = ''
-    const sources = new Map<string, string>()
-    // A search only reads, so a stream that breaks is simply run again, from the start.
-    for (let attempt = 0; ; attempt++) {
-      text = ''
-      sources.clear()
-      try {
-        await searchOnce()
-        break
-      } catch (e) {
-        if (signal.aborted || attempt >= 3 || (e instanceof ApiError && !e.retryable)) throw e
-        retried(attempt + 1, (e as Error)?.message ?? String(e))
-        await sleep(backoff(attempt + 1, e instanceof ApiError ? e.retryAfter : null), signal)
-      }
-    }
-    async function searchOnce() {
-      for await (const e of streamResponse(
-        {
-          model,
-          instructions: `Search the web and report what you find, concisely and factually, citing sources.${blocked.length ? ` Leave out results from: ${blocked.join(', ')}.` : ''}`,
-          input: [{ role: 'user', content: [{ type: 'input_text', text: q }] }],
-          tools: [{ type: 'web_search', ...(allowed.length ? { filters: { allowed_domains: allowed } } : {}) }],
-          ...reasoning(true)
-        },
-        clientOptions(signal)
-      )) {
-        if (e.type === 'response.output_text.delta') text += String(e.delta ?? '')
-        if (e.type === 'response.output_text.annotation.added') {
-          const a = e.annotation as { type?: string; url?: string; title?: string }
-          if (a?.type === 'url_citation' && a.url) sources.set(a.url, a.title ?? a.url)
-        }
-        if (e.type === 'response.completed') {
-          for (const item of ((e.response as { output?: Item[] })?.output ?? []) as Item[])
-            for (const part of (item.content as Array<{ annotations?: Array<{ type: string; url?: string; title?: string }> }>) ?? [])
-              for (const a of part.annotations ?? []) if (a.type === 'url_citation' && a.url) sources.set(a.url, a.title ?? a.url)
-        }
-      }
-    }
-    const list = [...sources].map(([url, title]) => `- ${title}: ${url}`).join('\n')
-    return { blocks: [{ type: 'text', text: `Web search results for "${q}":\n\n${text.trim()}${list ? `\n\nSources:\n${list}` : ''}` }], isError: false }
   }
 
   // Serialize prompts even for parallel reads. A second approval card would dismiss the first.
@@ -555,13 +478,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let approvalBoundary = false
     if (def.kind !== 'toolsearch' && o.canUseTool) {
       const ask = o.canUseTool
-      const answer = await askInTurn(() => {
-        const end = trace?.time('permissionMs')
-        const result = ask(def.name, input, { signal: step.signal, toolUseID: call.call_id })
-        return end ? result.finally(end) : result
-      })
+      const answer = await askInTurn(() => ask(def.name, input, { signal: step.signal, toolUseID: call.call_id }))
       if (answer.behavior === 'deny') {
-        trace?.skip(step.signal.aborted || answer.interrupt ? 'stopped' : 'permission')
         return finish([{ type: 'text', text: answer.message }], true, answer.interrupt ? { stop: true } : {})
       }
       if (answer.updatedInput) input = answer.updatedInput
@@ -572,7 +490,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     if ((approval || ((def.server === 'computer' || def.server === 'browser') && !def.readOnly)) && !step.signal.aborted) {
       const steering = o.beforeDesktopAction?.()
       if (steering) {
-        trace?.skip('steering')
         skip = 'The worker received new instructions.'
         return finish([{ type: 'text', text: `Skipped without running. ${skip}\n\n<system-reminder>\n${steering}\n</system-reminder>` }], true)
       }
@@ -618,16 +535,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         }
         blocks = [{ type: 'text', text: searchAnswer(loadedNow, q) }]
         response = { matches: loadedNow.map((t) => t.name), query: q }
-      } else if (def.kind === 'builtin') {
-        const r = await BUILTINS[def.name]!.run(input, { cwd: o.cwd ?? process.cwd(), signal: step.signal, ...(o.trackProcess ? { track: o.trackProcess } : {}) })
-        blocks = r.content
-        isError = r.isError ?? false
-        response = { content: r.content, isError }
-      } else if (def.kind === 'websearch') {
-        const r = await webSearch(input, step.signal)
-        blocks = r.blocks
-        isError = r.isError
-        response = { content: blocks, isError }
       } else {
         const server = servers.find((s) => s.name === def.server)
         if (!server?.client) throw new Error(`${def.server} isn't connected.`)
@@ -745,7 +652,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let pending = ''
     let resumedBlock = false
     let shortened = false
-    trace?.model()
     // The client retries a request that fails before its stream opens. A stream that breaks after
     // opening is tried again here: from scratch before any text was shown, as a continuation after.
     for (let attempt = 0; ; attempt++) {
@@ -797,8 +703,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (o.includePartialMessages) streamEvent({ type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } })
     }
     function handleEvent(e: ResponseEvent) {
-      if (trace && e.delta && (e.type === 'response.output_text.delta' || e.type === 'response.function_call_arguments.delta' ||
-        e.type === 'response.reasoning_text.delta' || e.type === 'response.reasoning_summary_text.delta')) trace.token()
       if (e.type === 'response.created') id = String((e.response as { id?: string })?.id ?? id)
       else if (e.type === 'response.content_part.added' && (e.part as { type?: string })?.type === 'output_text') {
         // The first text of a continuation carries on the block already shown.
@@ -882,7 +786,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       const { credentials, baseURL, fetch, clientApp } = o
       o.onPromptSample(predictNext({ credentials, baseURL, fetch, clientApp }, body, model, kept, supportedEffort(levels, 'low')))
     }
-    trace?.plan(calls.filter(desktopAction).length, calls.filter(browserAction).length)
     return { items: kept, text, calls, usage, incomplete, id }
   }
 
@@ -974,13 +877,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         let stopped = false
         for (const c of call.calls) {
           const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)
-          const browser = browserAction(c)
-          const action = browser || desktopAction(c) ? trace : undefined
-          action?.beginAction(browser ? 'browser' : 'desktop')
-          if (skip && batch) action?.skip(stopped ? 'stopped' : batch.reason)
-          else if (!c.def) action?.skip('unavailable')
           const outcome = save(await callTool(c, skip, batch?.deadline))
-          action?.skip(step.signal.aborted ? 'stopped' : 'guard')
           outcomes.push(outcome)
           if (outcome.stop || step.signal.aborted) {
             if (!batch) break
@@ -1016,7 +913,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       out.push({
         type: 'system',
         subtype: 'init',
-        tools: [...builtins.map((t) => t.name), ...(offered.has('WebSearch') ? ['WebSearch'] : []), ...(toolSearch ? [TOOL_SEARCH] : [])],
+        tools: toolSearch ? [TOOL_SEARCH] : [],
         mcp_servers: servers.map((s) => ({ name: s.name, status: s.status })),
         model,
         session_id: sessionId,

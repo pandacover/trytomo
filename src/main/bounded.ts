@@ -1,6 +1,6 @@
 // Bounds for waits that depend on something outside Tomo (a page, a child process, the OS, a
 // cleanup step). Every wait in the main process either has one of these, ends when its reply's
-// signal aborts, or is a user decision that Stop ends (docs/concurrency.md).
+// signal aborts, or is a user decision that Stop ends.
 
 /** The error a bounded wait fails with when its time runs out. */
 export class TimedOut extends Error {

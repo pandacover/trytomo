@@ -10,11 +10,9 @@ export const requestReset = (root: string) => writeAtomic(marker(root), 'reset\n
 // any services. Even a timed-out shutdown cannot write old state back afterwards.
 export const completeReset = async (root: string, clearStorage: () => Promise<void>) => {
   if (!existsSync(marker(root))) return
-  // Only Tomo-owned files. The profile may also contain unrelated user files,
-  // and Electron owns the lock and its open Chromium databases.
-  const settings = /^(config|secrets|bot-secrets|chatgpt|mcp|remote)\.json(?:\.\d+\.tmp)?$/
+  const settings = /^(config|secrets|chatgpt)\.json(?:\.\d+\.tmp)?$/
   for (const name of await readdir(root)) {
-    if (name === 'attachments' || name === 'sessions' || /^chat\.db(?:-wal|-shm|-journal)?$/.test(name) || settings.test(name)) {
+    if (name === 'sessions' || /^core\.db(?:-wal|-shm|-journal)?$/.test(name) || settings.test(name)) {
       await rm(join(root, name), { recursive: true, force: true, maxRetries: 3 })
     }
   }

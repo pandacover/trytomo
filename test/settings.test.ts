@@ -22,17 +22,17 @@ const file = (dir: string, name = 'config.json') => JSON.parse(readFileSync(join
 describe('config.json', () => {
   test('a file from the OpenRouter days loads on OpenAI, and its old keys go at the next save', async () => {
     const dir = tempDir()
-    writeFileSync(join(dir, 'config.json'), JSON.stringify({ configVersion: 2, defaultModel: 'openrouter/auto', temperature: 0.3, pdfEngine: 'native', systemPrompt: 'Be brief.', alwaysOnTop: true }))
-    expect(await start(dir, (s) => s.get)).toEqual({ ...DEFAULT_SETTINGS, systemPrompt: 'Be brief.', alwaysOnTop: true })
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ configVersion: 2, defaultModel: 'openrouter/auto', temperature: 0.3, pdfEngine: 'native', systemPrompt: 'Be brief.' }))
+    expect(await start(dir, (s) => s.get)).toEqual({ ...DEFAULT_SETTINGS, systemPrompt: 'Be brief.' })
     // Reading leaves the file as it was; the next save writes only what the app knows.
     expect(file(dir).temperature).toBe(0.3)
     await start(dir, (s) => s.update({ settings: { effort: 'high' } }))
-    expect(file(dir)).toEqual({ ...DEFAULT_SETTINGS, systemPrompt: 'Be brief.', alwaysOnTop: true, effort: 'high' })
+    expect(file(dir)).toEqual({ ...DEFAULT_SETTINGS, systemPrompt: 'Be brief.', effort: 'high' })
   })
 
   test('a fresh install starts on the default model, signed in with ChatGPT', async () => {
     const dir = tempDir()
-    expect(await start(dir, (s) => s.get)).toMatchObject({ defaultModel: DEFAULT_MODEL, auth: 'login', titleModel: 'gpt-6-luna', memoryModel: 'gpt-6-luna' })
+    expect(await start(dir, (s) => s.get)).toMatchObject({ defaultModel: DEFAULT_MODEL, auth: 'login' })
     expect(file(dir).defaultModel).toBe(DEFAULT_MODEL)
   })
 
@@ -48,10 +48,10 @@ describe('config.json', () => {
 describe('API keys', () => {
   test('the OpenAI key is stored encrypted; an OpenRouter key from before is dropped at the next save', async () => {
     const dir = tempDir()
-    writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ openrouter: 'xsk-or-old', elevenlabs: 'xel-1' }))
+    writeFileSync(join(dir, 'secrets.json'), JSON.stringify({ openrouter: 'xsk-or-old' }))
     const saved = await start(dir, (s) => s.update({ openaiKey: ' sk-proj-1 ' }))
-    expect(saved).toMatchObject({ hasOpenAIKey: true, hasElevenLabsKey: true })
-    expect(file(dir, 'secrets.json')).toEqual({ openai: 'xsk-proj-1', elevenlabs: 'xel-1' })
+    expect(saved).toMatchObject({ hasOpenAIKey: true })
+    expect(file(dir, 'secrets.json')).toEqual({ openai: 'xsk-proj-1' })
     expect(await start(dir, (s) => s.apiKey('openai'))).toBe('sk-proj-1')
   })
 
@@ -69,11 +69,4 @@ describe('API keys', () => {
       else process.env.OPENAI_API_KEY = before
     }
   })
-})
-
-test('next message suggestions default on and stay off across restarts', async () => {
-  const dir = tempDir()
-  expect((await start(dir, s => s.get)).promptSuggestionsEnabled).toBe(true)
-  await start(dir, s => s.update({ settings: { promptSuggestionsEnabled: false } }))
-  expect((await start(dir, s => s.get)).promptSuggestionsEnabled).toBe(false)
 })

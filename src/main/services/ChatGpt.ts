@@ -61,7 +61,7 @@ export class ChatGpt extends Context.Service<
     /** The sign-in was refused by OpenAI (disconnected): drop it, so Settings asks to sign in again. */
     readonly invalidate: () => void
   }
->()('chat-v2/ChatGpt') {
+>()('tomo/ChatGpt') {
   static readonly layer = (svc: ChatGpt['Service']) => Layer.succeed(ChatGpt, svc)
 }
 

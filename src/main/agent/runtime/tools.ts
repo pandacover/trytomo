@@ -6,7 +6,7 @@ export interface ToolDef {
   name: string
   description: string
   parameters: Record<string, unknown>
-  kind: 'builtin' | 'mcp' | 'toolsearch' | 'websearch'
+  kind: 'mcp' | 'toolsearch'
   server?: string
   mcpName?: string
   searchHint?: string

@@ -33,10 +33,6 @@ export const isOpenAIModel = (id: unknown): id is string =>
 
 export const modelName = (id: string) => MODELS.find((m) => m.id === id)?.name ?? id
 
-/** Computer work favors short turns unless the user explicitly sets a thread's effort. */
-export const computerEffort = (model: string): 'low' | 'medium' => (/luna|sol/i.test(model) ? 'low' : 'medium')
-export const lowerEffort = (a: Effort, b: Effort): Effort => (EFFORTS.indexOf(a) <= EFFORTS.indexOf(b) ? a : b)
-
 /** The API-key list only supplies ids. Prefer the plan's explicit levels whenever supplied. */
 export const modelEfforts = (id: string, advertised?: readonly Effort[]): readonly Effort[] => {
   if (advertised) return advertised

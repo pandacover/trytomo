@@ -4,11 +4,8 @@ import type { Step } from '@shared/steps'
 import type { NewAttachmentInput } from '@shared/types'
 
 export interface RunContext {
-  readonly computerTrace?: import('../computer/trace').ComputerTrace
   readonly sessionId: string
   readonly messageId: string
-  /** The job the reply works on (its thread's job), for tool sets that keep job notes (agent/notes.ts). */
-  readonly jobId?: string | null
   /** Adds a step line to the reply; it is saved with the message and shown at once. */
   readonly step: (step: Step) => Promise<void>
   readonly attach: (file: NewAttachmentInput) => Promise<void>
@@ -32,12 +29,7 @@ export interface ToolModule {
    * reply says so when it can't connect.
    */
   readonly external?: boolean
-  /** SDK built-in tools this set brings along, e.g. 'WebSearch'. */
-  readonly builtins?: ReadonlyArray<string>
-  /**
-   * The step line for a call of one of `builtins` (or of an `external` server's tools). The agent runtime
-   * runs those itself, so the driver adds the line when the call's result comes back. Null for no line.
-   */
+  /** Optional activity label for an external tool call. */
   readonly stepFor?: (name: string, input: Record<string, unknown>) => Step | null
   /**
    * Whether a tool call may run. Called for every call in the reply; returns null for calls that
@@ -48,8 +40,8 @@ export interface ToolModule {
   readonly end?: () => Promise<void>
 }
 
-/** Whether `name` is one of the tool set's own tools: its server's, or a built-in it brings. */
-export const ownsTool = (m: ToolModule, name: string) => name.startsWith(`mcp__${m.name}__`) || (m.builtins?.includes(name) ?? false)
+/** Whether `name` is one of the tool set’s own tools. */
+export const ownsTool = (m: ToolModule, name: string) => name.startsWith(`mcp__${m.name}__`)
 
 /** What the model is told of a call the user refused. */
 export const DENIED = 'The user denied this.'

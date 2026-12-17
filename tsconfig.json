@@ -1,10 +1,18 @@
 {
-  "files": [],
   "compilerOptions": {
-    "paths": {
-      "@shared/*": ["./src/shared/*"],
-      "@/*": ["./src/renderer/src/*"]
-    }
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2023"],
+    "types": ["node", "bun"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": false,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "paths": { "@shared/*": ["./src/shared/*"] }
   },
-  "references": [{ "path": "./tsconfig.node.json" }, { "path": "./tsconfig.web.json" }]
+  "include": ["src/**/*.ts", "test/**/*.ts"]
 }

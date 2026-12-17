@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
-import { RequestFailed, requestWithRetry } from '../src/main/http'
 import { sseEvents, streamResponse } from '../src/main/agent/runtime/client'
 import { INTERRUPTED_RUNNING, inputOf, readEntries, type Entry } from '../src/main/agent/runtime/sessions'
 import { createSdkMcpServer, query, sessionFile, tool } from '../src/main/agent/runtime'
@@ -54,27 +53,6 @@ describe('streaming responses', () => {
     })().catch((e) => e)
     expect(seen).toEqual(['response.created'])
     expect(err).toMatchObject({ retryable: true, code: 'stream_stalled' })
-  })
-})
-
-describe('requestWithRetry', () => {
-  test('a 503 is tried again; a 400 is not', async () => {
-    let n = 0
-    const r = await requestWithRetry(async () => (++n === 1 ? new Response('busy', { status: 503, headers: { 'retry-after': '0.01' } }) : new Response('fine')), { timeoutMs: 1000 })
-    expect([n, r.status, r.text]).toEqual([2, 200, 'fine'])
-
-    let m = 0
-    const bad = await requestWithRetry(async () => (m++, new Response('no', { status: 400 })), { timeoutMs: 1000 })
-    expect([m, bad.status]).toEqual([1, 400])
-  })
-
-  test('a request with no answer times out and goes again; one that never answers fails', async () => {
-    let n = 0
-    const hang = (signal: AbortSignal) => new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))))
-    const r = await requestWithRetry((signal) => (++n === 1 ? hang(signal) : Promise.resolve(new Response('ok'))), { timeoutMs: 50 })
-    expect([n, r.text]).toEqual([2, 'ok'])
-    const failed = await requestWithRetry(hang, { timeoutMs: 20, attempts: 2 }).catch((e) => e)
-    expect(failed).toBeInstanceOf(RequestFailed)
   })
 })
 

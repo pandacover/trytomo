@@ -4,7 +4,7 @@
 
 Build one local runtime that can answer a question, keep a promise and show what actually happened after the original window, model call or process is gone. **The task owns continuity.** A model invocation is replaceable. The user can return to the same work through any authorized interface.
 
-Start with a new, small set of domain types and a new SQLite database in this repository. Keep the existing model runtime behind an adapter. Leave the released app and the [Phase 1 experiment](tomo-core-architecture.md) running on their own paths during validation. The [reuse audit](foundation-reuse.md) names the exact imports worth keeping and the ones to avoid.
+This branch contains the [reusable components](../README.md) selected from the original application. The proposed domain types and SQLite store below are new work. Keep the model runtime behind an adapter. The appearance and number of future clients are open decisions.
 
 ## The experience that decides the architecture
 
@@ -18,11 +18,11 @@ Later, “Do this every Friday” creates a standing responsibility. Each Friday
 
 ## One runtime, two paths
 
-Use a **modular monolith**. Start with one local process per profile, one writer to the Core database and independent, cancellable attempts. A command-line test host can run it without Electron. Later, Electron main can host the same runtime. The orb and companion are clients. Closing a client detaches it. Quit stops the local runtime. A sleeping or powered-off computer cannot run local work.
+Use a **modular monolith**. Start with one local process per profile, one writer to the Core database and independent, cancellable attempts. Use a headless test host first. Any later interface connects as a client. Closing a client detaches it. Quit stops the local runtime. A sleeping or powered-off computer cannot run local work.
 
 ```mermaid
 flowchart TB
-    clients["Headless client first · Orb and companion later"]
+    clients["Headless client first · Other clients later"]
     clients -->|Commands and queries| api["Core API"]
     api -->|Stop or steer immediately| guard["Local action gate"]
     api --> work["Task and conversation state"]
@@ -43,7 +43,7 @@ The fast path handles interruption and transient input locally. The durable path
 
 ### Module boundaries
 
-Proposed home is `src/main/foundation/`, beside the experimental `src/main/core/`. These are modules within one program. Introduce each when the first working scenario needs it.
+Proposed home is `src/main/foundation/`, separate from the model driver. These are modules within one program. Introduce each when the first working scenario needs it.
 
 | Module | Owns | Boundary |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ Proposed home is `src/main/foundation/`, beside the experimental `src/main/core/
 | `storage` | New schema, transactions, durable command receipts and change sequence | One database under the profile. Store current state directly. Rebuilding it by replaying a chat or event log is unnecessary. |
 | `adapters` | OpenAI driver, host settings and the first fake document destination | Translate contracts at the edge. Only the host chooses implementations, secret sources and network destinations. |
 
-Keep TypeScript, Effect for resource lifetimes and dependency injection, Zod for boundary validation and SQLite for persistence. Domain decisions should be testable as plain functions. Dependencies point inward. The domain must compile without importing Electron, the old services, the model SDK, a bot or either UI. Start with the ports below and add others only when required.
+Keep TypeScript, Effect for resource lifetimes and dependency injection, Zod for boundary validation and SQLite for persistence. Domain decisions should be testable as plain functions. Dependencies point inward. The domain must compile without importing Electron, the model SDK or a client. Start with the ports below and add others only when required.
 
 ```ts
 interface Core {
@@ -158,10 +158,10 @@ For creative work, distinguish **draft saved** from **draft accepted by the user
 | Increment | Deliverable | Required proof |
 | --- | --- | --- |
 | 1. Persistence | Headless Core, isolated profile, SQLite store, command receipts, linked turns and tasks, one explicit project fact | Reconnect and reopen the same test profile. Duplicate commands produce one task. A second project cannot read the first project’s facts. |
-| 2. Execution | Concurrent cancellable attempts, scripted model, existing OpenAI adapter with fake network, one fake versioned document tool | Ask a question during a draft. Correct the draft. Block the old write. Deny approval and reject a false completion claim. |
+| 2. Execution | Concurrent cancellable attempts, scripted model, OpenAI driver with fake network, one fake versioned document tool | Ask a question during a draft. Correct the draft. Block the old write. Deny approval and reject a false completion claim. |
 | 3. Recovery | Action records, evidence, bounded retries, interrupted attempts and due-time admission | Kill the test host after the destination writes but before receipt. Relaunch against the same persistent fixture. Recover one document and one result. Repeat with an unverifiable destination and require a pause. |
 | 4. Client independence | Detach and reattach a test client, scoped change replay, shutdown and reset | Eligible work finishes without a client. Two deliveries of one due occurrence create one task. Stop survives restart. Reset clears Core data and leaves unrelated files alone. |
 
 Use a fake destination stored separately from the Core database so killing Core cannot roll back the simulated external effect. Also inject a human edit, locked database, lost receipt, expired approval and late model response. Run these tests without a real account, desktop, microphone or renderer.
 
-**The first milestone ends here.** Next, build live interaction against the same API and prove local Stop, voice targeting and human takeover with the existing desktop safeguards. Build the companion and broader ongoing assistance after that. No production profile migration, bot deletion, external connectors, cloud service, continuous capture or interface redesign is part of this foundation.
+**The first milestone ends here.** Validate live interaction next through the same API. Choose the interface when testing that experience. Profile migration, real desktop control, external integrations and continuous capture remain outside the shared foundation.

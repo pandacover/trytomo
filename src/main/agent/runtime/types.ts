@@ -3,7 +3,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Effort } from '@shared/models'
 export type { Effort }
 
-/** An HTTP client: fetch, or Electron's net.fetch (which honours system proxies and certificates). */
+/** HTTP transport supplied by the host. */
 export type FetchFn = (url: string, init?: RequestInit) => Promise<Response>
 
 export type Credentials =
@@ -90,7 +90,7 @@ export interface SDKResultMessage {
   session_id: string
 }
 
-/** A rate-limit reading: that a request was refused (usage/sdk.ts), and when known, how much of which window is used. */
+/** A rate-limit reading: that a request was refused, and when known, how much of which window is used. */
 export interface SDKRateLimitInfo {
   status: 'allowed' | 'allowed_warning' | 'rejected'
   rateLimitType?: 'five_hour' | 'seven_day' | 'seven_day_opus' | 'seven_day_sonnet' | 'seven_day_overage_included' | 'overage'
@@ -176,18 +176,14 @@ export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost
 
 export interface Options {
   onPromptSample?: (sample: PromptSample) => void
-  computerTrace?: import('../../computer/trace').ComputerTrace
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */
   baseURL?: string
   /** Sent as the User-Agent's product, e.g. "tomo/0.1.0". */
   clientApp?: string
   fetch?: FetchFn
-  /** Told of every process a built-in tool starts (Bash), so the app can stop it on quit. */
-  trackProcess?: (child: import('node:child_process').ChildProcess) => void
   /** Where sessions are kept, one `<id>.jsonl` each. */
   sessionsDir?: string
-  cwd?: string
   model?: string
   effort?: Effort
   supportedEfforts?: readonly Effort[]
@@ -198,7 +194,7 @@ export interface Options {
   /** Disabled: no reasoning at all, where the model allows it (one-off asks). */
   thinking?: { type: 'disabled' | 'enabled' }
   systemPrompt?: { type: 'custom'; prompt: string }
-  /** Built-in tools on offer ('ToolSearch', 'Read', 'Glob', 'Grep', 'Bash', 'WebSearch'); MCP tools come from `mcpServers`. */
+  /** Built-in tools on offer ('ToolSearch'); MCP tools come from `mcpServers`. */
   tools?: string[]
   mcpServers?: Record<string, McpServerConfig>
   canUseTool?: CanUseTool
