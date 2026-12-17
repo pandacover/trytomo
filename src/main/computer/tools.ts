@@ -273,16 +273,17 @@ const allToolDefs = (d: ToolDeps) => {
             next = recovery
             mark(false)
             if (e._tag === 'Stopped') return text(STOPPED_TEXT, true)
-            if (e._tag === 'UserTookOver' || (guarded && d.control.pointing())) {
+            const conflict = e instanceof ControlError && e.conflict
+            if (conflict || e._tag === 'UserTookOver' || (guarded && d.control.pointing())) {
               d.setActing(false)
               if (!takeoverReported) {
                 takeoverReported = true
-                d.step({ tool: 'computer_takeover', label: 'Paused', detail: 'You took control. Tell me when to continue.', ok: true })
+                d.step({ tool: 'computer_takeover', label: 'Paused', detail: conflict ? e.message : 'You took control. Tell me when to continue.', ok: true })
               }
-              return text(
+              return { ...text(conflict ? e.message :
                 "The user just moved the mouse: they have taken over. Stop acting now. Say briefly that you've paused and wait for them to tell you to continue.",
                 true
-              )
+              ), _meta: { 'tomo/conflict': true } }
             }
             if (e instanceof ControlError && e.decision) {
               const { reason, inspections } = e.decision
@@ -538,12 +539,19 @@ const allToolDefs = (d: ToolDeps) => {
             // but cannot supply pixel coordinates for that new window.
             const frame = d.control.lastWindow()
             if (d.direct && !other && frame && !sameContext(frame, t.window)) d.control.forgetShot()
-            const elements = sensitiveEntry ? t.elements.map(e => ({ ...e, value: undefined })) : t.elements
+            const elements = t.elements.map(e => sensitiveEntry || e.sensitive ? { ...e, value: undefined } : e)
             const { lines, total, ids } = formatElements(elements, d.control.rectToImage, { filter: name, max: limit })
-            const head = `Window "${t.window.title}" (${t.window.process})${other ? ", which may not be in front: call focus_window before you click in it (centres are where it sits on screen, and other windows may cover it)" : ''}`
+            const head = `Window "${t.window.title}" (${t.window.process})${other ? d.direct
+              ? '. Ask the user to bring this window forward before working in it.'
+              : ", which may not be in front: call focus_window before you click in it (centres are where it sits on screen, and other windows may cover it)" : ''}`
             // The host stopped early (time budget or size): what isn't listed may still be there.
             const cut = t.truncated ? 'The list was cut short (time or size limit), so more controls may exist: narrow by name or inspect the screen.' : ''
-            if (!other) d.direct?.observe(t.window, ids)
+            if (d.direct && !other) {
+              const shown = new Set(ids)
+              d.direct.observe(t.window, elements.filter(e => shown.has(e.id)).map(e =>
+                e.value && (e.value.length > 40 || safeText(e.value) !== e.value)
+                  ? { ...e, value: undefined, valueTruncated: true } : e))
+            }
             if (!lines.length) {
               const none = name ? `${head}: no control named like "${name}"${t.truncated ? ' among those read' : ''}.` : `${head}: no controls found.`
               return text(cut ? `${none} ${cut}` : none)
@@ -708,6 +716,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'type_text',
+      d.direct ? 'Enter non-sensitive text. Use a fresh ui_elements field id and expect with the same element and value for checked replacement. A named target fills only an empty field. Corrections require one of these targets.' :
       "Type text in the active app. A named target fills an empty field and requires expect.value equal to text, without submit. Without element or target, text is typed at the cursor of the focused field (added to what's there). With an element id of a text field, the field's text is replaced; other elements get it typed at their cursor. Set submit to press Enter afterwards. Where a saved secret goes (a password, a key), write its placeholder {{secret:name}}: the real value is typed. Answers with a screenshot taken just after and, where it can be read, the control that has focus.",
       { text: z.string(), element: z.number().int().optional(), submit: z.boolean().optional(), target, ...namedFeedback },
       (a, request) => {
@@ -746,7 +755,7 @@ const allToolDefs = (d: ToolDeps) => {
                 const c = centre(yield* d.control.elementRect(a.element))
                 yield* d.control.click(c.x, c.y, 'left', 1)
               }
-              if (window && how !== 'already set') yield* d.control.submitField(a.element, window, goal ? value : undefined)
+              if (window && how !== 'already set') yield* d.control.submitField(a.element, window, goal || d.direct ? value : undefined)
             } else how = yield* d.control.type(value, a.submit, goal ? a.expect?.focus : undefined)
             if (how === 'already set') trace?.skip('alreadySet')
             if (how === 'already set') return a.submit
@@ -763,6 +772,7 @@ const allToolDefs = (d: ToolDeps) => {
 
     tool(
       'press_keys',
+      d.direct ? `Press a key in the foreground app. Do not switch windows or replace text with shortcuts. ${KEY_NAMES[d.control.platform]}` :
       `Press a key or chord in the active app, e.g. "enter", "${mod}+s", "${d.control.platform === 'macos' ? 'cmd+tab' : 'alt+tab'}", "${mod}+/", "${mod}+plus". ${KEY_NAMES[d.control.platform]}`,
       { combo: z.string(), ...feedback },
       (a, request) =>
@@ -982,9 +992,9 @@ const allToolDefs = (d: ToolDeps) => {
           action,
           Effect.gen(function* () {
             d.setActing(false)
-            const ok = yield* d.interaction.requestApproval(d.owner, action, detail, d.direct?.signal).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
+            const ok = yield* d.interaction.requestApproval(d.owner, action, detail, d.direct?.signal, d.direct?.approval).pipe(Effect.ensuring(Effect.sync(() => d.control.answered())))
             denied = !ok
-            return ok ? text('Approved. Go ahead.') : { ...text("Denied. Don't do it; ask what they'd like instead."), _meta: { 'tomo/replan': true } }
+            return ok ? text('Approved. Go ahead.') : { ...text("Denied. Don't do it; ask what they'd like instead."), _meta: { 'tomo/replan': true, 'tomo/denied': true } }
           }),
           { request, outcome: () => (denied ? 'denied' : null) }
         )

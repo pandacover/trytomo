@@ -1,3 +1,5 @@
+import { coreFeed } from '../src/main/core/feed'
+import type { CoreEvent } from '../src/shared/core'
 import { describe, expect, test } from 'bun:test'
 import { createCoreController } from '../src/main/core/controller'
 import type { CoreAttempt } from '../src/main/core/contracts'
@@ -240,9 +242,11 @@ describe('Core admission and lifecycle', () => {
     await f.settle(0, new Error('Offline'))
     expect(f.run(sessionId)).toMatchObject({ text: 'Edit', answer: 'Partial', status: 'error', error: 'Offline', activity: null })
     expect(f.command({ kind: 'start', mode: 'desktop', text: 'New edit' }).status).toBe('accepted')
+    f.attempts[1]!.report!({ state: 'verified', observations: 1, verified: 1, unverified: 0, failed: 0, skipped: 0, blocked: 0 })
     await f.settle(1)
     const last = f.controller.snapshot()
     expect(last.runs[1]!.status).toBe('complete')
+    expect(last.runs[1]!.outcome?.verified).toBe(1)
     for (const attempt of f.attempts) {
       attempt.textDelta('late')
       attempt.activity('late')
@@ -286,4 +290,39 @@ describe('Core admission and lifecycle', () => {
     expect(events).toHaveLength(2)
     expect(f.attempts).toHaveLength(1)
   })
+})
+
+test('eight long streams coalesce into ordered increments, Stop and correction supersede queued text', () => {
+  const events: CoreEvent[] = []
+  const attempts: CoreAttempt[] = []
+  let published = 0
+  const feed = coreFeed((): CoreSnapshot => core.snapshot(), e => events.push(e))
+  const core = createCoreController({
+    execute: a => { attempts.push(a); return new Promise<void>(() => {}) },
+    publish: () => { published++; feed.refresh() },
+    stream: feed.stream
+  })
+  for (let i = 0; i < 9; i++) core.command({
+    version: 1, commandId: String(i), kind: 'start', mode: i === 0 ? 'desktop' : i <= 4 ? 'chat' : 'background', text: 'Task'
+  })
+  feed.flush()
+  const before = events[0]!.seq
+  for (let i = 0; i < 8000; i++) for (const a of attempts.slice(1)) a.textDelta('12345678')
+  feed.flush()
+  expect(published).toBe(9)
+  expect(events).toHaveLength(2)
+  expect(events[1]).toEqual({ seq: before + 64000, from: before,
+    append: attempts.slice(1).map(a => [a.sessionId, '12345678'.repeat(8000)]) })
+  const edit = attempts[0]!
+  edit.textDelta('stale')
+  core.command({ version: 1, commandId: 'correct', kind: 'correct', sessionId: edit.sessionId, expectedRevision: 1, text: 'Change' })
+  core.stopDesktop()
+  expect(edit.signal.aborted).toBe(true)
+  expect(events).toHaveLength(2)
+  feed.flush()
+  expect(events[2]).toEqual(core.snapshot())
+  expect(core.snapshot().runs[0]).toMatchObject({ answer: '', status: 'stopping' })
+  expect(attempts.slice(1).every(a => !a.signal.aborted)).toBe(true)
+  core.dispose()
+  feed.dispose()
 })

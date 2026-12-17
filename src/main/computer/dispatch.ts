@@ -80,7 +80,10 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
         const check = () => { if (signal.aborted || !active()) reject('stopped') }
         check()
         if (window.blocked) reject('target_changed')
-        if (p.controls === false || !canInspect()) return {}
+        if (p.controls === false || !canInspect()) {
+          if ('expected' in op && op.expected) return reject('stale_hit')
+          return {}
+        }
         const point = async (x: number, y: number, expected?: UiElement) => {
           // A full screen can include application menus or the system bar
           // beyond the foreground app. Those points have native pixel
@@ -111,15 +114,16 @@ export const makeDispatch = (p: Platform, now = Date.now, record?: (d: Decision)
           if (!canInspect()) return reject('target_changed')
           return field?.id && field.scopeId ? { keyCheck: { focusId: field.id, scopeId: field.scopeId } } : {}
         }
-        if (op.id == null || !p.elementState) return {}
+        if (op.id == null || !p.elementState) return op.expected ? reject('stale_hit') : {}
         usedObservation = true
         const control = await p.elementState(op.id).catch(() => null)
         check()
         if (!canInspect()) return reject('target_changed')
         if (!control || control.id !== op.id || control.disabled) return reject('stale_hit')
         nativeId ??= control.nativeId
-        if (op.expected && (!sameControl(op.expected, control) ||
-          (op.kind === 'entry' && (control.value !== '' || control.valueTruncated)))) reject('target_changed')
+        if (op.expected && (!sameControl(op.expected, control) || op.expected.disabled ||
+          (op.kind === 'entry' && (op.expected.sensitive || op.expected.valueTruncated || op.expected.value == null ||
+            control.sensitive || control.value !== op.expected.value || control.valueTruncated)))) reject('target_changed')
         if (op.kind === 'invoke' && !op.expected && control.nativeId)
           return point(Math.round(control.x + control.width / 2), Math.round(control.y + control.height / 2), control)
         return {}

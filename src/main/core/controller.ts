@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto'
-import type { CoreCommand, CoreKind, CoreReceipt, CoreRun, CoreSnapshot } from '@shared/core'
+import type { CoreCommand, CoreKind, CoreOutcome, CoreReceipt, CoreRun, CoreSnapshot } from '@shared/core'
+import type { DesktopPriority } from '../computer'
 import { notifyAll } from '../bounded'
 import type { CoreExecutor } from './contracts'
+import { desktopMemory, noEvidence, outcomeError } from './recovery'
 
 // Independent limits leave room for interactive questions even when all background slots are full.
 const capacity: Record<CoreKind, number> = { desktop: 1, chat: 4, background: 4 }
@@ -33,7 +35,9 @@ const fingerprint = (input: CoreCommand) => {
   return createHash('sha256').update(JSON.stringify([input.version, input.kind, ...fields])).digest('hex')
 }
 
-export const createCoreController = ({ execute, publish, canStart }: {
+export const createCoreController = ({ execute, publish, canStart, priority, stream }: {
+  priority?: DesktopPriority
+  stream?(seq: number, sessionId: string, delta: string): void
   execute: CoreExecutor
   publish: (snapshot: CoreSnapshot) => void
   canStart?(input: Extract<CoreCommand, { kind: 'start' }>): string | null
@@ -63,6 +67,7 @@ export const createCoreController = ({ execute, publish, canStart }: {
   // Only this loop starts an executor. Corrections received during cleanup accumulate on the
   // same session and a Stop during cleanup wins over every pending correction.
   const drive = async (session: Session) => {
+    const memory = session.run.kind === 'desktop' ? desktopMemory() : undefined
     while (!disposed) {
       const controller = new AbortController()
       session.controller = controller
@@ -71,9 +76,12 @@ export const createCoreController = ({ execute, publish, canStart }: {
       const current = () => !disposed && session.controller === controller && !controller.signal.aborted
       changed()
       let error: string | null = null
+      let outcome: CoreOutcome | undefined
       try {
         if (current()) await execute({
           sessionId, turnId, revision, kind, text, signal: controller.signal,
+          memory,
+          report(result) { outcome = Object.freeze({ ...result }) },
           corrections: [...session.corrections], attachmentIds: [...session.attachmentIds],
           bindOwner(botId) {
             if (!current()) return false
@@ -83,9 +91,10 @@ export const createCoreController = ({ execute, publish, canStart }: {
           textDelta(delta) {
             if (!current() || !delta || session.run.answer.length > maxAnswer) return
             const room = maxAnswer - session.run.answer.length
-            const answer = session.run.answer + (delta.length > room ? delta.slice(0, room) + '… [truncated]' : delta)
-            session.run = { ...session.run, answer }
-            changed()
+            const added = delta.length > room ? delta.slice(0, room) + '… [truncated]' : delta
+            session.run = { ...session.run, answer: session.run.answer + added }
+            if (stream) stream(++seq, sessionId, added)
+            else changed()
           },
           activity(label) {
             if (!current()) return
@@ -102,10 +111,23 @@ export const createCoreController = ({ execute, publish, canStart }: {
         if (current()) error = cause instanceof Error && cause.message ? cause.message.slice(0, 2048) : 'Execution failed.'
       }
       if (disposed) return
-      if (session.run.status === 'correcting') continue
+      const uncertain = outcome?.state === 'uncertain'
+      if (!uncertain && session.run.status === 'correcting') continue
       session.controller = null
-      const status = controller.signal.aborted ? 'stopped' : error ? 'error' : 'complete'
-      session.run = { ...session.run, status, activity: null, error }
+      const stopped = controller.signal.aborted && !uncertain
+      let answer = session.run.answer
+      if (kind === 'desktop' && !stopped && (outcome || !error)) {
+        outcome ??= noEvidence()
+        const problem = outcomeError(outcome)
+        if (problem) {
+          error = uncertain ? problem : error ?? problem
+          // Never leave an unsupported model completion claim under a failed result.
+          const n = outcome.verified
+          answer = n ? `${n} field ${n === 1 ? 'edit' : 'edits'} verified. Check the remaining work.` : ''
+        }
+      }
+      const status = stopped ? 'stopped' : error ? 'error' : 'complete'
+      session.run = { ...session.run, status, answer, activity: null, error, outcome }
       changed()
       return
     }
@@ -149,6 +171,15 @@ export const createCoreController = ({ execute, publish, canStart }: {
       if (runs.filter(s => s.controller && s.run.kind === mode).length >= capacity[mode]) {
         return remember({ status: 'denied', reason: mode === 'desktop' ? 'The desktop is busy.' : 'Too many active ' + mode + ' runs.' })
       }
+      const sessionId = randomUUID()
+      const desktop = mode === 'desktop' ? priority : undefined
+      if (desktop) {
+        const reason = desktop.reserveDesktop(sessionId, () => {
+          const session = sessions.get(sessionId)
+          if (session) stop(session)
+        })
+        if (reason) return remember({ status: 'denied', reason, releaseUncertain: desktop.releaseUncertain() })
+      }
       if (canStart) {
         let reason: string | null
         try {
@@ -159,6 +190,7 @@ export const createCoreController = ({ execute, publish, canStart }: {
         } finally {
           checkingStart = null
         }
+        if (disposed || reason !== null) desktop?.releaseDesktop(sessionId)
         if (disposed) return { commandId, status: 'denied', reason: 'Core has shut down.' }
         if (reason !== null) return remember({ status: 'denied', reason })
       }
@@ -166,7 +198,6 @@ export const createCoreController = ({ execute, publish, canStart }: {
         const oldest = runs.find(s => !s.controller)!
         sessions.delete(oldest.run.sessionId)
       }
-      const sessionId = randomUUID()
       const run: CoreRun = {
         sessionId, turnId: randomUUID(), revision: 1, kind: mode, status: 'running', text, answer: '',
         activity: null, error: null, startedAt: Date.now(), correction: null
@@ -174,7 +205,7 @@ export const createCoreController = ({ execute, publish, canStart }: {
       const session = { run, controller: null, attachmentIds: [...attachmentIds], corrections: [] }
       sessions.set(sessionId, session)
       const receipt = remember({ status: 'accepted', sessionId, revision: run.revision }, sessionId)
-      void drive(session)
+      void drive(session).finally(() => desktop?.releaseDesktop(sessionId))
       return receipt
     }
 

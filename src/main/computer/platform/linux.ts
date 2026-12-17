@@ -740,7 +740,7 @@ export const makeLinuxPlatform = (opts: {
       try {
         await act(args, { killable: true })
       } catch (e) {
-        await run('xdotool', ['mouseup', '1']).catch(() => undefined)
+        await run('xdotool', ['mouseup', '1'])
         throw e
       } finally {
         dragging = false
@@ -833,7 +833,7 @@ export const makeLinuxPlatform = (opts: {
       for (const p of killable) p.kill('SIGTERM')
       // An interrupted drag must not leave the button held down. (Leave it alone otherwise: the
       // user may be holding it.)
-      if (dragging) await run('xdotool', ['mouseup', '1']).catch(() => undefined)
+      if (dragging) await run('xdotool', ['mouseup', '1'])
     },
     dispose: () => {
       cancelGen++

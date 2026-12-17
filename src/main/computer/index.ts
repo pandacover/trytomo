@@ -27,7 +27,7 @@ export { computerEffort as effortFor } from '@shared/models'
 
 export interface ModuleOptions {
   /** A single Core attempt. Use a unique messageId and a fixed intervention signal per revision. */
-  readonly direct?: { readonly revision: number; readonly window?: WindowInfo }
+  readonly direct?: { readonly revision: number; readonly window?: WindowInfo; matchesCorrection?(label: string): boolean }
   /** A correction invalidates pending input even if the model consumes it in another result. */
   readonly intervention?: () => AbortSignal
   readonly mode: () => Mode
@@ -39,7 +39,15 @@ export interface ModuleOptions {
 
 const defaultDecide = (name: string, input: Record<string, unknown>) => decideAccess(DEFAULT_ACCESS, name, input)
 
-export interface ComputerUseApi {
+export interface DesktopPriority {
+  /** Reserve before consent or planning. Only the matching session can release its place. */
+  reserveDesktop(sessionId: string, stop: () => void): string | null
+  releaseDesktop(sessionId: string): void
+  releaseUncertain(): boolean
+  retryRelease(): Promise<boolean>
+}
+
+export interface ComputerUseApi extends DesktopPriority {
   readonly supported: boolean
   /** The mode can change on any tool call. The global Stop shortcut invokes each active reply's stop. */
   readonly module: (ctx: RunContext, opts: ModuleOptions) => ToolModule
@@ -131,6 +139,34 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   let live = 0
   // The first reply to use the computer owns input, approvals and Stop until it ends.
   let holder: Owner | null = null
+  const busy = 'The computer is in use by another chat right now. Try again when it has finished or after stopping it.'
+  const uncertain = 'Desktop release could not be confirmed. Check held keys and buttons, then retry release before starting another task.'
+  // Priority spans the whole task, including the gaps between native input owners.
+  let priority: { sessionId: string; stop: () => void; done: ReturnType<typeof Promise.withResolvers<void>> } | undefined
+  let recovering = false
+  const reserveDesktop = (sessionId: string, stop: () => void) => {
+    if (!control) return 'Computer use is unavailable on this desktop.'
+    if (control.releaseUncertain() || recovering) return uncertain
+    if (priority || holder || demonstration || pointing || interaction.current()) return busy
+    priority = { sessionId, stop, done: Promise.withResolvers<void>() }
+    return null
+  }
+  const releaseDesktop = (sessionId: string) => {
+    if (priority?.sessionId !== sessionId) return
+    priority.done.resolve()
+    priority = undefined
+  }
+  const retryRelease = async () => {
+    if (!control || holder || priority || recovering || pointing || demonstration) return false
+    if (!control.releaseUncertain()) return true
+    recovering = true
+    try {
+      control.cancel()
+      return await control.idle()
+    } finally {
+      recovering = false
+    }
+  }
   /** Who held the computer when it was last stopped; a later holder's input is allowed again. */
   let stoppedWith: Owner | null = null
   // The input holder has priority over a different reply still planning.
@@ -184,6 +220,11 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         const answer = yield* Effect.tryPromise((signal) => d({ owner, title, detail, kind }, signal)).pipe(Effect.orElseSucceed(() => null))
         if (answer?.approved) return true
         if (answer) shown = `${answer.note}\n\n${detail}`.trim()
+      }
+      // A non-desktop approval must not cover the target or occupy the orb's only card.
+      while (priority && priority.sessionId !== owner.sessionId) {
+        const released = priority.done.promise
+        yield* Effect.promise(() => released)
       }
       // Whatever tool set asked (a command, a browser step, a request between bots): the user
       // moved the mouse to answer, which isn't taking over.
@@ -263,7 +304,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   }
 
   const userTurn = Effect.suspend(() => {
-    if (!control) return Effect.void
+    if (!control || recovering || control.releaseUncertain()) return Effect.void
     control.resetTakeover()
     control.forgetShot()
     control.resume()
@@ -297,6 +338,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
   })
 
   overlay.onStopKey(() => {
+    if (priority) return priority.stop()
     void Effect.runFork(stop)
     for (const f of [...stops]) f()
   })
@@ -307,7 +349,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     const decide = opts.decide ?? defaultDecide
     const lifetime = opts.direct ? new AbortController() : undefined
     const direct = opts.direct && lifetime ? makeDirectRevision(opts.direct.revision,
-      AbortSignal.any([ctx.signal, opts.intervention?.() ?? ctx.signal, lifetime.signal]), control, decide, pointIds, opts.direct.window) : undefined
+      AbortSignal.any([ctx.signal, opts.intervention?.() ?? ctx.signal, lifetime.signal]), control, decide, pointIds,
+      opts.direct.window, ctx.sessionId, opts.direct.matchesCorrection) : undefined
     const signal = direct?.signal ?? ctx.signal
     if (lifetime) directStops.set(owner, lifetime)
     const trace = ctx.computerTrace
@@ -337,11 +380,24 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       turned = true
       void Effect.runPromise(userTurn)
     }
+    // Standalone direct modules (without the Core controller) also reserve while planning.
+    let standalone = false
+    const reserveModule = () => {
+      if (!direct || priority || ended || signal.aborted) return
+      standalone = reserveDesktop(owner.sessionId, () => {
+        void Effect.runFork(stopOne(owner.messageId))
+        opts.stop?.()
+      }) === null
+    }
+    reserveModule()
     const claim = (): string | null => {
       if (ended || signal.aborted || revoked.has(ctx.messageId)) return STOPPED_TEXT
       if (demonstration) return 'A skill demonstration is recording. Wait for the user to finish before using the computer.'
+      if (recovering || control.releaseUncertain()) return uncertain
+      reserveModule()
+      if (priority && (!direct || priority.sessionId !== owner.sessionId)) return busy
       if (holder === owner) return null
-      if (holder) return 'The computer is in use by another chat right now. Tell the user it is busy, and to try again once that chat has finished or after stopping it.'
+      if (holder) return busy
       holder = owner
       control.bind(() => opts.mode() === 'do' && !ended && !signal.aborted && (!direct || direct.mayAct()),
         canObserve, trace, direct)
@@ -408,13 +464,14 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
       unsubscribe?.()
       trace?.userWait(false)
       if (holder === owner) {
-        if (signal.aborted && !control.stopped()) control.interrupt()
-        if (direct) await direct.idle()
-        await control.idle()
+        if (signal.aborted && !control.stopped() && !control.releaseUncertain()) control.interrupt()
+        if (direct) await Promise.all([direct.idle(), control.idle()])
+        else await control.idle()
         control.releaseTrace()
         holder = null
       }
       publish(owner, null)
+      if (standalone) releaseDesktop(owner.sessionId)
       owners.delete(ctx.messageId)
       revoked.delete(ctx.messageId)
       switches.delete(ctx.messageId)
@@ -435,7 +492,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     signal.addEventListener('abort', onAbort, { once: true })
     if (signal.aborted) onAbort()
     else {
-      if (!holder && !direct) turn()
+      if (!holder && !priority && !direct) turn()
       progress.show()
     }
     const policy = makePolicy({
@@ -455,7 +512,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
         }
         return direct?.withScreenCheck(name, rule) ?? rule
       },
-      ask: direct ? (owner, title, detail) => interaction.requestApproval(owner, title, detail, signal) : approval
+      ask: direct ? (owner, title, detail) => interaction.requestApproval(owner, title, detail, signal, direct.approval) : approval
     })
     return {
       name: SERVER,
@@ -491,6 +548,8 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
 
   return {
     supported: p !== null,
+    reserveDesktop, releaseDesktop, retryRelease,
+    releaseUncertain: () => !!control?.releaseUncertain(),
     module,
     ask: approval,
     setDeputy: (d) => void (deputy = d),
@@ -509,7 +568,7 @@ const make = (o: ComputerUseOptions): ComputerUseApi => {
     approve: (id, approved) => Effect.asVoid(interaction.resolveApproval(id, approved)),
     teachDone: (id, outcome = { kind: 'done' }) => Effect.asVoid(interaction.resolveTeach(outcome, id)),
     demonstrate: (onStop) => {
-      if (demonstration || pointing || holder || interaction.current()) return null
+      if (demonstration || pointing || priority || holder || recovering || control?.releaseUncertain() || interaction.current()) return null
       demonstration = onStop
       if (!live) overlay.stopKey(true)
       control?.hold(true)

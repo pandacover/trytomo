@@ -67,7 +67,7 @@ export const makeInteraction = (hooks: {
   /** The overlay frame goes while the human decides. */
   readonly notActing: () => void
 }) => {
-  let approval: { wait: Extract<Waiting, { kind: 'approval' }>; done: Deferred.Deferred<boolean> } | null = null
+  let approval: { wait: Extract<Waiting, { kind: 'approval' }>; done: Deferred.Deferred<boolean>; onDecision?: (ok: boolean) => void } | null = null
   let teach: { wait: Extract<Waiting, { kind: 'teach' }>; target: TeachTarget; done: Deferred.Deferred<TeachOutcome> } | null = null
   const listeners = new Set<(w: Waiting) => void>()
   const current = (): Waiting => approval?.wait ?? teach?.wait ?? null
@@ -82,6 +82,8 @@ export const makeInteraction = (hooks: {
     Effect.gen(function* () {
       if (!approval || approval.wait.id !== id) return false
       const d = approval.done
+      // Close a denied revision before waking the waiter or notifying listeners.
+      approval.onDecision?.(approved)
       approval = null
       yield* Deferred.succeed(d, approved)
       changed()
@@ -112,14 +114,14 @@ export const makeInteraction = (hooks: {
 
   return {
     /** Replace this reply's previous approval, but queue behind another reply's. */
-    requestApproval: (owner: Owner, title: string, detail: string, signal?: AbortSignal) =>
+    requestApproval: (owner: Owner, title: string, detail: string, signal?: AbortSignal, onDecision?: (ok: boolean) => void) =>
       Effect.gen(function* () {
         while (approval && !mine(owner, approval.wait) && !signal?.aborted) yield* nextChange
         if (signal?.aborted) return false
         if (approval) yield* resolveApproval(approval.wait.id, false)
         const done = yield* Deferred.make<boolean>()
         if (signal?.aborted) return false
-        const entry = { wait: { kind: 'approval' as const, id: `ap_${randomUUID()}`, title, detail, ...owner }, done }
+        const entry = { wait: { kind: 'approval' as const, id: `ap_${randomUUID()}`, title, detail, ...owner }, done, onDecision }
         approval = entry
         hooks.notActing()
         changed()
@@ -127,6 +129,7 @@ export const makeInteraction = (hooks: {
           Effect.onInterrupt(() =>
             Effect.sync(() => {
               if (approval !== entry) return
+              entry.onDecision?.(false)
               approval = null
               changed()
             })

@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Api, BrowserEvent, IpcResult, StreamEvent, UpdateState } from '@shared/types'
 import type { UsageEvent } from '@shared/usage'
-import type { CoreSnapshot } from '@shared/core'
+import type { CoreEvent } from '@shared/core'
 import { forward } from '@shared/calls'
 
 /** Unwraps the main process's `IpcResult`, rethrowing failures with their tag. */
@@ -29,9 +29,12 @@ const api: Api = {
   core: {
     snapshot: () => call('core:snapshot'),
     command: (input) => call('core:command', input),
-    onEvent: on<CoreSnapshot>('core:event'),
+    onEvent: on<CoreEvent>('core:event'),
     orbBounds: (width, height) => ipcRenderer.send('core:bounds', width, height),
-    orbHits: (rects) => ipcRenderer.send('core:hits', rects),
+    orbHits: (rects, stopSession) => ipcRenderer.send('core:hits', rects, stopSession),
+    onRearm: on<void>('core:rearm'),
+    removePoint: id => ipcRenderer.send('core:remove-point', id),
+    retryRelease: () => call('core:retry-release'),
     openCompanion: () => ipcRenderer.send('core:open')
   },
   chat: { ...calls.chat, onEvent: on<StreamEvent>('chat:event') },

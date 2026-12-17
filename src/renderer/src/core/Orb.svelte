@@ -12,7 +12,14 @@
   const speech = new Speech(orb, window.api.stt)
   const modes = ['chat', 'desktop', 'background'] as const
   const status = { running: 'Working', correcting: 'Correcting', stopping: 'Stopping', stopped: 'Stopped', complete: 'Complete', error: 'Failed' }
-  const activity = (r: CoreRun) => r.status === 'running' && r.activity ? r.activity : status[r.status]
+  const outcome = { verified: 'Verified', read: 'Answered', unverified: 'Unverified', partial: 'Partly complete',
+    blocked: 'Blocked', denied: 'Denied', failed: 'Failed', uncertain: 'Release unconfirmed' }
+  const label = (r: CoreRun) => {
+    if (!r.outcome || active(r) || r.status === 'stopped') return status[r.status]
+    if (r.status === 'error' && (r.outcome.state === 'verified' || r.outcome.state === 'read')) return status.error
+    return outcome[r.outcome.state]
+  }
+  const activity = (r: CoreRun) => r.status === 'running' && r.activity ? r.activity : label(r)
   const working = $derived(orb.runs.filter(r => active(r) && r.kind !== 'background')
     .sort((a, b) => Number(b.kind === 'desktop') - Number(a.kind === 'desktop')))
   const taskIndex = $derived(orb.task ? orb.tasks.indexOf(orb.task) + 1 : 0)
@@ -81,12 +88,14 @@
 
   onMount(() => {
     const disconnect = orb.connect()
-    return () => { cancel(); disconnect() }
+    const off = core.onRearm(cancel)
+    return () => { cancel(); disconnect(); off() }
   })
 </script>
 
 {#snippet stop(run: CoreRun)}
   <button class="stop black" aria-label="Stop {modeNames[run.kind]} · {run.text}"
+    data-desktop-stop={run.kind === 'desktop' ? run.sessionId : undefined}
     disabled={!live(run)} onclick={() => orb.stop(run.sessionId)}>
     <Icon name="stop" filled stroke={3} />{live(run) ? 'Stop' : 'Stopping'}
   </button>
@@ -174,12 +183,14 @@
           </div>
         {:else if mode === 'desktop' && orb.points.length}
           <div class="context"><span>Screen target attached</span>
-            <button disabled={locked} onclick={() => orb.points = []}>Remove</button></div>
+            <button disabled={locked} onclick={() => orb.removePoint()}>Remove</button></div>
         {/if}
         {#if blocked}
           <div class="context" role="status">
             <span>{blocked}</span>
-            {#if mode === 'correct' && orb.correcting && live(orb.correcting)}
+            {#if mode === 'desktop' && orb.pointIssue && !orb.desktop}
+              <button disabled={locked} onclick={() => orb.removePoint()}>Continue without Point</button>
+            {:else if mode === 'correct' && orb.correcting && live(orb.correcting)}
               {@const run = orb.correcting}
               {#if orb.detail?.sessionId === run.sessionId}
                 <button class="black" disabled={locked} onclick={() => {
@@ -198,7 +209,7 @@
     {#if working.length}
       <section class="panel live scroll" data-hit aria-label="In progress">
         {#each working as run (run.sessionId)}
-          <div class="row" data-session={run.sessionId}>
+          <div class="row" class:desktop={run.kind === 'desktop'} data-session={run.sessionId}>
             <button class="item" onclick={() => orb.inspect(run)} title={run.text}>
               <Icon name={run.kind === 'desktop' ? 'monitor' : 'chat'} size={18} />
               <span class="truncate">{run.text}<small>{modeNames[run.kind]} · {activity(run)}</small></span>
@@ -208,8 +219,18 @@
             {/if}
             {@render stop(run)}
           </div>
+          {#if run.kind === 'desktop' && !orb.shortcut}
+            <small class="shortcut" role="status">Stop shortcut unavailable. Use the Stop button here.</small>
+          {/if}
         {/each}
       </section>
+    {/if}
+
+    {#if orb.needsRelease}
+      <div class="panel notice" role="alert" data-hit>
+        <span>Desktop release unconfirmed. Check held keys and mouse buttons.</span>
+        <button class="black" disabled={orb.releasing || !!orb.desktop} onclick={() => orb.retryRelease()}>Retry release</button>
+      </div>
     {/if}
 
     {#if orb.error}
@@ -238,7 +259,7 @@
               <button class="item choice" class:selected={tasks && run.sessionId === orb.task?.sessionId}
                 onclick={() => orb.inspect(run)}>
                 <span class="truncate">{run.text}</span>
-                <small>{tasks ? activity(run) : modeNames[run.kind] + ' · ' + status[run.status]}</small>
+                <small>{tasks ? activity(run) : modeNames[run.kind] + ' · ' + label(run)}</small>
               </button>
               {#if run.kind === 'background' && active(run)}{@render stop(run)}{/if}
             </div>
@@ -258,8 +279,8 @@
               <div class="result">
                 <p class="prompt">{run.text}</p>
                 {#if run.correction}<p class="prompt">Revision {run.revision} · {run.correction}</p>{/if}
-                {#if run.answer}<p class="answer" aria-live="polite" aria-busy={active(run)}>{run.answer}</p>{/if}
                 {#if run.error}<p role="alert">{run.error}</p>{/if}
+                {#if run.answer}<p class="answer" aria-live="polite" aria-busy={active(run)}>{run.answer}</p>{/if}
               </div>
             {/key}
           {/if}

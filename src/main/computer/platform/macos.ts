@@ -327,6 +327,7 @@ export const makeMacPlatform = (opts: { ownerPid: number; track?: (p: ChildProce
       const named = ${JSON.stringify(expected ? { expected, text } : null)};
       const ref = ${JSON.stringify(ref)}, acting = ${acting};
       ${MAC_RESOLVE}`, 5000)
+    if (!el && expected) throw new DesktopInputError('stale_hit')
     if (!el) throw new Error(`Element ${id} is stale, disabled or covered. Check ui_elements again.`)
     return { ...el, id }
   }

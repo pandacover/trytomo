@@ -355,7 +355,11 @@ export const makeWindowsPlatform = (opts: {
       return { window: toWindow(r.window), elements: r.elements, ...(r.truncated ? { truncated: true } : {}) }
     },
     invoke: (id, expected) => call('invoke', { id, expected }),
-    setValue: (id, text, expected) => call('setValue', { id, text, expected }),
+    setValue: async (id, text, expected) => {
+      const result = await call<string | { reason: LookupReason }>('setValue', { id, text, expected })
+      if (typeof result !== 'string') throw new DesktopInputError(result.reason)
+      return result
+    },
     elementState: (id) => call<UiElement>('elementState', { id }),
     elementRect: (id) => call<ScreenRect>('elementRect', { id }),
     elementAt: (x, y) => call<ScreenRect | null>('elementAt', { x: Math.round(x), y: Math.round(y) }),

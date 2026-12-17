@@ -507,10 +507,16 @@ app.whenReady().then(async () => {
   const computer = await rt.runPromise(ComputerUse.use(Effect.succeed))
   const renderer = new URL(process.env.ELECTRON_RENDERER_URL || pathToFileURL(join(__dirname, '../renderer/index.html')).href)
   const attachments = await rt.runPromise(Attachments.use(Effect.succeed))
+  const discard = (id: string) => void Effect.runPromise(attachments.discard(id).pipe(Effect.ignore))
   core = installCore(renderer, coreEnabled ? {
+    priority: computer,
+    invalidatePoint: () => pointer?.invalidate(),
     execute: await rt.runPromise(makeCoreExecutor),
-    desktopActive: on => overlay?.coreStopKey(on),
-    discard: id => void Effect.runPromise(attachments.discard(id).pipe(Effect.ignore)),
+    desktopActive: on => {
+      overlay?.coreStopKey(on)
+      return !!overlay?.hasStopKey?.()
+    },
+    discard,
     headless,
     open: () => {
       const chat = BrowserWindow.getAllWindows().find(w => !isOverlayWindow(w) && !w.isDestroyed())
@@ -518,14 +524,14 @@ app.whenReady().then(async () => {
       else void createWindow()
     }
   } : undefined)
-  if (core.stopDesktop) overlay?.onStopKey(core.stopDesktop)
   computer.subscribe((waiting) => {
-    if (waiting?.kind === 'approval' && !core?.owns?.(waiting)) raiseForApproval()
+    if (waiting?.kind === 'approval' && !core?.active?.()) raiseForApproval()
   })
   // Point: the user marks part of the screen; the mark goes into the next message as attachments.
   if (overlay && pointDeps) {
     pointer = makePointer({
       orb: core.orb,
+      discard, busy: () => core?.active?.() ?? false,
       overlay,
       ...pointDeps,
       attach: (file) => Effect.runPromise(attachments.add(file)),
@@ -542,7 +548,7 @@ app.whenReady().then(async () => {
   // What a call changed is told to the other places Tomo is open (remoteChannels.ts `echoes`): the
   // window's calls to the devices, a device's to the window and the other devices.
   const telling = (origin: string) => async (channel: string, args: unknown[], event?: Electron.IpcMainInvokeEvent) => {
-    if (channel === 'computer:approve' && core?.owns?.(computer.waiting()) && !core.fromOrb(event))
+    if (channel === 'computer:approve' && core?.owns && core.owns(computer.waiting()) !== !!core.fromOrb(event))
       return { ok: false as const, error: { tag: 'InvalidInput', message: 'Answer this request on the computer.' } }
     const result = await invoke(channel, args)
     if (result.ok && core?.owns) {
@@ -550,7 +556,7 @@ app.whenReady().then(async () => {
         const snapshot = result.value as ComputerSnapshot
         if (core.owns(snapshot.waiting)) snapshot.waiting = null
       }
-      if (channel === 'computer:waiting' && core.owns(result.value as ComputerWait) && !core.fromOrb(event)) result.value = null
+      if (channel === 'computer:waiting' && core.owns(result.value as ComputerWait) !== !!core.fromOrb(event)) result.value = null
     }
     if (result.ok) for (const e of echoes(channel, args, result.value)) sendAll('chat:event', e, origin)
     return result

@@ -43,7 +43,7 @@ export interface ToolModule {
    * Whether a tool call may run. Called for every call in the reply; returns null for calls that
    * belong to another module. Without it, this module's own tools are allowed.
    */
-  readonly canUseTool?: (name: string, input: Record<string, unknown>, signal: AbortSignal) => Promise<PermissionResult | null>
+  readonly canUseTool?: (name: string, input: Record<string, unknown>, signal: AbortSignal, toolUseID?: string) => Promise<PermissionResult | null>
   /** Called once when the reply ends, however it ends. */
   readonly end?: () => Promise<void>
 }

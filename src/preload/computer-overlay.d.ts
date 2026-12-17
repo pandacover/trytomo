@@ -40,6 +40,7 @@ export interface OverlayState {
 export interface OverlayPoint {
   /** The display it is on; a new one when the overlay follows the pointer to another display. */
   display: number
+  generation: number
 }
 
 /** The control under the pointer in Point mode (DIPs, window-relative), for the hover highlight. */

@@ -154,6 +154,8 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
       // Point ends too: its session held the global Esc key, which no page was left to answer.
       for (const f of lostListeners) f()
     }
+    // The first load delivers a pending Point. A reload loses the overlay that received it.
+    w.webContents.once('did-finish-load', () => w.webContents.on('did-start-loading', letGo))
     w.webContents.on('render-process-gone', letGo)
     w.webContents.on('did-fail-load', letGo)
     w.on('unresponsive', letGo)
@@ -161,8 +163,8 @@ export const makeElectronOverlay = (opts: ElectronOverlayOptions = {}): Electron
       if (win !== w) return
       win = null
       taking = false
-      hits = []
       watch(false)
+      letGo()
     })
     const url = process.env.ELECTRON_RENDERER_URL
     if (opts.page) void w.loadFile(opts.page)

@@ -24,6 +24,11 @@ export const createOrb = (url: URL, headless: boolean, lost: () => void) => {
   let taking = false
   let pointing = false
   let ready = false
+  let responsive = false
+  let stopSession: string | undefined
+  let requiredStop: string | undefined
+  let onStopReady: (() => void) | undefined
+  const available = () => ready && responsive && !pointing && !win.isDestroyed() && (headless || win.isVisible())
   const place = () => {
     const area = screen.getPrimaryDisplay().workArea
     const width = Math.min(size.width, area.width)
@@ -48,10 +53,16 @@ export const createOrb = (url: URL, headless: boolean, lost: () => void) => {
     size = { width: Math.max(1, Math.min(850, Math.ceil(width))), height: Math.max(1, Math.min(800, Math.ceil(height))) }
     place()
   })
-  ipcMain.on('core:hits', (e, rects) => {
-    if (!fromOrb(e) || !Array.isArray(rects)) return
-    hits = rects.slice(0, 64).filter(r => r && [r.x, r.y, r.width, r.height].every(Number.isFinite))
+  ipcMain.on('core:hits', (e, rects, stop) => {
+    if (!fromOrb(e) || !responsive || !Array.isArray(rects)) return
+    hits = rects.slice(0, 64).filter(r => r && r.width > 0 && r.height > 0 && [r.x, r.y, r.width, r.height].every(Number.isFinite))
+    if (!hits.length) return reset()
+    ready = true
+    stopSession = typeof stop === 'string' ? stop : undefined
+    show()
     check()
+    if (requiredStop && requiredStop !== stopSession) lost()
+    onStopReady?.()
   })
   ipcMain.on('core:pressed', (e, down) => {
     if (fromOrb(e)) pressed = down === true
@@ -67,12 +78,21 @@ export const createOrb = (url: URL, headless: boolean, lost: () => void) => {
     ready = false
     pressed = false
     hits = []
+    requiredStop = stopSession = undefined
     check()
     lost()
   }
-  win.webContents.on('did-start-loading', reset)
-  win.webContents.on('render-process-gone', reset)
-  win.on('unresponsive', reset)
+  // A loaded page may have no working controls. Arm only after the orb reports
+  // usable hit regions, including a fresh measurement after a hang.
+  win.webContents.on('did-start-loading', () => { responsive = false; reset() })
+  win.webContents.on('did-navigate', () => { responsive = true })
+  win.webContents.on('render-process-gone', () => { responsive = false; reset() })
+  win.on('unresponsive', () => { responsive = false; reset() })
+  win.on('responsive', () => {
+    responsive = true
+    win.webContents.send('core:rearm')
+  })
+  win.on('hide', () => { if (!pointing) reset() })
   win.on('blur', () => { pressed = false })
   win.on('closed', () => {
     clearInterval(watch)
@@ -81,16 +101,31 @@ export const createOrb = (url: URL, headless: boolean, lost: () => void) => {
     for (const channel of ['core:bounds', 'core:hits', 'core:pressed']) ipcMain.removeAllListeners(channel)
     lost()
   })
-  win.webContents.on('did-finish-load', () => {
-    ready = true
-    show()
-  })
   const page = new URL(url)
   page.searchParams.set('coreOrb', '1')
   void win.loadURL(page.href).catch(reset)
   return {
     win,
-    available: () => ready && !win.isDestroyed(),
+    available,
+    clearStop() { requiredStop = undefined },
+    // If the global shortcut failed, don't begin even the first attempted edit
+    // until the renderer confirms a visible Stop for this exact session.
+    waitForStop(sessionId: string, signal: AbortSignal) {
+      return new Promise<boolean>(resolve => {
+        const done = () => {
+          clearTimeout(timer)
+          signal.removeEventListener('abort', done)
+          onStopReady = undefined
+          const usable = !signal.aborted && available() && stopSession === sessionId
+          if (usable) requiredStop = sessionId
+          resolve(usable)
+        }
+        const timer = setTimeout(done, 2000)
+        onStopReady = () => { if (stopSession === sessionId) done() }
+        signal.addEventListener('abort', done, { once: true })
+        if (signal.aborted || stopSession === sessionId) done()
+      })
+    },
     point: (active: boolean) => {
       if (win.isDestroyed()) return
       pointing = active

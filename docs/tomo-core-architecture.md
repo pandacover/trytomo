@@ -1,8 +1,8 @@
 # Tomo Core architecture
 
-**Status** Proposed for evaluation · 16 December 2026 · Implementation base `8362912`
+**Status** Opt-in Phase 1 prototype · 17 December 2026 · Implementation base `8362912`
 
-**Recommendation** — Build the [four Phase 1 capabilities](#phase-1-working-prototype) together in the existing app. Then [benchmark the working prototype](#validation-before-a-rewrite) against the current architecture before deciding whether to rewrite anything.
+**Recommendation** — Keep [Phase 1](#phase-1-working-prototype) opt-in. The [synthetic comparison](#synthetic-comparison) exercises routing and recovery in the existing app. Real desktop, model and voice trials are still needed before a rollout or rewrite decision.
 
 Tomo is one persistent assistant. A person can point at a form, ask Tomo to fill it, correct the second field mid-edit and ask about an overnight report without losing either task. They choose the work to address. They never have to choose who does it.
 
@@ -26,6 +26,13 @@ Keep existing permission, approval and verification checks in force. Only one se
 ### Prototype scope
 
 [Run the opt-in prototype](../README.md#try-the-tomo-core-prototype) or replay the [scripted Electron check](../test/core/orb.mjs). The [orb](../src/renderer/src/core/Orb.svelte) selects chat, direct desktop work or a background task. The [controller](../src/main/core/controller.ts) keeps sessions in memory. [Chat and background runs](../src/main/core/executor.ts) answer independent requests from supplied text. A busy desktop rejects a second request. Persistent conversations, desktop queuing, scheduled work and keeping Core alive after companion close remain later work.
+
+Each orb chat or background request is a single model turn without tools. There is no multi-turn continuity, external research or isolated browser in this phase. Up to four chats and four background runs can continue alongside one desktop task.
+
+- **Desktop ownership** — The [shared computer service](../src/main/computer/index.ts) reserves the desktop at admission, before consuming a Point mark. It holds priority through consent, planning, corrections and cleanup. Legacy work can continue but cannot take the desktop during this interval. Physical input locks cover individual operations. A competing desktop request returns busy. Tomo never switches windows to satisfy a direct request.
+- **Consent and takeover** — Both forms of denial close input for the current task. Direct field replacements require a matching live control and value, including a final check in the native adapter. A conflicting human edit or insufficient evidence blocks the write. Failed or timed-out release blocks new input across both paths. Check the desktop and retry release from the orb. If a held button still cannot be accounted for, release it manually and restart. Recovery never replays the edit.
+- **Point and Stop** — Replacing a selection invalidates the prior target immediately. Failed or cancelled selection requires an explicit choice before sending. Remove, expiry, invalidation and shutdown clean up pending captures. A claimed mark stays with its task until cleanup. If shortcut registration fails, desktop work waits for the orb to confirm its Stop button. Losing the controls, locking, suspending or changing displays stops the active edit.
+- **Evidence and recovery** — A model answer alone cannot complete a desktop edit. [Local checks](../src/main/core/recovery.ts) match simple text-entry requests to field and value readback. Verified subsets are reported separately. Complex instructions and unsupported effects can remain unverified even if the app changed. Read-only questions can complete with an observation or a supplied Point mark. Failed strategies and evidence are hashed in memory across corrections. Repeating a failed action requires changed evidence or a different strategy. Recovery stops after three failures of one strategy or six total, with limits of 64 steps, 96 requested calls and 180 seconds including consent. It adds no supervisor request.
 
 ## Current implementation
 
@@ -210,7 +217,30 @@ Bound recovery by attempts, elapsed time, cost and observed progress. On exhaust
 
 ## Validation before a rewrite
 
-Once the [Phase 1 demonstration](#phase-1-working-prototype) passes, run the matched comparison. Measure each capability on its own and repeat the combined scenario under load. Report any behavior the current architecture cannot complete as a functional gap. Keep it out of paired latency estimates.
+### Synthetic comparison
+
+Run `bun scripts/bench-core.ts --runs 30` to repeat the [matched fixtures](../scripts/bench-core.ts). Each path gets a fresh disposable profile, the same scripted decisions, simulated form, tool permissions and independent final-state checks. The legacy run includes primary routing, self-delegation, worker execution and return of the report. Direct uses the Core executor with recovery disabled for comparison. The opt-in prototype uses direct execution with recovery. Both direct variants keep the same dispatch and completion checks.
+
+The following run used Bun 1.4.5 on Linux under WSL, with other tests running. One warm-up per path and fixture was excluded. Order rotated over 30 repetitions per row. Times are milliseconds. Columns show medians except the last column.
+
+| Fixture | Path | Edit requests | Routing | Scripted model | Human wait | Total | Total p95 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Two fields | Legacy | 2 | 7.84 | 18.77 | 0 | 37.01 | 45.77 |
+| Two fields | Direct | 2 | 1.05 | 12.56 | 0 | 19.35 | 22.85 |
+| Two fields | Direct with recovery | 2 | 1.12 | 12.51 | 0 | 19.46 | 25.45 |
+| Stale control | Legacy | 4 | 7.05 | 22.03 | 0 | 39.71 | 48.37 |
+| Stale control | Direct | 12 | 0.93 | 44.45 | 0 | 48.94 | 56.38 |
+| Stale control | Direct with recovery | 3 | 0.93 | 12.84 | 0 | 15.90 | 20.95 |
+
+All 180 runs met their expected outcome, with zero wrong-target actions and zero false completions. The form required both requested values and untouched Notes. The stale-control script requested the same missing ID up to 12 times and claimed success if allowed to finish. Passing required zero writes and no completion claim from the system. Edit requests count attempts before policy checks. Legacy invoked the scripted model three times per run and each direct path invoked it once.
+
+Time starts at submission to Jobs or Core and ends after the terminal result and independent fixture check. Routing ends at the first desktop model invocation and excludes scripted thinking. Model time sums measured delays of roughly 3 ms per scripted decision. Totals also include tool calls, storage and checks. These measurements exclude startup, UI rendering, network, transcription and real native input. The p95 values are descriptive only. No live provider or Resolve speedup has been established.
+
+The stream fixture retained 23 long answers and ran eight concurrent streams alongside a desktop task. With 64,000 text updates and 20 forced flushes, the [orb feed](../src/main/core/feed.ts) sent 519,771 bytes of JSON deltas. Full snapshots at the same boundaries would have used 34,976,917 bytes per client. This estimates payload size between lifecycle events. Production batches updates every 40 ms and resynchronizes on a sequence gap. One main-process Stop took 0.236 ms to abort the desktop signal while the other streams continued. This excludes renderer input, Electron transport and native release.
+
+### Remaining validation
+
+Measure each capability on its own and repeat the combined scenario under load. Report any behavior the current architecture cannot complete as a functional gap. Keep it out of paired latency estimates.
 
 **Existing evidence** — The [computer benchmark](../scripts/bench-computer.ts) simulates the model and desktop by default. Its live report covers workers only. The [desktop replay](desktop-decisions.md#synthetic-replay) uses scripted decisions. Neither captures the full user wait or measures the benefit of removing delegation. Establish a fresh baseline on the same build with Phase 1 disabled.
 

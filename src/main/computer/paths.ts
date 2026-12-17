@@ -23,9 +23,12 @@ export const selectedTool = (brush: UiElement) =>
   /^(button|togglebutton|radiobutton|checkbox)$/i.test(brush.type) &&
   /\b(pen|pencil|brush|paintbrush|marker|highlighter|eraser|freehand|lasso|draw|airbrush)\b/i.test(brush.name)
 
-export const sameControl = (a: UiElement, b: UiElement) =>
+export const sameIdentity = (a: UiElement, b: UiElement) =>
   a.id === b.id && a.nativeId === b.nativeId && a.type === b.type && a.name === b.name &&
-  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height &&
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+
+export const sameControl = (a: UiElement, b: UiElement) =>
+  sameIdentity(a, b) &&
   a.checked === b.checked && a.selected === b.selected && a.expanded === b.expanded
 
 // A gesture with barely any displacement can activate the underlying button.

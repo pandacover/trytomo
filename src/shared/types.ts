@@ -514,7 +514,7 @@ export type StreamEvent =
   | { type: 'removed'; sessionIds: string[] }
   | { type: 'presence'; presence: Record<string, Presence> }
   /** Point: the user is marking part of the screen (active), or finished; a finished mark brings its image and note for the next message. */
-  | { type: 'point'; active: boolean; attachments: Attachment[]; error?: string }
+  | { type: 'point'; active: boolean; attachments: Attachment[]; error?: string; requestId?: string; expiredId?: string }
   | { type: 'sessions' }
   | { type: 'remote' }
   /** Local bridge event when a restart or replay gap requires a reload. */
@@ -765,7 +765,7 @@ export interface Api {
     teachDone(id: string): Promise<void>
     setMode(sessionId: string, messageId: string, mode: ComputerMode): Promise<void>
     /** Starts Point (the user marks a spot or box on screen for the next message), or cancels the one under way. True once it is on. */
-    point(): Promise<boolean>
+    point(requestId?: string): Promise<boolean>
   }
   usage: {
     get(): Promise<UsageView>

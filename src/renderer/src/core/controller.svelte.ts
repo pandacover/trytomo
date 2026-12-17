@@ -1,4 +1,4 @@
-import type { CoreCommand, CoreRun, CoreSnapshot } from '@shared/core'
+import type { CoreEvent, CoreCommand, CoreRun, CoreSnapshot } from '@shared/core'
 import type { ComputerWait } from '@shared/computer'
 import type { Api, StreamEvent } from '@shared/types'
 
@@ -36,7 +36,17 @@ export class OrbController {
   target = $derived(this.draft.target)
   correcting = $derived('sessionId' in this.target ? this.find(this.target.sessionId) : undefined)
   points = $state.raw<string[]>([])
-  pointing = $state(false)
+  private pointRequest = $state<string>()
+  pointing = $derived(!!this.pointRequest)
+  pointIssue = $state('')
+  pointRevision = 0
+  shortcut = $state(true)
+  releasing = $state(false)
+  private releaseDenied = $state(false)
+  private recovered = $state<string>()
+  private latestDesktop = $derived(this.runs.findLast(r => r.kind === 'desktop'))
+  needsRelease = $derived(this.releaseDenied || (this.latestDesktop?.outcome?.state === 'uncertain' &&
+    this.latestDesktop.turnId !== this.recovered))
   private waiting = $state.raw<ComputerWait>(null)
   approval = $derived(this.waiting?.kind === 'approval' && this.waiting.sessionId === this.desktop?.sessionId &&
     this.desktop?.status === 'running' ? this.waiting : null)
@@ -48,14 +58,31 @@ export class OrbController {
   connect() {
     const offCore = this.core.onEvent(this.receive)
     const offEvents = this.api.chat.onEvent(this.event)
+    const offRearm = this.core.onRearm(() => {
+      if (this.pointRequest || this.points.length) this.failPoint('Point interrupted. Select the target again.')
+      void this.refresh()
+      void this.refreshWait()
+    })
     void this.refresh()
     void this.refreshWait()
-    return () => { offCore(); offEvents() }
+    return () => { offCore(); offEvents(); offRearm() }
   }
 
-  private receive = (next: CoreSnapshot) => {
-    // Core events carry full snapshots. A slow initial fetch must never roll a correction back.
-    if (!this.snapshot || next.seq > this.snapshot.seq) this.snapshot = next
+  private receive = (next: CoreEvent) => {
+    const view = this.snapshot
+    if (view && view.seq >= next.seq) return
+    if ('runs' in next) {
+      this.snapshot = next
+      return
+    }
+    // Reloads and a snapshot fetched mid-burst can leave us without the exact base.
+    if (!view || view.seq !== next.from) return void this.refresh()
+    const appended = new Map(next.append)
+    const runs = view.runs.map(run => {
+      const delta = appended.get(run.sessionId)
+      return delta ? { ...run, answer: run.answer + delta } : run
+    })
+    this.snapshot = { ...view, seq: next.seq, runs }
   }
 
   private async refresh() {
@@ -80,22 +107,59 @@ export class OrbController {
     if (event.type === 'computer') {
       this.waitVersion++
       this.waiting = event.waiting
-    } else if (event.type === 'point' && this.pointing) {
-      this.pointing = event.active
-      if (event.error) this.error = event.error
-      if (event.attachments.length) this.points = event.attachments.map(a => a.id)
+    } else if (event.type === 'computerShortcut') {
+      this.shortcut = event.registered
+    } else if (event.type === 'point') {
+      if (event.expiredId && event.expiredId === this.points[0])
+        return this.failPoint('The screen target expired or changed. Point again.')
+      if (!this.pointRequest || event.requestId !== this.pointRequest || event.active) return
+      if (event.error || !event.attachments.length) return this.failPoint(event.error)
+      this.pointRequest = undefined
+      this.points = event.attachments.map(a => a.id)
     }
+  }
+
+  private failPoint(reason = 'Point cancelled. Select a target again.') {
+    this.pointRevision++
+    this.pointRequest = undefined
+    this.points = []
+    this.pointIssue = reason
+  }
+
+  removePoint() {
+    if (this.pointing || this.drafts.desktop!.pending) return
+    if (this.points[0]) this.core.removePoint(this.points[0])
+    this.pointRevision++
+    this.points = []
+    this.pointIssue = ''
   }
 
   async point() {
     if (!this.enabled || this.pointing || this.desktop || this.drafts.desktop!.pending) return
     this.compose('desktop')
-    this.pointing = true
+    this.removePoint()
+    const id = crypto.randomUUID()
+    this.pointRequest = id
     try {
-      if (!await this.api.computer.point()) this.pointing = false
+      if (!await this.api.computer.point(id) && this.pointRequest === id) this.failPoint()
     } catch (e) {
-      this.pointing = false
+      if (this.pointRequest === id) this.failPoint(message(e))
+    }
+  }
+
+  async retryRelease() {
+    if (!this.needsRelease || this.releasing || this.desktop) return
+    this.releasing = true
+    try {
+      if (await this.core.retryRelease()) {
+        this.recovered = this.latestDesktop?.turnId
+        this.releaseDenied = false
+        this.error = ''
+      } else this.error = 'Could not confirm release. Check the keyboard and mouse. If retrying fails, restart Tomo before continuing.'
+    } catch (e) {
       this.error = message(e)
+    } finally {
+      this.releasing = false
     }
   }
 
@@ -155,6 +219,7 @@ export class OrbController {
     } else if (target.mode === 'desktop') {
       if (this.desktop) return 'The desktop is busy. Correct the current task or wait for it to finish.'
       if (this.pointing) return 'Finish pointing first.'
+      if (this.pointIssue) return this.pointIssue
     }
     return ''
   }
@@ -163,6 +228,7 @@ export class OrbController {
     try {
       const result = await this.core.command(command)
       if (result.status === 'accepted' || result.status === 'duplicate') return result
+      if (result.releaseUncertain) this.releaseDenied = true
       this.error = result.reason || (result.status === 'conflict' ? 'This task changed. Review it and try again.' : 'Request denied.')
       void this.refresh()
     } catch (e) {
@@ -188,7 +254,12 @@ export class OrbController {
       : { ...header(), kind: 'correct', ...target, text })
     draft.pending = false
     if (!receipt) return
-    if ('mode' in target && target.mode === 'desktop') this.points = []
+    if ('mode' in target && target.mode === 'desktop') {
+      this.pointRevision++
+      this.points = []
+      this.pointIssue = ''
+      this.releaseDenied = false
+    }
     if ('sessionId' in target) delete this.drafts['correct/' + target.sessionId]
     draft.text = ''
     if (this.key !== ('mode' in target ? target.mode : 'correct/' + target.sessionId)) return

@@ -241,8 +241,10 @@ export interface Platform {
   /**
    * Put text in an element. A text field's text is replaced: "set" (UI Automation, focus didn't
    * move) or "replaced" (selected all and typed over). Other elements: "typed" at the caret.
+   * When supplied, check identity and exact current value at the native write.
+   * No focus, select-all or keystroke fallback may replace this check.
    */
-  setValue(id: number, text: string, expectedEmpty?: UiElement): Promise<string>
+  setValue(id: number, text: string, expected?: UiElement): Promise<string>
   /** Refresh one control, keeping the existing id. */
   elementState?(id: number): Promise<UiElement | null>
   elementRect(id: number): Promise<ScreenRect>

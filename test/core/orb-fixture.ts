@@ -32,6 +32,9 @@ export const { query } = fakeQuery(async function* (t) {
     yield* t.text('Report ready.')
   } else if (text.includes('capital of Portugal')) {
     yield* t.text('Lisbon.')
+  } else if (text.includes('Wait for Stop')) {
+    yield* t.text('Waiting.')
+    await t.wait(new Promise(() => {}))
   } else if (text.includes('Fill City')) {
     if (!t.call.prompt.some(part => part.type === 'image')) throw new Error('Missing Point image')
     const corrected = text.includes('Lyon')

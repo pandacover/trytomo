@@ -946,7 +946,7 @@ public static class ChatV2Host
                 System.Threading.Thread.Sleep(15);
             }
         }
-        finally { Send(Mouse(MOUSEEVENTF_LEFTUP, 0)); } // never leave the button held
+        finally { ReleaseButton(); }
         return Pt(x2, y2);
     }
 
@@ -2380,15 +2380,17 @@ public static class ChatV2Host
         var current = (Dictionary<string, object>)ElementState(id);
         CheckTarget(true);
         if (current == null || (bool)current["disabled"]) throw new Exception("The named control is unavailable.");
-        foreach (string key in new [] { "id", "name", "type", "x", "y", "width", "height", "checked", "selected", "expanded" })
+        foreach (string key in new [] { "id", "nativeId", "name", "type", "x", "y", "width", "height", "checked", "selected", "expanded" })
         {
             object a, b;
             expected.TryGetValue(key, out a);
             current.TryGetValue(key, out b);
             if (!object.Equals(a, b)) throw new Exception("The named control changed.");
         }
-        if (entry && (!current.ContainsKey("value") || (string)current["value"] != "" || current.ContainsKey("valueTruncated")))
-            throw new Exception("The field is no longer known to be empty.");
+        if (entry && (Str(expected, "nativeId").Length == 0 || !current.ContainsKey("value") ||
+            !expected.ContainsKey("value") || !object.Equals(current["value"], expected["value"]) ||
+            current.ContainsKey("sensitive") || current.ContainsKey("valueTruncated")))
+            throw new Exception("The field changed.");
     }
 
     /**
@@ -2441,13 +2443,24 @@ public static class ChatV2Host
         object pat;
         if (el.TryGetCurrentPattern(ValuePattern.Pattern, out pat))
         {
-            CheckTarget();
-            CheckNamed(id, expected, true);
+            if (expected != null)
+            {
+                try
+                {
+                    CheckNamed(id, expected, true);
+                    if (((ValuePattern)pat).Current.Value != (string)expected["value"])
+                        throw new Exception("The field changed.");
+                    CheckTarget(true);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { return new Dictionary<string, object> { { "reason", "target_changed" } }; }
+            }
+            else CheckTarget();
             ((ValuePattern)pat).SetValue(text);
             CheckCancel();
             return "set";
         }
-        if (expected != null) throw new Exception("No supported native value operation on this named control.");
+        if (expected != null) return new Dictionary<string, object> { { "reason", "stale_hit" } };
         CheckTarget();
         var window = GetForegroundWindow();
         el.SetFocus();

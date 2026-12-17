@@ -88,6 +88,8 @@ export interface Watch {
   hook(id: string, name: string, input: unknown, output: unknown, isError: boolean): HookAnswer
   /** A tool's result from the message stream; ignored when its hook already reported it. */
   result(id: string, output: unknown, isError: boolean): void
+  /** The runtime skipped this planned call without dispatching it. */
+  skipped?(id: string): void
   text(delta: string): void
   readonly paused: Pause | null
   /** The reply ended: a judge still reading is cancelled. */

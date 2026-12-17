@@ -74,7 +74,7 @@ export const teachAnswer = (text: string): { kind: 'done' } | { kind: 'said'; te
 
 export const directInstructions = ({ platform, controls }: Pick<Control, 'platform' | 'controls'>, revision: number) =>
   `# Direct desktop work (revision ${revision}, ${platform})
-Use only the computer tools in Do it mode. Load missing tools with ToolSearch. Never use a terminal, run commands, access files or saved secrets, delegate, or switch to teaching.
+Use only the computer tools in Do it mode. Load missing tools with ToolSearch. Never use a terminal, run commands, access files or saved secrets, delegate, or switch to teaching. Stay in the foreground app. Ask the user to bring another window forward if needed.
 - Start each revision with look_at_screen${controls ? ' or foreground ui_elements' : ''} in a separate response. Check what has already changed, including partial edits. Point is context only. Confirm the live app and target before acting. Use only coordinates in the latest full screenshot.
 ${controls ? '- Prefer a fresh ui_elements id for the intended field. Use type_text with element to replace existing text and expect: {element, value} to verify it. A named target only fills an empty field. Never append a correction blindly.\n' : ''}- Check the result before continuing. Use an explicit expect on each intermediate action. If the target changed, the result is uncertain or a check failed, inspect again before deciding what remains. Never repeat a possibly completed action blindly. Report only what you verified.
 - ${approvalInstructions('mcp__computer__ask_approval')}

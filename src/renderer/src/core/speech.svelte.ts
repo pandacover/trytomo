@@ -9,6 +9,8 @@ export class Speech {
   private frame = 0
   private generation = 0
   private source = $state.raw<Draft>()
+  private target?: Draft['target']
+  private pointRevision = 0
   busy = $derived(this.phase !== 'idle')
   get locked() { return this.busy && this.source === this.orb.draft }
 
@@ -19,6 +21,8 @@ export class Speech {
     const generation = ++this.generation
     // Keep the original draft, including the session and revision, through async permission and STT.
     this.source = this.orb.draft
+    this.target = { ...this.source.target }
+    this.pointRevision = this.orb.pointRevision
     this.phase = 'starting'
     this.orb.error = ''
     try {
@@ -54,7 +58,15 @@ export class Speech {
       const text = (await this.stt.transcribe(data, mime)).trim()
       if (generation !== this.generation) return
       if (!text) throw new Error('No speech detected. Try again.')
+      const target = this.target
+      const changed = !target || ('sessionId' in target
+        ? !('sessionId' in draft.target) || target.sessionId !== draft.target.sessionId || target.expectedRevision !== draft.target.expectedRevision
+        : !('mode' in draft.target) || target.mode !== draft.target.mode || (target.mode === 'desktop' && this.pointRevision !== this.orb.pointRevision))
       this.cancel()
+      if (changed) {
+        this.orb.error = 'The voice target changed. Review the target and repeat your instruction.'
+        return
+      }
       const append = !!draft.text.trim()
       draft.text = append ? draft.text.trimEnd() + ' ' + text : text
       // Don't send over an existing draft or change the user's selection after they switch.

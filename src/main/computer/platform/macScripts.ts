@@ -167,10 +167,11 @@ export const MAC_RESOLVE = `
   // coordinate fallback could press another control or replace a new draft.
   if (named) {
     const fresh = readControl(el,el.role(),label(el));
-    if (!fresh || fresh.disabled || ['type','name','x','y','width','height','checked','selected','expanded']
+    if (!fresh || fresh.disabled || ['nativeId','type','name','x','y','width','height','checked','selected','expanded']
         .some(key => fresh[key] !== named.expected[key])) return null;
     if (named.text !== undefined) {
-      if (fresh.value !== '' || fresh.valueTruncated) return null;
+      if (fresh.sensitive || named.expected.sensitive || named.expected.valueTruncated ||
+          typeof fresh.value !== 'string' || fresh.value !== named.expected.value || fresh.valueTruncated) return null;
       el.value = named.text;
     } else el.actions.byName('AXPress').perform();
   }

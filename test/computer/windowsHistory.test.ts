@@ -12,7 +12,7 @@ function section(start: string, end: string) {
   return HOST_CS.slice(from, to)
 }
 
-// Compile the host's actual key guard against a simulated UIA tree. There
+// Compile the host's actual input guards against a simulated UIA tree. There
 // are no native input functions in the fixture, even on a desktop runner.
 const fixture = `
 using System;
@@ -28,6 +28,8 @@ public static class HistoryTest {
     ${section('    static void PutValue(', '    static AutomationElement Element(')}
     ${section('    class ClickFailure', '    static bool ContainsPoint(')}
     ${section('    static string Str(', '\n}')}
+    ${section('    static void CheckNamed(', '    /**')}
+    ${section('    static object SetValue(', '    // ---------------------------------------------------------------- Windows Search')}
     static object Read(Data p) {
         switch ("focused") {
             ${section('            case "focused":', '            case "verifyCanvasStroke":')}
@@ -38,7 +40,7 @@ public static class HistoryTest {
         ControlType(string name) { ProgrammaticName = "ControlType." + name; }
         public static ControlType Window = new ControlType("Window"), Button = new ControlType("Button"),
             SplitButton = new ControlType("SplitButton"), MenuItem = new ControlType("MenuItem"),
-            Edit = new ControlType("Edit"), Document = new ControlType("Document");
+            Edit = new ControlType("Edit"), Document = new ControlType("Document"), ComboBox = new ControlType("ComboBox");
     }
     class AutomationElement {
         public int id, NativeWindowHandle, ProcessId = 42;
@@ -52,7 +54,8 @@ public static class HistoryTest {
         public static AutomationElement FocusedElement { get { return field; } }
         public object GetCurrentPropertyValue(int key, bool raw) { return modal; }
         public AutomationElement FindFirst(int scope, PropertyCondition c) { return sheet ? root : null; }
-        public bool TryGetCurrentPattern(int key, out object result) { result = new ValuePattern(); return true; }
+        public bool TryGetCurrentPattern(int key, out object result) { result = new ValuePattern(); return supportsValue; }
+        public void SetFocus() { throw new Exception("unexpected focus fallback"); }
     }
     class TreeWalker {
         public static TreeWalker RawViewWalker = new TreeWalker();
@@ -61,8 +64,17 @@ public static class HistoryTest {
     class ValuePattern {
         public const int Pattern = 1;
         public ValuePattern Current { get { return this; } }
-        public string Value = "private value";
+        public string Value { get { return value; } }
+        public void SetValue(string text) { writes++; value = text; }
     }
+    static string value = "private value";
+    static int writes;
+    static bool supportsValue = true;
+    static Data state;
+    static AutomationElement Element(int id, bool active) { return field; }
+    static object ElementState(int id) { return state; }
+    static void CheckField(AutomationElement el, IntPtr window) { throw new Exception("unexpected focus check"); }
+    static void TypeText(string text, AutomationElement el, IntPtr window) { throw new Exception("unexpected typing"); }
     class WindowPattern { public const int IsModalProperty = 1; }
     class TreeScope { public const int Children = 1; }
     class PropertyCondition { public PropertyCondition(int key, bool value) {} }
@@ -131,11 +143,31 @@ public static class HistoryTest {
         Require(Str(button,"name") == "Undo" && !button.ContainsKey("scopeId"), "verified command");
         check["hitId"] = "button";
         Require(true.Equals(Keys("ctrl+z", check)) && presses == 2, "verified button");
+
+        Reset();
+        value = "Paris";
+        var observed = new Data {{"id",7},{"nativeId","field-1"},{"name","City"},{"type","Edit"},
+            {"disabled",false},{"value",value}};
+        foreach (Action change in new Action[] {
+            () => state["nativeId"] = "field-2", () => state.Remove("nativeId"),
+            () => state["value"] = "Human edit", () => state.Remove("value"),
+            () => state["sensitive"] = true, () => state["valueTruncated"] = true,
+            () => state["disabled"] = true, () => state = null,
+            () => value = "Edit after cache refresh", () => supportsValue = false
+        }) {
+            state = new Data(observed);
+            value = "Paris";
+            change();
+            Require(SetValue(7, "Lyon", observed) is Data && writes == 0, "unobserved replacement");
+        }
+        supportsValue = true;
+        state = new Data(observed);
+        Require("set".Equals(SetValue(7, "Lyon", observed)) && writes == 1 && value == "Lyon", "verified replacement");
     }
 }
 `
 
-test.skipIf(process.platform !== 'win32')('Windows binds history to a stable focus, document and native window', () => {
+test.skipIf(process.platform !== 'win32')('Windows checks history scope and guarded field replacements against live UIA state', () => {
   expect(fixture).not.toMatch(/DllImport|static extern/)
   const dir = mkdtempSync(join(tmpdir(), 'tomo-history-'))
   try {

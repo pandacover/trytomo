@@ -280,11 +280,11 @@ export const replyHooks = (watch: Watch | null, steer: (() => string | null) | u
 
 const permit =
   (modules: readonly ToolModule[]): CanUseTool =>
-  async (name, input, { signal }) => {
+  async (name, input, { signal, toolUseID }) => {
     if (name === 'ToolSearch') return { behavior: 'allow', updatedInput: input }
     for (const m of modules) {
       const own = ownsTool(m, name)
-      const answer = m.canUseTool ? await m.canUseTool(name, input, signal) : null
+      const answer = m.canUseTool ? await m.canUseTool(name, input, signal, toolUseID) : null
       if (answer) return answer.behavior === 'allow' ? { updatedInput: input, ...answer } : answer
       if (own && !m.canUseTool) return { behavior: 'allow', updatedInput: input }
     }
@@ -590,8 +590,8 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             }
             for (const b of Array.isArray(content) ? content : []) {
               if (b.type === 'tool_result') {
-                // A skipped call never ran. It cannot be evidence that the bot is looping.
-                if (!b.skipped) watch?.result(b.tool_use_id, b.content, b.is_error ?? false)
+                if (b.skipped) watch?.skipped?.(b.tool_use_id)
+                else watch?.result(b.tool_use_id, b.content, b.is_error ?? false)
                 if (pendingCalls.delete(b.tool_use_id) && pendingCalls.size === 0) hooks.tool?.(false)
               }
               const step = b.type === 'tool_result' ? builtinCalls.get(b.tool_use_id) : undefined

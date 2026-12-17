@@ -40,6 +40,7 @@ If your shell sets `ELECTRON_RUN_AS_NODE=1`, unset it first. Otherwise Electron 
 | `bun test` | Runs the unit and integration tests. |
 | `bun scripts/bench.ts` | Measures local database, device status, stream parsing and renderer store latency on synthetic data. |
 | `bun scripts/bench-computer.ts --runs 5` | Runs synthetic desktop tasks and reports latency, calls, captures and accuracy. |
+| `bun scripts/bench-core.ts --runs 30` | Compares delegation, direct execution and direct execution with recovery using a scripted model and simulated form. |
 
 ### Try the Tomo Core prototype
 
@@ -56,7 +57,9 @@ The prototype uses a fresh local profile by default. Sign in there and enable **
 
 Click the orb to type or hold it to speak. Choose **Background** to draft a report from text you supply, **Do it** to work in the current app, or **Chat** to ask a separate question. **Point** attaches a screen target. On Linux it requires X11, a compositor and `CHAT_V2_LINUX_OVERLAY=1`. Use **Correct** to redirect the active edit or **Stop** to end only the selected session. Background and chat sessions use the model without desktop access. Orb history lasts for this run.
 
-To test the [Phase 1 scenario](docs/tomo-core-architecture.md#phase-1-working-prototype) with a scripted model and simulated desktop, run `bun run build` and then `node test/core/orb.mjs <path-to-playwright-core>`. Launch normally without the flag to return to the regular app.
+For a verifiable edit, name the field and value, for example “Fill City with Lyon.” If Tomo cannot verify an edit, check the document before retrying. Denying an action ends the task. If Stop cannot confirm that input was released, check for held keys or buttons and use **Retry release**. This does not resume the edit.
+
+To test the [Phase 1 scenario](docs/tomo-core-architecture.md#phase-1-working-prototype) with a scripted model and simulated desktop, run `bun run build` and then `node test/core/orb.mjs <path-to-playwright-core>`. The [synthetic benchmark results](docs/tomo-core-architecture.md#synthetic-comparison) cover routing, recovery and streaming. Launch normally without the flag to return to the regular app.
 
 ## Models and reasoning
 

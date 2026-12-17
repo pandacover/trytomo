@@ -1,4 +1,4 @@
-import { containsPath, movedBeyondClick, sameControl, samplePath, selectedTool, type PathInput } from './paths'
+import { containsPath, movedBeyondClick, sameControl, sameIdentity, samplePath, selectedTool, type PathInput } from './paths'
 import { Data, Effect } from 'effect'
 import type { ComputerTrace } from './trace'
 import type { DirectRevision } from './direct'
@@ -6,7 +6,7 @@ import { makeDispatch, type Input, type Delivery, type DispatchFailure } from '.
 import { DesktopInputError } from './platform/types'
 import type { FileHits, FocusedControl, Modifier, PathGuard, Platform, ScreenRect, Screenshot, SearchQuery, ShotOptions, UiElement, WindowInfo } from './platform/types'
 
-export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string; readonly decision?: DispatchFailure }> {}
+export class ControlError extends Data.TaggedError('ControlError')<{ readonly message: string; readonly decision?: DispatchFailure; readonly conflict?: boolean }> {}
 
 export class UserTookOver extends Data.TaggedError('UserTookOver')<{}> {}
 
@@ -28,6 +28,20 @@ const ZOOM_MIN = 8
 /** Bound the amount typed between focus, takeover and Stop checks. */
 export const TYPE_CHUNK = 16
 const MAX_NAMES = 2000
+// An unresponsive adapter must not hold the Stop UI open indefinitely. A
+// timeout only ends the wait. The physical gate stays closed until recovery.
+export const waitForRelease = async (pending: Set<Promise<unknown>>, budgetMs = 1200) => {
+  if (!pending.size) return true
+  const end = Date.now() + budgetMs
+  while (pending.size) {
+    const left = end - Date.now()
+    if (left <= 0) return false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([Promise.allSettled(pending), new Promise<void>(resolve => { timer = setTimeout(resolve, left) })])
+    clearTimeout(timer)
+  }
+  return true
+}
 
 export const whenAborted = (signal: AbortSignal): Effect.Effect<void> =>
   Effect.callback<void>((resume) => {
@@ -96,24 +110,66 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   // Interrupting an Effect stops waiting for its promise. The platform can
   // still be sending input, restoring focus or processing the cancellation.
   const pending = new Set<Promise<unknown>>()
+  let cancelFailed = false
+  let releaseFailed = false
+  let timedOut = false
+  const releaseUncertain = () => cancelFailed || releaseFailed || timedOut
   const native = <A>(operation: Promise<A>) => {
     pending.add(operation)
     const done = () => pending.delete(operation)
     void operation.then(done, done)
     return operation
   }
-  const interrupt = () => {
+  const nativeInput = <A>(operation: Promise<A>) => {
+    const start = generation
+    return native(operation.catch(error => {
+      // If the Effect was interrupted, dispatch may no longer be listening
+      // when an adapter reports an unknown outcome. Preserve that uncertainty.
+      if ((direct || start !== generation) && !(error instanceof DesktopInputError) &&
+          !(error instanceof Error && (error.name === 'Cancelled' || error.name === 'AbortError'))) cancelFailed = true
+      throw error
+    }))
+  }
+  const interrupt = (retry = false) => {
     generation++
-    if (p.cancel) native(p.cancel())
+    const recover = retry && !pending.size && !pathRelease
+    if (!p.cancel) {
+      if (recover) timedOut = false
+      return
+    }
+    try {
+      native(p.cancel().then(() => {
+        if (recover) cancelFailed = timedOut = false
+      }, () => { cancelFailed = true }))
+    } catch {
+      cancelFailed = true
+    }
+  }
+  const gesture = async (send: () => Promise<void>) => {
+    try {
+      await send()
+    } catch (error) {
+      // Abort after confirmed release and pre-press refusals are distinct
+      // from a failed mouse-up. A cancel acknowledgement cannot fix the latter.
+      if (!(error instanceof DesktopInputError) && !(error instanceof Error &&
+          (error.name === 'Cancelled' || error.name === 'AbortError' || /^(Cancelled|Pointer takeover)$/i.test(error.message))))
+        releaseFailed = true
+      throw error
+    }
   }
   const checkPoint = async (matches: (window: WindowInfo) => boolean, at?: { x: number; y: number }) => {
     const current = await (p.actualForeground?.() ?? p.foreground()).catch(() => null)
     if (!current || !matches(current) || (at && current.bounds && !containsPath(current.bounds, [at])))
       throw new DesktopInputError('target_changed')
   }
+  const fieldConflict = () => {
+    paused = true
+    shot = null
+    return new ControlError({ conflict: true, message: 'The field changed or could not be confirmed. Check the field and give a new request before continuing.' })
+  }
   const guarded = <A>(window: WindowInfo, op: Input, send: (delivery: Delivery) => Promise<A>): Act<A> => {
     const start = generation
-    const active = () => generation === start && mayAct() && !gate.signal.aborted && !held && !paused
+    const active = () => generation === start && mayAct() && !gate.signal.aborted && !held && !paused && !releaseUncertain()
     return authorizeInput(window, op, active, async delivery => {
       const initial = leftAt
       if (initial) {
@@ -129,7 +185,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       if (!active()) throw new DesktopInputError('target_changed')
       inputCount++
       try {
-        const result = await native(send(delivery))
+        const result = await nativeInput(send(delivery))
         trace?.input(false)
         return result
       } catch (e) {
@@ -141,9 +197,12 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         } else trace?.input(false)
         throw e
       }
-    }, mayInspect).pipe(Effect.mapError((decision): ControlError | UserTookOver => paused
-      ? new UserTookOver()
-      : new ControlError({ message: decision.message, decision })))
+    }, mayInspect).pipe(Effect.mapError((decision): ControlError | UserTookOver => {
+      if (paused) return new UserTookOver()
+      if (direct && op.kind === 'entry' && op.expected &&
+          (decision.reason === 'target_changed' || decision.reason === 'stale_hit')) return fieldConflict()
+      return new ControlError({ message: decision.message, decision })
+    }))
   }
   const names = new Map<number, string>()
   let gate = new AbortController()
@@ -161,14 +220,15 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   const dispatch = <A>(f: () => Promise<A>, at?: { x: number; y: number }) => lift(async signal => {
     const start = generation
     if (direct?.matchesPoint) await checkPoint(direct.matchesPoint, at)
-    if (signal.aborted || start !== generation || gate.signal.aborted || !mayAct() || held || paused) throw new Error('Input was interrupted.')
+    if (signal.aborted || start !== generation || gate.signal.aborted || !mayAct() || held || paused || releaseUncertain()) throw new Error('Input was interrupted.')
     inputCount++
     trace?.input(gate.signal.aborted)
-    return native(f())
+    return nativeInput(f())
   })
 
   const checkInput = Effect.gen(function* () {
     yield* checkpoint
+    if (releaseUncertain()) return yield* new ControlError({ message: 'Desktop release was not confirmed. Retry Stop or restart Tomo.' })
     if (!mayAct()) return yield* new ControlError({ message: 'Switched to Show me. Guide the user instead.' })
     if (held || paused) {
       paused = true
@@ -202,19 +262,28 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   const focused = () => p.controls !== false && p.focused && mayInspect() ? lift(() => p.focused!()).pipe(Effect.orElseSucceed(() => null)) : Effect.succeed(null)
   const preflight = Effect.gen(function* () {
     yield* pointer
+    const observed = direct?.observed()
+    if (observed && p.actualForeground) {
+      const actual = yield* lift(() => p.actualForeground!())
+      // foreground() looks behind Tomo. Permit handback from an approval
+      // only when the remembered window is still the observed one.
+      if (!sameWindow(observed, actual) && !sameWindow(observed, yield* lift(() => p.foreground())))
+        return yield* new ControlError({ message: 'The observed window changed. Ask the user to bring it forward.' })
+      yield* checkInput
+    }
     const fg = yield* lift(() => native(p.restoreFocus()))
     if (fg.blocked) return yield* new ControlError({
       message: `"${fg.title || fg.process}" is running as administrator, so Windows blocks Tomo's input to it. Tell the user; they can run Tomo as administrator to allow it.`
     })
     yield* checkFrame(fg)
-    const observed = direct?.observed()
-    if (direct?.matchesPoint ? !direct.matchesPoint(fg) : !shot && observed && !sameWindow(observed, fg))
+    if (direct?.matchesPoint ? !direct.matchesPoint(fg) : observed && !sameWindow(observed, fg))
       return yield* new ControlError({ message: 'The observed window changed. Inspect it again before acting.' })
     const prior = verified
     verified = null
     if (prior && (!mayInspect() || !(yield* prior(fg)))) {
       shot = null
       trace?.stale()
+      if (direct?.hasFields()) return yield* fieldConflict()
       return yield* new ControlError({ message: 'The verified target changed. No input was sent. Check the screen again.' })
     }
     yield* checkInput
@@ -239,10 +308,21 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       Effect.tap(() => Effect.sync(() => cursorAfter && leave(cursorAfter)))
     )
 
-  const resolveElement = (target: ElementTarget) => Effect.gen(function* () {
+  const liveElement = (id: number, entry = false) => Effect.gen(function* () {
+    const expected = direct?.element(id)
+    const current = expected && !expected.disabled && mayInspect() && p.elementState
+      ? yield* lift(() => p.elementState!(id)).pipe(Effect.orElseSucceed(() => null)) : null
+    if (!current || !expected || current.disabled || !sameControl(expected, current) ||
+      (entry && (current.sensitive || expected.sensitive || current.valueTruncated || expected.valueTruncated || current.value !== expected.value))) {
+      if (entry) return yield* fieldConflict()
+      return yield* new ControlError({ message: 'The selected control is stale or disabled. Inspect it again.' })
+    }
+    return { ...current }
+  })
+  const resolveElement = (target: ElementTarget, entry = false) => Effect.gen(function* () {
     const window = yield* preflight
     if (!mayInspect()) return yield* new ControlError({ message: 'Screen access is required to use a control id or named target. No input was sent.' })
-    if (typeof target === 'number') return { id: target, live: null, window }
+    if (typeof target === 'number') return { id: target, live: direct ? yield* liveElement(target, entry) : null, window }
     const live = yield* target(window)
     return { id: live.id, live: { ...live }, window }
   })
@@ -346,8 +426,8 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         return yield* new ControlError({ message: 'The window, permission or time limit changed. Check for partial strokes.' })
       let guard: PathGuard | undefined
       if (guarded) {
-        const area = yield* lift(() => p.elementState!(surface!))
-        const brush = yield* lift(() => p.elementState!(tool!))
+        const area = yield* direct ? liveElement(surface!) : lift(() => p.elementState!(surface!))
+        const brush = yield* direct ? liveElement(tool!) : lift(() => p.elementState!(tool!))
         if (!area || !brush || area.id !== surface || brush.id !== tool || area.disabled || brush.disabled ||
             !/^(document|canvas|textarea|image)$/i.test(area.type) || !selectedTool(brush) ||
             (prior && (!sameControl(prior.area, area) || !sameControl(prior.brush, brush))) ||
@@ -364,7 +444,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       // A racing Stop must wait for the native release before ownership can change.
       yield* dispatch(() => {
         progress.attempted++
-        return p.pointerPath!(samples, win, signal, guard)
+        return gesture(() => p.pointerPath!(samples, win, signal, guard))
       }).pipe(
         Effect.uninterruptible,
         Effect.catch((e): Act<void> => {
@@ -402,9 +482,12 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
   return {
     inputCount: () => inputCount,
     pathRelease: () => pathRelease,
+    releaseUncertain,
     idle: async () => {
-      if (pathRelease) await pathRelease
-      while (pending.size) await Promise.allSettled(pending)
+      if (pathRelease) native(pathRelease)
+      if (!pending.size) return !releaseUncertain()
+      if (!await waitForRelease(pending)) timedOut = true
+      return !releaseUncertain()
     },
     releaseTrace: () => { trace = undefined },
     bind: (act: () => boolean, inspect: () => boolean, timing?: ComputerTrace, attempt?: DirectRevision) => {
@@ -419,7 +502,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     },
     paused: () => paused,
     pointing: () => held,
-    interrupt,
+    interrupt: () => interrupt(),
     foreground: () => lift(() => p.foreground()),
     canReadForeground: !!p.actualForeground,
     actualForeground: () => lift(() => p.actualForeground?.() ?? p.foreground()),
@@ -429,7 +512,11 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       verified = null
       return false
     }),
-    elementState: (id: number) => p.controls !== false && p.elementState && mayInspect() ? lift(() => p.elementState!(id)) : Effect.succeed(null),
+    elementState: (id: number) => p.controls !== false && p.elementState && mayInspect()
+      ? lift(() => p.elementState!(id)).pipe(Effect.map(current => {
+        const expected = direct?.element(id)
+        return expected && (!current || current.sensitive || !sameIdentity(expected, current)) ? null : current
+      })) : Effect.succeed(null),
     checkFrame: () => lift(() => p.foreground()).pipe(Effect.flatMap(checkFrame)),
     checkInput,
     platform: p.name,
@@ -443,7 +530,10 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         verified = null
         const review = authorizeInput.beginReview()
         return takeShot(signal, SHOT_WIDTH).then(s => {
-          if (!signal.aborted) review(s.window)
+          if (!signal.aborted) {
+            review(s.window)
+            if (direct && s.cursor && !leftAt) leave(s.cursor)
+          }
           return s
         })
       }).pipe(
@@ -517,7 +607,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       yield* checkPress(window, [{x: x1, y: y1}, {x: x2, y: y2}])
       yield* pointer
       if (!mayInspect()) return yield* new ControlError({ message: 'Screen access changed during the gesture.' })
-      yield* dispatch(() => p.drag(x1, y1, x2, y2))
+      yield* dispatch(() => gesture(() => p.drag(x1, y1, x2, y2)))
       leave({ x: x2, y: y2 })
     }),
     scroll: (x: number, y: number, dy: number, dx: number): Act<void> => act(() => p.scroll(x, y, dy, dx), { x, y }),
@@ -526,7 +616,11 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
         const window = yield* preflight
         const parts = typeChunks(text, p.typeChunkSize, p.name === 'windows')
         const monitor = parts.length > 1 || submit
-        const field = monitor || target ? yield* focused() : null
+        const field = monitor || target || direct ? yield* focused() : null
+        // No caret API can prove what an existing selection would overwrite.
+        // A correction must bind to an observed id or a named empty field.
+        if (direct && (direct.revision > 1 || field?.valueTruncated || field?.value || direct.hasFields()))
+          return yield* new ControlError({ message: 'Use an observed field id or a named empty field. Blind typing could replace an existing edit.' })
         if (target) {
           if (!field || field.name.trim().toLowerCase() !== target.trim().toLowerCase())
             return yield* new ControlError({ message: 'The requested field does not have focus. No text was entered.' })
@@ -552,7 +646,9 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     submitField: (id: number, window: WindowInfo, expectedText?: string): Act<void> => Effect.gen(function* () {
       const field = yield* focused()
       const expected = names.get(id)
-      if (expected && field && field.name !== expected)
+      const identity = direct?.element(id)?.nativeId
+      if ((direct && (!field || !expected || (identity && field.id !== identity))) ||
+          (expected && field && field.name !== expected))
         return yield* new ControlError({ message: 'The intended field does not have focus. Enter was not pressed.' })
       yield* confirmEntry(window, field, expectedText)
       yield* guarded(window, { kind: 'keys', combo: 'enter' }, ({ keyCheck }) => p.keys('enter', keyCheck))
@@ -596,23 +692,25 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
       }),
     setValue: (target: ElementTarget, text: string, matchValue = false): Act<string> =>
       Effect.gen(function* () {
-        const { id, live, window } = yield* resolveElement(target)
+        const { id, live, window } = yield* resolveElement(target, true)
         const current = live ?? (matchValue && mayInspect() && p.elementState ? yield* lift(() => p.elementState!(id)) : null)
-        if (live && (!/^(Edit|TextField|TextArea|ComboBox)$/i.test(live.type) || live.value == null || live.valueTruncated || live.value.endsWith('…')))
+        if (direct && (!live || !direct.matchesField(window, live))) return yield* fieldConflict()
+        if (live && (!/^(Edit|TextField|TextArea|ComboBox)$/i.test(live.type) || live.sensitive || live.value == null || live.valueTruncated || live.value.endsWith('…')))
           return yield* new ControlError({ message: 'Cannot confirm a readable text field. No text was entered.' })
         if (matchValue && (!current || current.id !== id || current.disabled))
           return yield* new ControlError({ message: 'Could not confirm the target field. No text was entered.' })
         if (current && !current.valueTruncated && current.value === text && !text.endsWith('…')) return 'already set'
-        if (live && live.value !== '')
+        if (live && typeof target !== 'number' && live.value !== '')
           return yield* new ControlError({ message: 'The field has other text. Inspect it before replacing anything.' })
         // Only legacy macOS entry by id moves the cursor.
         const at = !live && p.name === 'macos' ? centre(current ?? (yield* lift(() => p.elementRect(id)))) : null
         if (current || at) yield* pointer
         const how = yield* guarded(window, { kind: 'entry', id, text, ...(live && { expected: live }) }, () => p.setValue(id, text, live ?? undefined))
+        if (live) direct?.wrote(window, live, text)
         if (at) leave(at)
         return how
       }),
-    elementRect: (id: number): Ctl<ScreenRect> => lift(() => p.elementRect(id)),
+    elementRect: (id: number): Ctl<ScreenRect> => direct ? liveElement(id) : lift(() => p.elementRect(id)),
     /** Map a point from the last screenshot to screen space and return the control there, if any. */
     elementAtImagePoint: (x: number, y: number): Ctl<{ point: { x: number; y: number }; rect: ScreenRect | null }> =>
       toScreen(x, y).pipe(
@@ -672,7 +770,7 @@ export const makeControl = (p: Platform, protect: ProtectCapture = (_, shoot) =>
     cancel: () => {
       gate.abort()
       // Also abort the host's in-flight step (a long type, a drag, a slow UI tree read).
-      interrupt()
+      interrupt(true)
     },
     resume: () => {
       if (gate.signal.aborted) gate = new AbortController()

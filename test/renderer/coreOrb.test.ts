@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import './svelteModules'
-import type { CoreCommand, CoreReceipt, CoreRun, CoreSnapshot } from '../../src/shared/core'
+import type { CoreCommand, CoreEvent, CoreReceipt, CoreRun, CoreSnapshot } from '../../src/shared/core'
 import type { ComputerWait } from '../../src/shared/computer'
 
 // Compile the renderer's runes as the other renderer store tests do, outside Node's typecheck.
@@ -28,19 +28,25 @@ const approval = { kind: 'approval', id: 'one', sessionId: 'edit', messageId: 'm
 
 function setup(initial: CoreRun[] = [], enabled = true) {
   const commands: CoreCommand[] = []
+  const removed: string[] = []
+  const requests: string[] = []
+  let rearm!: () => void
   const answers: Array<[string, boolean]> = []
-  let update!: (s: CoreSnapshot) => void
+  let update!: (s: CoreEvent) => void
   let event!: (e: unknown) => void
   const api = {
     chat: { onEvent(f: typeof event) { event = f; return () => {} } },
     computer: {
-      point: async () => true,
+      point: async (id: string) => { requests.push(id); return true },
       waiting: async (): Promise<ComputerWait> => null,
       approve: async (id: string, value: boolean) => { answers.push([id, value]) }
     }
   }
   const core = {
-    snapshot: async () => ({ enabled, seq: 0, runs: [] }),
+    onRearm(f: () => void) { rearm = f; return () => {} },
+    removePoint(id: string) { removed.push(id) },
+    retryRelease: async () => true,
+    snapshot: async (): Promise<CoreSnapshot> => ({ enabled, seq: 0, runs: [] }),
     onEvent(f: typeof update) { update = f; return () => {} },
     command: async (c: CoreCommand): Promise<CoreReceipt> => {
       commands.push(c)
@@ -59,7 +65,7 @@ function setup(initial: CoreRun[] = [], enabled = true) {
       level: () => 0, stop: async () => ({ data: new ArrayBuffer(1), mime: 'audio/webm' }), cancel() {}
     }))
   }
-  return { orb, core, commands, answers, publish, event, voice }
+  return { orb, core, api, commands, answers, publish, update, event, voice, removed, requests, rearm }
 }
 
 describe('Phase 1 orb', () => {
@@ -113,9 +119,9 @@ describe('Phase 1 orb', () => {
   })
 
   test('Point belongs exclusively to the Do it draft and survives review and denial', async () => {
-    const { orb, core, commands, event } = setup([background])
+    const { orb, core, commands, event, requests } = setup([background])
     await orb.point()
-    event({ type: 'point', active: false, attachments: [{ id: 'image' }, { id: 'note' }] })
+    event({ type: 'point', requestId: requests[0], active: false, attachments: [{ id: 'image' }, { id: 'note' }] })
     orb.draft.text = 'Fill it'
     orb.inspect(background)
     orb.compose('background')
@@ -206,4 +212,144 @@ describe('Phase 1 orb', () => {
       expect(orb.draft.text).toBe(cancel ? '' : 'Use Lyon')
     }
   })
+})
+
+describe('Point, voice and desktop recovery', () => {
+  const selection = (requestId: string | undefined, id: string) =>
+    ({ type: 'point', requestId, active: false, attachments: [{ id }, { id: id + '-note' }] })
+
+  test('failed, cancelled and refused replacement clear the first selection and block unscoped drafts', async () => {
+    for (const failure of ['missing', 'cancelled', 'unavailable', 'busy']) {
+      const { orb, event, requests, commands, removed, api, voice } = setup()
+      await orb.point()
+      event(selection(requests[0], 'first'))
+      expect(orb.points).toEqual(['first', 'first-note'])
+      if (failure === 'unavailable') api.computer.point = async () => { throw new Error('Unavailable') }
+      if (failure === 'busy') api.computer.point = async () => false
+      await orb.point()
+      expect(removed).toEqual(['first'])
+      expect(orb.points).toEqual([])
+      event(selection(requests[0], 'late-first'))
+      if (failure === 'missing' || failure === 'cancelled') {
+        expect(orb.pointing).toBeTrue()
+        event({ type: 'point', requestId: requests[1], active: false, attachments: [],
+          error: failure === 'missing' ? 'Could not identify the window.' : undefined })
+      }
+      event(selection(requests[1], 'late-second'))
+      expect(orb.pointing).toBeFalse()
+      expect(orb.blocked(orb.draft)).toBeTruthy()
+      const speech = voice(async () => 'Edit this window')
+      await speech.start()
+      expect(speech.phase).toBe('idle')
+      orb.draft.text = 'Edit this new window'
+      await orb.send()
+      expect(commands).toEqual([])
+      orb.removePoint() // explicit "Continue without Point"
+      await orb.send()
+      expect(commands).toHaveLength(1)
+      expect(commands[0]).not.toHaveProperty('attachmentIds')
+    }
+  })
+
+  test('a late failed start cannot override the replacement, and expiry and recovery invalidate only the selected mark', async () => {
+    const { orb, api, event, requests, rearm, commands } = setup()
+    const delayed = Promise.withResolvers<boolean>()
+    const start = api.computer.point
+    api.computer.point = async id => { await start(id); return delayed.promise }
+    const attempt = orb.point()
+    event(selection(requests[0], 'first'))
+    api.computer.point = start
+    await orb.point()
+    event(selection(requests[1], 'second'))
+    delayed.reject(new Error('Late failure'))
+    await attempt
+    event({ type: 'point', active: false, attachments: [], expiredId: 'first' })
+    expect(orb.points).toEqual(['second', 'second-note'])
+    expect(orb.blocked(orb.draft)).toBe('')
+    event({ type: 'point', active: false, attachments: [], expiredId: 'second' })
+    expect(orb.points).toEqual([])
+    expect(orb.blocked(orb.draft)).toContain('expired')
+    await orb.point()
+    rearm()
+    event(selection(requests[2], 'late'))
+    expect(orb.points).toEqual([])
+    expect(orb.blocked(orb.draft)).toContain('interrupted')
+    expect(commands).toEqual([])
+  })
+
+  test('voice cannot be sent against a replaced Point or a rebased correction', async () => {
+    for (const correction of [false, true]) {
+      const { orb, event, requests, commands, publish, voice } = setup(correction ? [desktop] : [])
+      if (correction) orb.correct(desktop)
+      else {
+        await orb.point()
+        event(selection(requests[0], 'first'))
+      }
+      const delayed = Promise.withResolvers<string>()
+      const speech = voice(() => delayed.promise)
+      await speech.start()
+      const pending = speech.finish()
+      if (correction) {
+        publish(run('edit', 'desktop', 2))
+        orb.draft.target = { sessionId: 'edit', expectedRevision: 2 }
+      } else {
+        await orb.point()
+        event(selection(requests[1], 'second'))
+      }
+      delayed.resolve('Edit City')
+      await pending
+      expect(orb.draft.text).toBe('')
+      expect(orb.error).toContain('target changed')
+      expect(commands).toEqual([])
+    }
+  })
+
+  test('a voice correction keeps the original revision and session', async () => {
+    const { orb, commands, voice } = setup([desktop])
+    orb.correct(desktop)
+    const speech = voice(async () => 'Use Lyon')
+    await speech.start()
+    await speech.finish()
+    expect(commands[0]).toMatchObject({ kind: 'correct', sessionId: 'edit', expectedRevision: 1, text: 'Use Lyon' })
+  })
+
+  test('retrying release after an uncertain stop or denied start never replays a command', async () => {
+    for (const denied of [true, false]) {
+      const { orb, core, commands, publish } = setup()
+      if (denied) {
+        core.command = async c => {
+          commands.push(c)
+          return { commandId: c.commandId, status: 'denied', releaseUncertain: true }
+        }
+        orb.compose('desktop')
+        orb.draft.text = 'Edit City'
+        await orb.send()
+      } else publish({ ...desktop, status: 'stopped', outcome: { state: 'uncertain', observations: 0,
+        verified: 0, unverified: 0, blocked: 0, failed: 0, skipped: 0 } })
+      expect(orb.needsRelease).toBeTrue()
+      core.retryRelease = async () => false
+      await orb.retryRelease()
+      expect(orb.needsRelease).toBeTrue()
+      core.retryRelease = async () => true
+      await orb.retryRelease()
+      expect(orb.needsRelease).toBeFalse()
+      expect(commands).toHaveLength(denied ? 1 : 0)
+    }
+  })
+})
+
+test('stream batches stay on their sessions, ignore duplicates and resync after a missing revision', async () => {
+  const { orb, core, update } = setup([chat, desktop, background])
+  const batch: CoreEvent = { seq: 4, from: 1, append: [['report', 'One two'], ['question', 'Three']] }
+  update(batch)
+  update(batch)
+  expect(orb.find('report').answer).toBe('One two')
+  expect(orb.find('question').answer).toBe('Three')
+  expect(orb.find('edit').answer).toBe('')
+  core.snapshot = async () => ({ enabled: true, seq: 7, runs: [{ ...desktop, revision: 2, answer: 'New' }] })
+  update({ seq: 6, from: 5, append: [['edit', 'old plan']] })
+  await Promise.resolve()
+  expect(orb.desktop).toMatchObject({ revision: 2, answer: 'New' })
+  update(batch)
+  expect(orb.desktop.answer).toBe('New')
 })

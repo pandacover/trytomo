@@ -145,6 +145,8 @@ input::placeholder { color: #777169; }
   border-radius: 14px;
   gap: 12px;
 }
+.live .desktop { position: sticky; top: 0; background: #fffefd; }
+.shortcut { padding: 0 12px 6px; }
 .stop { padding: 0 16px 0 11px; }
 .notice { padding: 6px 8px 6px 18px; gap: 12px; justify-content: space-between; flex: none; }
 .notice span { max-height: 62px; }

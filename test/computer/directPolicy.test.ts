@@ -25,8 +25,8 @@ describe('direct computer policy', () => {
     expect(mod.builtins).toEqual([])
     const listed = await client.listTools()
     const names = listed.tools.map((t) => t.name).sort()
-    expect(names).toEqual(['ask_approval', 'click', 'drag', 'focus_window', 'list_windows', 'look_at_screen', 'move_mouse', 'pointer_path', 'press_keys', 'scroll', 'type_text', 'ui_elements', 'wait'].sort())
-    for (const denied of ['open', 'find_files', 'reveal_file', 'remember', 'teach_step']) {
+    expect(names).toEqual(['ask_approval', 'click', 'drag', 'list_windows', 'look_at_screen', 'move_mouse', 'pointer_path', 'press_keys', 'scroll', 'type_text', 'ui_elements', 'wait'].sort())
+    for (const denied of ['focus_window', 'open', 'find_files', 'reveal_file', 'remember', 'teach_step']) {
       expect(names).not.toContain(denied)
       expect(await mod.canUseTool!(`mcp__computer__${denied}`, {}, signal())).toMatchObject({ behavior: 'deny' })
     }

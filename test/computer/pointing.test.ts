@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { Effect } from 'effect'
 import { makeControl } from '../../src/main/computer/control'
-import { MARK_BGRA, cropFor, describePoint, dipToInput, drawMark, frameFor, inputToDip, toImage, type PointDisplay } from '../../src/main/computer/pointing'
+import { MARK_BGRA, cropFor, describePoint, dipToInput, drawMark, frameFor, inputToDip, savePoint, toImage, type PointDisplay } from '../../src/main/computer/pointing'
 import { fakePlatform } from './fakes'
 
 // A 1920x1080 monitor at 100%, and to its right a 2560x1440 one at 150% (1707x960 DIPs).
@@ -234,4 +234,22 @@ describe('Point note', () => {
     expect(note).toContain('- Box: 256, 144 to 768, 432 (centre 512, 288, 512x288)')
     expect(note).toContain('bring the window there to the front first')
   })
+})
+
+test('Point rolls back a partial save and any files that finish after invalidation', async () => {
+  const files = ['image', 'note'].map(name => ({ name, mime: 'text/plain', data: new ArrayBuffer(1) }))
+  for (const failure of ['note', 'during-image', 'during-note']) {
+    const removed: string[] = []
+    const writes: string[] = []
+    let current = true
+    const saving = savePoint(files, async ({ name }) => {
+      if (name === failure) throw new Error('Could not save')
+      if (failure === 'during-' + name) current = false
+      writes.push(name)
+      return { id: name, name, kind: 'text', mime: 'text/plain', size: 1, video: null, messageId: null, createdAt: 0, analysis: null }
+    }, id => removed.push(id), () => current)
+    await expect(saving).rejects.toThrow()
+    expect(writes).toEqual(failure === 'during-note' ? ['image', 'note'] : ['image'])
+    expect(removed).toEqual(writes)
+  }
 })

@@ -225,7 +225,8 @@ export function makeLinuxAccess(ownerPid: number, owner: (raw?: boolean) => Prom
     // Keep the field as observed. A later read must not authorize replacing
     // a draft the user entered after that observation.
     const { owner, ...saved } = ids.get(id)
-    if (expected && (expected.id !== id || expected.value !== '' || expected.nativeId !== saved.nativeId))
+    if (expected && (expected.id !== id || expected.sensitive || expected.valueTruncated ||
+      expected.value == null || expected.nativeId !== saved.nativeId))
       throw new DesktopInputError('target_changed')
     return request<string>(owner, { op: 'set', expected: withoutId(expected ?? saved), text }, 2500, generation)
   }

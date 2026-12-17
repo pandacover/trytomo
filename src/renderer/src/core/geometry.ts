@@ -17,10 +17,14 @@ export function trackWindow(root: HTMLElement, core: Core) {
       const y = Math.floor(top)
       return { x, y, width: Math.ceil(right) - x, height: Math.ceil(bottom) - y }
     })
-    const next = JSON.stringify(rects)
+    const stop = root.querySelector<HTMLElement>('[data-desktop-stop]:enabled')
+    const box = stop?.getBoundingClientRect()
+    const stopSession = box && box.width && box.height && box.left >= 0 && box.top >= 0 &&
+      box.right <= innerWidth && box.bottom <= height ? stop?.dataset.desktopStop : undefined
+    const next = JSON.stringify([rects, stopSession])
     if (next !== hits) {
       hits = next
-      core.orbHits(rects)
+      core.orbHits(rects, stopSession)
     }
   }
   const resize = new ResizeObserver(measure)
@@ -31,12 +35,17 @@ export function trackWindow(root: HTMLElement, core: Core) {
     measure()
   }
   const observer = new MutationObserver(records => {
-    if (records.some(r => [...r.addedNodes, ...r.removedNodes].some(n => n instanceof Element))) observe()
+    if (records.some(r => r.type === 'attributes' || [...r.addedNodes, ...r.removedNodes].some(n => n instanceof Element))) observe()
   })
-  observer.observe(root, { childList: true, subtree: true })
+  observer.observe(root, { childList: true, subtree: true, attributeFilter: ['disabled', 'data-desktop-stop'] })
+  const off = core.onRearm(() => {
+    bounds = hits = ''
+    measure()
+  })
   observe()
   return {
     destroy() {
+      off()
       observer.disconnect()
       resize.disconnect()
       core.orbHits([])

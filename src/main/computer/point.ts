@@ -6,7 +6,7 @@ import type { OverlayPointHit, OverlayPointMark } from '../../preload/computer-o
 import type { ElectronOverlay } from './overlay'
 import type { Platform, PointHit, WindowInfo } from './platform/types'
 import { orAfter, sleep, within } from '../bounded'
-import { cropFor, describePoint, dipToInput, drawMark, inputToDip, type PointDisplay } from './pointing'
+import { cropFor, describePoint, dipToInput, drawMark, inputToDip, savePoint, type PointDisplay } from './pointing'
 
 /** A screen capture as raw BGRA pixels. */
 export interface Bitmap {
@@ -20,8 +20,10 @@ export interface PointerOptions {
   /** Null where computer use isn't supported: Point is off too. */
   readonly platform: Platform | null
   readonly attach: (file: NewAttachmentInput) => Promise<Attachment>
+  readonly discard: (id: string) => void
+  readonly busy?: () => boolean
   readonly orb?: () => BrowserWindow | undefined
-  readonly tell: (event: { active: boolean; attachments: Attachment[]; error?: string }, fromOrb?: boolean, target?: WindowInfo) => void
+  readonly tell: (event: { active: boolean; attachments: Attachment[]; error?: string; requestId?: string }, fromOrb?: boolean, target?: WindowInfo) => void
   readonly refocus?: () => void
   /** Captures a whole display; the default asks Electron's desktopCapturer. Tests pass a fake. */
   readonly capture?: (display: Display) => Promise<Bitmap>
@@ -83,6 +85,7 @@ export const makePointer = (o: PointerOptions) => {
   type Session = {
     display: Display
     from: 'chat' | 'overlay' | 'orb'
+    requestId?: string
     minimized: BrowserWindow[]
     dragging: boolean
     finishing: boolean
@@ -90,7 +93,8 @@ export const makePointer = (o: PointerOptions) => {
   }
   let session: Session | null = null
   /** A finished mark is being captured and saved; a new Point waits for it. */
-  let saving = false
+  let saving: Session | null = null
+  let generation = 0
   let escape = false
 
   const overlayContents = () => {
@@ -102,7 +106,10 @@ export const makePointer = (o: PointerOptions) => {
 
   const place = (display: Display) => {
     o.overlay.point(display)
-    const tell = () => send('computer-overlay:point', { display: display.id })
+    const current = ++generation
+    const tell = () => {
+      if (session && current === generation) send('computer-overlay:point', { display: display.id, generation })
+    }
     // The overlay window may only now have been made: its page hears it once loaded.
     const wc = overlayContents()
     if (wc?.isLoading()) wc.once('did-finish-load', () => void (session?.display.id === display.id && tell()))
@@ -114,7 +121,7 @@ export const makePointer = (o: PointerOptions) => {
     escape = on
     // Esc cancels even if the overlay didn't get focus; only for the moment Point is on.
     if (on) {
-      if (!globalShortcut.register('Escape', () => cancel())) escape = false
+      try { escape = globalShortcut.register('Escape', () => cancel()) } catch { escape = false }
     } else globalShortcut.unregister('Escape')
   }
 
@@ -132,7 +139,8 @@ export const makePointer = (o: PointerOptions) => {
     if (showChat) o.overlay.showChat()
   }
 
-  const start = (from: 'chat' | 'overlay' | 'orb'): boolean => {
+  const start = (from: 'chat' | 'overlay' | 'orb', requestId?: string): boolean => {
+    if (o.busy?.()) throw new Error('Stop the current desktop task before pointing.')
     if (session) return true
     if (saving) return false
     if (o.unavailable) throw new Error(o.unavailable)
@@ -149,6 +157,7 @@ export const makePointer = (o: PointerOptions) => {
     const s: Session = {
       display,
       from,
+      requestId,
       minimized,
       dragging: false,
       finishing: false,
@@ -168,22 +177,31 @@ export const makePointer = (o: PointerOptions) => {
       if (w && !w.isDestroyed()) w.focus()
       holdEscape(true)
     }
-    o.tell({ active: true, attachments: [] }, from === 'orb')
+    o.tell({ active: true, attachments: [], requestId }, from === 'orb')
     return true
   }
 
-  const cancel = () => {
+  const cancel = (user = true) => {
     const s = session
     if (!s || s.finishing) return
     end(s)
-    restore(s, s.from === 'chat')
-    if (s.from === 'overlay' && !headless) o.refocus?.()
-    o.tell({ active: false, attachments: [] }, s.from === 'orb')
+    restore(s, user && s.from === 'chat')
+    if (user && s.from === 'overlay' && !headless) o.refocus?.()
+    o.tell({ active: false, attachments: [], requestId: s.requestId }, s.from === 'orb')
+  }
+
+  const invalidate = () => {
+    if (session) cancel(false)
+    const s = saving
+    if (!s) return
+    saving = null
+    restore(s, false)
+    o.tell({ active: false, attachments: [], requestId: s.requestId }, s.from === 'orb')
   }
 
   /** Point from the chat: starts it, or cancels the one under way. True while it is on. */
-  const toggle = (from: 'chat' | 'overlay' | 'orb'): boolean => {
-    if (!session) return start(from)
+  const toggle = (from: 'chat' | 'overlay' | 'orb', requestId?: string): boolean => {
+    if (!session) return start(from, requestId)
     if (!session.finishing) cancel()
     return false
   }
@@ -204,13 +222,14 @@ export const makePointer = (o: PointerOptions) => {
       wanted = at
       return
     }
+    const current = generation
     looking = true
     try {
       const { info } = displayInfo(s.display)
       const input = dipToInput(info, { x: at.x, y: at.y, width: 0, height: 0 })
       // Bounded here too, so a platform call that never answers can't stop hover for the rest of the session.
       const hit = await orAfter(p.pointAt(input.x, input.y, HOVER_BUDGET_MS), HOVER_BUDGET_MS + GRACE_MS, null).catch(() => null)
-      if (session !== s || s.dragging) return
+      if (session !== s || current !== generation || s.dragging) return
       const c = hit?.control ?? null
       const reply: OverlayPointHit = { x: at.x, y: at.y, control: c ? { rect: inputToDip(info, c), label: label(c) } : null }
       send('computer-overlay:point-hit', reply)
@@ -226,17 +245,18 @@ export const makePointer = (o: PointerOptions) => {
     const s = session
     if (!s || s.finishing) return
     s.finishing = true
-    saving = true
-    const { info, all } = displayInfo(s.display)
+    saving = s
     const display = s.display
     const p = o.platform
     // The overlay goes first, so the capture shows the screen as the user saw it.
     end(s)
     try {
+      const { info, all } = displayInfo(display)
       const at = mark.rect ? { x: mark.rect.x + mark.rect.width / 2, y: mark.rect.y + mark.rect.height / 2 } : mark.point
       const inputAt = dipToInput(info, { ...at, width: 0, height: 0 })
       const picking = p?.pointAt ? orAfter(p.pointAt(inputAt.x, inputAt.y, FINISH_BUDGET_MS), FINISH_BUDGET_MS + GRACE_MS, null).catch(() => null) : Promise.resolve(null)
       await sleep(headless ? 0 : 160)
+      if (saving !== s) return
       const [shot, found] = await Promise.all([
         // A capture that never returns would leave pointing stuck as saving.
         within(capture(display), CAPTURE_MS, 'Capturing the screen').then(
@@ -245,12 +265,14 @@ export const makePointer = (o: PointerOptions) => {
         ),
         picking
       ])
+      if (saving !== s) return
+      if (s.from === 'orb' && !shot.ok) throw shot.e
       // A box is about the area: the window under it, not one control.
       const hit: PointHit | null = found && mark.rect ? { ...found, control: null } : found
       const control = hit?.control ? inputToDip(info, hit.control) : null
       const area = cropFor({ point: mark.point, rect: mark.rect }, control, info.bounds)
       const name = `point-${stamp()}`
-      const out: Attachment[] = []
+      const files: NewAttachmentInput[] = []
       let error: string | undefined
       if (shot.ok) {
         const k = shot.b.width / info.bounds.width
@@ -261,7 +283,7 @@ export const makePointer = (o: PointerOptions) => {
         const png = nativeImage
           .createFromBitmap(Buffer.from(part.bgra.buffer, part.bgra.byteOffset, part.bgra.byteLength), { width: part.width, height: part.height })
           .toPNG()
-        out.push(await o.attach({ name: `${name}.png`, mime: 'image/png', data: png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer }))
+        files.push({ name: `${name}.png`, mime: 'image/png', data: png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer })
       } else error = `Couldn't capture the screen, so only the coordinates were added: ${message(shot.e)}`
       const note = describePoint({
         image: shot.ok ? `${name}.png` : 'No image',
@@ -273,33 +295,41 @@ export const makePointer = (o: PointerOptions) => {
         crop: dipToInput(info, area),
         hit
       })
-      out.push(await o.attach({ name: `${name}.md`, mime: 'text/markdown', data: new TextEncoder().encode(note).buffer as ArrayBuffer }))
-      o.tell({ active: false, attachments: out, ...(error ? { error } : {}) }, s.from === 'orb', hit?.window)
+      files.push({ name: `${name}.md`, mime: 'text/markdown', data: new TextEncoder().encode(note).buffer as ArrayBuffer })
+      const out = await savePoint(files, o.attach, o.discard, () => saving === s)
+      if (saving !== s) {
+        for (const file of out) o.discard(file.id)
+        return
+      }
+      o.tell({ active: false, attachments: out, requestId: s.requestId, ...(error ? { error } : {}) }, s.from === 'orb', hit?.window)
     } catch (e) {
-      o.tell({ active: false, attachments: [], error: `Couldn't add the mark: ${message(e)}` }, s.from === 'orb')
+      if (saving === s)
+        o.tell({ active: false, attachments: [], requestId: s.requestId, error: `Couldn't add the mark: ${message(e)}` }, s.from === 'orb')
     } finally {
-      saving = false
-      restore(s, s.from !== 'orb')
+      if (saving === s) {
+        saving = null
+        restore(s, s.from !== 'orb')
+      }
     }
   }
 
-  ipcMain.on('computer-overlay:point-hover', (e, at: { x: number; y: number }) => {
-    if (!fromOverlay(e.sender) || !session || typeof at?.x !== 'number' || typeof at?.y !== 'number') return
+  ipcMain.on('computer-overlay:point-hover', (e, at: { x: number; y: number }, current) => {
+    if (current !== generation || !fromOverlay(e.sender) || !session || typeof at?.x !== 'number' || typeof at?.y !== 'number') return
     void look({ x: at.x, y: at.y })
   })
-  ipcMain.on('computer-overlay:point-dragging', (e, on: boolean) => {
-    if (fromOverlay(e.sender) && session) session.dragging = on === true
+  ipcMain.on('computer-overlay:point-dragging', (e, on: boolean, current) => {
+    if (current === generation && fromOverlay(e.sender) && session) session.dragging = on === true
   })
-  ipcMain.on('computer-overlay:point-done', (e, mark: OverlayPointMark) => {
-    if (!fromOverlay(e.sender) || !session) return
+  ipcMain.on('computer-overlay:point-done', (e, mark: OverlayPointMark, current) => {
+    if (current !== generation || !fromOverlay(e.sender) || !session) return
     const n = (v: unknown) => typeof v === 'number' && Number.isFinite(v)
     if (!mark || !n(mark.point?.x) || !n(mark.point?.y)) return
     const r = mark.rect
     const rect = r && n(r.x) && n(r.y) && n(r.width) && n(r.height) && r.width > 0 && r.height > 0 ? { x: r.x, y: r.y, width: r.width, height: r.height } : null
     void finish({ point: { x: mark.point.x, y: mark.point.y }, rect })
   })
-  ipcMain.on('computer-overlay:point-cancel', (e) => {
-    if (fromOverlay(e.sender)) cancel()
+  ipcMain.on('computer-overlay:point-cancel', (e, current) => {
+    if (current === generation && fromOverlay(e.sender)) cancel()
   })
   o.overlay.onPointPress(() => {
     try {
@@ -309,10 +339,13 @@ export const makePointer = (o: PointerOptions) => {
     }
   })
   // Losing the overlay must release global Esc and restore the chat windows.
-  o.overlay.onPageLost(() => cancel())
-  ipcMain.handle('computer:point', (event): IpcResult<boolean> => {
+  o.overlay.onPageLost(invalidate)
+  ipcMain.handle('computer:point', (event, requestId?: string): IpcResult<boolean> => {
     try {
-      return { ok: true, value: toggle(o.orb?.()?.webContents === event.sender ? 'orb' : 'chat') }
+      const fromOrb = o.orb?.()?.webContents === event.sender && event.senderFrame === event.sender.mainFrame
+      if (fromOrb ? !requestId || typeof requestId !== 'string' || requestId.length > 128 : requestId !== undefined)
+        throw new Error('Point is unavailable. Try again from the orb.')
+      return { ok: true, value: toggle(fromOrb ? 'orb' : 'chat', requestId) }
     } catch (e) {
       return { ok: false, error: { tag: 'PointError', message: message(e) } }
     }
@@ -321,8 +354,10 @@ export const makePointer = (o: PointerOptions) => {
   return {
     start,
     cancel,
+    invalidate,
     active: () => session !== null,
     dispose: () => {
+      saving = null
       if (session) end(session)
       for (const c of ['hover', 'dragging', 'done', 'cancel']) ipcMain.removeAllListeners(`computer-overlay:point-${c}`)
       ipcMain.removeHandler('computer:point')

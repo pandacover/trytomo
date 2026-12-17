@@ -1,3 +1,4 @@
+import type { Attachment, NewAttachmentInput } from '@shared/types'
 import { SHOT_WIDTH } from './control'
 import type { PointHit, ScreenRect } from './platform/types'
 
@@ -200,4 +201,25 @@ export const describePoint = (o: {
     lines.push('Take a look_at_screen before acting and check the spot is still there; if the screen has changed, find it again from the image.')
   }
   return `${lines.join('\n')}\n`
+}
+
+/** The image and note belong to one mark. A failed or obsolete save owns neither file. */
+export async function savePoint(
+  files: NewAttachmentInput[],
+  attach: (file: NewAttachmentInput) => Promise<Attachment>,
+  discard: (id: string) => void,
+  current: () => boolean
+) {
+  const saved: Attachment[] = []
+  try {
+    for (const file of files) {
+      if (!current()) throw new Error('Point cancelled.')
+      saved.push(await attach(file))
+    }
+    if (!current()) throw new Error('Point cancelled.')
+    return saved
+  } catch (error) {
+    for (const file of saved) discard(file.id)
+    throw error
+  }
 }

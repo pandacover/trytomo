@@ -11,14 +11,16 @@ import { authWith } from '../services/Chat'
 import { Db } from '../services/Db'
 import { SettingsStore } from '../services/SettingsStore'
 import type { CoreExecutor } from './contracts'
+import { desktopMemory, desktopWatch } from './recovery'
 
 const instructions = {
   chat: 'Answer the user directly. You have only this request and no tools or desktop access.',
   background: 'Complete this independent background task using the supplied information. You have no tools or desktop access. State any limits on what you can verify.',
-  desktop: 'Apply the user’s corrections in order, with the latest taking precedence. Verify each edit against the live result. If you cannot verify the target or outcome, stop and explain what remains uncertain.'
+  desktop: 'Apply the user’s corrections in order, with the latest taking precedence. Verify each edit against the live result. For text entry include expect.value and the same element or named target. If you cannot verify the target or outcome, stop and explain what remains uncertain.'
 }
 
-export const makeCoreExecutor = Effect.gen(function* () {
+/** The benchmark can disable recovery while keeping all dispatch and completion checks. */
+export const makeCoreExecutorWith = ({ recovery }: { recovery: boolean }) => Effect.gen(function* () {
   const db = yield* Db
   const agent = yield* Agent
   const computer = yield* ComputerUse
@@ -26,13 +28,18 @@ export const makeCoreExecutor = Effect.gen(function* () {
   const attachments = yield* Attachments
 
   const execute: CoreExecutor = async attempt => {
-    const { signal, sessionId, kind, attachmentIds } = attempt
-    signal.throwIfAborted()
+    const { sessionId, kind, attachmentIds } = attempt
+    attempt.signal.throwIfAborted()
     const desktop = kind === 'desktop'
     if (!desktop && attachmentIds.length) throw new Error('Point is only available for desktop tasks.')
     if (desktop && !computer.supported) throw new Error('Computer use is unavailable on this desktop.')
 
+    const memory = desktop ? attempt.memory ?? desktopMemory() : undefined
+    const timeout = memory && AbortSignal.timeout(Math.max(0, memory.deadline - Date.now()))
+    const signal = timeout ? AbortSignal.any([attempt.signal, timeout]) : attempt.signal
+    const monitor = memory && desktopWatch({ ...attempt, signal }, memory, recovery)
     const messageId = randomUUID()
+    let complete = false
     let endDesktop: (() => Promise<void>) | undefined
     let unsubscribe: (() => void) | undefined
     const activity = (label: string | null) => {
@@ -64,7 +71,10 @@ export const makeCoreExecutor = Effect.gen(function* () {
           approved = yield* computer.ask(
             { sessionId, messageId }, 'Share this Point mark?', 'Send the selected screen area and target details to the model for this task.'
           )
-          if (!approved) throw new Error('Sharing the Point mark was denied.')
+          if (!approved) {
+            monitor?.deny()
+            throw new Error('Sharing the Point mark was denied.')
+          }
         }
         const checkAccess = () => {
           const verdict = screenAccess()
@@ -85,18 +95,26 @@ export const makeCoreExecutor = Effect.gen(function* () {
       }
       prompt.push({ type: 'text', text: desktop ? modeTag('do', attempt.text) : attempt.text })
       for (const correction of attempt.corrections) prompt.push({ type: 'text', text: `User correction: ${correction}` })
+      if (memory?.checkpoint?.verified) {
+        const { revision, verified } = memory.checkpoint
+        prompt.push({ type: 'text', text: `Revision ${revision} verified ${verified} field ${verified === 1 ? 'edit' : 'edits'}. Reinspect before editing. Do not replay prior actions.` })
+      }
+      if (recovery && memory?.failures) {
+        const calls = memory.failures === 1 ? 'call' : 'calls'
+        prompt.push({ type: 'text', text: `Previous revisions encountered ${memory.failures} unsuccessful ${calls}. Recheck the current state. Change approach instead of repeating a failed action.` })
+      }
 
       const direct: ToolModuleFactory = ctx => {
         signal.throwIfAborted()
         const module = computer.module(ctx, {
-          direct: { revision: attempt.revision, window: attempt.targetWindow },
+          direct: { revision: attempt.revision, window: attempt.targetWindow, matchesCorrection: monitor!.matchesCorrection },
           intervention: () => signal,
           stop: attempt.stop,
           mode: () => 'do',
           decide: currentRule
         })
         endDesktop = module.end
-        return module
+        return monitor!.guard(module)
       }
       if (desktop) {
         unsubscribe = computer.onDoing(event => {
@@ -111,16 +129,18 @@ export const makeCoreExecutor = Effect.gen(function* () {
         profile: '',
         prompt,
         session: { id: randomUUID(), persist: false, baseCost: 0, resume: null },
-        modules: desktop ? [direct] : []
+        modules: desktop ? [direct] : [],
+        watch: monitor?.watch
       }
       const hooks: ReplyHooks = {
         text: delta => {
           if (!signal.aborted) attempt.textDelta(delta)
         },
         retry: count => activity(count ? 'Reconnecting' : null),
-        step: async () => {},
+        step: async step => monitor?.step(step),
         attach: async () => {},
-        checkpoint: () => {}
+        // Core does not persist or resume provider transcripts. Keep only local progress.
+        checkpoint: () => monitor?.checkpoint()
       }
       signal.throwIfAborted()
       const result = yield* Effect.tryPromise({
@@ -131,15 +151,27 @@ export const makeCoreExecutor = Effect.gen(function* () {
     })
 
     try {
+      if (memory?.exhausted) throw new Error('Desktop recovery limit reached. Check the target and start a new task.')
+      if (memory && memory.deadline <= Date.now()) throw new Error('Desktop time limit reached.')
       // Interrupt the wait even if a provider ignores cancellation. The driver
       // also receives the original signal, fencing the module synchronously.
       await Effect.runPromise(run, { signal })
+      complete = true
+    } catch (cause) {
+      if (timeout?.aborted) throw new Error('Desktop time limit reached. Check the current state before trying again.')
+      throw cause
     } finally {
       unsubscribe?.()
       // Join the same idempotent cleanup as ComputerUse's abort listener. The
       // next revision must wait for native input release, even on driver timeout.
-      await endDesktop?.()
+      try {
+        await endDesktop?.()
+      } finally {
+        if (monitor) attempt.report?.(monitor.outcome(complete, computer.releaseUncertain()))
+      }
     }
   }
   return execute
 })
+
+export const makeCoreExecutor = makeCoreExecutorWith({ recovery: true })
