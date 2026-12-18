@@ -26,7 +26,7 @@ Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-i
 
 A short typing chunk can finish after Stop. Synthetic or remote input may not trigger takeover.
 
-Each attempt has a fresh model session and limits of 40 model turns and five minutes. Tomo reuses one WebSocket for the attempt, sending just the latest tool result when the prior context still matches. It sends the current history again when masking action arguments or removing older screenshots changes that context. If the connection fails, Tomo can continue over streaming HTTP with the same sign-in.
+Each attempt starts a fresh model session. The terminal runner limits attempts to five minutes with no fixed turn count. Tomo reuses one WebSocket for the attempt, sending just the latest tool result when the prior context still matches. It sends the current history again when masking action arguments or removing older screenshots changes that context. If the connection fails, Tomo can continue over streaming HTTP with the same sign-in.
 
 On Windows, Tomo can inspect open windows with Win+Tab and search with Win+S. On macOS, it can switch apps with Cmd+Tab, cycle windows with Cmd+Backquote and search Spotlight with Cmd+Space. On both platforms, Tomo is prompted to prefer identifiable open apps, check search results by name before launching and confirm the relevant account or profile.
 

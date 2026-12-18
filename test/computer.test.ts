@@ -53,6 +53,25 @@ function fixture(...responses: Responder[]) {
   }
 }
 
+test('both desktops keep guidance for continuing existing work after a screenshot or a stalled batch', async () => {
+  for (const platform of ['macos', 'windows'] as const) {
+    const f = fixture(look(), batch(
+      { kind: 'click', x: 50, y: 50, expect: { focus: 'Name' } },
+      { kind: 'type_text', text: 'Next' }
+    ), text('Which item should I use?'))
+    f.request.open = async () => ({ ...f.desktop, platform, verify: async () => mismatch })
+    await f.run()
+    expect(f.api.requests).toHaveLength(3)
+    expect(f.api.requests[2]!.body.input.at(-1).output[0].text).toContain('Skipped 1')
+    for (const { body } of f.api.requests) {
+      expect(body.instructions).toContain('inspect an existing example')
+      expect(body.instructions).toContain('first unfinished')
+      expect(body.instructions).toMatch(/reversible change.*[Vv]erify/)
+      expect(body.instructions).toContain('specific question')
+    }
+  }
+})
+
 test('each model request gets Windows navigation and verification advice', async () => {
   const f = fixture(look(), text('Ready.'))
   await f.run()
@@ -257,6 +276,19 @@ test('Mac readiness replies gate verification, queued input and automatic screen
   expect(JSON.stringify(f.api.requests)).not.toContain('Ada')
 }, 15_000)
 
+test('the desktop runner passes the turn 40 screenshot to the next request and continues', async () => {
+  const f = fixture(...Array.from({ length: 39 }, look), action('click', { x: 20, y: 30 }),
+    action('press_keys', { combo: 'Escape' }), text('Checked.'))
+  await f.run()
+  expect(f.api.requests).toHaveLength(42)
+  const result = f.api.requests[40]!.body.input.at(-1).output
+  expect(result[0].text).toContain('click sent')
+  expect(result.at(-1).type).toBe('input_image')
+  expect(f.sent.at(-2)).toEqual({ kind: 'press_keys', keys: ['escape'] })
+  expect(f.answer()).toBe('Checked.')
+  expect(f.closed()).toBe(true)
+})
+
 test('single inputs return an automatic frame, and look_at_screen still refreshes it', async () => {
   const p = { x: 20, y: 30 }
   const f = fixture(look(), action('move_mouse', p), action('click', p), type('Blue moon'),
@@ -278,7 +310,9 @@ test('single inputs return an automatic frame, and look_at_screen still refreshe
   const first = f.api.requests[0]!.body
   expect(first.tools.map((t: { name: string }) => t.name).sort()).toEqual(
     ['mcp__computer__computer', 'mcp__computer__look_at_screen'])
-  expect(first).toMatchObject({ model: 'gpt-6.1-terra', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
+  for (const { body } of f.api.requests) {
+    expect(body).toMatchObject({ model: 'gpt-6.1-terra', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
+  }
   expect(first.tools.find((t: { name: string }) => t.name === 'mcp__computer__computer')
     .parameters.properties.actions).toMatchObject({ type: 'array', minItems: 1 })
   expect(first.store).toBe(false)
@@ -294,6 +328,7 @@ test('no input permission, even when the model claims success', async () => {
   await f.run()
   expect(f.api.requests[0]!.body.instructions).toContain('not authorized')
   expect(f.api.requests[0]!.body.instructions).not.toContain('Win+S')
+  expect(f.api.requests[0]!.body.instructions).not.toContain('reversible change')
   expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
   expect(f.api.requests[2]!.body.input.at(-1).output).toContain('permission unavailable')
   expect(f.answer()).toBe('Done!')

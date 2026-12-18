@@ -63,7 +63,7 @@ function reply(request: ComputerRequest, desktop: Desktop, model: string, signal
   const agent = makeAgent({
     query: ({ prompt, options }) => query({
       prompt, options: {
-        ...options, tools: [], maxTurns: 40, websocket: true, parallelToolCalls: false,
+        ...options, tools: [], websocket: true, parallelToolCalls: false,
         onDiagnostic: request.diagnostics?.record
       }
     }),

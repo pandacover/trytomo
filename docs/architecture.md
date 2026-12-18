@@ -2,7 +2,7 @@
 
 **One assistant, one ongoing conversation.** You can ask a question, watch Tomo work, correct it and come back later. Changing the model, switching apps or asking about something else should leave unfinished work intact.
 
-**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. **Next** we need to learn why native verification misses valid targets and how Tomo should recover. Live guidance and continuity across attempts are still ahead.
+**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. Live guidance and continuity across attempts are still ahead. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
 
 ## Decision register
 
@@ -11,9 +11,9 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | Record | Status | Delivery |
 | --- | --- | --- |
 | [0001 · Visible, on-demand desktop use](decisions/0001-desktop-first.md) | Accepted | Terminal runner on both platforms |
-| [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | Live MacBook runs showed voluntary refreshes and recovery from missing Spotlight baselines. Three attempts ended before extending the existing titles |
+| [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | A MacBook attempt completed one staggered phrase in 39 turns. Continuation past turn 40 has been tested offline |
 | [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Planned direction | Driver hooks exist. Interactive feature deferred |
-| [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only |
+| [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only. A duplicate screenshot counted toward the cutoff that removed the transcript in a MacBook run |
 
 ## How the pieces fit
 
@@ -38,9 +38,9 @@ The current runner cannot yet preserve the task across takeover. Its local diagn
 
 ## Where to pick up
 
-Suggested investigations, in order, using equivalent disposable workflows on Windows and macOS.
+The latest proposal is to start with an offline [pause and resume scenario](decisions/0003-steering.md) that preserves manual edits across attempts. This priority remains open. The following investigations also remain useful on equivalent disposable workflows on Windows and macOS.
 
-1. **Test persistence with a reference.** In the [MacBook captioning attempts](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18), the model stopped while it still had the source image. Check whether it can inspect an existing example, identify the next unfinished item and try one reversible step while preserving prior work. Compare completion and unintended changes.
+1. **Test persistence with a reference.** In the [successful single-phrase MacBook attempt](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18), Terra High reused three distinct title positions and the user confirmed the timing. Repeat with a second phrase to check whether the spacing and timing generalize. The full transcript remains untested with the new settings.
 2. **Test recovery.** Compare stopping for a fresh model decision with optimistic continuation for predictable low-risk inputs. Measure wrong-target actions, completion, extra turns and time. The continuation policy is open.
 3. **Test reference retention.** Repeat a cross-app edit after the source leaves recent images. Measure accuracy and cost.
 4. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.

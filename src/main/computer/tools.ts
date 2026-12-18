@@ -21,7 +21,13 @@ const navigation = {
   macos: 'Use Cmd+Space to open Spotlight. Put expect {mode: "transition", application: "Spotlight", role: "text_field", editable: true, focused: true} on Cmd+Space, then type the app name in the same batch. Use Cmd+Tab to switch apps and Cmd+Backquote to cycle windows in the same app. Use Cmd for standard shortcuts like Cmd+A.'
 }
 
-const actionInstructions = (platform: DesktopPlatform) => `Use pixel coordinates in the returned image, measured from its top left.
+const actionInstructions = (platform: DesktopPlatform) => `When the user asks you to act, keep working toward the requested outcome while a safe, useful step is available. A reply without a tool call ends this attempt.
+If an edit seems risky, investigate without changing the work. For example, select an item and open its properties to read its contents and settings. Use what you learn to choose the next step.
+When continuing prior work, inspect an existing example and compare it with the source to find the first unfinished part. Preserve completed work and match the demonstrated pattern. Revisit the source if details are missing.
+Once the target and method are clear, start with a small reversible change where possible. Verify the result against the request, then continue through the remaining work. If a step fails, check for partial changes and adapt.
+If blocked, explain what you checked and what remains. When a decision or permission is needed from the user, ask a specific question.
+
+Use pixel coordinates in the returned image, measured from its top left.
 Prefer an already open app or a target you can confidently identify. Never guess at unlabeled icons. ${navigation[platform]}
 End the batch after typing the app name. Check the returned screenshot for an app result with the right name before launching. After opening or switching windows, verify the target and any relevant account or profile before acting.
 Tab and Shift+Tab commonly move focus between controls. Escape often dismisses a menu.
