@@ -11,7 +11,7 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | Record | Status | Delivery |
 | --- | --- | --- |
 | [0001 · Visible, on-demand desktop use](decisions/0001-desktop-first.md) | Accepted | Terminal runner on both platforms |
-| [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | On both platforms the model can request another screenshot when a window transition makes a target unclear. Live evaluation pending |
+| [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | Live MacBook runs showed voluntary refreshes and recovery from missing Spotlight baselines. Three attempts ended before extending the existing titles |
 | [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Planned direction | Driver hooks exist. Interactive feature deferred |
 | [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only |
 
@@ -24,7 +24,7 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | Context | Bring together permitted history, memories, observations and artifacts. Preserve sources and uncertainty. | Each [model request](../src/main/agent/runtime/query.ts) draws on conversation items and [recent screenshots](../src/main/agent/runtime/sessions.ts). |
 | Model and tools | A replaceable model decides how to help. The host determines what it may do. | The [driver](../src/main/agent/driver.ts) accepts [tool modules](../src/main/agent/module.ts). The runner exposes only desktop tools. |
 | Desktop | Deliver input, observe results and yield to the user. | A [shared executor](../src/main/computer/tools.ts) calls native [Windows](../src/main/computer/windows.cs) and [macOS](../src/main/computer/macos.swift) adapters. |
-| Intervention | Route corrections, pauses, questions and approvals to the right task. | Stop and takeover end the attempt locally. The runner has no live steering interface. |
+| Intervention | Route corrections, pauses, questions and approvals to the right task. | Stop and takeover signals end the attempt locally. [Windows Task View](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18) worked in one run. A [MacBook run](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18) reported takeover without user input. The runner has no live steering interface. |
 
 ### One task across these boundaries
 
@@ -40,10 +40,10 @@ The current runner cannot yet preserve the task across takeover. Its local diagn
 
 Suggested investigations, in order, using equivalent disposable workflows on Windows and macOS.
 
-1. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), check whether the model requests another look when a window is mid-animation and proceeds when only unrelated content moves. Measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.
+1. **Test persistence with a reference.** In the [MacBook captioning attempts](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18), the model stopped while it still had the source image. Check whether it can inspect an existing example, identify the next unfinished item and try one reversible step while preserving prior work. Compare completion and unintended changes.
 2. **Test recovery.** Compare stopping for a fresh model decision with optimistic continuation for predictable low-risk inputs. Measure wrong-target actions, completion, extra turns and time. The continuation policy is open.
 3. **Test reference retention.** Repeat a cross-app edit after the source leaves recent images. Measure accuracy and cost.
-4. **Test persistence.** Can Tomo inspect partial progress, try another approach or explain a concrete blocker without duplicating edits or giving up early?
+4. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.
 
 **Deferred** work includes the steering interface, speech input, a distinct visual cursor, a model picker, background web tools and durable recovery. The interface, speech provider and storage design remain open. Continuous observation would require separate opt-in beyond V1.
 

@@ -30,7 +30,9 @@ Both native adapters now report the failed lookup and detail using fixed codes. 
 
 ### Live Windows recovery · 2026-12-18
 
-In a separate email reply task, six of seven checks confirmed the expected state. All seven post-input checks took 117 ms combined. After a taskbar click, the returned screenshot still showed the browser mid-animation. The next click targeted the search box in that image, but the resulting screenshot showed a different app. The verifier reported `sameWindow: true` and keyboard focus, then `role / unsupported`. It skipped Select All, typing and Enter. Tomo restored the browser, broadened the search and verified the sent reply.
+During an email reply task, Tomo opened Task View with Win+Tab on turn 2. It refreshed the screen, clicked the browser on turn 4 and continued through turn 31 without a takeover signal. This run did not exercise Alt+Tab.
+
+Six of seven checks confirmed the expected state. All seven post-input checks took 117 ms combined. After a taskbar click, the returned screenshot still showed the browser mid-animation. The next click targeted the search box in that image, but the resulting screenshot showed a different app. The verifier reported `sameWindow: true` and keyboard focus, then `role / unsupported`. It skipped Select All, typing and Enter. Tomo restored the browser, broadened the search and verified the sent reply.
 
 The [Windows readiness check](../../src/main/computer/windows.cs) returned after 64 ms on both minimize and restore. It checks for a quiet period after window or accessibility events and a responsive app. Painting can continue afterward. On restore, the first frame showed a partial window. A refresh about four seconds later showed the full browser with no intervening Tomo input. The interval between observations gives no precise animation duration.
 
@@ -41,6 +43,16 @@ On minimize, the next click began 4.6 seconds after the screenshot result. `same
 **Follow-up.** Try model-directed refresh first. A single image can look settled even when the target is about to move. Compare wrong-target clicks, unnecessary refreshes and completion time on window switches and on stable controls beside moving content. Keep automatic recapture and pre-click comparisons deferred. No live macOS comparison yet.
 
 Nine scripted cases exercised recovery with a simulated native helper. When the helper rejected a click before movement and recapture succeeded, the [executor](../../src/main/computer/tools.ts) skipped queued inputs, returned a fresh screenshot and requested a new decision without replaying the click. A standalone stale flag was ignored. If movement has begun, report possible partial input. Keep post-input verification because the target can still change after the last check.
+
+### Live MacBook captioning attempts · 2026-12-18
+
+All five attempts reached Resolve. The first used Cmd+Tab. Two refreshes still showed the app switcher, then Tomo clicked Resolve. The screenshot showed Resolve with the switcher fading. The host reported takeover 84 ms after returning that screenshot. The user confirmed they did not intervene. The [macOS monitor](../../src/main/computer/macos.swift) sends the same signal for an event without Tomo's marker and for a disabled input monitor. The trace cannot distinguish those causes or show that Cmd+Tab triggered the stop.
+
+The other four attempts used Spotlight. In the longest attempt the model also requested a fresh screenshot as an import dialog faded. These observations show the refresh path in use. There was no controlled comparison with the earlier instructions.
+
+All six intermediate checks were for Spotlight. Five starts from T3 Code reported `focused_element / missing` before input and `baseline_window / missing` on fallback. The [Mac verifier](../../src/main/computer/macos.swift) obtained a focused target after the shortcut but could not establish a change, so it skipped queued typing before checking the destination's name and role. The model recovered from the screenshot in every case. The one switch from Resolve confirmed. This identifies the missing evidence, but cannot establish why the source app supplied no usable baseline.
+
+One attempt imported a subtitle track and issued Save. The preview showed both the existing titles and overlapping, cropped subtitles. In the three later attempts requesting continuation of the existing titles, the model ended after 7, 4 and 4 turns. The last two ended on the first Resolve screenshot without issuing any input there. The source image was still in context in all three. No verification check blocked an editor action in these attempts. Test how the model investigates a reference and attempts a reversible first step separately from changes to batch verification.
 
 ## When to revisit
 
