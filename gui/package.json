@@ -1,0 +1,7 @@
+{
+  "name": "tomo-pill",
+  "version": "0.1.0",
+  "private": true,
+  "main": "main.cjs",
+  "dependencies": { "electron": "44.7.2" }
+}

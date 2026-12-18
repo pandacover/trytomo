@@ -1,0 +1,70 @@
+const { contextBridge, ipcRenderer } = require('electron')
+
+contextBridge.exposeInMainWorld('tomo', {
+  surface: process.argv.includes('--overlay') ? 'overlay' : 'pill',
+  onState(callback) { ipcRenderer.on('state', (_, state) => callback(state)) },
+  send(action, text) { ipcRenderer.send('action', action, text) },
+  size(width, height) { ipcRenderer.send('size', width, height) }
+})
+
+// Capture stays in the isolated preload. The page has no microphone controls
+// or access to audio bytes. The main process authorizes one physical hold.
+if (process.argv.includes('--pill')) {
+  let current
+
+  function stopTracks(job) {
+    for (const track of job.stream?.getTracks() ?? []) track.stop()
+    job.stream = null
+  }
+
+  function finish(job, result) {
+    if (current !== job) return
+    current = undefined
+    clearTimeout(job.timeout)
+    stopTracks(job)
+    job.node?.port.close()
+    job.node?.disconnect()
+    job.context?.close().catch(() => {})
+    if (result) ipcRenderer.send('audio', job.token, result)
+  }
+
+  async function start(job) {
+    const fail = () => finish(job, 'mic-error')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: { channelCount: 1 } })
+      job.stream = stream
+      // An OS permission prompt may have outlived this hold.
+      if (current !== job) return stopTracks(job)
+      for (const track of stream.getTracks()) track.onended = fail
+      const context = job.context = new AudioContext({ sampleRate: 16000 })
+      await Promise.all([context.resume(), context.audioWorklet.addModule('./audio-worklet.js')])
+      if (current !== job) return
+      const node = job.node = new AudioWorkletNode(context, 'pill-microphone', {
+        channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 0
+      })
+      node.onprocessorerror = fail
+      node.port.onmessage = ({ data }) => {
+        if (current !== job) return
+        if (data === null) finish(job, 'drained')
+        else ipcRenderer.send('audio', job.token, data)
+      }
+      context.createMediaStreamSource(stream).connect(node)
+    } catch { fail() }
+  }
+
+  ipcRenderer.on('capture', (_, command, token) => {
+    if (command === 'start') {
+      if (current) finish(current)
+      current = { token }
+      void start(current)
+    } else if (current?.token === token) {
+      const job = current
+      if (command === 'cancel') return finish(job)
+      stopTracks(job)
+      if (!job.node) return finish(job, 'drained')
+      job.node.port.postMessage('flush')
+      job.timeout = setTimeout(() => finish(job, 'mic-error'), 1000)
+    }
+  })
+  window.addEventListener('pagehide', () => { if (current) finish(current) })
+}

@@ -4,7 +4,7 @@ Start with [Tomo's architecture and decision records](docs/architecture.md) for 
 
 Tomo targets two desktop operating systems, **Windows and macOS**. WSL runs the Windows adapter. Native Linux desktops are outside the project scope.
 
-This branch has a headless model runtime and a [terminal runner](src/main/computer/cli.ts) for trying one instruction on a visible desktop. The [shared foundation](docs/shared-foundation.md) is an earlier design proposal. The runner starts no persistent service and keeps its ChatGPT sign-in separate from the desktop app.
+This branch has a headless model runtime, an [optional floating pill](#try-the-optional-floating-pill) and a [terminal runner](src/main/computer/cli.ts) for trying one instruction on a visible desktop. The [shared foundation](docs/shared-foundation.md) is an earlier design proposal. The runner starts no persistent service. The optional pill shares its ChatGPT sign-in on the same OS.
 
 ## Try computer use
 
@@ -173,6 +173,83 @@ On failure, `result.stage` identifies the check that stopped and `result.detail`
 Run `bun test test/computer.test.ts -t "Windows draft recipient"` for the offline recipient regression. It uses a scripted model and simulated desktop, with no account or send action. The Windows helper checks in `bun test test/windows.test.ts` require Windows PowerShell and use simulated controls.
 
 The runner masks expected application names, titles, control names and values in tool arguments before logging or replay. It keeps comparison details local and omits raw accessibility text. **Screenshots and conversation text can contain private information.** These local files are unencrypted and remain until you delete the run folder. Review them before sharing. Use `bun run computer --no-diagnostics` to skip saving them for a run.
+
+## Try the optional floating pill
+
+Run from the project root on **native Windows** (PowerShell, Windows PowerShell 5.1 installed) or **macOS 14+** (Terminal, Xcode Command Line Tools). Use Bun 1.4.5 or compatible. The UI dependencies live under `gui/`. The terminal runner needs none of them.
+
+```sh
+bun install --frozen-lockfile
+bun install --cwd gui --frozen-lockfile
+bun gui/node_modules/electron/install.js
+bun run pill --look
+```
+
+Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill reuses the terminal sign-in on that OS, including first-use browser login, `TOMO_MODEL` and optional `--api-key`. Instructions, final transcripts, screenshots and tool results go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The pill enables no run diagnostics or durable task history.
+
+On macOS grant Screen Recording and Input Monitoring to the launcher, plus Accessibility for input, field checks or the optional global voice shortcut. Restart after changing permissions. On Windows avoid elevated targets. Keep your target on the primary display. Use a Windows-local checkout for PowerShell when possible. WSL's Linux Bun can still run `bun run computer`. For the pill from a WSL checkout, use **Windows** Bun for the host. On x64 Windows, install with Linux Bun to avoid package-copy errors on network paths, then launch from WSL. Direct script paths avoid the Windows command shell's network working-directory limitation.
+
+```bash
+bun install --frozen-lockfile
+bun install --cwd gui --frozen-lockfile
+ELECTRON_INSTALL_PLATFORM=win32 ELECTRON_INSTALL_ARCH=x64 bun gui/node_modules/electron/install.js
+bun.exe "$(wslpath -w "$PWD/src/main/pill/cli.ts")" --look
+```
+
+The Windows account profile is separate from Linux's. Install the Electron binary on the OS that runs it. If switching platforms, remove only `gui/node_modules` and repeat the UI installation.
+
+### Talk or type
+
+Wait for “Tomo ready” and bring the target app forward. Click the pill to type. Enter submits, Esc cancels. Tomo tries to restore the previous window on Windows or app on macOS. If the target changed or focus could not be confirmed, check the foreground and retry. The center overlay passes clicks through. It shows the current question with your draft beneath it. Submit an answer to record it against that question and continue with a fresh observation. An ordinary model reply ends this interaction. The next instruction starts a new task.
+
+- **During work**, hold the voice shortcut to interrupt. Release to submit the correction and continue after the previous helper closes and the desktop is observed again. Keep the pointer still and release all keys. Esc cancels the pending utterance. An interrupted task stays paused after cancellation.
+- **Pause** keeps the task. **Physical takeover** by mouse movement or a key also yields immediately. Moving toward the pill to type can itself cause takeover. Type or speak a correction in either state, then choose **Resume**. If the shortcut cannot be matched to the interruption, Tomo also waits for Resume. Review any partial edits first.
+- **Stop** ends the task locally, even while transcription or a model response is pending. Already dispatched input may still arrive. Right-click the pill for Pause, Stop or **Quit Tomo**, or press Ctrl+C in the launching terminal to quit. There is no auto-start. Quitting discards the task and releases helpers. Each attempt has a five-minute timeout.
+
+### Enable ElevenLabs push-to-talk
+
+Pass `--voice` and supply `ELEVENLABS_API_KEY` to the launching Bun process. Omit the flag for typing only. If the key is missing, Tomo warns in the terminal and leaves voice off. The ElevenLabs key is separate from the ChatGPT sign-in and OpenAI `--api-key` option.
+
+**Audio goes to ElevenLabs and usage may be billed.** A deliberate hold opens the microphone. Tomo streams only that utterance, including the last buffered audio on release, to [Scribe v3 Live](https://elevenlabs.io/docs/overview/models#scribe-v3-live). The final text goes to the task host and may be sent to OpenAI. The client saves no audio files. It requests disabled logging, but [ElevenLabs may still log the session](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) depending on the account. Cancel or Stop prevents submission of a pending transcript. Audio already transmitted cannot be recalled.
+
+Use your secret manager to inject the key into the process environment. Alternatively, these commands prompt locally with hidden input. Run after installing the pill above, in a fresh shell without command tracing. Never put the key in a command argument, tracked file, screenshot or chat.
+
+**WSL with Windows Bun**. The Windows host needs the environment variable forwarded across the WSL boundary. If already exported, skip the `read` line.
+
+```bash
+(
+  read -rsp 'ElevenLabs key: ' ELEVENLABS_API_KEY && echo
+  export ELEVENLABS_API_KEY
+  WSLENV="ELEVENLABS_API_KEY/w${WSLENV:+:$WSLENV}" bun.exe "$(wslpath -w "$PWD/src/main/pill/cli.ts")" --look --voice
+)
+```
+
+**Native Windows PowerShell**
+
+```powershell
+$credential = Read-Host 'ElevenLabs key' -AsSecureString
+try {
+    $env:ELEVENLABS_API_KEY = [System.Net.NetworkCredential]::new('', $credential).Password
+    bun run pill --look --voice
+} finally {
+    Remove-Item Env:ELEVENLABS_API_KEY -ErrorAction SilentlyContinue
+    $credential.Dispose()
+}
+```
+
+**macOS Terminal**
+
+```sh
+bash -c 'read -rsp "ElevenLabs key: " ELEVENLABS_API_KEY && echo && export ELEVENLABS_API_KEY && exec bun run pill --look --voice'
+```
+
+If the key is already in the native Windows or Mac environment, simply run `bun run pill --look --voice`. Replace `--look` with `--allow` only when you want to permit desktop input.
+
+Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. Release either to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
+
+Grant microphone access separately for Electron in OS privacy settings. On Windows allow desktop apps to access the microphone. If the first permission prompt interrupts capture, try again. For missing captions check the default microphone, shortcut permissions, network, ElevenLabs speech-to-text access and quota. A short phrase can finish before interim text arrives. On an error Tomo discards the pending utterance. Click to type or try another hold.
+
+**Remove the optional components** after quitting by deleting only `gui/node_modules`. Clear the shell variable if you exported it separately. There is no local speech runtime or model to uninstall. The shared ChatGPT sign-in remains until you run `bun run computer --logout`. See [ADR 0007](docs/decisions/0007-floating-pill.md) for test coverage and native limitations.
 
 ## Verify the baseline
 

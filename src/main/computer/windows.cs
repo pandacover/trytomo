@@ -81,12 +81,23 @@ public static class TomoDesktop
     static readonly CancellationTokenSource stop = new CancellationTokenSource();
     static readonly BlockingCollection<string> requests = new BlockingCollection<string>();
     static volatile bool takeover;
+    static string shortcutTime;
 
-    // Only inspect the injected-event flags. Never read key values or intercept user input.
+    // In pill mode the first physical press can be the start of a voice hold.
+    // Still cancel immediately. Only the edge time may leave this process.
+    static string ShortcutTime(IntPtr data)
+    {
+        if ((Marshal.ReadInt32(data, 8) & 0x80) != 0) return null;
+        var key = Marshal.ReadInt32(data);
+        if (key != 0xA2 && key != 0xA4 && key != 0x77) return null;
+        return unchecked((uint)Marshal.ReadInt32(data, 12)).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     static Hook Watch(int flagsOffset, int injected)
     {
         return (code, message, data) => {
-            if (code >= 0 && (Marshal.ReadInt32(data, flagsOffset) & injected) == 0) {
+            if (!takeover && code >= 0 && (Marshal.ReadInt32(data, flagsOffset) & injected) == 0) {
+                if (pillPid > 0 && flagsOffset == 8) shortcutTime = ShortcutTime(data);
                 takeover = true;
                 stop.Cancel();
             }
@@ -181,7 +192,8 @@ public static class TomoDesktop
             }
         } catch (OperationCanceledException) { }
         finally { Disarm(); }
-        if (takeover) Console.WriteLine("{\"takeover\":true}");
+        if (takeover) Console.WriteLine(shortcutTime == null ? "{\"takeover\":true}" :
+            json.Serialize(new { takeover = true, shortcut = shortcutTime }));
     }
 
     static Size screen, frameSize;
@@ -211,10 +223,25 @@ public static class TomoDesktop
     static IntPtr frameWindow;
     static WindowRect frameBounds;
 
+    // Only the optional pill supplies this PID. Check the actual HWND here,
+    // since focus can change after the host's handoff check.
+    static readonly int pillPid = PillPid();
+    static int PillPid()
+    {
+        int pid;
+        return int.TryParse(Environment.GetEnvironmentVariable("TOMO_PILL_PID"), out pid) ? pid : 0;
+    }
+    static void ExcludePill(IntPtr window)
+    {
+        if (window != IntPtr.Zero && WindowOwner(GetAncestor(window, 2)) == pillPid)
+            throw new Exception("Tomo cannot target its own controls.");
+    }
+
     static object Dispatch(Action action)
     {
         var binding = fieldBinding;
         fieldBinding = null;
+        if (pillPid > 0) ExcludePill(GetForegroundWindow());
         if (action.kind == "waitForUpdate") {
             try { WaitForUpdate(); }
             finally { Disarm(); }
@@ -448,6 +475,7 @@ public static class TomoDesktop
             stop.Token.ThrowIfCancellationRequested();
             if (!IsWindowVisible(window) || !TitleMatches(window, query.window)) continue;
             int owner = WindowOwner(window);
+            if (owner == pillPid) continue;
             if (ApplicationName(owner) != query.application) continue;
             if (target.window != IntPtr.Zero) return "ambiguous";
             target.window = window;
@@ -1031,6 +1059,15 @@ public static class TomoDesktop
     static void Send(params Input[] events)
     {
         stop.Token.ThrowIfCancellationRequested();
+        if (pillPid > 0) {
+            ExcludePill(GetForegroundWindow());
+            var first = events[0];
+            if (first.type == 0) {
+                var point = (first.u.mouse.flags & 1) != 0 ? NativePoint(first) : Cursor.Position;
+                ExcludePill(WindowFromPoint(point));
+            }
+            stop.Token.ThrowIfCancellationRequested();
+        }
         int sent = Inject(events);
         if (sent == events.Length) return;
         int held = Math.Min(sent, events.Length - sent);

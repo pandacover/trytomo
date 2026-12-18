@@ -2,7 +2,7 @@
 
 **One assistant, one ongoing conversation.** You can ask a question, watch Tomo work, correct it and come back later. Changing the model, switching apps or asking about something else should leave unfinished work intact.
 
-**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. A [programmatic host](../README.md#steer-a-desktop-task-from-a-host) can also steer a task across attempts in memory. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
+**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. An [optional pill](../README.md#try-the-optional-floating-pill) accepts typed or spoken instructions on both platforms. A [programmatic host](../README.md#steer-a-desktop-task-from-a-host) can also steer a task across attempts in memory. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
 
 ## Decision register
 
@@ -12,16 +12,17 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | --- | --- | --- |
 | [0001 · Visible, on-demand desktop use](decisions/0001-desktop-first.md) | Accepted | Terminal runner on both platforms |
 | [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | A MacBook attempt completed one staggered phrase in 39 turns. Continuation past turn 40 has been tested offline. Ordinary queued input requires confirmation. See 0006 for the independent field exception |
-| [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Accepted scope | In-memory task, live correction, pause, resume and clarification through the desktop host. Tested offline. Interactive UI deferred |
+| [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Accepted scope | In-memory task, live correction, pause, resume and clarification through the desktop host. Tested offline. Optional client in 0007 |
 | [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only. A duplicate screenshot counted toward the cutoff that removed the transcript in a MacBook run |
 | [0005 · Inspect a field before replacing its value](decisions/0005-desktop-fields.md) | Accepted scope | Standalone tools implemented on both platforms. Dispatch rules amended by 0006 |
 | [0006 · Verify a named destination independently](decisions/0006-independent-field-execution.md) | Accepted scope | Local field execution, fallback, readback recovery and concurrent edit checks implemented. Synthetic tests on both adapters. Live coverage remains open. |
+| [0007 · Floating pill and push-to-talk](decisions/0007-floating-pill.md) | Accepted interaction scope, proposed stack | Optional Electron client, ElevenLabs streaming transcription and native companions implemented. Synthetic tests and virtual rendering. Native desktop validation pending |
 
 ## How the pieces fit
 
 | Part | Intended responsibility | What exists today |
 | --- | --- | --- |
-| Conversation | Let people move between subjects and interfaces without managing threads or projects. | A [terminal client](../src/main/computer/cli.ts) starts a fresh attempt per instruction. |
+| Conversation | Let people move between subjects and interfaces without managing threads or projects. | A [terminal client](../src/main/computer/cli.ts) starts a fresh attempt per instruction. The [pill controller](../src/main/pill/controller.ts) routes text and speech to one active task. |
 | Work | Track the outcome, instructions, progress and evidence for each task. A standing responsibility can produce many tasks. | The [task](../src/main/agent/task.ts) keeps instructions, questions and execution evidence across attempts. The [runner](../src/main/computer/run.ts) opens a new desktop and model session on continuation. |
 | Context | Bring together permitted history, memories, observations and artifacts. Preserve sources and uncertainty. | Each [model request](../src/main/agent/runtime/query.ts) draws on conversation items and [recent screenshots](../src/main/agent/runtime/sessions.ts). |
 | Model and tools | A replaceable model decides how to help. The host determines what it may do. | The [driver](../src/main/agent/driver.ts) accepts [tool modules](../src/main/agent/module.ts). Task runs also expose a clarification tool. |
@@ -51,7 +52,7 @@ The following investigations remain useful on equivalent disposable workflows on
 3. **Test reference retention.** Repeat a cross-app edit after the source leaves recent images. Measure accuracy and cost.
 4. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.
 
-**Deferred** work includes an interactive steering interface, speech input, a distinct visual cursor, a model picker, background web tools and durable recovery. The interface, speech provider and storage design remain open. Continuous observation would require separate opt-in beyond V1.
+**Deferred** work includes a distinct visual cursor, a model picker, background web tools and durable recovery. Production packaging and storage design remain open. Continuous observation would require separate opt-in beyond V1.
 
 ## Keeping this current
 

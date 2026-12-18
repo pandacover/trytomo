@@ -1,0 +1,219 @@
+import { expect, test } from 'bun:test'
+import { Pill, type PillState } from '../src/main/pill/controller'
+import { fakeApi, call, text, hanging, textEvents, type Responder } from './fakeResponses'
+import { useTempDirs } from './kit'
+
+const { tempDir } = useTempDirs('tomo-pill-')
+const waiting = () => hanging(textEvents(['obsolete'], { complete: false }))
+const question = () => call('mcp__task__ask_user', { question: 'Keep the original?' })
+
+async function until(condition: () => boolean) {
+  for (let i = 0; i < 500 && !condition(); i++) await Bun.sleep(2)
+  expect(condition()).toBe(true)
+}
+
+function fixture(...replies: Responder[]) {
+  const api = fakeApi(...replies)
+  const events: string[] = []
+  let state!: PillState
+  let takeover!: (shortcut?: string) => void
+  let token = 0
+  let views = 0
+  const gates = { check: async () => true, restore: true, confirm: true }
+  const pill = new Pill({
+    request: () => ({
+      auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir: tempDir(),
+      signal: new AbortController().signal, permissions: { input: true, screenshots: true },
+      checkTarget: () => true,
+      open: async take => {
+        events.push('open')
+        takeover = take
+        return {
+          platform: 'windows',
+          async perform(action) {
+            expect(action.kind).toBe('look_at_screen')
+            views++
+            return { width: 2, height: 2, mimeType: 'image/png', data: 'YWJj' }
+          },
+          async close() { events.push('close') }
+        }
+      }
+    }),
+    display(view) { state = view },
+    shortcut: 'Ctrl + Alt',
+    audio(command, id) { events.push(command); token = id },
+    async window(command) {
+      events.push(command)
+      if (command === 'confirm') return gates.confirm
+      if (command === 'restore') return gates.restore
+      return command !== 'check' || gates.check()
+    }
+  })
+  pill.render()
+  return {
+    pill, gates, events, requests: api.requests, get views() { return views },
+    get state() { return state }, get token() { return token },
+    take(stamp?: string) { takeover(stamp) },
+    async type(value: string) {
+      pill.begin(false)
+      await until(() => state.editing)
+      pill.draft(value)
+      expect(state.transcript).toBe(value)
+      pill.submit(value)
+      pill.submit(value)
+    },
+    say(value: string) {
+      pill.level(token, .4)
+      pill.speech(token, 'partial', 'draft')
+      expect(state.transcript).toBe('draft')
+      expect(state.levels).toEqual([.4])
+      pill.release()
+      pill.release()
+      pill.speech(token, 'final', value)
+      pill.speech(token, 'final', 'duplicate')
+      pill.keysClear()
+    },
+    async settled() { await until(() => !state.busy && state.phase !== 'finishing') }
+  }
+}
+
+test('tap, cancel, restore focus, type and answer a versioned question', async () => {
+  const f = fixture(question(), text('Saved.'))
+  f.pill.begin(false)
+  await until(() => f.state.editing)
+  f.pill.cancel()
+  expect(f.events).toEqual(['focus', 'restore'])
+  await f.type('Change it.')
+  await f.settled()
+  expect(f.events.slice(2, 6)).toEqual(['focus', 'restore', 'check', 'open'])
+  expect(f.state.question).toBe('Keep the original?')
+  await f.type('Keep it.')
+  await f.settled()
+  expect(f.state).toMatchObject({ phase: 'idle', reply: 'Saved.', question: '' })
+  expect(f.views).toBe(1)
+  expect(f.requests).toHaveLength(2)
+  expect(JSON.stringify(f.requests[1]!.body.input)).toContain('Keep it.')
+})
+
+test('voice awaits final and all modifiers in either order and submits each turn once', async () => {
+  const f = fixture(question(), text('Finished'))
+  f.pill.begin(true, '9')
+  f.say('Change it')
+  await f.settled()
+  expect(f.state.phase).toBe('waiting')
+  f.pill.begin(true, '11')
+  f.pill.speech(f.token, 'partial', 'yes')
+  expect(f.state).toMatchObject({ question: 'Keep the original?', transcript: 'yes' })
+  f.pill.release()
+  f.pill.keysClear()
+  expect(f.requests).toHaveLength(1)
+  f.pill.speech(f.token, 'final', 'yes')
+  await f.settled()
+  expect(f.state.reply).toBe('Finished')
+  expect(f.events.filter(e => e === 'end')).toHaveLength(2)
+  expect(f.requests).toHaveLength(2)
+})
+
+for (const order of ['shortcut first', 'desktop first', 'shortcut only']) {
+  test('active correction yields, releases, re-observes and continues without Resume: ' + order, async () => {
+    const f = fixture(waiting(), text('Corrected'))
+    await f.type('Make a draft')
+    await until(() => f.requests.length === 1)
+    if (order === 'desktop first') {
+      f.take('321')
+      await f.settled()
+    }
+    f.pill.begin(true, '321')
+    if (order === 'shortcut first') f.take('321')
+    expect(f.pill.snapshot?.status).not.toBe('running')
+    f.pill.release()
+    f.pill.speech(f.token, 'final', 'Make it shorter')
+    await Bun.sleep(10)
+    expect(f.requests).toHaveLength(1)
+    f.pill.keysClear()
+    await f.settled()
+    expect(f.views).toBe(1)
+    expect(f.state.reply).toBe('Corrected')
+    expect(f.events.indexOf('close')).toBeLessThan(f.events.lastIndexOf('open'))
+    expect(JSON.stringify(f.requests[1]!.body.input)).toContain('Make it shorter')
+  })
+}
+
+for (const mode of ['pause', 'takeover', 'different key']) {
+  test(mode + ' stays distinct and needs explicit resume after guidance', async () => {
+    const f = fixture(waiting(), text('Updated'))
+    await f.type('Draft')
+    await until(() => f.requests.length === 1)
+    if (mode === 'pause') f.pill.pause()
+    else f.take(mode === 'takeover' ? undefined : '11')
+    await f.settled()
+    const phase = mode === 'pause' ? 'paused' : 'takeover'
+    expect(f.state.phase).toBe(phase)
+    f.pill.begin(true, '12')
+    f.say('Shorter')
+    await f.settled()
+    expect(f.state.phase).toBe(phase)
+    expect(f.requests).toHaveLength(1)
+    await f.pill.resume()
+    await f.settled()
+    expect(f.state.reply).toBe('Updated')
+    expect(f.views).toBe(1)
+  })
+}
+
+test('Esc, Stop, changed clarification and blocked restoration cannot submit a late answer', async () => {
+  const f = fixture(question())
+  f.gates.restore = false
+  await f.type('Wrong target')
+  await f.settled()
+  expect(f.requests).toHaveLength(0)
+  f.gates.restore = true
+  await f.type('Draft')
+  await f.settled()
+  f.pill.begin(true, '2')
+  const old = f.token
+  f.pill.cancel()
+  f.pill.begin(true, '5')
+  f.pill.release()
+  f.pill.keysClear()
+  f.pill.speech(old, 'final', 'stale')
+  expect(f.state.phase).toBe('finishing')
+  f.pill.pause()
+  f.pill.speech(f.token, 'final', 'stale')
+  expect(f.state.question).toBe('')
+  const gate = Promise.withResolvers<boolean>()
+  f.gates.check = () => gate.promise
+  f.pill.begin(true, '6')
+  f.say('answer')
+  await Bun.sleep(1)
+  f.pill.stop()
+  gate.resolve(true)
+  await Bun.sleep(1)
+  expect(f.requests).toHaveLength(1)
+  expect(f.pill.snapshot?.status).toBe('stopped')
+  expect(f.pill.snapshot?.instructions).toHaveLength(1)
+})
+
+test('geometry uses logical display coordinates, safe insets and a centered overlay', () => {
+  const bounds = require('../gui/bounds.cjs')
+  const b = { x: -1200, y: 100, width: 1200, height: 800 }
+  const size = { width: 200, height: 50 }
+  const result = bounds({ bounds: b, workArea: b }, 34, size)
+  expect(result.pill).toEqual({ ...size, x: -700, y: 134 })
+  expect(result.overlay).toEqual({ x: -980, y: 236, width: 760, height: 400 })
+  expect(bounds({ bounds: b, workArea: { y: 140 } }, 0, size).pill.y).toBe(146)
+})
+
+test('a foreground change while the native desktop starts pauses before sending the request', async () => {
+  const f = fixture(text('Finished'))
+  f.gates.confirm = false
+  await f.type('Change it')
+  await f.settled()
+  expect(f.state.phase).toBe('paused')
+  expect(f.requests).toHaveLength(0)
+  f.gates.confirm = true
+  await f.pill.resume()
+  await f.settled()
+  expect(f.views).toBe(1)
+  expect(f.state.reply).toBe('Finished')
+})

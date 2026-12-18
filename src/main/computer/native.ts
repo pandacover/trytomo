@@ -12,6 +12,7 @@ import { armPathTimeout } from './pathTimeout'
 interface Response {
   ready?: boolean
   takeover?: boolean
+  shortcut?: string
   error?: string
   frame?: Frame | null
   verification?: Verification
@@ -21,7 +22,7 @@ interface Response {
 // The native helper receives one JSON request per line after startup. EOF
 // cancels work and lets the helper release held input before it exits.
 export async function openNative(
-  platform: DesktopPlatform, command: string, args: string[], startup: string, takeover: () => void
+  platform: DesktopPlatform, command: string, args: string[], startup: string, takeover: (shortcut?: string) => void
 ): Promise<Desktop> {
   const label = platform === 'macos' ? 'macOS' : 'Windows'
   const env = { ...process.env }
@@ -51,7 +52,7 @@ export async function openNative(
     try { message = JSON.parse(line) }
     catch { return fail(new Error(`Unexpected response from ${label} desktop helper.`)) }
     if (message.takeover) {
-      takeover()
+      takeover(message.shortcut)
       fail(new Error('User took over.'))
     } else if (message.error) pending?.reject(new Error(message.error))
     else pending?.resolve(message)

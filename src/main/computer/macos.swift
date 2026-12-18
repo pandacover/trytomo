@@ -60,14 +60,18 @@ let marker = Int64.random(in: 1...Int64.max)
 let stopped = DispatchSemaphore(value: 0)
 let stopLock = NSCondition()
 var stopping = false
-func stop(takeover: Bool) {
+func stop(takeover: Bool, shortcut: String? = nil) {
     stopLock.lock()
     if stopping { stopLock.unlock(); return }
     stopping = true
     stopped.signal()
     stopLock.broadcast()
     stopLock.unlock()
-    if takeover { reply(["takeover": true]) }
+    if takeover {
+        var message: Object = ["takeover": true]
+        if let shortcut = shortcut { message["shortcut"] = shortcut }
+        reply(message)
+    }
 }
 func checkStop(_ seconds: Double = 0) throws {
     if stopped.wait(timeout: .now() + max(0, seconds)) == .success {
@@ -75,6 +79,22 @@ func checkStop(_ seconds: Double = 0) throws {
         throw Failure("Stopped.")
     }
 }
+// A modifier still stops the desktop immediately. Only the companion can
+// confirm it was the first edge of an uninterrupted push-to-talk gesture.
+func shortcutEdge(_ type: CGEventType, _ event: CGEvent) -> String? {
+    guard pillPID != nil, type == .keyDown || type == .flagsChanged,
+          event.getIntegerValueField(.eventSourceUnixProcessID) == 0,
+          event.getIntegerValueField(.eventSourceUserData) == 0 else { return nil }
+    let key = event.getIntegerValueField(.keyboardEventKeycode)
+    if type == .keyDown {
+        guard key == 100, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 else { return nil }
+    } else {
+        guard (key == 59 && event.flags.contains(.maskControl)) ||
+              (key == 58 && event.flags.contains(.maskAlternate)) else { return nil }
+    }
+    return String(event.timestamp)
+}
+
 func monitor() throws -> CFMachPort {
     let events: [CGEventType] = [.mouseMoved, .leftMouseDown, .rightMouseDown, .otherMouseDown,
         .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel, .keyDown, .flagsChanged]
@@ -83,7 +103,7 @@ func monitor() throws -> CFMachPort {
         options: .listenOnly, eventsOfInterest: mask, callback: { _, type, event, _ in
             if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput ||
                 event.getIntegerValueField(.eventSourceUserData) != marker {
-                stop(takeover: true)
+                stop(takeover: true, shortcut: shortcutEdge(type, event))
             }
             return Unmanaged.passUnretained(event)
         }, userInfo: nil) else {
@@ -347,6 +367,9 @@ struct FieldQuery {
     let allowFocusFallback: Bool
 }
 
+// Present only in the optional GUI host. The CLI has no companion windows.
+let pillPID = ProcessInfo.processInfo.environment["TOMO_PILL_PID"].flatMap { pid_t($0) }
+
 struct FieldBinding {
     let query: FieldQuery
     let pid: pid_t
@@ -440,6 +463,7 @@ final class FieldResolver {
     private func window(_ query: FieldQuery) throws -> (pid_t, AXUIElement) {
         let app = try frontApp()
         let process = try pid(app)
+        guard process != pillPID else { throw Issue.stale }
         guard let running = NSRunningApplication(processIdentifier: process),
               running.localizedName?.exactlyMatches(query.application) == true else { throw Issue.not_found }
         let front = try element(app, "AXFocusedWindow")
@@ -780,7 +804,30 @@ func post(_ event: CGEvent) {
     event.setIntegerValueField(.eventSourceUserData, value: marker)
     event.post(tap: .cgSessionEventTap)
 }
+
+// An always-on-top, nonactivating button can receive a click even though
+// another app owns keyboard focus. Check the point before pressing too.
+func checkPill(_ point: CGPoint? = nil) throws {
+    guard let pill = pillPID else { return }
+    guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != pill
+    else { throw Failure("Focus the target app outside Tomo.") }
+    if let p = point {
+        var hit: AXUIElement?
+        var owner: pid_t = 0
+        if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
+           let hit = hit, AXUIElementGetPid(hit, &owner) == .success, owner == pill {
+            throw Failure("Pointer targets Tomo.")
+        }
+    }
+    try checkStop()
+}
+
 func mouse(_ type: CGEventType, _ point: CGPoint, _ button: CGMouseButton = .left, _ count: Int64 = 0) throws -> CGEvent {
+    switch type {
+    case .leftMouseDown, .rightMouseDown, .otherMouseDown: try checkPill(point)
+    case .leftMouseUp, .rightMouseUp, .otherMouseUp: break // always allow release
+    default: try checkPill()
+    }
     guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
     else { throw Failure("Could not create mouse input.") }
     if count > 0 { event.setIntegerValueField(.mouseEventClickState, value: count) }
@@ -866,6 +913,7 @@ func key(_ code: CGKeyCode, _ flags: CGEventFlags, _ text: String? = nil) throws
         up.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
     }
     try checkStop()
+    try checkPill()
     post(down)
     post(up)
 }
@@ -1263,6 +1311,7 @@ final class Desktop {
                 event.location = target
                 post(try mouse(.mouseMoved, target))
                 try checkStop()
+                try checkPill(target)
                 post(event)
             } else if a.kind == "move_mouse" {
                 post(try mouse(.mouseMoved, target))

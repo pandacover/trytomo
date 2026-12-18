@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Tomo</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="view.js" defer></script>
+</head>
+<body>
+  <main id="pill" hidden>
+    <div id="controls">
+      <button id="edit" aria-label="Type to Tomo">
+        <svg id="mark" aria-hidden="true" viewBox="0 0 24 24">
+          <defs>
+            <linearGradient id="tail" x1="1" y1="0.1" x2="0" y2="0.9">
+              <stop stop-color="#fff5cb"/>
+              <stop offset=".4" stop-color="#ffbea3"/>
+              <stop offset=".72" stop-color="#dcadff"/>
+              <stop offset="1" stop-color="#968aff"/>
+            </linearGradient>
+          </defs>
+          <path fill="url(#tail)" d="M2 14c2-7 12-6 16-12 4 3 5 9 2 14-3 6-12 8-17 3 6 0 12-3 13-9C13 16 6 18 2 17c-.3-1-.2-2 0-3Z"/>
+        </svg>
+        <span id="wave" aria-hidden="true" hidden></span>
+        <span id="label" role="status"></span>
+        <span id="activity" dir="auto" hidden></span>
+      </button>
+      <form id="editor" hidden>
+        <input id="draft" type="text" dir="auto" autocomplete="off" spellcheck="false">
+        <button type="submit" id="submit" disabled>
+          <span id="verb"></span>
+          <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5"/></svg>
+        </button>
+      </form>
+      <button id="cancel" title="Cancel (Esc)" aria-label="Cancel" hidden>
+        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></svg>
+      </button>
+      <button id="pause" title="Pause" aria-label="Pause" hidden>
+        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M5.5 3.5v9m5-9v9"/></svg>
+      </button>
+      <button id="resume" hidden>
+        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m5 3 7 5-7 5Z"/></svg>
+        Resume
+      </button>
+      <button id="stop" title="Stop" aria-label="Stop" hidden>
+        <svg aria-hidden="true" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>
+      </button>
+    </div>
+  </main>
+  <main id="overlay" hidden>
+    <article id="caption" aria-live="polite">
+      <div id="question" hidden><p dir="auto"></p></div>
+      <div id="reply" hidden><p dir="auto"></p></div>
+      <div id="transcript" hidden><p dir="auto"></p></div>
+      <div id="error" hidden><p dir="auto"></p></div>
+    </article>
+  </main>
+</body>
+</html>

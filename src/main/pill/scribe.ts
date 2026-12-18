@@ -1,0 +1,147 @@
+const endpoint = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime' +
+  '?model_id=scribe_v3_live&audio_format=pcm_16000&commit_strategy=manual&enable_logging=false'
+const bytesPerSecond = 16000 * 2
+const connectionError = 'Could not connect to ElevenLabs. Check your network and ELEVENLABS_API_KEY, or type instead.'
+
+type Socket = Pick<WebSocket, 'onmessage' | 'onerror' | 'onclose' | 'send' | 'close' | 'bufferedAmount'> &
+  Partial<Pick<WebSocket, 'terminate'>>
+type Connect = (url: string, options: { headers: Record<string, string> }) => Socket
+type Emit = (kind: 'partial' | 'final' | 'error', value: string) => void
+
+// Never forward server messages, transport diagnostics or close reasons to the UI.
+function failure(type: string) {
+  switch (type) {
+    case 'auth_error': return 'Check ELEVENLABS_API_KEY and its speech-to-text access, then restart Tomo.'
+    case 'unaccepted_terms': return 'Review the Scribe terms in the ElevenLabs dashboard before using voice.'
+    case 'quota_exceeded': return 'Check your ElevenLabs quota or click to type.'
+    case 'rate_limited': case 'commit_throttled': case 'resource_exhausted': case 'queue_overflow':
+      return 'ElevenLabs is busy or rate limited. Try again in a moment or type instead.'
+    case 'insufficient_audio_activity': return 'No speech detected. Check your microphone and try again.'
+    default: return 'ElevenLabs could not transcribe this recording. Try again or click to type.'
+  }
+}
+
+/** One authenticated connection per hold. No retry or replay of recorded speech. */
+export class Scribe {
+  private socket?: Socket
+  private timer?: ReturnType<typeof setTimeout>
+  private ready = false
+  private released = false
+  private closed = false
+  private readonly frames: Buffer[] = []
+  private queuedBytes = 0
+  private segmentBytes = 0
+  private commitsPending = 0
+  private transcript = ''
+
+  constructor(key: string, private readonly emit: Emit,
+    connect: Connect = (url, options) => new WebSocket(url, options), private readonly timeoutMs = 10_000) {
+    try {
+      const socket = this.socket = connect(endpoint, { headers: { 'xi-api-key': key } })
+      socket.onerror = socket.onclose = () => this.fail(connectionError)
+      socket.onmessage = event => this.receive(event.data)
+      this.deadline()
+    } catch {
+      queueMicrotask(() => this.fail(connectionError))
+    }
+  }
+
+  audio(data: Uint8Array) {
+    if (this.closed || this.released || !data.length) return
+    if (data.length % 2 || data.length > bytesPerSecond) return this.fail(failure('input_error'))
+    this.queuedBytes += data.length
+    if (this.queuedBytes > 10 * bytesPerSecond) return this.fail(connectionError)
+    this.frames.push(Buffer.from(data))
+    this.drain()
+  }
+
+  end() {
+    if (this.closed || this.released) return
+    this.released = true
+    if (!this.frames.length) return this.fail(failure('insufficient_audio_activity'))
+    this.drain()
+  }
+
+  cancel() {
+    if (this.closed) return
+    this.closed = true
+    clearTimeout(this.timer)
+    this.frames.length = 0
+    this.transcript = ''
+    const socket = this.socket
+    this.socket = undefined
+    try { socket?.terminate ? socket.terminate() : socket?.close() }
+    catch {
+      // A connecting or already-closed transport can reject termination.
+      try { socket?.close() } catch { /* callbacks already invalidated */ }
+    }
+  }
+
+  private fail(message: string) {
+    if (this.closed) return
+    this.cancel()
+    this.emit('error', message)
+  }
+
+  private deadline() {
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.fail('ElevenLabs timed out. Check the connection or click to type.'), this.timeoutMs)
+  }
+
+  private drain() {
+    const socket = this.socket
+    if (!socket || !this.ready) return
+    // Keep the newest frame for the release commit, including a short tail.
+    // Commit long holds in segments before Scribe's automatic ~36 s boundary.
+    while (!this.closed && this.frames.length > (this.released ? 0 : 1)) {
+      const frame = this.frames.shift()!
+      this.queuedBytes -= frame.length
+      this.segmentBytes += frame.length
+      const commit = !this.frames.length || this.segmentBytes >= 25 * bytesPerSecond
+      if (commit) {
+        this.segmentBytes = 0
+        if (++this.commitsPending === 1) this.deadline()
+      }
+      if (socket.bufferedAmount > 10 * bytesPerSecond * 4 / 3) return this.fail(connectionError)
+      try {
+        socket.send(JSON.stringify({
+          message_type: 'input_audio_chunk', audio_base_64: frame.toString('base64'), sample_rate: 16000, commit
+        }))
+      } catch {
+        return this.fail(connectionError)
+      }
+    }
+  }
+
+  private receive(data: unknown) {
+    if (this.closed) return
+    let event
+    try { event = JSON.parse(String(data)) }
+    catch { return this.fail(failure('error')) }
+    const type = event?.message_type
+    if (type === 'session_started' && !this.ready) {
+      clearTimeout(this.timer)
+      this.ready = true
+      this.drain()
+      return
+    }
+    // Accounts without zero retention may receive a warning after session_started.
+    if (type === 'warning' || type === 'committed_transcript_with_timestamps' || type === 'final_transcript') return
+    if (!this.ready || (type !== 'partial_transcript' && type !== 'committed_transcript') ||
+        typeof event.text !== 'string') return this.fail(failure(type))
+
+    const text = [this.transcript, event.text.trim()].filter(Boolean).join(' ')
+    if (type === 'committed_transcript') {
+      this.transcript = text
+      if (this.commitsPending && --this.commitsPending === 0) {
+        clearTimeout(this.timer)
+        if (this.released && !this.frames.length) {
+          this.cancel()
+          this.emit('final', text)
+          return
+        }
+      }
+    }
+    this.emit('partial', text)
+  }
+}

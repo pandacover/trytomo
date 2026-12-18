@@ -11,7 +11,7 @@ Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing,System.Win
 [TomoDesktop]::Run()
 `
 
-export async function openWindows(takeover: () => void) {
+export async function openWindows(takeover: (shortcut?: string) => void) {
   const source = readFileSync(new URL('./windows.cs', import.meta.url), 'base64')
   return openNative('windows', 'powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', bootstrap], source, takeover)
 }
