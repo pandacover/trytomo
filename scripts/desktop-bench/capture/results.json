@@ -1,0 +1,1328 @@
+{
+  "steps_ms": {
+    "fast": [
+      [
+        25,
+        "ready"
+      ]
+    ],
+    "slow": [
+      [
+        240,
+        "ready"
+      ]
+    ],
+    "two_stage": [
+      [
+        20,
+        "loading"
+      ],
+      [
+        240,
+        "ready"
+      ]
+    ]
+  },
+  "rows": [
+    {
+      "pair": 1,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.834
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.257,
+          "end_ms": 154.323,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 154.323
+    },
+    {
+      "pair": 1,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        25.978
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            25.859
+          ],
+          "begin_ms": 58.0,
+          "end_ms": 59.93,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 59.93
+    },
+    {
+      "pair": 1,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        240.946
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.298,
+          "end_ms": 152.516,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.37,
+          "end_ms": 304.567,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 304.567
+    },
+    {
+      "pair": 1,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.047
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            240.915
+          ],
+          "begin_ms": 273.071,
+          "end_ms": 274.253,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 274.253
+    },
+    {
+      "pair": 1,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.861,
+        241.051
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.267,
+          "end_ms": 151.999,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 302.973,
+          "end_ms": 306.153,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 306.153
+    },
+    {
+      "pair": 1,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        21.047,
+        241.718
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.917
+          ],
+          "begin_ms": 53.115,
+          "end_ms": 55.449,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            241.567
+          ],
+          "begin_ms": 273.67,
+          "end_ms": 276.644,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 276.644
+    },
+    {
+      "pair": 2,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        26.061
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            25.952
+          ],
+          "begin_ms": 58.099,
+          "end_ms": 60.911,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 60.911
+    },
+    {
+      "pair": 2,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.871
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.235,
+          "end_ms": 153.613,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 153.613
+    },
+    {
+      "pair": 2,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.514
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            241.73
+          ],
+          "begin_ms": 273.888,
+          "end_ms": 277.133,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 277.133
+    },
+    {
+      "pair": 2,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        241.603
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.218,
+          "end_ms": 153.113,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.995,
+          "end_ms": 307.07,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 307.07
+    },
+    {
+      "pair": 2,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        21.125,
+        241.035
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            21.022
+          ],
+          "begin_ms": 53.161,
+          "end_ms": 55.174,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            241.593
+          ],
+          "begin_ms": 273.79,
+          "end_ms": 276.311,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 276.311
+    },
+    {
+      "pair": 2,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        21.109,
+        240.944
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.305,
+          "end_ms": 152.853,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.093,
+          "end_ms": 304.617,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 304.617
+    },
+    {
+      "pair": 3,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.921
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.195,
+          "end_ms": 151.704,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 151.704
+    },
+    {
+      "pair": 3,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        26.019
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            25.921
+          ],
+          "begin_ms": 58.084,
+          "end_ms": 59.699,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 59.699
+    },
+    {
+      "pair": 3,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        240.92
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.435,
+          "end_ms": 152.708,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.459,
+          "end_ms": 306.657,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 306.657
+    },
+    {
+      "pair": 3,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.138
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            240.984
+          ],
+          "begin_ms": 273.147,
+          "end_ms": 275.586,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.586
+    },
+    {
+      "pair": 3,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.923,
+        241.786
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.862,
+          "end_ms": 152.488,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.868,
+          "end_ms": 304.708,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 304.708
+    },
+    {
+      "pair": 3,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        21.874,
+        241.081
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            22.731
+          ],
+          "begin_ms": 54.894,
+          "end_ms": 57.434,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            240.982
+          ],
+          "begin_ms": 273.107,
+          "end_ms": 274.45,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 274.45
+    },
+    {
+      "pair": 4,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        25.991
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            25.852
+          ],
+          "begin_ms": 58.009,
+          "end_ms": 60.632,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 60.632
+    },
+    {
+      "pair": 4,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.799
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.446,
+          "end_ms": 152.103,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 152.103
+    },
+    {
+      "pair": 4,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        240.901
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            240.82
+          ],
+          "begin_ms": 272.969,
+          "end_ms": 278.781,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 278.781
+    },
+    {
+      "pair": 4,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        240.811
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.196,
+          "end_ms": 152.846,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.137,
+          "end_ms": 304.983,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 304.983
+    },
+    {
+      "pair": 4,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        20.873,
+        241.016
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.962
+          ],
+          "begin_ms": 53.151,
+          "end_ms": 56.055,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            240.883
+          ],
+          "begin_ms": 273.059,
+          "end_ms": 274.908,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 274.908
+    },
+    {
+      "pair": 4,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.871,
+        240.848
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.226,
+          "end_ms": 153.074,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 304.34,
+          "end_ms": 308.512,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 308.512
+    },
+    {
+      "pair": 5,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.854
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.189,
+          "end_ms": 153.267,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 153.267
+    },
+    {
+      "pair": 5,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        25.849
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            26.023
+          ],
+          "begin_ms": 58.213,
+          "end_ms": 60.934,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 60.934
+    },
+    {
+      "pair": 5,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        240.959
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.285,
+          "end_ms": 154.527,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 304.798,
+          "end_ms": 307.572,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 307.572
+    },
+    {
+      "pair": 5,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.095
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            240.95
+          ],
+          "begin_ms": 273.077,
+          "end_ms": 277.245,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 277.245
+    },
+    {
+      "pair": 5,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.951,
+        240.805
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.24,
+          "end_ms": 153.831,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 305.188,
+          "end_ms": 308.806,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 308.806
+    },
+    {
+      "pair": 5,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        21.094,
+        241.033
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.994
+          ],
+          "begin_ms": 53.236,
+          "end_ms": 55.342,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            240.911
+          ],
+          "begin_ms": 273.055,
+          "end_ms": 274.624,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 274.624
+    },
+    {
+      "pair": 6,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        25.653
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            25.579
+          ],
+          "begin_ms": 57.739,
+          "end_ms": 60.009,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 60.009
+    },
+    {
+      "pair": 6,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.724
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.353,
+          "end_ms": 152.974,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 152.974
+    },
+    {
+      "pair": 6,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.113
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            240.974
+          ],
+          "begin_ms": 273.123,
+          "end_ms": 275.303,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.303
+    },
+    {
+      "pair": 6,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        240.802
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.228,
+          "end_ms": 153.33,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.526,
+          "end_ms": 305.112,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 305.112
+    },
+    {
+      "pair": 6,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        21.052,
+        241.364
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.974
+          ],
+          "begin_ms": 53.11,
+          "end_ms": 55.311,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            241.278
+          ],
+          "begin_ms": 273.399,
+          "end_ms": 275.471,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.471
+    },
+    {
+      "pair": 6,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.723,
+        240.817
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.169,
+          "end_ms": 152.259,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.083,
+          "end_ms": 306.151,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 306.151
+    },
+    {
+      "pair": 7,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.79
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.522,
+          "end_ms": 153.036,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 153.036
+    },
+    {
+      "pair": 7,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        25.868
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            25.739
+          ],
+          "begin_ms": 57.958,
+          "end_ms": 60.818,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 60.818
+    },
+    {
+      "pair": 7,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        241.283
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.431,
+          "end_ms": 157.173,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 307.878,
+          "end_ms": 308.985,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 308.985
+    },
+    {
+      "pair": 7,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.487
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            241.398
+          ],
+          "begin_ms": 273.548,
+          "end_ms": 275.918,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.918
+    },
+    {
+      "pair": 7,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.791,
+        241.558
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.278,
+          "end_ms": 153.028,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.875,
+          "end_ms": 307.079,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 307.079
+    },
+    {
+      "pair": 7,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        20.942,
+        241.032
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.85
+          ],
+          "begin_ms": 53.014,
+          "end_ms": 55.156,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            241.85
+          ],
+          "begin_ms": 274.018,
+          "end_ms": 276.564,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 276.564
+    },
+    {
+      "pair": 8,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        26.213
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            26.05
+          ],
+          "begin_ms": 58.224,
+          "end_ms": 60.899,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 60.899
+    },
+    {
+      "pair": 8,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.871
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.223,
+          "end_ms": 152.159,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 152.159
+    },
+    {
+      "pair": 8,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        240.919
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            240.774
+          ],
+          "begin_ms": 272.996,
+          "end_ms": 275.914,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.914
+    },
+    {
+      "pair": 8,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        241.345
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.484,
+          "end_ms": 152.99,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.865,
+          "end_ms": 306.632,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 306.632
+    },
+    {
+      "pair": 8,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        21.049,
+        241.049
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.921
+          ],
+          "begin_ms": 53.076,
+          "end_ms": 54.936,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            241.871
+          ],
+          "begin_ms": 274.725,
+          "end_ms": 277.223,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 277.223
+    },
+    {
+      "pair": 8,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.945,
+        240.947
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.299,
+          "end_ms": 152.652,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.529,
+          "end_ms": 306.135,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 306.135
+    },
+    {
+      "pair": 9,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        25.819
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.253,
+          "end_ms": 152.233,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 152.233
+    },
+    {
+      "pair": 9,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        25.864
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            26.152
+          ],
+          "begin_ms": 58.302,
+          "end_ms": 61.567,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 61.567
+    },
+    {
+      "pair": 9,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        241.173
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.262,
+          "end_ms": 152.757,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.683,
+          "end_ms": 307.084,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 307.084
+    },
+    {
+      "pair": 9,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.349
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            241.203
+          ],
+          "begin_ms": 273.97,
+          "end_ms": 276.086,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 276.086
+    },
+    {
+      "pair": 9,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.871,
+        240.691
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.168,
+          "end_ms": 152.473,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 303.38,
+          "end_ms": 306.708,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 306.708
+    },
+    {
+      "pair": 9,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        20.938,
+        241.448
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.819
+          ],
+          "begin_ms": 52.99,
+          "end_ms": 54.908,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            241.359
+          ],
+          "begin_ms": 273.534,
+          "end_ms": 275.797,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.797
+    },
+    {
+      "pair": 10,
+      "scenario": "fast",
+      "mode": "damage",
+      "paints_ms": [
+        26.085
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            25.963
+          ],
+          "begin_ms": 58.214,
+          "end_ms": 60.667,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 60.667
+    },
+    {
+      "pair": 10,
+      "scenario": "fast",
+      "mode": "fixed",
+      "paints_ms": [
+        26.04
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.229,
+          "end_ms": 152.476,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 152.476
+    },
+    {
+      "pair": 10,
+      "scenario": "slow",
+      "mode": "damage",
+      "paints_ms": [
+        241.079
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            241.249
+          ],
+          "begin_ms": 273.397,
+          "end_ms": 275.658,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.658
+    },
+    {
+      "pair": 10,
+      "scenario": "slow",
+      "mode": "fixed",
+      "paints_ms": [
+        240.901
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.382,
+          "end_ms": 153.378,
+          "state": "idle"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 304.529,
+          "end_ms": 307.147,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 307.147
+    },
+    {
+      "pair": 10,
+      "scenario": "two_stage",
+      "mode": "damage",
+      "paints_ms": [
+        20.934,
+        240.853
+      ],
+      "frames": [
+        {
+          "events_ms": [
+            20.799
+          ],
+          "begin_ms": 53.393,
+          "end_ms": 56.473,
+          "state": "loading"
+        },
+        {
+          "events_ms": [
+            240.765
+          ],
+          "begin_ms": 272.927,
+          "end_ms": 275.172,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 275.172
+    },
+    {
+      "pair": 10,
+      "scenario": "two_stage",
+      "mode": "fixed",
+      "paints_ms": [
+        20.929,
+        240.873
+      ],
+      "frames": [
+        {
+          "events_ms": [],
+          "begin_ms": 150.959,
+          "end_ms": 154.051,
+          "state": "loading"
+        },
+        {
+          "events_ms": [],
+          "begin_ms": 304.64,
+          "end_ms": 305.556,
+          "state": "ready"
+        }
+      ],
+      "usable_ms": 305.556
+    }
+  ]
+}
