@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import type { FieldRequest, FieldResult } from './fields'
 import type { PointerPath } from './paths'
 
 export type Action =
-  | { kind: 'look_at_screen' }
+  | { kind: 'look_at_screen'; for_field?: boolean }
   | { kind: 'move_mouse'; x: number; y: number }
   | { kind: 'click'; x: number; y: number; button: 'left' | 'right' | 'middle'; count: number }
   | { kind: 'type_text'; text: string }
@@ -149,5 +150,7 @@ export interface Desktop {
   /** Wait for the app to process the last input before verifying or capturing. */
   waitForUpdate?(signal: AbortSignal): Promise<void>
   verify?(expect: Expectation, signal: AbortSignal): Promise<Verification>
+  /** On-demand comparison or single-use replacement, independent of keyboard focus. */
+  field?(request: FieldRequest, signal: AbortSignal): Promise<FieldResult>
   close(): Promise<void>
 }

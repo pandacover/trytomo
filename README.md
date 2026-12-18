@@ -11,13 +11,13 @@ This branch has a headless model runtime and a [terminal runner](src/main/comput
 Tomo detects your desktop automatically. Keep the target on the primary display.
 
 - **Windows** requires Windows PowerShell (`powershell.exe`), including when running from WSL. Avoid elevated apps.
-- **macOS 14 or later** requires Swift from Xcode or the Command Line Tools (`xcode-select --install`). In System Settings → Privacy & Security, allow your terminal to use Screen Recording for screenshots and Input Monitoring for takeover, even in `look` mode. For `allow`, also enable Accessibility for input and local checks. Restart the terminal after changing permissions.
+- **macOS 14 or later** requires Swift from Xcode or the Command Line Tools (`xcode-select --install`). In System Settings → Privacy & Security, allow your terminal to use Screen Recording for screenshots and Input Monitoring for takeover, even in `look` mode. Enable Accessibility for `allow` and for optional field checks in `look` mode. Screenshots still work without Accessibility in `look` mode. Restart the terminal after changing permissions.
 
-Use a **disposable desktop**. Tomo sends the instruction and screenshots to OpenAI. With input permission, it shares your mouse and keyboard and can affect any focused app, including a terminal. Keep private content and signed-in accounts off the test desktop.
+Use a **disposable desktop**. Tomo sends the instruction, screenshots and tool results to OpenAI. Field comparisons expose status codes and optional one-use references. With input permission, it shares your mouse and keyboard and can affect any focused app, including a terminal. It can also replace a field in the foreground window without moving keyboard focus. Keep private content and signed-in accounts off the test desktop.
 
 1. Install dependencies with `bun install --frozen-lockfile`. Run `bun run computer`. The first time, sign in with your ChatGPT account in the browser and authorize Tomo. No API key is required.
 2. Close the sign-in tab, open a blank editor and return to the terminal. Enter an instruction such as “Type Blue moon, select the last word and replace it with sun. Check the result.”
-3. Type `allow` for screenshots and input or `look` for screenshots alone. Anything else cancels. You have five seconds to bring the editor to the front.
+3. Type `allow` for observation and input or `look` for observation only. Observation includes screenshots and local field comparisons. Anything else cancels. You have five seconds to bring the editor to the front.
 4. Watch the editor. **Move the mouse or press a physical key to take over.** Ctrl+C in the terminal also stops the attempt. Check the editor for partial changes. Input already sent cannot be undone by Stop.
 
 The runner reuses the sign-in across attempts. Use `bun run computer --login` to sign in separately or `bun run computer --logout` to sign out. Neither command enables desktop access. The encrypted account file lives in `~/.config/tomo-computer/` (or under `XDG_CONFIG_HOME`). Windows protects the sign-in with your user account through DPAPI. On macOS, Tomo encrypts it with a key stored in Keychain.
@@ -32,9 +32,9 @@ On Windows, Tomo can inspect open windows with Win+Tab and search with Win+S. On
 
 The model chooses when to look, move, click, type, press a shortcut, scroll or drag. The terminal shows action names and model text. Check the actual result in the app.
 
-The model sends a single ordered array of actions to the `computer` tool. Tomo returns one screenshot after the batch, even for a single input. If loading or a window animation leaves the target unclear, the model can request another screenshot with `look_at_screen`. Within a batch, Tomo runs actions in order and checks the expected state locally before sending the next input. A missing or failed check stops the remaining inputs and returns the current screen. Tomo needs a fresh image before choosing another pixel target. Stop and takeover cancel the run without a final capture.
+For mouse and keyboard input the model sends a single ordered array of actions to the `computer` tool. Tomo returns one screenshot after the batch, even for a single input. If loading or a window animation leaves the target unclear, the model can request another screenshot with `look_at_screen`. Within a batch, Tomo runs actions in order and checks the expected state locally before sending the next input. A missing or failed check skips queued mouse and keyboard input. A final named field edit can sometimes proceed independently. Tomo needs a fresh image before choosing another pixel target. Stop and takeover cancel the run without a final capture.
 
-On both platforms, Tomo starts listening for app switches and accessibility changes before sending input. After input, it waits for 32 ms of quiet following a change, or 250 ms if no event arrives. It then checks whether the foreground app responds. Windows also checks for busy cursors. The wait and readiness checks share a one-second limit. If the app stays busy, Tomo stops the batch and returns the current screen. A responsive app can still be loading, so the model must check the result.
+For these batches, Tomo starts listening for app switches and accessibility changes before sending input. After input, it waits for 32 ms of quiet following a change, or 250 ms if no event arrives. It then checks whether the foreground app responds. Windows also checks for busy cursors. The wait and readiness checks share a one-second limit. If the app stays busy, Tomo stops the batch and returns the current screen. A responsive app can still be loading, so the model must check the result.
 
 For a single key or shortcut, Tomo uses `press_keys`. To select the previous word, use `Ctrl+Shift+Left` on Windows or `Option+Shift+Left` on macOS. For literal text, Tomo uses `type_text`. If a shortcut is invalid, Tomo rejects the entire batch before sending input and reports the reason without echoing the rejected keys.
 
@@ -66,7 +66,33 @@ Tomo checks what the operating system exposes through accessibility. It can comp
 
 Omitting `mode` normally requires the same window. For compatibility, a check with just an exact window title and optional `focus` and `value` still allows the named window to become active. Specify `same` to require the original window even when two windows share a title.
 
-Only a **confirmed** check allows the next input. The target must be enabled, have keyboard focus and pass the password-field check. Tomo rechecks the target before delivering the next input. **Contradicted** means the observed state conflicts with the expectation. **Unknown** means Tomo lacks enough evidence, for example when a canvas does not expose its selected item. Both stop the remaining inputs and return a screenshot. The model can use that screenshot to decide what to do next.
+Only a **confirmed** check allows the next ordinary mouse or keyboard action. The target must be enabled, have keyboard focus and pass the password-field check. Tomo rechecks the target before delivering the next input. **Contradicted** means the observed state conflicts with the expectation. **Unknown** means Tomo lacks enough evidence, for example when a canvas does not expose its selected item. A contradiction ends the batch. An unknown result can still allow the independent field check below. Otherwise Tomo skips the remaining inputs and returns a screenshot for a new decision.
+
+### Inspect and replace a field
+
+Try “In the Project A window, enter Café in the empty Find field. Leave Replace alone.” When all the names are known, the model can use `fill_field` by itself or as the final action in `computer`. For example, this Windows batch opens Find and enters a query. On macOS the equivalent shortcut is Cmd+F.
+
+```json
+{
+  "actions": [
+    {"kind":"press_keys","combo":"Ctrl+F","expect":{"mode":"same","application":"Editor","focus":"Find"}},
+    {"kind":"fill_field","application":"Editor","window":"Project A","name":"Find","expected_value":"","text":"Café"}
+  ]
+}
+```
+
+Skip the shortcut if the field is already open. Use this sequence when the edit only depends on the named destination and its current value. For example, if the original window baseline was unavailable, Tomo leaves that result unknown and checks the field independently. An explicit `observe`, contradiction or missing check still stops the batch. The returned screenshot lets the model check the actual search result.
+
+For separate inspection, pixel discovery or a decision between inspection and writing, the standalone tools remain available.
+
+1. After looking at the screen, call `inspect_field` with `{"application":"Editor","window":"Project A","name":"Find","expected_value":""}`. Use the exact process name without `.exe` on Windows or localized app name on macOS. Supply the complete current non-sensitive value. An empty string means the field must be empty.
+2. If the accessible name is unknown, use `inspect_field_at` instead, for example `{"x":90,"y":40,"window":"Project A","expected_value":""}`. Use a point inside the intended field in the latest screenshot. In macOS observation-only mode, request that screenshot with `look_at_screen` and `{"for_field":true}` to retain the window for comparison. The helper finds the underlying control without clicking. Include every known exact app, window and name constraint. Both inspections and `fill_field` accept an optional `section`, the exact accessible name of an enclosing group that can distinguish identical field labels. A wrong pixel can identify another valid field. Keep the original constraints if a check fails.
+3. A `ready` result confirms a unique, editable, unprotected match and the expected value. With input permission it includes a token. To intentionally replace the entire value, the next tool call can be `write_field` with `{"token":"<returned token>","text":"Café"}`. An empty replacement clears it. Another observation or input invalidates the token. A write attempt consumes it.
+4. Check the returned screenshot. `written` means the same field read back the requested text. It says nothing about saving the change. `uncertain` means delivery may have occurred. The helper automatically checks the same object again after inconclusive delivery. An `unchanged` readback means the old text was still present, and `changed` means a different value was observed. Neither authorizes a retry. The helper never repeats a possible delivery.
+
+Both inspections keep accessibility text local. They require a titled foreground window and a named text field on the primary display. A genuinely ambiguous, incomplete or unsafe initial match stops the edit. Once identified, Tomo checks the original field and its context directly. A new duplicate elsewhere cannot redirect the edit. A replacement, changed document identity, protected field or changed value blocks dispatch.
+
+Direct replacement works without keyboard focus. If unavailable before delivery, the helper can type printable text into a verified, editable, focused empty field. It never uses Select All to replace existing content. A focus change can still redirect a keystroke. An edit arriving between the last comparison and the setter can still be overwritten, even with matching readback. Avoid concurrent edits. See [the execution decision](docs/decisions/0006-independent-field-execution.md) and [matched offline evaluation](scripts/desktop-bench/fields/recovery.md).
 
 ### Pointer paths
 
@@ -124,7 +150,7 @@ bun test
 
 The tests use scripted provider responses, local fixtures and temporary directories. No API key or desktop session is required. [The driver test](test/driver.test.ts) shows the retained pieces working together.
 
-When Windows PowerShell is available, the [Windows tests](test/windows.test.ts) compile the desktop helper and exercise it with simulated input and accessibility controls. On macOS, the [Mac tests](test/macos.test.ts) compile and run the Swift helper’s self-test for decoding, scaling, input permissions and simulated update timing. Neither test suite controls the live desktop.
+When Windows PowerShell is available, the [Windows tests](test/windows.test.ts) compile the desktop helper and exercise it with simulated input and accessibility controls. On macOS, the [Mac tests](test/macos.test.ts) compile and run the Swift helper’s self-test for decoding, scaling, input permissions and simulated update timing. Neither test suite controls the live desktop. With Swift available, `bun test test/macos-fields.test.ts` also exercises the Swift resolver against synthetic controls on Linux or macOS. Run `bun scripts/desktop-bench/fields/run.ts` for the original comparison and `bun scripts/desktop-bench/fields/recovery.ts` to measure each improvement and the combination.
 
 ## Runtime components
 

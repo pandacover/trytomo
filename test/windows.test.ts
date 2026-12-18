@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { openNative } from '../src/main/computer/native'
+import { fieldWorkflow } from './field-workflow'
+import { useTempDirs } from './kit'
 import { armPathTimeout } from '../src/main/computer/pathTimeout'
 
 test('helper deadlines include the final timestamp of every stroke plus response time', async () => {
@@ -13,9 +16,10 @@ test('helper deadlines include the final timestamp of every stroke plus response
 
 // Exercise the actual C# event builder, replacing all native calls, hooks and
 // screen access before compiling. This also works from a WSL checkout.
-test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shortcuts, Unicode, pointer paths and release on takeover', () => {
+function windowsProvider() {
   const source = readFileSync(new URL('../src/main/computer/windows.cs', import.meta.url), 'utf8')
   const fixture = source.replace('using System.Windows.Automation;', '')
+    .replace('Marshal.GetLastWin32Error()', 'titleError')
     .replace(/    delegate IntPtr Hook[\s\S]*?(?=    static Task<Verification> checking)/, `
     static CancellationTokenSource stop = new CancellationTokenSource();
     static readonly AutoResetEvent changed = new AutoResetEvent(false);
@@ -25,7 +29,9 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
     static void Disarm() { armed = false; }
     static bool Busy() { return busyChecks-- > 0; }
     static Size screen = new Size(1920, 1080), frameSize = new Size(960, 540);
-    static object Capture() { return null; }
+    static object Capture() {
+        return new { width = 960, height = 540, mimeType = "image/png", data = "YWJj" };
+    }
     static int GetSystemMetrics(int i) { return i == 0 ? screen.Width : screen.Height; }
     static IntPtr foreground = new IntPtr(1);
     static IntPtr GetForegroundWindow() { return foreground; }
@@ -35,18 +41,64 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
     static IntPtr WindowFromPoint(Point point) { return covered ? IntPtr.Zero : foreground; }
     static IntPtr GetAncestor(IntPtr window, uint flags) { return window; }
     static int GetWindowText(IntPtr window, StringBuilder text, int size) {
-        var title = "Editor";
+        var title = titles[window.ToInt32()];
         return text.Append(title, 0, Math.Min(title.Length, size - 1)).Length;
     }
     static string ApplicationName(int processId) {
         if (processId == 3) throw new Exception("Sensitive process message");
         return processId == 2 ? "PrivateOverlay" : "PrivateEditor";
     }
-    class ValuePattern { public const int ValueProperty = 1, IsReadOnlyProperty = 4; }
+    // The real dispatch, lookup and setter use these synthetic HWND/UIA
+    // providers. There are no OS calls, including for foreground changes.
+    delegate bool EnumProc(IntPtr window, IntPtr param);
+    static IntPtr SetThreadDpiAwarenessContext(IntPtr context) { return new IntPtr(-1); }
+    static bool enumerated = true;
+    static Dictionary<int, string> titles = new Dictionary<int, string> { {1, "Editor"}, {2, "Editor"} };
+    static bool EnumWindows(EnumProc callback, IntPtr unused) {
+        foreach (var hwnd in titles.Keys) callback(new IntPtr(hwnd), unused);
+        return enumerated;
+    }
+    static bool IsWindowVisible(IntPtr window) { return true; }
+    static bool IsWindowEnabled(IntPtr window) { return true; }
+    static bool IsIconic(IntPtr window) { return false; }
+    static int titleError;
+    static void SetLastError(uint ignored) {}
+    static uint GetWindowThreadProcessId(IntPtr window, out int process) { process = 1; return 1; }
+    static AutomationElement editor = new AutomationElement { ControlType = ControlType.List, runtimeId = new[] { 9 } };
+    static int sets, walks;
+    static bool failWalk;
+    static List<AutomationElement> filtered;
+    class ElementNotAvailableException : Exception {}
+    enum TreeScope { Descendants }
+    class PropertyCondition {
+        public PropertyCondition(int property, ControlType type) {
+            if (property != AutomationElement.ControlTypeProperty || type != ControlType.Edit)
+                throw new Exception("Incorrect filter");
+        }
+    }
+    class TextPattern {
+        public const int Pattern = 12, IsReadOnlyAttribute = 13;
+        public AutomationElement field;
+        public TextPattern DocumentRange { get { return this; } }
+        public object GetAttributeValue(int attribute) { return field.ReadOnly; }
+        public string GetText(int length) { return (string)field.GetCurrentPropertyValue(ValuePattern.ValueProperty, true); }
+    }
+    static System.Action beforeSet;
+    static System.Action<AutomationElement> onSet;
+    class ValuePattern {
+        public const int ValueProperty = 1, IsReadOnlyProperty = 4, Pattern = 8;
+        public AutomationElement field;
+        public void SetValue(string text) {
+            sets++;
+            if (beforeSet != null) beforeSet();
+            field.Value = text;
+            if (onSet != null) onSet(field);
+        }
+    }
     class SelectionItemPattern { public const int IsSelectedProperty = 5; }
     class ControlType {
         public int Id = 50004;
-        public static ControlType Edit = new ControlType(), Button = new ControlType(), CheckBox = new ControlType(),
+        public static ControlType Document = new ControlType(), Edit = new ControlType(), Button = new ControlType(), CheckBox = new ControlType(),
             RadioButton = new ControlType(), ComboBox = new ControlType(), ListItem = new ControlType(),
             MenuItem = new ControlType(), List = new ControlType(), Menu = new ControlType(),
             TabItem = new ControlType(), Hyperlink = new ControlType();
@@ -57,6 +109,12 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
     }
     class TreeWalker {
         public static TreeWalker RawViewWalker = new TreeWalker();
+        public AutomationElement GetFirstChild(AutomationElement node) {
+            walks++;
+            if (failWalk && node == editor) throw new Exception("Raw navigation unavailable");
+            return node.child;
+        }
+        public AutomationElement GetNextSibling(AutomationElement node) { return node.sibling; }
         public AutomationElement GetParent(AutomationElement node) { return node.Parent ?? AutomationElement.RootElement; }
     }
     class AutomationElement {
@@ -64,7 +122,30 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         public static readonly object NotSupported = new object();
         public static AutomationElement FocusedElement = new AutomationElement(), RootElement = new AutomationElement();
         public AutomationElement Current { get { return this; } }
-        public AutomationElement Parent;
+        public const int ControlTypeProperty = 9, IsOffscreenProperty = 10, AutomationIdProperty = 11;
+        public string AutomationId = "private id";
+        public System.Windows.Rect BoundingRectangle = new System.Windows.Rect(910, 525, 95, 50);
+        public AutomationElement Parent, child, sibling;
+        public bool Offscreen, hasPattern = true, hasText;
+        public List<AutomationElement> FindAll(TreeScope scope, PropertyCondition condition) {
+            if (filtered == null) throw new Exception("Filtering unavailable");
+            return filtered;
+        }
+        public int values;
+        public System.Action onValue;
+        public static AutomationElement hit;
+        public static AutomationElement FromPoint(System.Windows.Point p) {
+            return p.X == 960 && p.Y == 540 ? hit : null;
+        }
+        public static AutomationElement FromHandle(IntPtr window) { return editor; }
+        public bool TryGetCurrentPattern(int pattern, out object result) {
+            if (pattern == TextPattern.Pattern) {
+                result = new TextPattern { field = this };
+                return hasText;
+            }
+            result = new ValuePattern { field = this };
+            return pattern == ValuePattern.Pattern && hasPattern;
+        }
         public int NativeWindowHandle = 1, ProcessId = 1;
         public int[] runtimeId = new[] { 101 };
         public int[] GetRuntimeId() { return runtimeId; }
@@ -75,6 +156,9 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         public ManualResetEvent block;
         public object GetCurrentPropertyValue(int property, bool exact) {
             if (!exact) throw new Exception("Requested default values");
+            if (property == AutomationIdProperty) return AutomationId;
+            if (property == ControlTypeProperty) return ControlType;
+            if (property == IsOffscreenProperty) return Offscreen;
             if (property == IsPasswordProperty) return IsPassword;
             if (property == IsEnabledProperty) return IsEnabled;
             if (property == HasKeyboardFocusProperty) return HasKeyboardFocus;
@@ -83,14 +167,19 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
             reads++;
             if (block != null) block.WaitOne();
             if (property == NameProperty) return Name;
+            values++;
+            var snapshot = Value;
+            if (onValue != null) onValue();
             if (Value == null) throw new Exception("Sensitive provider message");
-            return Value;
+            return snapshot;
         }
     }
+    static int heldModifier;
+    static short GetAsyncKeyState(int key) { return key == heldModifier ? short.MinValue : (short)0; }
     static List<Input> captured;
     static System.Action<Input> onInput;
     static int SendInput(int count, Input[] events, int size) {
-        if (!armed) throw new Exception("Observation started too late");
+        if (!armed && !keyboardField) throw new Exception("Observation started too late");
         changed.Set(); // synchronous notification during input
         foreach (var e in events) {
             if (captured != null) {
@@ -429,6 +518,377 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Dispatch(type);
         captured = null;
     }
+    static bool keyboardField;
+    static void Field(Action request, string status, string method = null, string evidence = null) {
+        var json = new JavaScriptSerializer();
+        var reply = json.Serialize(Dispatch(request));
+        var body = new Dictionary<string, string> { {"status", status} };
+        if (method != null) body["method"] = method;
+        if (evidence != null) body["evidence"] = evidence;
+        if (reply != json.Serialize(new { field = body }))
+            throw new Exception("Expected " + json.Serialize(body) + ", got " + reply);
+    }
+    static void TestFields() {
+        titles[2] = "Other";
+        captured = new List<Input>();
+        foreground = new IntPtr(1);
+        AutomationElement.FocusedElement = null;
+        var inspect = new JavaScriptSerializer().Deserialize<Action>(@"{
+            ""kind"":""inspect_field"",""application"":""PrivateEditor"",""window"":""Editor"",
+            ""name"":""Search"",""expected_value"":""cats"",""token"":""first""}");
+        var write = new Action { kind = "write_field", token = "first", text = "🐾" };
+        var branch = editor.child = new AutomationElement { Parent = editor, Name = "Project A", ControlType = ControlType.Document };
+        var field = branch.child = new AutomationElement { Parent = branch, HasKeyboardFocus = false };
+        var other = branch.sibling = new AutomationElement { Parent = editor, Name = "Other", runtimeId = new[] { 125 } };
+        Field(write, "stale");
+        Field(inspect, "ready");
+        Field(write, "written", "direct");
+        if ((string)field.Value != "🐾" || (string)other.Value != "cats" || sets != 1)
+            throw new Exception("Wrong direct write");
+        Field(write, "stale");
+        inspect.expected_value = "🐾";
+        write.text = "";
+        Field(inspect, "ready");
+        Field(write, "written", "direct");
+        if ((string)field.Value != "") throw new Exception("Did not clear field");
+        inspect.expected_value = "";
+        write.text = "private content";
+
+        // Replacing or obscuring the window, changing the label, replacing a
+        // matched element and changing its baseline must all prevent delivery.
+        Field(inspect, "ready");
+        titles[2] = "Editor";
+        Field(write, "written", "direct");
+        field.Value = "";
+        Field(inspect, "ambiguous");
+        titles[2] = "";
+        Field(inspect, "ready"); // Untitled windows cannot match.
+        titleError = 5;
+        Field(write, "written", "direct"); // Unrelated titles need no reread.
+        field.Value = "";
+        titleError = 0;
+        titles[2] = "Other";
+        Field(inspect, "ready");
+        foreground = new IntPtr(2);
+        Field(write, "stale");
+        Field(inspect, "stale");
+        foreground = IntPtr.Zero;
+        Field(inspect, "stale");
+        foreground = new IntPtr(1);
+        Field(inspect, "ready");
+        editor.runtimeId = new[] { 10 };
+        Field(write, "stale");
+        Field(inspect, "ready");
+        field.runtimeId = new[] { 99 };
+        Field(write, "stale");
+        Field(inspect, "ready");
+        field.AutomationId = "replaced";
+        Field(write, "stale");
+        Field(inspect, "ready");
+        field.Parent = null; // Detached, even with a replacement that reuses the ID.
+        branch.child = new AutomationElement { Parent = branch, runtimeId = new[] { 99 }, Value = "" };
+        Field(write, "stale");
+        branch.child = field;
+        field.Parent = branch;
+        Field(inspect, "ready");
+        branch.Name = "Project B";
+        Field(write, "stale");
+        branch.Name = "Project A";
+        Field(inspect, "ready");
+        field.NativeWindowHandle = 2;
+        Field(write, "stale");
+        field.NativeWindowHandle = 1;
+        Field(inspect, "ready");
+        field.Name = "Search plus suffix";
+        Field(write, "stale");
+        Field(inspect, "not_found");
+        field.Name = "Search";
+        Field(inspect, "ready");
+        field.Value = "manual edit";
+        Field(write, "value_mismatch");
+        Field(inspect, "value_mismatch");
+        field.Value = "";
+        Field(inspect, "ready");
+        write.token = "other";
+        Field(write, "stale");
+        write.token = "first";
+        Field(write, "stale");
+        Field(inspect, "ready");
+        Dispatch(new Action { kind = "look_at_screen" });
+        Field(write, "stale");
+
+        // Keep traversing after a unique-looking hit. Include protected and
+        // disabled duplicates. Reject inaccessible siblings and cutoffs.
+        Field(inspect, "ready");
+        other.Name = "Search";
+        other.IsEnabled = false;
+        other.IsPassword = true;
+        Field(write, "written", "direct");
+        field.Value = "";
+        Field(inspect, "ambiguous");
+        other.Name = AutomationElement.NotSupported;
+        Field(inspect, "incomplete");
+        other.Name = "Other";
+        Field(inspect, "ready");
+        int count = walks;
+        other.sibling = other; // unrelated cycle
+        Field(write, "written", "direct");
+        if (walks != count) throw new Exception("Searched again on dispatch");
+        field.Value = "";
+        other.sibling = null;
+        enumerated = false;
+        Field(inspect, "incomplete");
+        enumerated = true;
+        Field(inspect, "ready");
+        field.IsPassword = true;
+        int values = field.values;
+        Field(write, "protected");
+        Field(inspect, "protected");
+        field.IsPassword = AutomationElement.NotSupported;
+        Field(inspect, "incomplete");
+        if (field.values != values) throw new Exception("Read a protected value");
+        field.IsPassword = false;
+        Field(inspect, "ready");
+        field.ReadOnly = true;
+        Field(write, "not_editable");
+        field.ReadOnly = false;
+        field.IsEnabled = false;
+        Field(inspect, "not_editable");
+        field.IsEnabled = true;
+        field.Offscreen = true;
+        Field(inspect, "not_editable");
+        field.Offscreen = false;
+        var rectangle = field.BoundingRectangle;
+        field.BoundingRectangle = new System.Windows.Rect(2000, 0, 20, 20);
+        Field(inspect, "not_editable");
+        field.BoundingRectangle = rectangle;
+        field.hasPattern = false;
+        Field(inspect, "not_editable");
+        field.hasPattern = true;
+        field.Value = null;
+        Field(inspect, "incomplete"); // provider exception
+        field.Value = "";
+        Field(inspect, "ready");
+        field.onValue = () => stop.Cancel();
+        try {
+            Field(write, "written", "direct");
+            throw new Exception("Did not cancel");
+        } catch (OperationCanceledException) { }
+        field.onValue = null;
+        stop = new CancellationTokenSource();
+        if (sets != 6) throw new Exception("Unexpected direct write");
+
+        var point = new Action { kind = "inspect_field_at", x = 480, y = 270, token = "first", expected_value = "" };
+        var look = new Action { kind = "look_at_screen" };
+        frameWindow = IntPtr.Zero;
+        Field(point, "stale");
+        Dispatch(look);
+        Field(point, "not_found");
+        AutomationElement.hit = field;
+        covered = true;
+        Field(point, "incomplete");
+        covered = false;
+        bounds.left++;
+        Field(point, "incomplete");
+        Dispatch(look);
+        titles[2] = "Editor";
+        Field(point, "ambiguous");
+        titles[2] = "Other";
+        other.Name = "Search";
+        Field(point, "ambiguous");
+        other.Name = "Other";
+        field.NativeWindowHandle = 0;
+        Field(point, "ready"); // Hosted field reaches window through parent
+        field.Parent = null;
+        Field(point, "stale");
+        field.Parent = branch;
+        field.NativeWindowHandle = 1;
+        point.application = "Wrong";
+        Field(point, "stale");
+        point.application = "PrivateEditor";
+        point.window = "Wrong";
+        Field(point, "stale");
+        point.window = "Editor";
+        point.name = "Wrong";
+        Field(point, "stale");
+        point.name = null;
+        Field(point, "ready");
+        AutomationElement.hit = other;
+        Field(write, "stale");
+        AutomationElement.hit = field;
+        Field(point, "ready");
+        foreground = new IntPtr(2);
+        Field(write, "stale");
+        foreground = new IntPtr(1);
+        AutomationElement.hit = new AutomationElement { ControlType = ControlType.ListItem, Parent = field };
+        Field(point, "ready");
+        Field(write, "written", "direct");
+        if ((string)field.Value != write.text || sets != 7) throw new Exception("Missed hit test");
+        field.Value = "";
+        Field(inspect, "ready");
+        onSet = f => { f.Value = "Unexpected"; };
+        Field(write, "uncertain", "direct", "changed");
+        Field(write, "stale");
+        field.Value = "";
+        Field(inspect, "ready");
+        onSet = f => { throw new Exception("Sensitive error"); };
+        Field(write, "written", "direct");
+        field.Value = "";
+        Field(inspect, "ready");
+        onSet = f => { f.runtimeId = new[] { 103 }; };
+        Field(write, "uncertain", "direct");
+        if (sets != 10 || captured.Count != 0) throw new Exception("Unexpected retry or keyboard fallback");
+        field.Value = "";
+        Field(inspect, "ready");
+        onSet = f => { f.Value = ""; };
+        Field(write, "uncertain", "direct", "unchanged");
+        Field(inspect, "ready");
+        onSet = f => { f.onValue = () => { f.onValue = null; throw new Exception("Missing readback"); }; };
+        Field(write, "written", "direct");
+        field.Value = "";
+        Field(inspect, "ready");
+        onSet = f => { f.Value = ""; f.onValue = () => { f.onValue = null; f.Value = write.text; }; };
+        Field(write, "written", "direct");
+        field.Value = "";
+        onSet = null;
+        Field(inspect, "ready");
+        field.onValue = () => { field.onValue = null; field.Value = "late edit"; };
+        Field(write, "value_mismatch");
+        if (sets != 13 || (string)field.Value != "late edit") throw new Exception("Lost edit before final comparison");
+
+        field.Value = "";
+        Field(inspect, "ready");
+        values = field.values;
+        field.onValue = () => { field.onValue = null; field.IsPassword = true; };
+        Field(write, "protected");
+        if (field.values != values + 1) throw new Exception("Reread a newly protected field");
+        field.IsPassword = false;
+
+        Field(inspect, "ready");
+        field.onValue = () => { field.onValue = null; branch.Name = "Project B"; };
+        Field(write, "stale");
+        branch.Name = "Project A";
+        if (sets != 13) throw new Exception("Delivered to a document changed during preparation");
+
+        // No atomic compare-and-set in UIA. A mutation inside SetValue
+        // remains invisible even with successful readback.
+        field.Value = "";
+        Field(inspect, "ready");
+        beforeSet = () => { field.Value = "edit inside setter"; };
+        Field(write, "written", "direct");
+        beforeSet = null;
+        if ((string)field.Value != write.text) throw new Exception("Expected residual race");
+        field.Value = "";
+        Field(inspect, "ready");
+        write.text = "";
+        Field(write, "written");
+        if (sets != 14) throw new Exception("Repeated a completed write");
+
+        write.text = "Café";
+        other.Name = "Search";
+        Field(inspect, "ambiguous");
+        inspect.section = "Project A";
+        other.Parent = new AutomationElement { Parent = editor, ControlType = ControlType.Menu, Name = AutomationElement.NotSupported };
+        Field(inspect, "incomplete");
+        other.Parent = editor;
+        Field(inspect, "ready");
+        branch.Name = "Project B";
+        Field(write, "stale");
+        branch.Name = "Project A";
+        failWalk = true;
+        Field(inspect, "incomplete");
+        filtered = new List<AutomationElement> { field, other };
+        Field(inspect, "ready");
+        Field(write, "written", "direct");
+        field.Value = "";
+        inspect.section = null;
+        Field(inspect, "ambiguous");
+        failWalk = false;
+        other.Name = "Other";
+
+        AutomationElement.hit = null;
+        point.name = "Search";
+        Field(point, "stale"); // no independent focus evidence
+        field.HasKeyboardFocus = true;
+        AutomationElement.FocusedElement = field;
+        AutomationElement.hit = new AutomationElement { ControlType = ControlType.Button, Parent = editor };
+        Field(point, "not_found"); // positive hit on an occluding button
+        AutomationElement.hit = null;
+        Field(point, "ready");
+        AutomationElement.hit = other;
+        Field(write, "stale");
+        AutomationElement.hit = null;
+        Field(point, "ready");
+        Field(write, "written", "direct");
+        field.Value = "";
+
+        field.hasPattern = false;
+        field.hasText = true;
+        field.ReadOnly = true;
+        Field(inspect, "not_editable");
+        field.ReadOnly = false;
+        Field(inspect, "ready");
+        AutomationElement.FocusedElement = other;
+        Field(write, "not_editable");
+        AutomationElement.FocusedElement = field;
+        Field(inspect, "ready");
+        write.text = "A\\tB";
+        Field(write, "not_editable");
+        Field(inspect, "ready");
+        write.text = "A\\u2028B";
+        Field(write, "not_editable");
+        write.text = "Café";
+        foreach (int key in new[] { 16, 17, 18, 91, 92 }) {
+            heldModifier = key;
+            Field(inspect, "ready");
+            Field(write, "not_editable");
+        }
+        heldModifier = 0;
+        if (captured.Count != 0) throw new Exception("Blind keyboard delivery");
+        keyboardField = true;
+        onInput = e => { if (e.u.key.flags == 4) field.Value = (string)field.Value + (char)e.u.key.scan; };
+        Field(inspect, "ready");
+        Field(write, "written", "keyboard");
+        if (captured.Count != 8 || (string)field.Value != write.text || sets != 16)
+            throw new Exception("Unexpected delivery or retry");
+        field.Value = "";
+        captured.Clear();
+        write.text = "123456789";
+        onInput = e => {
+            if (e.u.key.flags == 4) field.Value = (string)field.Value + (char)e.u.key.scan;
+            AutomationElement.FocusedElement = other;
+        };
+        Field(inspect, "ready");
+        Field(write, "uncertain", "keyboard", "changed");
+        if (captured.Count != 16) throw new Exception("Keyboard fallback continued after focus loss");
+        AutomationElement.FocusedElement = field;
+        field.Value = "";
+        captured.Clear();
+        onInput = e => {
+            if (e.u.key.flags == 4) field.Value = (string)field.Value + (char)e.u.key.scan;
+        };
+        Field(inspect, "ready");
+        Field(write, "written", "keyboard");
+        if (captured.Count != 18) throw new Exception("Keyboard fallback missed a packet");
+        onInput = null;
+        keyboardField = false;
+
+        captured = null;
+    }
+    public static void FieldWorkflow() {
+        titles[2] = "Other";
+        editor.child = AutomationElement.hit = new AutomationElement { Parent = editor, Value = "", HasKeyboardFocus = false };
+        var json = new JavaScriptSerializer();
+        Console.WriteLine(json.Serialize(new { ready = true }));
+        string line;
+        while ((line = Console.ReadLine()) != null) {
+            var a = json.Deserialize<Action>(line);
+            if (a.kind == "write_field" && sets == 1) foreground = new IntPtr(2);
+            var response = Dispatch(a);
+            if (sets > 1) throw new Exception("Wrong window write");
+            Console.WriteLine(json.Serialize(response));
+        }
+    }
     public static void Test() {
         var settle = new Action { kind = "waitForUpdate" };
         Dispatch(new Action { kind = "press_keys", keys = new[] { "ctrl", "shift", "left" }, baseline = "same" });
@@ -466,6 +926,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         TestTransitions();
         TestRecipient();
         TestPaths();
+        TestFields();
         try {
             Dispatch(new Action { kind = "drag", from_x = 480, from_y = 270, x = 10, y = 10 });
         } catch (OperationCanceledException) { Console.WriteLine("stopped"); }
@@ -479,6 +940,26 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
     }
 `)
   expect(fixture).not.toMatch(/DllImport|static extern|CopyFromScreen|GetProcessById/)
+  return { source, fixture }
+}
+
+const { tempDir } = useTempDirs('tomo-windows-fields-')
+test.skipIf(!Bun.which('powershell.exe'))('scripted model drives the compiled Windows resolver on a synthetic UIA tree', async () => {
+  const { fixture } = windowsProvider()
+  const bootstrap = `
+    $ErrorActionPreference = 'Stop'
+    [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+    $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))
+    Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing,System.Windows.Forms,System.Web.Extensions,WindowsBase
+    [TomoDesktop]::FieldWorkflow()
+  `
+  await fieldWorkflow(stop => openNative('windows', 'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', bootstrap], Buffer.from(fixture).toString('base64'), stop),
+    tempDir(), { x: 480, y: 270 }, { application: 'PrivateEditor', window: 'Editor', name: 'Search' })
+}, 35_000)
+
+test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, field inspection and writes, shortcuts, Unicode, pointer paths and takeover', () => {
+  const { source, fixture } = windowsProvider()
   const env = { ...process.env }
   delete env.OPENAI_API_KEY
   const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `

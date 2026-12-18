@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto'
 import { makeAgent } from '../agent/driver'
 import { DEFAULT_BASE_URL, query, type FetchFn } from '../agent/runtime'
 import type { ComputerAuth } from './auth'
-import type { Action, Desktop } from './desktop'
+import type { Desktop } from './desktop'
 import { message, type Diagnostics } from './diagnostics'
-import { computerTools, type Permissions } from './tools'
+import { computerTools, type DesktopOperation, type Permissions } from './tools'
 
 export const COMPUTER_MODEL = 'gpt-6.1-terra'
 export const COMPUTER_EFFORT = 'medium'
@@ -19,7 +19,7 @@ export interface ComputerRequest {
   signal: AbortSignal
   fetch?: FetchFn
   diagnostics?: Diagnostics
-  onAction?: (kind: Action['kind']) => void
+  onAction?: (kind: DesktopOperation) => void
   onText?: (delta: string) => void
 }
 

@@ -921,3 +921,308 @@ test('partial strokes stop the batch and return a fresh screenshot without repla
   expect(result[0].text).toContain('Completed 1 of 2 paths.')
   expect(result.at(-1).type).toBe('input_image')
 })
+
+const fieldQuery = {
+  application: 'PrivateEditor', window: 'Private draft', name: 'Private subject', expected_value: 'Private old'
+}
+const inspectField = () => call('mcp__computer__inspect_field', fieldQuery)
+const writeField = (token: string) => call('mcp__computer__write_field', { token, text: 'Private new' })
+
+test('scripted model discovers a field from pixels, compares, replaces once and gets readback via the native pipe', async () => {
+  // Both startup protocols use the same line-oriented requests after ready.
+  const helper = `
+    import { createInterface } from 'node:readline'
+    let bound
+    createInterface({ input: process.stdin }).on('line', line => {
+      const a = JSON.parse(line)
+      if (a.start) console.log('{"ready":true}')
+      else if (a.kind === 'look_at_screen') console.log('{"frame":{"width":640,"height":480,"mimeType":"image/png","data":"YWJj"}}')
+      else if (a.kind === 'inspect_field_at' && a.window === 'Private draft' && a.x === 150 && a.y === 90 && a.expected_value === 'Private old') {
+        bound = a.token
+        console.log('{"field":{"status":"ready"}}')
+      } else if (a.kind === 'write_field' && bound && a.token === bound && a.text === 'Private new') {
+        bound = undefined
+        console.log('{"field":{"status":"written"}}')
+      } else console.log('{"error":"Private data"}')
+    })`
+  for (const platform of ['windows', 'macos'] as const) {
+    let token = ''
+    const f = fixture(look(), call('mcp__computer__inspect_field_at', {
+      x: 150, y: 90, window: fieldQuery.window, expected_value: fieldQuery.expected_value
+    }), ({ body }) => {
+      token = JSON.parse(body.input.at(-1).output).token
+      return writeField(token)
+    }, () => writeField(token), text('Finished.'))
+    f.request.open = takeover => openNative(platform, process.execPath, ['-e', helper], '{"start":true}', takeover)
+    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+    const actions: string[] = []
+    f.request.onAction = kind => actions.push(kind)
+    await f.run()
+    expect(token).toMatch(/^[a-f0-9]{24}$/)
+    const bodies = f.api.requests.map(r => r.body)
+    expect(bodies[0]!.instructions).toContain('inspect_field_at')
+    expect(bodies[0]!.tools.map((t: { name: string }) => t.name)).toContain('mcp__computer__inspect_field')
+    expect(bodies[3]!.input.at(-1).output[0].text).toBe('{"status":"written"}')
+    expect(bodies[3]!.input.at(-1).output.at(-1).type).toBe('input_image')
+    expect(bodies[4]!.input.at(-1).output).toBe('{"status":"stale"}')
+    expect(actions).toEqual(['look_at_screen', 'inspect_field_at', 'write_field', 'look_at_screen'])
+    expect(JSON.stringify([bodies, events(log)])).not.toContain('Private')
+    expect(JSON.stringify(events(log))).not.toContain(token)
+  }
+}, 15_000)
+
+test('field comparisons require observation, replacements require input too and use no implicit keyboard actions', async () => {
+  for (const screenshots of [true, false]) {
+    const f = fixture(inspectField(), writeField('invalid'), text('Stopped.'))
+    f.request.permissions = { screenshots, input: !screenshots }
+    let reads = 0
+    f.desktop.field = async request => {
+      expect(request).toMatchObject({ ...fieldQuery, kind: 'inspect_field' })
+      reads++
+      return { status: 'ready' }
+    }
+    await f.run()
+    expect(reads).toBe(Number(screenshots))
+    expect(f.api.requests[1]!.body.input.at(-1).output).toContain(screenshots ? '{"status":"ready"}' : 'permission unavailable')
+    expect(f.api.requests[2]!.body.input.at(-1).output).toContain('permission unavailable')
+    expect(f.sent).toEqual([])
+    expect(JSON.stringify(f.api.requests)).not.toContain('Private')
+  }
+})
+
+test('missing value, unknown constraints, invalid strings and stale pixels cannot bind or disclose field arguments', async () => {
+  const f = fixture(...[
+    { ...fieldQuery, expected_value: undefined }, { ...fieldQuery, other: 'Private extra' },
+    { ...fieldQuery, window: '  ' }, { ...fieldQuery, name: 'Private\0name' }
+  ].map(args => call('mcp__computer__inspect_field', args)),
+  call('mcp__computer__inspect_field_at', { x: 0, y: 0, expected_value: '' }),
+  look(), call('mcp__computer__inspect_field_at', { x: 800, y: 0, expected_value: '' }), text('Stopped.'))
+  let inspections = 0
+  f.desktop.field = async () => { inspections++; return { status: 'ready' } }
+  await f.run()
+  expect(inspections).toBe(0)
+  expect(JSON.stringify(f.api.requests)).not.toContain('Private')
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
+})
+
+test('a capture, intervening input, permission loss or a rejected token invalidates the inspection', async () => {
+  for (const change of ['capture', 'input', 'permission', 'invalid']) {
+    let token = ''
+    const f = fixture(inspectField(), ({ body }) => {
+      token = JSON.parse(body.input.at(-1).output).token
+      if (change === 'permission') f.request.permissions.input = false
+      if (change === 'capture') return look()
+      if (change === 'input') return action('press_keys', { combo: 'Tab' })
+      return writeField(change === 'invalid' ? 'invalid' : token)
+    }, () => {
+      f.request.permissions.input = true
+      return writeField(token)
+    }, text('Stopped.'))
+    const requests: string[] = []
+    f.desktop.field = async r => { requests.push(r.kind); return { status: 'ready' } }
+    await f.run()
+    expect(requests).toEqual(['inspect_field'])
+    expect(f.api.requests[3]!.body.input.at(-1).output).toContain('stale')
+  }
+})
+
+test('inconsistent field evidence or exceptions never authorize queued inputs or leak raw fields', async () => {
+  for (const invalid of ['inspect', 'write', 'exception']) {
+    const f = fixture(inspectField(), ({ body }) => {
+      const { token } = JSON.parse(body.input.at(-1).output)
+      return calls([
+        { name: 'mcp__computer__write_field', args: { token: token ?? 'invalid', text: 'Private new' }, id: 'replace' },
+        { name: 'mcp__computer__computer', args: { actions: [{ kind: 'type_text', text: 'Private fallback' }] }, id: 'fallback' }
+      ])
+    }, text('Stopped.'))
+    f.desktop.field = async r => {
+      if (r.kind !== 'write_field') return invalid === 'inspect'
+        ? { status: 'ready', value: 'Private result' } : { status: 'ready' }
+      if (invalid === 'exception') throw new Error('Private result')
+      return { status: 'ready' }
+    }
+    await f.run()
+    const history = f.api.requests.at(-1)!.body.input
+    expect(JSON.stringify(history)).toContain(invalid === 'inspect' ? 'incomplete' : 'uncertain')
+    expect(history.at(-1).output).toContain('Skipped')
+    expect(JSON.stringify(f.api.requests)).not.toContain('Private')
+    expect(f.sent.map(a => a.kind)).toEqual(invalid === 'inspect' ? [] : ['look_at_screen'])
+  }
+})
+
+test('Stop and takeover during a field operation cancel without capture', async () => {
+  for (const operation of ['inspect_field', 'write_field']) {
+    const f = fixture(inspectField(), ({ body }) => writeField(JSON.parse(body.input.at(-1).output).token))
+    f.desktop.field = async request => {
+      if (operation === request.kind) {
+        if (operation === 'inspect_field') f.controller.abort(new Error('Stopped.'))
+        else f.takeover()
+      }
+      return { status: 'ready' }
+    }
+    await expect(f.run()).rejects.toThrow(operation === 'inspect_field' ? 'Stopped' : 'took over')
+    expect(f.sent).toEqual([])
+  }
+})
+
+test('malformed field calls cannot expose selectors or replacement text under a different tool name', () => {
+  const malformed = { kind: 'field', ...fieldQuery, text: 'Private new', token: 'Private token' }
+  expect(JSON.stringify(toolLogInput('mcp__computer__computer', { actions: [malformed] }))).not.toContain('Private')
+  expect(JSON.stringify(toolLogInput('mcp__computer__field', malformed))).not.toContain('Private')
+})
+
+test('a successful field inspection and a successful write each require a fresh model decision', async () => {
+  const extra = { name: 'mcp__computer__computer', args: { actions: [{ kind: 'press_keys', combo: 'Enter' }] } }
+  const f = fixture(calls([
+    { name: 'mcp__computer__inspect_field', args: fieldQuery, id: 'inspect' },
+    { ...extra, id: 'too-early' }
+  ]), ({ body }) => calls([
+    { name: 'mcp__computer__write_field', id: 'write', args: { token: JSON.parse(body.input.at(-2).output).token, text: '' } },
+    { ...extra, id: 'too-late' }
+  ]), text('Checked.'))
+  const dispatched: string[] = []
+  f.desktop.field = async r => {
+    dispatched.push(r.kind)
+    return { status: r.kind === 'write_field' ? 'written' : 'ready' }
+  }
+  await f.run()
+  expect(dispatched).toEqual(['inspect_field', 'write_field'])
+  for (const req of f.api.requests.slice(1)) expect(req.body.input.at(-1).output).toContain('Skipped')
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
+})
+
+test('macOS observation-only captures prepare for point inspection only on request', async () => {
+  const f = fixture(look(), call('mcp__computer__look_at_screen', { for_field: true }),
+    call('mcp__computer__inspect_field_at', { x: 40, y: 10, expected_value: '' }), text('Checked.'))
+  f.request.permissions.input = false
+  f.request.open = async () => ({ ...f.desktop, platform: 'macos', field: async () => ({ status: 'ready' }) })
+  await f.run()
+  expect(f.api.requests[0]!.body.instructions).toContain('for_field true')
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }, { kind: 'look_at_screen', for_field: true }])
+  expect(f.api.requests.at(-1)!.body.input.at(-1).output).toBe('{"status":"ready"}')
+})
+
+const fill = { kind: 'fill_field', ...fieldQuery, section: 'Private section', text: 'Private new' }
+const openFind = {
+  kind: 'press_keys', combo: 'Ctrl+F',
+  expect: { mode: 'transition', application: fieldQuery.application, focus: fieldQuery.name }
+}
+const noBaseline = {
+  verified: false, outcome: 'unknown', reason: 'unavailable', stage: 'baseline_window', detail: 'missing'
+} as const
+
+test('one model call checks the current field independently and preserves an unknown transition in receipts and diagnostics', async () => {
+  for (const proof of [noBaseline, { ...confirmed, application: 'match', focus: 'match', transitioned: true }] as const) {
+    const f = fixture(look(), batch(openFind, fill), text('Checked.'))
+    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
+    f.desktop.verify = async () => proof
+    const requests: object[] = []
+    let token = ''
+    f.desktop.field = async r => {
+      requests.push(r)
+      if (r.kind === 'write_field') return { status: 'written', method: 'direct' }
+      token = r.token
+      return { status: 'ready' }
+    }
+    await f.run()
+    expect(requests).toEqual([
+      { kind: 'inspect_field', ...fieldQuery, section: fill.section, token },
+      { kind: 'write_field', token, text: fill.text }
+    ])
+    expect(token).toHaveLength(24)
+    expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
+    expect(f.api.requests).toHaveLength(3)
+    const output = f.api.requests.at(-1)!.body.input.at(-1).output
+    expect(output[0].text).toContain(proof.outcome)
+    expect(output[1].text).toContain('fill_field {"status":"written","method":"direct"}')
+    expect(output.at(-1).type).toBe('input_image')
+    expect(events(log).find(r => r.event === 'desktop.verify').result.outcome).toBe(proof.outcome)
+    const history = JSON.stringify([events(log), f.api.requests])
+    expect(history).not.toContain('Private')
+    expect(history).not.toContain(token)
+  }
+})
+
+test('a field cannot bypass observe, a missing check, contradictory evidence, malformed replies or pending typing', async () => {
+  for (const [action, proof] of [
+    [{ ...openFind, expect: { mode: 'observe' } }, noBaseline],
+    [{ ...openFind, expect: undefined }, noBaseline],
+    [{ ...openFind, expect: { focus: 'Private other' } }, noBaseline],
+    [{ ...openFind, expect: { window: 'Private other' } }, noBaseline],
+    [{ ...openFind, expect: { selected: true } }, noBaseline],
+    [{ ...openFind, expect: { selected: true, focus: fieldQuery.name } },
+      { ...noBaseline, selected: true, stage: 'focus_name', focus: 'unavailable' }],
+    [{ kind: 'type_text', text: 'Private new', expect: openFind.expect }, noBaseline],
+    [openFind, mismatch], [openFind, { ...noBaseline, password: true }],
+    [openFind, { ...noBaseline, value: 'mismatch' }], [openFind, { ...noBaseline, enabled: false }],
+    [openFind, { ...noBaseline, verified: true }], [openFind, { ...noBaseline, reason: 'missing_check' }]
+  ] as const) {
+    const f = fixture(batch(action, fill), text('Stopped.'))
+    f.desktop.verify = async () => proof
+    let reads = 0
+    f.desktop.field = async () => { reads++; return { status: 'ready' } }
+    await f.run()
+    expect(reads).toBe(0)
+    expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 1')
+    expect(JSON.stringify(f.api.requests)).not.toContain('Private')
+  }
+})
+
+test('fill requires a complete destination and both permissions before the first input', async () => {
+  for (const [screenshots, input] of [[true, false], [false, true], [true, true]] as const) {
+    const f = fixture(...(screenshots && input ? [
+      batch(openFind, { ...fill, name: undefined }), batch(openFind, { ...fill, expected_value: undefined }),
+      batch(openFind, { ...fill, section: '' }), batch(openFind, { ...fill, extra: 'Private argument' }),
+      batch(openFind, fill, { kind: 'press_keys', combo: 'Enter' })
+    ] : [batch(openFind, fill)]), text('Stopped.'))
+    f.request.permissions = { screenshots, input }
+    let reads = 0
+    f.desktop.field = async () => { reads++; return { status: 'ready' } }
+    await f.run()
+    expect(reads).toBe(0)
+    expect(f.sent).toEqual([])
+    expect(JSON.stringify(f.api.requests)).not.toContain('Private')
+  }
+})
+
+test('conditional fill respects loss of permission, Stop and takeover between inspection and dispatch', async () => {
+  for (const loss of ['screenshots', 'input', 'stop', 'takeover'] as const) {
+    const f = fixture(batch(openFind, fill), text('Stopped.'))
+    f.desktop.verify = async () => noBaseline
+    const requests: string[] = []
+    f.desktop.field = async r => {
+      requests.push(r.kind)
+      if (loss === 'stop') f.controller.abort(new Error('Stopped.'))
+      else if (loss === 'takeover') f.takeover()
+      else f.request.permissions[loss] = false
+      return { status: 'ready' }
+    }
+    if (loss === 'stop' || loss === 'takeover') await expect(f.run()).rejects.toThrow(/Stopped|took over/)
+    else await f.run()
+    expect(requests).toEqual(['inspect_field'])
+    expect(f.sent.map(a => a.kind)).toEqual(loss === 'input' ? ['press_keys', 'look_at_screen'] : ['press_keys'])
+  }
+})
+
+test('fill returns refusal or uncertain readback without replay, leaking private details or issuing other actions', async () => {
+  for (const status of ['ambiguous', 'protected', 'value_mismatch', 'unchanged', 'changed', 'invalid', 'exception'] as const) {
+    const f = fixture(batch(fill), text('Stopped.'))
+    const requests: string[] = []
+    const attempted = ['unchanged', 'changed', 'invalid', 'exception'].includes(status)
+    f.desktop.field = async r => {
+      requests.push(r.kind)
+      if (status === 'ambiguous' || status === 'protected' || status === 'value_mismatch') return { status }
+      if (r.kind !== 'write_field') return { status: 'ready' }
+      if (status === 'exception') throw new Error('Private error')
+      if (status === 'invalid') return { status: 'written', evidence: 'changed', raw: 'Private value' }
+      return { status: 'uncertain', evidence: status, method: 'keyboard' }
+    }
+    await f.run()
+    expect(requests).toEqual(attempted ? ['inspect_field', 'write_field'] : ['inspect_field'])
+    expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen'])
+    const output = f.api.requests.at(-1)!.body.input.at(-1).output[0].text
+    expect(output).toContain(attempted ? 'uncertain' : status)
+    if (status === 'unchanged' || status === 'changed') expect(output).toContain('"evidence":"' + status + '"')
+    expect(JSON.stringify(f.api.requests)).not.toContain('Private')
+  }
+})

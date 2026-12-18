@@ -75,10 +75,11 @@ async function instructionPrompt(input: string, auth: ComputerAuth, platform: De
   const model = process.env.TOMO_MODEL?.trim() || COMPUTER_MODEL
   console.log(`Tomo will send your instruction and screenshots of the ${platform === 'macos' ? 'macOS' : 'Windows'} primary monitor to OpenAI (${model}, ${COMPUTER_EFFORT} reasoning, ${auth.kind === 'login' ? 'ChatGPT' : 'API key'}).
 Tomo takes a screenshot after each input or batch and whenever the model asks to look.
-Input can affect ANY focused app. Use a disposable desktop with no sensitive content.
+Tomo can check named fields locally and send comparison results.
+Input can affect ANY focused app and replace text in an unfocused field of the front window. Use a disposable desktop with no sensitive content.
 Move the mouse or press a key to take over. Ctrl+C in this terminal stops the run.`)
   if (diagnosticsEnabled) console.log(`Local diagnostics save your instruction, model replies, tool activity and screenshots in ${diagnosticsRoot()} until deleted. Use --no-diagnostics to disable.`)
-  const consent = prompt('For this instruction, type "allow" for screenshots and input, or "look" for screenshots only.')?.trim()
+  const consent = prompt('For this instruction, type "allow" for observation and input, or "look" for observation only (screenshots and field checks).')?.trim()
   if (consent !== 'allow' && consent !== 'look') {
     console.log('Cancelled.')
     return

@@ -5,6 +5,7 @@ import {
   unknownVerification, type Action, type Baseline, type Desktop, type DesktopPlatform,
   type Expectation, type Frame, type Verification
 } from './desktop'
+import type { FieldRequest, FieldResult } from './fields'
 import type { PointerPath } from './paths'
 import { armPathTimeout } from './pathTimeout'
 
@@ -14,6 +15,7 @@ interface Response {
   error?: string
   frame?: Frame | null
   verification?: Verification
+  field?: FieldResult
 }
 
 // The native helper receives one JSON request per line after startup. EOF
@@ -81,7 +83,7 @@ export async function openNative(
     await close()
     throw error
   }
-  type Request = (Action & { baseline?: Baseline }) | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }
+  type Request = FieldRequest | (Action & { baseline?: Baseline }) | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }
   async function send(action: Request, signal: AbortSignal) {
     signal.throwIfAborted()
     const cancel = () => fail(new Error(`${label} desktop stopped.`))
@@ -103,6 +105,11 @@ export async function openNative(
     },
     async verify(expect, signal) {
       return (await send({ kind: 'verify', expect }, signal)).verification ?? unknownVerification('response', 'missing')
+    },
+    async field(request, signal) {
+      const { field } = await send(request, signal)
+      if (!field) throw new Error('Missing field response.')
+      return field
     },
     close
   }

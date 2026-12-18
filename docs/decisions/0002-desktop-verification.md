@@ -2,6 +2,8 @@
 
 Accepted · Recorded 2026-12-18 · [Architecture](../architecture.md)
 
+[ADR 0006](0006-independent-field-execution.md) supersedes the confirmed-only rule for a final, independently verified named edit. The rules for ordinary queued inputs remain in force.
+
 ## Context
 
 Each model round trip costs time. In a small text simulation of three keyboard tasks on 2026-12-17, the model took 11 input responses with individual tools and four with ordered arrays. Both formats saved all three forms. This supports trying batches. It does not measure native app reliability.
@@ -14,7 +16,7 @@ The model groups predictable inputs into one ordered array. The [executor](../..
 2. **Intermediate verification.** Is the expected state established well enough to send the next queued input? Use `same` for the original window, `transition` for an intentional switch and `observe` to end the batch for visual judgment.
 3. **Outcome.** Did the intended work actually happen? Return a fresh screenshot after a batch or early stop when permitted. Stop and takeover cancel without further capture. A tool receipt alone cannot establish task completion.
 
-The current [verification contract](../../src/main/computer/desktop.ts) allows only a confirmed check to continue a batch. Contradiction means evidence conflicts with the expectation. Unknown means evidence is missing. Both skip queued inputs. A fresh model decision can follow. The final action can omit the check. See the [exact rules and compatibility behavior](../../README.md#verify-a-batch).
+The original [verification contract](../../src/main/computer/desktop.ts) allows only a confirmed check to continue a batch. Contradiction means evidence conflicts with the expectation. Unknown means evidence is missing. Both skip queued inputs. A fresh model decision can follow. The final action can omit the check. See the [exact rules and compatibility behavior](../../README.md#verify-a-batch).
 
 ## Evidence and limits
 
@@ -84,8 +86,28 @@ On turn 40 Tomo changed viewer zoom from 29% to 50%. The tool returned an image,
 
 The user reported perfect synchronization. The runner provided screenshots and no audio, so the trace verifies the stagger and layout but cannot independently establish speech alignment. This run used fewer than 40 turns. It shows a successful choice of source titles without demonstrating correction of an existing overlap or the effect of removing the limit.
 
+### Offline optimistic continuation · 2026-12-18
+
+The [paired experiment](../../scripts/desktop-bench/optimistic/README.md) exercised the shared executor with 11 simulated macOS cases and 11 Windows cases per policy. Both policies kept the early-stop screenshot. The proposed alternative issued one local typing call for a preselected public query after a missing baseline or unsupported role, without waiting for a fresh model decision. It left the original check unknown. Contradiction, missing expectations, explicit observation, loss of input permission and takeover never triggered local continuation.
+
+Confirmed-only batching with scripted recovery completed 8 of 22 attempts with 9 wrong-target actions. Optimism completed 10 with 11 wrong-target actions. Both made five wrong clicks. Wrong writes rose from four to six. Scripted model calls fell from 72 to 68 and extra turns from eight to four. Assumed costs gave 157.76 versus 150.96 simulated seconds. These figures describe deliberately selected cases, with no live model or desktop timing.
+
+On each platform an unclear view hid a correct target, where optimism helped. The same verification evidence also occurred with a visibly wrong window, where fresh judgment avoided typing. A misleading view fooled both policies. Even a confirmed role in an unchanged window could describe the wrong field. **Keep confirmed-only batching for now.** The follow-up below tests whether the destination can be independently identified and bound to the next input when source evidence is missing.
+
+### Offline destination verification · 2026-12-18
+
+**Proposal only.** When the preceding transition is unknown, check whether the next input depends solely on reaching an independently specified recipient. A current match cannot prove that the shortcut changed focus or a previous edit succeeded. The [offline comparison](../../scripts/desktop-bench/optimistic/destination.md) kept the original result unknown and the early-stop screenshot. For one eligible public query, it resolved a unique intended field, bound the live instance and rechecked identity and safety at simulated dispatch. It withheld typing if that evidence failed.
+
+Each policy ran 25 macOS and 25 Windows simulations through the shared executor. Confirmed-only with scripted recovery, optimism and destination checks respectively completed 16, 18 and 12 attempts. Wrong-recipient writes were 14, 16 and four. Separate protected writes were four, four and zero. All three made 11 wrong clicks before recovery could help. Scripted calls were 180, 150 and 150, with assumed totals of 395.32, 336.52 and 332.08 seconds. Some savings came from stopping early.
+
+The existing adapters can compare a focused instance and recheck a confirmed binding. The proposed resolver assumes independent window or overlay scope and a complete inventory of controls with usable field identities. Removing the inventory eliminated all local recoveries. Two wrong writes survived because focus changed after the final read. Two more came from weak confirmations outside recovery. **Retain confirmed-only batching.** Native availability, mistaken matches and time between recheck and delivery remain unmeasured.
+
+### Independent inspection after a stopped batch · 2026-12-18
+
+[ADR 0005](0005-desktop-fields.md) adds on-demand inspection and replacement in a named foreground window. These calls leave the earlier result and skipped queue intact. An independent check can establish where the next edit would go without establishing how the app got there. The [new comparison](../../scripts/desktop-bench/fields/README.md) includes a missing baseline, a wrong same-app window, ambiguous siblings and a late edit. Its synthetic controls do not establish native coverage. Confirmed-only batching remains in force.
+
 ## When to revisit
 
 Compare the [verification contract tests](../../test/verification.test.ts) and [native Windows](../../test/windows.test.ts) and [simulated macOS](../../test/macos.test.ts) cases with fresh live evidence. The earlier logs cannot establish which lookup failed retroactively.
 
-**Open alternative.** Optimistic execution would allow some predictable inputs to continue on missing evidence. We have not decided which actions qualify or how to bound wrong-target risk. Explicit mismatch, lost permission and takeover are different cases. Evaluate recovery and wrong-target actions alongside latency before changing the rule.
+**Open alternatives.** [ADR 0006](0006-independent-field-execution.md) covers a final named field edit. Other forms of local continuation remain open. Test independent field identification on disposable native workflows, including same-app windows, overlays and replacement controls. Compare recovery, wrong-target actions, partial input and latency before changing the rule.

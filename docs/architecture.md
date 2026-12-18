@@ -11,9 +11,11 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | Record | Status | Delivery |
 | --- | --- | --- |
 | [0001 · Visible, on-demand desktop use](decisions/0001-desktop-first.md) | Accepted | Terminal runner on both platforms |
-| [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | A MacBook attempt completed one staggered phrase in 39 turns. Continuation past turn 40 has been tested offline |
+| [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | A MacBook attempt completed one staggered phrase in 39 turns. Continuation past turn 40 has been tested offline. Ordinary queued input requires confirmation. See 0006 for the independent field exception |
 | [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Planned direction | Driver hooks exist. Interactive feature deferred |
 | [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only. A duplicate screenshot counted toward the cutoff that removed the transcript in a MacBook run |
+| [0005 · Inspect a field before replacing its value](decisions/0005-desktop-fields.md) | Accepted scope | Standalone tools implemented on both platforms. Dispatch rules amended by 0006 |
+| [0006 · Verify a named destination independently](decisions/0006-independent-field-execution.md) | Accepted scope | Local field execution, fallback, readback recovery and concurrent edit checks implemented. Synthetic tests on both adapters. Live coverage remains open. |
 
 ## How the pieces fit
 
@@ -38,10 +40,14 @@ The current runner cannot yet preserve the task across takeover. Its local diagn
 
 ## Where to pick up
 
-The latest proposal is to start with an offline [pause and resume scenario](decisions/0003-steering.md) that preserves manual edits across attempts. This priority remains open. The following investigations also remain useful on equivalent disposable workflows on Windows and macOS.
+[Optimistic execution](decisions/0006-independent-field-execution.md) now covers one final named field edit. An unknown transition stays unknown. Tomo can independently identify the field, check its expected value, edit it and reconcile delivery within one model call. Ordinary queued inputs still require confirmation. [Earlier attempts at unbound typing](scripts/desktop-bench/optimistic/README.md) saved decisions but increased wrong-window writes. The [pause and resume scenario](decisions/0003-steering.md) remains proposed.
+
+In the [matched offline comparison](scripts/desktop-bench/fields/recovery.md), each simulated platform completed eight of the original 25 cases, up from six with separate inspection and direct replacement. Scripted decisions fell from 90 to 75. The same late edit was still overwritten. In 32 additional cases, correct completions rose from four to ten. Keyboard fallback introduced a wrong-recipient race. These selected simulations establish neither live error rates nor a speedup.
+
+The following investigations remain useful on equivalent disposable workflows on Windows and macOS.
 
 1. **Test persistence with a reference.** In the [successful single-phrase MacBook attempt](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18), Terra High reused three distinct title positions and the user confirmed the timing. Repeat with a second phrase to check whether the spacing and timing generalize. The full transcript remains untested with the new settings.
-2. **Test recovery.** Compare stopping for a fresh model decision with optimistic continuation for predictable low-risk inputs. Measure wrong-target actions, completion, extra turns and time. The continuation policy is open.
+2. **Test native destination evidence.** Measure real provider coverage, mistaken matches, replacement and concurrent changes through delivery. Include same-app windows and compare point discovery with exact identifiers. Direct writes currently require a window. Investigate whether a windowless overlay can be identified independently of a failed lookup.
 3. **Test reference retention.** Repeat a cross-app edit after the source leaves recent images. Measure accuracy and cost.
 4. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.
 

@@ -20,6 +20,7 @@ export const message = (error: unknown) => error instanceof Error ? error.messag
 
 // API errors can quote a rejected key. Never serialize transport objects or headers.
 const redact = (text: string) => text
+  .replace(/"token":"[0-9a-f]{24}"/g, '"token":"[hidden]"')
   .replace(/\bBearer\s+[^\s"']+/gi, 'Bearer [hidden]')
   .replace(/\bsk-[\w*-]{8,}/g, '[key hidden]')
 

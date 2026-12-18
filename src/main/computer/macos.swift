@@ -39,6 +39,8 @@ struct Action: Decodable {
     let paths: [Path]?
     let expect: Expectation?
     let baseline: String?
+    let application, window, name, section, expected_value, token: String?
+    let for_field: Bool?
 }
 
 typealias Object = [String: Any]
@@ -334,6 +336,441 @@ func capture(_ frame: Frame) throws -> Object {
           let data = NSBitmapImageRep(cgImage: shot).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
     else { throw Failure("Could not capture the main display. Check Screen Recording permission.") }
     return ["width": frame.width, "height": frame.height, "mimeType": "image/jpeg", "data": data.base64EncodedString()]
+}
+
+// Field queries never export the strings they resolve, including hit-tested
+// labels. Keep one live binding per helper and consume it on the next request.
+struct FieldQuery {
+    let application, window, name, expected, token: String
+    let section: String?
+    let hit: (Frame, CGPoint)?
+    let allowFocusFallback: Bool
+}
+
+struct FieldBinding {
+    let query: FieldQuery
+    let pid: pid_t
+    let window, field: AXUIElement
+    let role: String
+    let identifier, document: String?
+    // From the immediate parent through the inspected window.
+    let parents: [AXUIElement]
+    let section: AXUIElement?
+}
+
+final class FieldResolver {
+    private var binding: FieldBinding?
+    func reset() { binding = nil }
+
+    private enum Issue: String, Error {
+        case not_found, ambiguous, incomplete, protected, not_editable, value_mismatch, stale
+    }
+    private enum HitError: Error {
+        case unavailable
+    }
+    private var deadline = 0
+    private func check() throws {
+        try checkStop()
+        guard milliseconds() < deadline else { throw Issue.incomplete }
+    }
+
+    private func pid(_ node: AXUIElement) throws -> pid_t {
+        var process: pid_t = 0
+        guard AXUIElementGetPid(node, &process) == .success, process > 0 else { throw Issue.incomplete }
+        return process
+    }
+
+    private func string(_ node: AXUIElement, _ key: String) throws -> String? {
+        guard let raw = try optionalAttribute(node, key) else { return nil }
+        guard let value = raw as? String else { throw Issue.incomplete }
+        return value
+    }
+
+    private func name(_ node: AXUIElement) throws -> String? {
+        if let title = try string(node, "AXTitle"), !title.isEmpty { return title }
+        return try string(node, "AXDescription")
+    }
+
+    private func role(_ node: AXUIElement) throws -> String {
+        guard let role = try string(node, "AXRole"), !role.isEmpty else { throw Issue.incomplete }
+        return role
+    }
+    private func textRole(_ role: String) -> Bool {
+        ["AXTextField", "AXTextArea", "AXSearchField", "AXSecureTextField"].contains(role)
+    }
+
+    // Check the count before materializing an array and reject partial reads.
+    // A missing branch on a container is not evidence that it has no children.
+    private func nodes(_ node: AXUIElement, _ key: String, limit: Int, leaf: Bool = false) throws -> [AXUIElement] {
+        try check()
+        var count = 0
+        let status = AXUIElementGetAttributeValueCount(node, key as CFString, &count)
+        if leaf && (status == .attributeUnsupported || status == .noValue) { return [] }
+        guard status == .success, count >= 0, count <= limit else { throw Issue.incomplete }
+        if count == 0 { return [] }
+        let items: [CFTypeRef]
+        if let raw = try? attribute(node, key), let all = raw as? [CFTypeRef], all.count == count {
+            items = all
+        } else {
+            // Some providers truncate whole-array reads. Request the exact
+            // range separately, keeping the original budget and count check.
+            try check()
+            var range: CFArray?
+            var current = 0
+            guard AXUIElementCopyAttributeValues(node, key as CFString, 0, count, &range) == .success,
+                  let all = range as? [CFTypeRef], all.count == count,
+                  AXUIElementGetAttributeValueCount(node, key as CFString, &current) == .success,
+                  current == count else { throw Issue.incomplete }
+            items = all
+        }
+        return try items.map {
+            guard CFGetTypeID($0) == AXUIElementGetTypeID() else { throw Issue.incomplete }
+            return $0 as! AXUIElement
+        }
+    }
+
+    private func window(_ query: FieldQuery) throws -> (pid_t, AXUIElement) {
+        let app = try frontApp()
+        let process = try pid(app)
+        guard let running = NSRunningApplication(processIdentifier: process),
+              running.localizedName?.utf8.elementsEqual(query.application.utf8) == true else { throw Issue.not_found }
+        let front = try element(app, "AXFocusedWindow")
+        guard try role(front) == "AXWindow" else { throw Issue.incomplete }
+        var match: AXUIElement?
+        for candidate in NSWorkspace.shared.runningApplications where
+            candidate.localizedName?.utf8.elementsEqual(query.application.utf8) == true {
+            let application = AXUIElementCreateApplication(candidate.processIdentifier)
+            for item in try nodes(application, "AXWindows", limit: 128) {
+                try check()
+                guard let title = try string(item, "AXTitle") else { throw Issue.incomplete }
+                if title.utf8.elementsEqual(query.window.utf8) {
+                    guard match == nil else { throw Issue.ambiguous }
+                    match = item
+                }
+            }
+        }
+        guard let result = match else { throw Issue.not_found }
+        guard CFEqual(result, front), try pid(result) == process else { throw Issue.stale }
+        return (process, result)
+    }
+
+    private func find(_ query: FieldQuery) throws -> FieldBinding {
+        let (process, window) = try window(query)
+        var match: FieldBinding?
+        var queue: [(node: AXUIElement, parent: Int?)] = [(window, nil)]
+        var head = 0
+        while head < queue.count {
+            try check()
+            let (node, parent) = queue[head]
+            let kind = try role(node)
+            if textRole(kind) {
+                guard let label = try name(node) else { throw Issue.incomplete }
+                if label.utf8.elementsEqual(query.name.utf8) {
+                    var index = parent
+                    var parents: [AXUIElement] = []
+                    var section: AXUIElement?
+                    while let i = index {
+                        try check()
+                        let ancestor = queue[i].node
+                        parents.append(ancestor)
+                        if let wanted = query.section, i != 0, section == nil,
+                           try name(ancestor)?.utf8.elementsEqual(wanted.utf8) == true { section = ancestor }
+                        index = queue[i].parent
+                    }
+                    if query.section == nil || section != nil {
+                        guard match == nil else { throw Issue.ambiguous }
+                        match = try FieldBinding(query: query, pid: process, window: window, field: node, role: kind,
+                            identifier: string(node, "AXIdentifier"), document: string(window, "AXDocument"),
+                            parents: parents, section: section)
+                    }
+                }
+            }
+            let leaf = textRole(kind) || ["AXStaticText", "AXImage", "AXButton", "AXCheckBox",
+                "AXRadioButton", "AXSlider", "AXLink", "AXScrollBar", "AXSplitter"].contains(kind)
+            queue += try nodes(node, "AXChildren", limit: 2048 - queue.count, leaf: leaf).map { ($0, head) }
+            head += 1
+        }
+        guard let match = match else { throw Issue.not_found }
+        return match
+    }
+
+    // Follow just the inspected path. A newer same-name sibling cannot
+    // substitute for this object, even when it reuses the identifier.
+    private func checkPath(_ target: FieldBinding) throws {
+        var child = target.field
+        for parent in target.parents {
+            try check()
+            if let raw = try optionalAttribute(child, "AXParent") {
+                guard CFGetTypeID(raw) == AXUIElementGetTypeID(),
+                      CFEqual(raw as! AXUIElement, parent) else { throw Issue.stale }
+                // A detached object can still claim its former parent.
+                // Honor contradictory evidence from that immediate parent
+                // without depending on a second complete tree traversal.
+                if CFEqual(child, target.field),
+                   let siblings = try? nodes(parent, "AXChildren", limit: 2048),
+                   !siblings.contains(where: { CFEqual($0, child) }) { throw Issue.stale }
+                try check()
+            } else {
+                guard try nodes(parent, "AXChildren", limit: 2048).contains(where: { CFEqual($0, child) })
+                else { throw Issue.stale }
+            }
+            child = parent
+        }
+        if let section = target.section, let label = target.query.section,
+           try name(section)?.utf8.elementsEqual(label.utf8) != true { throw Issue.stale }
+    }
+
+    private func checkFocus(_ field: AXUIElement) throws {
+        guard try attribute(field, "AXFocused") as? Bool == true,
+              try CFEqual(element(AXUIElementCreateSystemWide(), "AXFocusedUIElement"), field)
+        else { throw Issue.stale }
+    }
+
+    private enum Method { case direct, selection, keyboard }
+    private func checkProtection(_ field: AXUIElement, _ expectedRole: String) throws {
+        let kind = try role(field)
+        var absent = ""
+        let subrole = try optionalAttribute(field, "AXSubrole", onAbsent: { absent = $0 })
+        let protected = try optionalAttribute(field, "AXProtectedContent")
+        guard subrole == nil || subrole is String, protected == nil || protected is Bool else { throw Issue.incomplete }
+        if kind == "AXSecureTextField" || subrole as? String == "AXSecureTextField" || protected as? Bool == true {
+            throw Issue.protected
+        }
+        guard kind == expectedRole else { throw Issue.stale }
+        // AXNoValue means the provider supports subroles but reports none.
+        // AXAttributeUnsupported alone cannot rule out a secure text field.
+        guard absent == "missing" || protected as? Bool == false ||
+              ["AXSearchField", "AXTextField", "AXTextArea"].contains(subrole as? String ?? "") else {
+            throw Issue.incomplete
+        }
+    }
+
+    private func checkEnabled(_ field: AXUIElement) throws {
+        guard let enabled = try attribute(field, "AXEnabled") as? Bool else { throw Issue.incomplete }
+        guard enabled else { throw Issue.not_editable }
+    }
+
+    private func inputMethod(_ target: FieldBinding) throws -> Method {
+        let field = target.field
+        try checkEnabled(field)
+        var settable: DarwinBoolean = false
+        let status = AXUIElementIsAttributeSettable(field, "AXValue" as CFString, &settable)
+        guard status == .success || status == .attributeUnsupported else { throw Issue.incomplete }
+        if status == .success && settable.boolValue { return .direct }
+        // An enabled, focused text role can also be read-only. Require
+        // positive evidence of editing support before considering key events.
+        guard target.query.expected.isEmpty,
+              AXUIElementIsAttributeSettable(field, "AXSelectedText" as CFString, &settable) == .success,
+              settable.boolValue else { throw Issue.not_editable }
+        // With an empty field and empty selection we can insert directly
+        // on the object. If selection text isn't exposed, require focus.
+        if let selection = try string(field, "AXSelectedText") {
+            guard selection.isEmpty else { throw Issue.stale }
+            return .selection
+        }
+        try checkFocus(field)
+        return .keyboard
+    }
+
+    private func validate(_ target: FieldBinding) throws {
+        try check()
+        let query = target.query, process = target.pid, field = target.field, window = target.window
+        guard try pid(window) == process, try CFEqual(frontWindow(), window),
+              NSRunningApplication(processIdentifier: process)?.localizedName?.utf8.elementsEqual(query.application.utf8) == true,
+              try role(window) == "AXWindow", try string(window, "AXTitle")?.utf8.elementsEqual(query.window.utf8) == true,
+              try string(window, "AXDocument") == target.document,
+              try pid(field) == process, try CFEqual(element(field, "AXWindow"), window),
+              try name(field)?.utf8.elementsEqual(query.name.utf8) == true,
+              try string(field, "AXIdentifier") == target.identifier,
+              try (optionalAttribute(field, "AXHidden") as? Bool) != true,
+              try (optionalAttribute(window, "AXMinimized") as? Bool) != true,
+              try bounds(field).intersects(bounds(window).intersection(CGDisplayBounds(CGMainDisplayID()))) else {
+            throw Issue.stale
+        }
+        try checkPath(target)
+        if let (frame, point) = query.hit {
+            do {
+                guard try CFEqual(hitTest(frame, point), field) else { throw Issue.stale }
+            } catch HitError.unavailable where query.allowFocusFallback {
+                guard try bounds(field).contains(point) else { throw Issue.stale }
+                try checkFocus(field)
+            }
+        }
+        try checkProtection(field, target.role)
+    }
+
+    private func value(_ target: FieldBinding) throws -> String {
+        try check()
+        guard let value = try string(target.field, "AXValue") else { throw Issue.incomplete }
+        try check()
+        return value
+    }
+
+    private func current(_ target: FieldBinding) throws -> String {
+        let observed = try value(target)
+        guard try CFEqual(frontWindow(), target.window),
+              try string(target.window, "AXDocument") == target.document else { throw Issue.stale }
+        try check()
+        return observed
+    }
+
+    private func result(_ status: String, _ method: Method? = nil, _ evidence: String? = nil) -> Object {
+        var report = ["status": status]
+        if let method = method { report["method"] = method == .keyboard ? "keyboard" : "direct" }
+        report["evidence"] = evidence
+        return ["field": report]
+    }
+
+    private func reconcile(_ target: FieldBinding, _ text: String, _ method: Method) -> Object {
+        // A setter timeout does not establish failure. Re-read the same
+        // object, once more after a short delay only if still unresolved.
+        for attempt in 0...1 {
+            do {
+                if attempt == 1 { try checkStop(0.05) }
+                try validate(target)
+                let observed = try current(target)
+                if observed.utf8.elementsEqual(text.utf8) { return result("written", method) }
+                if attempt == 1 {
+                    return result("uncertain", method, observed.utf8.elementsEqual(target.query.expected.utf8) ? "unchanged" : "changed")
+                }
+            } catch let issue as Issue where issue != .incomplete {
+                break
+            } catch { continue }
+        }
+        return result("uncertain", method)
+    }
+
+    private func write(_ target: FieldBinding, _ text: String) throws -> Object {
+        try validate(target)
+        try checkEnabled(target.field)
+        let observed = try current(target)
+        // The provider may change role or protection while reading text.
+        // Check the current capabilities after that read, before comparing
+        // again and dispatching to the bound recipient.
+        try checkProtection(target.field, target.role)
+        let method = try inputMethod(target)
+        guard observed.utf8.elementsEqual(target.query.expected.utf8) else { throw Issue.value_mismatch }
+        if observed.utf8.elementsEqual(text.utf8) { return result("written") }
+        switch method {
+        case .direct, .selection:
+            let attribute = method == .direct ? "AXValue" : "AXSelectedText"
+            // AX has no atomic compare-and-set. Catch edits during the
+            // foreground check, with no AX calls between the final read
+            // and the object-bound setter. A later change can still race.
+            guard try value(target).utf8.elementsEqual(observed.utf8) else { throw Issue.value_mismatch }
+            try check()
+            _ = AXUIElementSetAttributeValue(target.field, attribute as CFString, text as CFString)
+        case .keyboard:
+            // Never select or delete existing content or invoke Return/Tab.
+            guard text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { throw Issue.not_editable }
+            var prefix = ""
+            do {
+                for character in text {
+                    if !prefix.isEmpty {
+                        try validate(target)
+                        _ = try inputMethod(target)
+                    }
+                    let observed = try value(target)
+                    if !observed.utf8.elementsEqual(prefix.utf8) {
+                        // The last event may still be queued. Only wait for
+                        // that event, never resend a character or erase text.
+                        guard !prefix.isEmpty, observed.utf8.elementsEqual(prefix.dropLast().utf8)
+                        else { throw Issue.value_mismatch }
+                        try checkStop(0.05)
+                        try validate(target)
+                        _ = try inputMethod(target)
+                        guard try value(target).utf8.elementsEqual(prefix.utf8) else { throw Issue.value_mismatch }
+                    }
+                    try checkProtection(target.field, target.role)
+                    try checkFocus(target.field)
+                    try check()
+                    try key(0, [], String(character))
+                    prefix.append(character)
+                    try checkStop(0.004)
+                }
+            } catch {
+                if prefix.isEmpty { throw error }
+                // A prefix may have landed. Never send it again.
+            }
+        }
+        return reconcile(target, text, method)
+    }
+
+    private func hitTest(_ frame: Frame, _ point: CGPoint) throws -> AXUIElement {
+        guard let window = frame.window, (try? frame.checkWindow()) != nil else { throw Issue.stale }
+        guard frame.rect?.contains(point) == true else { throw Issue.not_found }
+        var hit: AXUIElement?
+        let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+        if status == .noValue { throw Issue.not_found }
+        guard status == .success, var node = hit else { throw HitError.unavailable }
+        for _ in 0..<64 {
+            try check()
+            if CFEqual(node, window) { throw Issue.not_found }
+            if try textRole(role(node)) {
+                guard try CFEqual(element(node, "AXWindow"), window),
+                      try bounds(node).contains(point) else { throw Issue.stale }
+                return node
+            }
+            node = try element(node, "AXParent")
+        }
+        throw Issue.incomplete
+    }
+
+    func perform(_ a: Action, frame: Frame?, input: Bool) -> Object {
+        let previous = binding
+        reset()
+        guard AXIsProcessTrusted(), let token = a.token, !token.isEmpty else { return result("incomplete") }
+        deadline = milliseconds() + 5000
+        do {
+            try check()
+            if a.kind == "write_field" {
+                guard input, let previous = previous, previous.query.token == token, let text = a.text else {
+                    return result("stale")
+                }
+                return try write(previous, text)
+            }
+            let application, title, label: String
+            let exact = a.application != nil && a.window != nil && a.name != nil
+            var location: (Frame, CGPoint)?
+            var hit: AXUIElement?
+            if a.kind == "inspect_field_at" {
+                guard let frame = frame, let window = frame.window, let x = a.x, let y = a.y else { throw Issue.stale }
+                let point = try frame.point(x, y)
+                do {
+                    let node = try hitTest(frame, point)
+                    hit = node
+                    guard let app = try NSRunningApplication(processIdentifier: pid(window))?.localizedName,
+                          let current = try string(window, "AXTitle"), let field = try name(node) else { throw Issue.not_found }
+                    guard a.application?.utf8.elementsEqual(app.utf8) != false,
+                          a.window?.utf8.elementsEqual(current.utf8) != false,
+                          a.name?.utf8.elementsEqual(field.utf8) != false else { throw Issue.stale }
+                    (application, title, label) = (app, current, field)
+                } catch HitError.unavailable {
+                    guard let app = a.application, let titleFilter = a.window, let field = a.name else { throw Issue.incomplete }
+                    (application, title, label) = (app, titleFilter, field)
+                }
+                location = (frame, point)
+            } else {
+                guard let app = a.application, let window = a.window, let field = a.name else { throw Issue.incomplete }
+                (application, title, label) = (app, window, field)
+            }
+            guard let expected = a.expected_value, [application, title, label, a.section].compactMap({ $0 }).allSatisfy({
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }) else { throw Issue.incomplete }
+            let query = FieldQuery(application: application, window: title, name: label, expected: expected, token: token,
+                                   section: a.section, hit: location, allowFocusFallback: exact)
+            let target = try find(query)
+            if let hit = hit, !CFEqual(hit, target.field) { throw Issue.stale }
+            try validate(target)
+            _ = try inputMethod(target)
+            let observed = try current(target)
+            guard observed.utf8.elementsEqual(expected.utf8) else { throw Issue.value_mismatch }
+            if input { binding = target }
+            return result("ready")
+        } catch let issue as Issue {
+            return result(issue == .not_found && a.kind == "write_field" ? "stale" : issue.rawValue)
+        } catch { return result("incomplete") }
+    }
 }
 
 func post(_ event: CGEvent) {
@@ -734,9 +1171,17 @@ final class Desktop {
     let input: Bool
     var frame: Frame?
     let verifier = Verifier()
+    let fields = FieldResolver()
     init(input: Bool) { self.input = input }
 
     func perform(_ a: Action) throws -> Object {
+        if a.kind == "inspect_field" || a.kind == "inspect_field_at" || a.kind == "write_field" {
+            updates.disarm()
+            verifier.reset()
+            if a.kind == "write_field" { frame = nil }
+            return fields.perform(a, frame: frame, input: input)
+        }
+        fields.reset()
         if a.kind == "waitForUpdate" && input {
             defer { updates.disarm() }
             try waitForUpdate(changed: updates.changed, responsive: updates.responsive)
@@ -747,7 +1192,10 @@ final class Desktop {
         if a.kind == "look_at_screen" {
             verifier.reset()
             let id = CGMainDisplayID()
-            let current = Frame(screen: CGDisplayBounds(id), id: id, window: input ? try? frontWindow() : nil)
+            // Input already needs the window for path checks. In observation
+            // mode only a requested field inspection needs that same guard.
+            let trackWindow = input || (a.for_field == true && AXIsProcessTrusted())
+            let current = Frame(screen: CGDisplayBounds(id), id: id, window: trackWindow ? try? frontWindow() : nil)
             guard #available(macOS 14.0, *) else { throw Failure("Screen capture requires macOS 14 or newer.") }
             let image = try capture(current)
             frame = current
@@ -833,6 +1281,8 @@ func run() throws {
         guard AXIsProcessTrusted() else {
             throw Failure("Allow Accessibility for your terminal in Privacy & Security, then restart it.")
         }
+    }
+    if start.input || AXIsProcessTrusted() {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.35)
     }
     guard CGPreflightListenEventAccess() || CGRequestListenEventAccess() else {

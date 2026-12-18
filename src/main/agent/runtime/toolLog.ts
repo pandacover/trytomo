@@ -27,11 +27,19 @@ export const toolLogInput = (name: string, input: Record<string, unknown>): Reco
   if (name === 'mcp__approval__ask_approval' || name === 'mcp__computer__ask_approval') {
     return { action: '[hidden]', detail: '[hidden]' }
   }
+  // Discard unexpected properties too. This runs before schema validation.
+  if (name === 'mcp__computer__inspect_field')
+    return { application: '[text hidden]', window: '[text hidden]', name: '[text hidden]', expected_value: '[text hidden]' }
+  if (name === 'mcp__computer__inspect_field_at') return { expected_value: '[text hidden]' }
+  if (name === 'mcp__computer__write_field') return { token: '[hidden]', text: '[text hidden]' }
   if (name === 'mcp__computer__computer') {
     // Validation happens after journaling, so also mask malformed actions.
     if (!Array.isArray(input.actions)) return { actions: [] }
     const actions = input.actions.map(action => {
       if (!action || typeof action !== 'object' || Array.isArray(action)) return '[invalid action]'
+      if (action.kind === 'fill_field') return { kind: 'fill_field', text: '[text hidden]' }
+      if (['application', 'window', 'name', 'section', 'expected_value', 'token'].some(key => Object.hasOwn(action, key)))
+        return '[invalid action]'
       const logged = { ...action }
       if ('text' in logged) logged.text = '[text hidden]'
       if ('combo' in logged) logged.combo = pressedLabel(String(action.combo))
@@ -42,7 +50,8 @@ export const toolLogInput = (name: string, input: Record<string, unknown>): Reco
   }
   if (name.startsWith('mcp__computer__')) {
     const logged = { ...input }
-    if (name === 'mcp__computer__type_text') logged.text = '[text hidden]'
+    for (const key of ['application', 'window', 'name', 'section', 'expected_value', 'token', 'text'])
+      if (Object.hasOwn(input, key)) logged[key] = '[text hidden]'
     if (name === 'mcp__computer__press_keys') logged.combo = pressedLabel(String(input.combo ?? ''))
     maskExpectation(logged)
     return logged

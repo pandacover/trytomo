@@ -19,6 +19,7 @@ public static class TomoDesktop
     public class Action
     {
         public string kind, text, button, direction, mode;
+        public string application, window, name, section, expected_value, token;
         public string[] keys;
         public int x, y, from_x, from_y, amount, count;
         public Expectation expect;
@@ -49,6 +50,12 @@ public static class TomoDesktop
     [StructLayout(LayoutKind.Sequential)] struct WindowRect { public int left, top, right, bottom; }
 
     delegate IntPtr Hook(int code, IntPtr message, IntPtr data);
+    delegate bool EnumProc(IntPtr window, IntPtr param);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback, IntPtr param);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int process);
+    [DllImport("kernel32.dll")] static extern void SetLastError(uint error);
     [DllImport("user32.dll")] static extern IntPtr SetWindowsHookEx(int id, Hook hook, IntPtr module, int thread);
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr message, IntPtr data);
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
@@ -57,7 +64,8 @@ public static class TomoDesktop
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window, out WindowRect bounds);
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern int GetWindowText(IntPtr window, StringBuilder text, int size);
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32.dll")] static extern int SendInput(int count, Input[] events, int size);
 
     delegate void WinEvent(IntPtr hook, uint id, IntPtr window, int obj, int child, uint thread, uint time);
@@ -205,12 +213,20 @@ public static class TomoDesktop
 
     static object Dispatch(Action action)
     {
+        var binding = fieldBinding;
+        fieldBinding = null;
         if (action.kind == "waitForUpdate") {
             try { WaitForUpdate(); }
             finally { Disarm(); }
             return new { settled = true };
         }
         Disarm();
+        if (action.kind == "inspect_field" || action.kind == "inspect_field_at" || action.kind == "write_field") {
+            verifiedTarget = baseline = null;
+            var report = new FieldReport();
+            var status = FieldRequest(action, binding, report);
+            return new { field = report.Response(status) };
+        }
         if (action.kind == "verify") return new { verification = Verify(action.expect) };
         if (action.kind == "look_at_screen") return new { frame = Perform(action) };
         try {
@@ -305,17 +321,480 @@ public static class TomoDesktop
         { ControlType.Hyperlink, "link" }, { ControlType.Menu, "menu" }, { ControlType.List, "list" }
     };
 
+    const int MaxFieldNodes = 2048, FieldTimeoutMs = 5000;
+
     // Hosted controls may have a different PID than their top-level window.
     // Walk the raw tree to find the nearest HWND, excluding the desktop itself.
-    static IntPtr FocusWindow(AutomationElement field)
+    static IntPtr FocusWindow(AutomationElement field, Stopwatch clock = null)
     {
+        int depth = 0;
         var root = AutomationElement.RootElement;
         for (var node = field; node != null && !Automation.Compare(node, root);
              node = TreeWalker.RawViewWalker.GetParent(node)) {
+            if (clock != null && (++depth > MaxFieldNodes || clock.ElapsedMilliseconds >= FieldTimeoutMs)) throw new TimeoutException();
             var handle = node.Current.NativeWindowHandle;
             if (handle != 0) return GetAncestor(new IntPtr(handle), 2);
         }
         return IntPtr.Zero;
+    }
+
+    // Inspect and write are separate requests. Only this helper keeps the
+    // original UIA objects, their IDs, the query and its expected prior value.
+    class FieldBinding
+    {
+        public Action query;
+        public IntPtr window;
+        public int owner, process;
+        public int[] rootId, fieldId;
+        public string automationId;
+        public AutomationElement element, hit, root;
+        public bool exactPoint;
+        public List<Ancestor> context;
+    }
+
+    class Ancestor
+    {
+        public AutomationElement element;
+        public int[] id;
+        public string name, automationId;
+        public ControlType type;
+    }
+
+    class FieldReport
+    {
+        public string method, evidence;
+        public object Response(string status)
+        {
+            if (evidence != null && status == "uncertain") return new { status, method, evidence };
+            if (method != null) return new { status, method };
+            return new { status };
+        }
+    }
+    static FieldBinding fieldBinding;
+
+    static bool TitleMatches(IntPtr window, string expected)
+    {
+        var text = new StringBuilder(expected.Length + 2);
+        // GetWindowText returns zero for both an untitled window and a
+        // failure. .NET Framework can retain the last error from prior calls.
+        SetLastError(0);
+        if (GetWindowText(window, text, text.Capacity) == 0 && Marshal.GetLastWin32Error() != 0)
+            throw new InvalidOperationException();
+        return text.ToString() == expected;
+    }
+
+    static int WindowOwner(IntPtr window)
+    {
+        int owner;
+        if (GetWindowThreadProcessId(window, out owner) == 0 || owner <= 0)
+            throw new InvalidOperationException();
+        return owner;
+    }
+
+    // A screenshot point identifies a candidate without clicking. Never
+    // select the first nearby field or borrow a title from behind an overlay.
+    static AutomationElement HitField(Action query, Stopwatch clock, out bool unavailable)
+    {
+        unavailable = true;
+        var move = Move(query.x, query.y);
+        CheckPathWindow(move, true);
+        var point = NativePoint(move);
+        AutomationElement node;
+        try { node = AutomationElement.FromPoint(new System.Windows.Point(point.X, point.Y)); }
+        catch (ElementNotAvailableException) { return null; }
+        unavailable = node == null;
+        var desktop = AutomationElement.RootElement;
+        for (int depth = 0; node != null && !Automation.Compare(node, desktop); depth++) {
+            stop.Token.ThrowIfCancellationRequested();
+            if (depth >= MaxFieldNodes || clock.ElapsedMilliseconds >= FieldTimeoutMs) throw new TimeoutException();
+            var type = node.GetCurrentPropertyValue(AutomationElement.ControlTypeProperty, true) as ControlType;
+            if (type == null) throw new InvalidOperationException();
+            if (type == ControlType.Edit) return node;
+            node = TreeWalker.RawViewWalker.GetParent(node);
+        }
+        return null;
+    }
+
+    static string DiscoverField(FieldBinding target, Stopwatch clock)
+    {
+        var query = target.query;
+        if (frameWindow == IntPtr.Zero || frameWindow != GetForegroundWindow()) return "stale";
+        bool unavailable;
+        var hit = HitField(query, clock, out unavailable);
+        target.exactPoint = query.name != null && query.window != null && query.application != null;
+        if (hit == null) return target.exactPoint && unavailable ? null : "not_found";
+        if (FocusWindow(hit, clock) != frameWindow) return "stale";
+        var title = new StringBuilder(32768);
+        int length = GetWindowText(frameWindow, title, title.Capacity);
+        if (length == 0 || length == title.Capacity - 1) return "incomplete";
+        string application = ApplicationName(WindowOwner(frameWindow));
+        string name = hit.GetCurrentPropertyValue(AutomationElement.NameProperty, true) as string;
+        if ((query.application != null && query.application != application) ||
+            (query.window != null && query.window != title.ToString()) ||
+            (query.name != null && query.name != name)) return "stale";
+        target.query = new Action {
+            kind = query.kind, token = query.token, expected_value = query.expected_value, x = query.x, y = query.y,
+            application = application, window = title.ToString(), name = name, section = query.section
+        };
+        target.hit = hit;
+        return null;
+    }
+
+    // Compare only exact visible top-level titles. A second matching
+    // window is ambiguous even when just one of them has keyboard focus.
+    static string FieldWindow(FieldBinding target)
+    {
+        var query = target.query;
+        var windows = new List<IntPtr>();
+        if (!EnumWindows((window, param) => { windows.Add(window); return true; }, IntPtr.Zero))
+            return "incomplete";
+        foreach (var window in windows) {
+            stop.Token.ThrowIfCancellationRequested();
+            if (!IsWindowVisible(window) || !TitleMatches(window, query.window)) continue;
+            int owner = WindowOwner(window);
+            if (ApplicationName(owner) != query.application) continue;
+            if (target.window != IntPtr.Zero) return "ambiguous";
+            target.window = window;
+            target.owner = owner;
+        }
+        if (target.window == IntPtr.Zero) return "not_found";
+        if (target.window != GetForegroundWindow()) return "stale";
+        return null;
+    }
+
+    // Follow the live parent chain to the original window. Snapshot document
+    // boundaries and any requested section, not incidental layout containers.
+    static string Context(FieldBinding target, AutomationElement field, Stopwatch clock, out List<Ancestor> path)
+    {
+        path = new List<Ancestor>();
+        bool scoped = target.query.section == null, unknownName = false;
+        var desktop = AutomationElement.RootElement;
+        var node = field;
+        for (int depth = 0; depth < MaxFieldNodes; depth++) {
+            stop.Token.ThrowIfCancellationRequested();
+            if (clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+            node = TreeWalker.RawViewWalker.GetParent(node);
+            if (node == null || Automation.Compare(node, desktop)) return "stale";
+            if (Automation.Compare(node, target.root)) return scoped ? null : unknownName ? "incomplete" : "not_found";
+            var type = node.GetCurrentPropertyValue(AutomationElement.ControlTypeProperty, true) as ControlType;
+            if (type == null) return "incomplete";
+            if (type != ControlType.Document && target.query.section == null) continue;
+            var name = node.GetCurrentPropertyValue(AutomationElement.NameProperty, true) as string;
+            if (name == null) unknownName = true;
+            if (target.query.section != null && name == target.query.section) scoped = true;
+            else if (type != ControlType.Document) continue;
+            var id = node.GetRuntimeId();
+            if (id == null || id.Length == 0) return "incomplete";
+            path.Add(new Ancestor { element = node, id = id, type = type, name = name,
+                automationId = node.GetCurrentPropertyValue(AutomationElement.AutomationIdProperty, true) as string });
+        }
+        return "incomplete";
+    }
+
+    static string Candidate(FieldBinding target, AutomationElement node, Stopwatch clock)
+    {
+        var name = node.GetCurrentPropertyValue(AutomationElement.NameProperty, true) as string;
+        if (name == null) return "incomplete";
+        if (name != target.query.name) return null;
+        List<Ancestor> context;
+        var issue = Context(target, node, clock, out context);
+        if (issue == "not_found") return null;
+        if (issue != null) return issue;
+        // Count even protected or disabled duplicates before reading a value.
+        if (target.element != null) return "ambiguous";
+        target.context = context;
+        target.element = node;
+        return null;
+    }
+
+    // A provider can implement native filtering even when raw navigation
+    // fails. Require a complete, consistent result from the second query.
+    static string FilteredFields(FieldBinding target, Stopwatch clock)
+    {
+        stop.Token.ThrowIfCancellationRequested();
+        if (clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+        var partial = target.element;
+        var matches = target.root.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit));
+        if (matches.Count > MaxFieldNodes) return "incomplete";
+        target.element = null;
+        foreach (AutomationElement node in matches) {
+            stop.Token.ThrowIfCancellationRequested();
+            if (clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+            var issue = Candidate(target, node, clock);
+            if (issue != null) return issue;
+        }
+        if (partial != null && (target.element == null || !Automation.Compare(partial, target.element))) return "stale";
+        return target.element == null ? "not_found" : null;
+    }
+
+    static string FindField(FieldBinding target, Stopwatch clock)
+    {
+        var root = target.root = AutomationElement.FromHandle(target.window);
+        if (root.Current.ProcessId != target.owner) return "stale";
+        target.rootId = root.GetRuntimeId();
+        if (target.rootId == null || target.rootId.Length == 0) return "incomplete";
+        var walker = TreeWalker.RawViewWalker;
+        var pending = new Stack<AutomationElement>();
+        pending.Push(root);
+        int visited = 0;
+        while (pending.Count != 0) {
+            stop.Token.ThrowIfCancellationRequested();
+            if (clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+            if (++visited > MaxFieldNodes) return FilteredFields(target, clock);
+            var node = pending.Pop();
+            var type = node.GetCurrentPropertyValue(AutomationElement.ControlTypeProperty, true) as ControlType;
+            if (type == null) return "incomplete";
+            if (type == ControlType.Edit) {
+                var issue = Candidate(target, node, clock);
+                if (issue != null) return issue;
+            }
+            try {
+                if (!Object.ReferenceEquals(node, root)) {
+                    var sibling = walker.GetNextSibling(node);
+                    if (sibling != null) pending.Push(sibling);
+                }
+                var child = walker.GetFirstChild(node);
+                if (child != null) pending.Push(child);
+            } catch (Exception) { return FilteredFields(target, clock); }
+        }
+        return target.element == null ? "not_found" : null;
+    }
+
+    static bool Focused(FieldBinding target)
+    {
+        var focused = AutomationElement.FocusedElement;
+        return focused != null && Automation.Compare(focused, target.element) &&
+            (target.element.GetCurrentPropertyValue(AutomationElement.HasKeyboardFocusProperty, true) as bool?) == true;
+    }
+
+    class FieldAccess
+    {
+        public AutomationElement field;
+        public ValuePattern direct;
+        public TextPattern text;
+        public string Read()
+        {
+            return direct != null ? field.GetCurrentPropertyValue(ValuePattern.ValueProperty, true) as string :
+                text.DocumentRange.GetText(-1);
+        }
+    }
+
+    static string CheckProtection(AutomationElement field)
+    {
+        bool? password = field.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true) as bool?;
+        return password == null ? "incomplete" : password.Value ? "protected" : null;
+    }
+
+    static string CheckContext(FieldBinding target, Stopwatch clock)
+    {
+        if (!TitleMatches(target.window, target.query.window)) return "stale";
+        List<Ancestor> path;
+        var issue = Context(target, target.element, clock, out path);
+        if (issue != null) return issue == "not_found" ? "stale" : issue;
+        if (path.Count != target.context.Count) return "stale";
+        for (int i = 0; i < path.Count; i++) {
+            var a = path[i];
+            var b = target.context[i];
+            if (a.name != b.name || a.automationId != b.automationId || a.type != b.type ||
+                !Automation.Compare(a.id, b.id) || !Automation.Compare(a.element, b.element)) return "stale";
+        }
+        return null;
+    }
+
+    // After discovery, validate only the retained object, its ancestry and
+    // window. A later duplicate elsewhere cannot redirect this operation.
+    static string ValidateField(FieldBinding target, Stopwatch clock, bool readback, out FieldAccess access)
+    {
+        var field = target.element;
+        access = new FieldAccess { field = field };
+        if (target.window != GetForegroundWindow() || WindowOwner(target.window) != target.owner ||
+            !IsWindowVisible(target.window) || !IsWindowEnabled(target.window) || IsIconic(target.window) ||
+            ApplicationName(target.owner) != target.query.application)
+            return "stale";
+        var root = AutomationElement.FromHandle(target.window);
+        if (root.Current.ProcessId != target.owner || !Automation.Compare(root, target.root) ||
+            !Automation.Compare(target.rootId, root.GetRuntimeId()) || field.Current.ProcessId != target.process ||
+            !Automation.Compare(target.fieldId, field.GetRuntimeId()) || FocusWindow(field, clock) != target.window ||
+            field.Current.ControlType != ControlType.Edit ||
+            field.GetCurrentPropertyValue(AutomationElement.AutomationIdProperty, true) as string != target.automationId ||
+            field.GetCurrentPropertyValue(AutomationElement.NameProperty, true) as string != target.query.name) return "stale";
+        var issue = CheckContext(target, clock);
+        if (issue != null) return issue;
+        if (target.query.kind == "inspect_field_at") {
+            if (target.hit != null && !Automation.Compare(target.hit, field)) return "stale";
+            bool unavailable;
+            var hit = HitField(target.query, clock, out unavailable);
+            if (hit == null) {
+                var point = NativePoint(Move(target.query.x, target.query.y));
+                if (!unavailable || !target.exactPoint || !Focused(target) || !field.Current.BoundingRectangle.Contains(point.X, point.Y))
+                    return "stale";
+            } else if (!Automation.Compare(hit, field)) return "stale";
+        }
+        issue = CheckProtection(field);
+        if (issue != null) return issue;
+        bool? enabled = field.GetCurrentPropertyValue(AutomationElement.IsEnabledProperty, true) as bool?;
+        bool? hidden = field.GetCurrentPropertyValue(AutomationElement.IsOffscreenProperty, true) as bool?;
+        if (enabled == null || hidden == null) return "incomplete";
+        WindowRect bounds;
+        if (!GetWindowRect(target.window, out bounds)) return "incomplete";
+        var visible = new System.Windows.Rect(0, 0, GetSystemMetrics(0), GetSystemMetrics(1));
+        visible.Intersect(new System.Windows.Rect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top));
+        visible.Intersect(field.Current.BoundingRectangle);
+        if (!enabled.Value || hidden.Value || visible.IsEmpty || visible.Width <= 0 || visible.Height <= 0)
+            return "not_editable";
+        object raw;
+        bool? readOnly;
+        if (field.TryGetCurrentPattern(ValuePattern.Pattern, out raw)) {
+            access.direct = (ValuePattern)raw;
+            readOnly = field.GetCurrentPropertyValue(ValuePattern.IsReadOnlyProperty, true) as bool?;
+        } else {
+            if (!field.TryGetCurrentPattern(TextPattern.Pattern, out raw)) return "not_editable";
+            access.text = (TextPattern)raw;
+            readOnly = access.text.DocumentRange.GetAttributeValue(TextPattern.IsReadOnlyAttribute) as bool?;
+            if (!readback && (target.query.expected_value != "" || !Focused(target))) return "not_editable";
+        }
+        if (!readback && readOnly == null) return "incomplete";
+        if (!readback && readOnly.Value) return "not_editable";
+        return null;
+    }
+
+    // Recovery is read-only. A setter may have applied the change even if
+    // it threw. Never turn a mismatch or a timeout into another delivery.
+    static string Recover(FieldBinding target, string text, Stopwatch clock, FieldReport report)
+    {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            if (attempt > 0) stop.Token.WaitHandle.WaitOne(25 * attempt);
+            stop.Token.ThrowIfCancellationRequested();
+            report.evidence = null;
+            if (clock.ElapsedMilliseconds >= FieldTimeoutMs) break;
+            try {
+                FieldAccess access;
+                var issue = ValidateField(target, clock, true, out access);
+                if (issue == "incomplete") continue;
+                if (issue != null) break;
+                var value = access.Read();
+                if (target.window != GetForegroundWindow() || clock.ElapsedMilliseconds >= FieldTimeoutMs) break;
+                if (value == null) continue;
+                if (value == text) return "written";
+                report.evidence = value == target.query.expected_value ? "unchanged" : "changed";
+            } catch (OperationCanceledException) { throw; }
+            catch (Exception) { }
+        }
+        return "uncertain";
+    }
+
+    // The focused, empty edit lacks ValuePattern. Use the same Unicode
+    // packet size as ordinary typing. A slow/mismatched prefix or loss of
+    // focus ends delivery. Reconcile the whole result without replay.
+    static string TypeField(FieldBinding target, FieldAccess access, string text, Stopwatch clock, FieldReport report)
+    {
+        foreach (char c in text)
+            if (Char.IsControl(c) || c == '\u2028' || c == '\u2029') return "not_editable";
+        for (int i = 0; i < text.Length;) {
+            if (i > 0) {
+                stop.Token.WaitHandle.WaitOne(4);
+                stop.Token.ThrowIfCancellationRequested();
+                if (ValidateField(target, clock, false, out access) != null || access.direct != null) break;
+            }
+            int start = i;
+            var events = UnicodePacket(text, ref i);
+            if (start == 0) {
+                var issue = CheckProtection(target.element);
+                if (issue != null) return issue;
+            }
+            var value = access.Read();
+            if (value == null || clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+            if (value.Length != start || !text.StartsWith(value, StringComparison.Ordinal)) return "value_mismatch";
+            if (!Focused(target) || target.window != GetForegroundWindow()) return "stale";
+            // A modifier held before monitoring began can turn text into
+            // shortcuts. Only sample the down bit of these modifiers.
+            if (GetAsyncKeyState((int)Keys.ControlKey) < 0 || GetAsyncKeyState((int)Keys.ShiftKey) < 0 ||
+                GetAsyncKeyState((int)Keys.Menu) < 0 || GetAsyncKeyState((int)Keys.LWin) < 0 ||
+                GetAsyncKeyState((int)Keys.RWin) < 0) return "not_editable";
+            stop.Token.ThrowIfCancellationRequested();
+            report.method = "keyboard";
+            Send(events);
+        }
+        return null;
+    }
+
+    static string FieldRequest(Action action, FieldBinding previous, FieldReport report)
+    {
+        bool write = action.kind == "write_field";
+        if (write && (previous == null || previous.query.token != action.token || action.text == null))
+            return "stale";
+        var query = write ? previous.query : action;
+        if (String.IsNullOrWhiteSpace(query.token) || query.expected_value == null ||
+            (checking != null && !checking.IsCompleted)) return "incomplete";
+
+        // Do not detach a timed-out setter. Stop interrupts the wait, and
+        // the transport deadline closes stdin if a provider hangs in COM.
+        var current = write ? previous : new FieldBinding { query = query };
+        var clock = Stopwatch.StartNew();
+        var cancellation = stop.Token;
+        var operation = Task.Run(() => {
+            var dpi = SetThreadDpiAwarenessContext(new IntPtr(-4));
+            if (dpi == IntPtr.Zero) return "incomplete";
+            try {
+                if (action.kind == "inspect_field_at") {
+                    var discovery = DiscoverField(current, clock);
+                    if (discovery != null) return discovery;
+                    query = current.query;
+                }
+                if (String.IsNullOrWhiteSpace(query.application) || String.IsNullOrWhiteSpace(query.window) ||
+                    String.IsNullOrWhiteSpace(query.name)) return "incomplete";
+                if (!write) {
+                    var issue = FieldWindow(current) ?? FindField(current, clock);
+                    if (issue != null) return issue;
+                    current.fieldId = current.element.GetRuntimeId();
+                    current.process = current.element.Current.ProcessId;
+                    current.automationId = current.element.GetCurrentPropertyValue(AutomationElement.AutomationIdProperty, true) as string;
+                    if (current.process <= 0 || current.fieldId == null || current.fieldId.Length == 0) return "incomplete";
+                }
+                FieldAccess access;
+                var failure = ValidateField(current, clock, false, out access);
+                if (failure != null) return failure;
+                var prior = access.Read();
+                if (prior == null || clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+                if (prior != query.expected_value) return "value_mismatch";
+                if (current.window != GetForegroundWindow()) return "stale";
+                if (!write) return "ready";
+                // A slow value read can straddle a document switch in the
+                // same window. Check the bound ancestry before the last read.
+                failure = CheckContext(current, clock);
+                if (failure != null) return failure;
+                if (prior == action.text) return "written";
+
+                try {
+                    if (access.direct == null) {
+                        failure = TypeField(current, access, action.text, clock, report);
+                        if (failure != null && report.method == null) return failure;
+                    } else {
+                        // UIA has SetValue(string), no atomic compare-and-set.
+                        // A fresh read catches a stale first value snapshot.
+                        failure = CheckProtection(current.element);
+                        if (failure != null) return failure;
+                        var finalValue = access.Read();
+                        if (finalValue == null || clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+                        if (finalValue != prior) return "value_mismatch";
+                        if (current.window != GetForegroundWindow()) return "stale";
+                        cancellation.ThrowIfCancellationRequested();
+                        report.method = "direct";
+                        access.direct.SetValue(action.text);
+                    }
+                } catch (OperationCanceledException) { throw; }
+                catch (Exception) {
+                    if (report.method == null) return "incomplete";
+                }
+                return Recover(current, action.text, clock, report);
+            } catch (Exception) { return report.method == null ? "incomplete" : "uncertain"; }
+            finally { SetThreadDpiAwarenessContext(dpi); }
+        });
+        operation.Wait(cancellation);
+        cancellation.ThrowIfCancellationRequested();
+        if (operation.Result == "ready") fieldBinding = current;
+        return operation.Result;
     }
 
     static Verification Inspect(Verification check, Target target, Target previous, Target before, bool typing)
@@ -598,6 +1077,19 @@ public static class TomoDesktop
         Send(events);
     }
 
+    static Input[] UnicodePacket(string text, ref int i)
+    {
+        int start = i;
+        while (i < text.Length && i - start < 8 && text[i] != '\n' && text[i] != '\t')
+            i += char.IsSurrogatePair(text, i) ? 2 : 1;
+        var events = new Input[2 * (i - start)];
+        for (int j = start; j < i; j++) {
+            events[2 * (j - start)] = Key(0, text[j], 4);
+            events[2 * (j - start) + 1] = Key(0, text[j], 6);
+        }
+        return events;
+    }
+
     static void TypeText(string text, Target previous, IntPtr window)
     {
         text = text.Replace("\r\n", "\n").Replace('\r', '\n');
@@ -612,15 +1104,7 @@ public static class TomoDesktop
                 Shortcut(new[] { c == '\n' ? "Enter" : "Tab" });
                 i++;
             } else {
-                int start = i;
-                while (i < text.Length && i - start < 8 && text[i] != '\n' && text[i] != '\t')
-                    i += char.IsSurrogatePair(text, i) ? 2 : 1;
-                var events = new Input[2 * (i - start)];
-                for (int j = start; j < i; j++) {
-                    events[2 * (j - start)] = Key(0, text[j], 4);
-                    events[2 * (j - start) + 1] = Key(0, text[j], 6);
-                }
-                Send(events);
+                Send(UnicodePacket(text, ref i));
             }
             Thread.Sleep(4);
         }
