@@ -2,7 +2,7 @@
 
 **One assistant, one ongoing conversation.** You can ask a question, watch Tomo work, correct it and come back later. Changing the model, switching apps or asking about something else should leave unfinished work intact.
 
-**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. Live guidance and continuity across attempts are still ahead. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
+**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. A [programmatic host](../README.md#steer-a-desktop-task-from-a-host) can also steer a task across attempts in memory. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
 
 ## Decision register
 
@@ -12,7 +12,7 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | --- | --- | --- |
 | [0001 · Visible, on-demand desktop use](decisions/0001-desktop-first.md) | Accepted | Terminal runner on both platforms |
 | [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | A MacBook attempt completed one staggered phrase in 39 turns. Continuation past turn 40 has been tested offline. Ordinary queued input requires confirmation. See 0006 for the independent field exception |
-| [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Planned direction | Driver hooks exist. Interactive feature deferred |
+| [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Accepted scope | In-memory task, live correction, pause, resume and clarification through the desktop host. Tested offline. Interactive UI deferred |
 | [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only. A duplicate screenshot counted toward the cutoff that removed the transcript in a MacBook run |
 | [0005 · Inspect a field before replacing its value](decisions/0005-desktop-fields.md) | Accepted scope | Standalone tools implemented on both platforms. Dispatch rules amended by 0006 |
 | [0006 · Verify a named destination independently](decisions/0006-independent-field-execution.md) | Accepted scope | Local field execution, fallback, readback recovery and concurrent edit checks implemented. Synthetic tests on both adapters. Live coverage remains open. |
@@ -22,11 +22,11 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | Part | Intended responsibility | What exists today |
 | --- | --- | --- |
 | Conversation | Let people move between subjects and interfaces without managing threads or projects. | A [terminal client](../src/main/computer/cli.ts) starts a fresh attempt per instruction. |
-| Work | Track the outcome, instructions, progress and evidence for each task. A standing responsibility can produce many tasks. | The [runner](../src/main/computer/run.ts) manages one attempt. Durable tasks and recovery are proposed. |
+| Work | Track the outcome, instructions, progress and evidence for each task. A standing responsibility can produce many tasks. | The [task](../src/main/agent/task.ts) keeps instructions, questions and execution evidence across attempts. The [runner](../src/main/computer/run.ts) opens a new desktop and model session on continuation. |
 | Context | Bring together permitted history, memories, observations and artifacts. Preserve sources and uncertainty. | Each [model request](../src/main/agent/runtime/query.ts) draws on conversation items and [recent screenshots](../src/main/agent/runtime/sessions.ts). |
-| Model and tools | A replaceable model decides how to help. The host determines what it may do. | The [driver](../src/main/agent/driver.ts) accepts [tool modules](../src/main/agent/module.ts). The runner exposes only desktop tools. |
+| Model and tools | A replaceable model decides how to help. The host determines what it may do. | The [driver](../src/main/agent/driver.ts) accepts [tool modules](../src/main/agent/module.ts). Task runs also expose a clarification tool. |
 | Desktop | Deliver input, observe results and yield to the user. | A [shared executor](../src/main/computer/tools.ts) calls native [Windows](../src/main/computer/windows.cs) and [macOS](../src/main/computer/macos.swift) adapters. |
-| Intervention | Route corrections, pauses, questions and approvals to the right task. | Stop and takeover signals end the attempt locally. [Windows Task View](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18) worked in one run. A [MacBook run](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18) reported takeover without user input. The runner has no live steering interface. |
+| Intervention | Route corrections, pauses, questions and approvals to the right task. | The host invalidates pending replies and queued inputs locally. A [clarification tool](../src/main/agent/clarification.ts) can yield for a versioned answer. [Windows Task View](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18) worked in one run. A [MacBook run](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18) reported takeover without user input. The CLI still supports only Stop and takeover. |
 
 ### One task across these boundaries
 
@@ -36,13 +36,13 @@ Suppose you ask Tomo to finish captions using a timed transcript and the style o
 2. **Act and verify.** An attempt can span many model calls and batches. Closing an import dialog leaves the result uncertain. Check the actual clips for timing, coverage and style.
 3. **Handle intervention.** “Make the captions smaller” revises the work. “Let me try” yields the desktop. A later “carry on” should start from the actual timeline, including your edits. Reconcile uncertain changes before retrying.
 
-The current runner cannot yet preserve the task across takeover. Its local diagnostic files can contain private screenshots. They serve troubleshooting and are separate from the proposed working memory.
+The task API preserves work after takeover for explicit resume. The terminal client exits. Its local diagnostic files can contain private screenshots. They serve troubleshooting and are separate from the proposed working memory.
 
 ## Where to pick up
 
-[Optimistic execution](decisions/0006-independent-field-execution.md) now covers one final named field edit. An unknown transition stays unknown. Tomo can independently identify the field, check its expected value, edit it and reconcile delivery within one model call. Ordinary queued inputs still require confirmation. [Earlier attempts at unbound typing](scripts/desktop-bench/optimistic/README.md) saved decisions but increased wrong-window writes. The [pause and resume scenario](decisions/0003-steering.md) remains proposed.
+[Optimistic execution](decisions/0006-independent-field-execution.md) now covers one final named field edit. An unknown transition stays unknown. Tomo can independently identify the field, check its expected value, edit it and reconcile delivery within one model call. Ordinary queued inputs still require confirmation. [Earlier attempts at unbound typing](../scripts/desktop-bench/optimistic/README.md) saved decisions but increased wrong-window writes. The [pause and resume evaluation](decisions/0003-steering.md#offline-evidence) preserved manual work after zero, partial and full delivery in a simulated editor. Real model judgment and native interruption timing remain unmeasured.
 
-In the [matched offline comparison](scripts/desktop-bench/fields/recovery.md), each simulated platform completed eight of the original 25 cases, up from six with separate inspection and direct replacement. Scripted decisions fell from 90 to 75. The same late edit was still overwritten. In 32 additional cases, correct completions rose from four to ten. Keyboard fallback introduced a wrong-recipient race. These selected simulations establish neither live error rates nor a speedup.
+In the [matched offline comparison](../scripts/desktop-bench/fields/recovery.md), each simulated platform completed eight of the original 25 cases, up from six with separate inspection and direct replacement. Scripted decisions fell from 90 to 75. The same late edit was still overwritten. In 32 additional cases, correct completions rose from four to ten. Keyboard fallback introduced a wrong-recipient race. These selected simulations establish neither live error rates nor a speedup.
 
 The following investigations remain useful on equivalent disposable workflows on Windows and macOS.
 
@@ -51,7 +51,7 @@ The following investigations remain useful on equivalent disposable workflows on
 3. **Test reference retention.** Repeat a cross-app edit after the source leaves recent images. Measure accuracy and cost.
 4. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.
 
-**Deferred** work includes the steering interface, speech input, a distinct visual cursor, a model picker, background web tools and durable recovery. The interface, speech provider and storage design remain open. Continuous observation would require separate opt-in beyond V1.
+**Deferred** work includes an interactive steering interface, speech input, a distinct visual cursor, a model picker, background web tools and durable recovery. The interface, speech provider and storage design remain open. Continuous observation would require separate opt-in beyond V1.
 
 ## Keeping this current
 

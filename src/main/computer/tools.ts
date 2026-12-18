@@ -6,7 +6,7 @@ import { createSdkMcpServer, tool } from '../agent/runtime'
 import { TimedOut } from '../bounded'
 import {
   baselineFor, expectation, normalizeVerification, unknownVerification,
-  type Action, type Desktop, type DesktopPlatform, type Expectation, type Frame
+  type Action, type Desktop, type DesktopPlatform, type Expectation, type Frame, type Verification
 } from './desktop'
 import { canResolveField, fieldResult, fillField, inspectField, inspectFieldAt, writeField, type FieldRequest, type FieldResult } from './fields'
 import type { Diagnostics } from './diagnostics'
@@ -14,6 +14,14 @@ import { macShortcutDescription, parseShortcut, shortcutDescription } from './ke
 import { pixel, planPath, pointShape, pointerPathSchema } from './paths'
 
 export type DesktopOperation = Action['kind'] | FieldRequest['kind']
+
+export interface ExecutionChecks {
+  initialFrame?: Pick<Frame, 'width' | 'height'>
+  checkAccess(): void
+  /** Only fixed codes. A dispatch without a result may have partially succeeded. */
+  record(kind: DesktopOperation, outcome: 'dispatched' | 'sent' | Verification['outcome'] | FieldResult['status'],
+    evidence?: Verification['reason'] | FieldResult['evidence']): void
+}
 
 export interface Permissions {
   screenshots: boolean
@@ -44,8 +52,8 @@ For a precise route, use pointer_path with mode "move" (hover through waypoints)
 Use press_keys for one key or shortcut and type_text for literal text.
 For drawing, first confirm the canvas and selected tool in the screenshot. Prefer one pointer_path with several paths for predictable strokes on the same canvas. Use separate paths for disconnected lines and repeat the first point to close an outline. Group only strokes the selected tool can draw without being reselected. Check the returned image before drawing more, especially after a partial result.`
 
-const instructions = (permissions: Permissions, platform: DesktopPlatform) => `Use the shared desktop for this instruction only.
-Start with look_at_screen.
+const instructions = (permissions: Permissions, platform: DesktopPlatform, hasFrame: boolean) => `Use the shared desktop for this instruction only.
+${hasFrame ? 'Start from the fresh screenshot supplied with the instruction.' : 'Start with look_at_screen.'}
 A screenshot can catch a window mid-transition, such as when it is shrinking, fading or only partly drawn. If a transition or loading makes the target or its position uncertain, call look_at_screen again and use the latest image. Unrelated motion alone needs no refresh.
 ${permissions.input ? actionInstructions(platform) : 'The user has not authorized keyboard, pointer or field input.'}
 Use fresh screenshots to check the result before claiming success. Report uncertainty if you cannot verify it.
@@ -109,9 +117,10 @@ export const computerTools = (
   desktop: Desktop,
   permissions: Permissions,
   report: (kind: DesktopOperation) => void,
-  diagnostics?: Diagnostics
+  diagnostics?: Diagnostics,
+  checks?: ExecutionChecks
 ): ToolModuleFactory => ({ signal }) => {
-  let frame: Pick<Frame, 'width' | 'height'> | undefined
+  let frame = checks?.initialFrame
   // Desktop calls are dispatched serially after permission checks.
   let permittedCallId: string | undefined
   let binding: string | undefined
@@ -123,17 +132,43 @@ export const computerTools = (
     return permissions.screenshots && (kind !== 'write_field' || permissions.input)
   }
 
+  function requireAccess(kind: string) {
+    signal.throwIfAborted()
+    if (!allowed(kind)) throw new Error('Desktop permission unavailable.')
+  }
+
+  function checkAccess(tool: string) {
+    requireAccess(tool)
+    if (!checks) return
+    try {
+      checks.checkAccess()
+    } catch {
+      signal.throwIfAborted()
+      throw new Error('Check the current desktop target and permissions before continuing.')
+    }
+    requireAccess(tool)
+  }
+
+  // Report callbacks can steer or revoke permission synchronously. Keep the
+  // final check and native dispatch in the same turn, including inside fill.
+  function beforeInput(kind: DesktopOperation) {
+    const tool = kind === 'write_field' ? kind : 'computer'
+    checkAccess(tool)
+    if (!checks) return
+    checks.record(kind, 'dispatched')
+    requireAccess(tool)
+  }
+
   const capture = async (forField = false): Promise<CallToolResult> => {
     binding = undefined
     frame = undefined
-    signal.throwIfAborted()
-    if (!permissions.screenshots) throw new Error('Desktop permission unavailable.')
+    requireAccess('look_at_screen')
     report('look_at_screen')
-    signal.throwIfAborted()
+    checkAccess('look_at_screen')
     const result = await desktop.perform(forField
       ? { kind: 'look_at_screen', for_field: true }
       : { kind: 'look_at_screen' }, signal)
-    signal.throwIfAborted()
+    checkAccess('look_at_screen')
     if (!result) throw new Error('No screenshot returned.')
     const { width, height, mimeType, data } = result
     frame = { width, height }
@@ -171,9 +206,10 @@ export const computerTools = (
     signal.throwIfAborted()
     if (!desktop.field || !allowed(request.kind)) throw new Error('Desktop permission unavailable.')
     report(request.kind)
-    signal.throwIfAborted()
-    if (!allowed(request.kind)) throw new Error('Desktop permission unavailable.')
-    if (request.kind === 'write_field') frame = undefined
+    if (request.kind === 'write_field') {
+      beforeInput(request.kind)
+      frame = undefined
+    } else checkAccess(request.kind)
     let raw: unknown
     try {
       raw = await desktop.field(request, signal)
@@ -181,7 +217,10 @@ export const computerTools = (
       // A provider exception may quote private data or follow delivery.
     }
     signal.throwIfAborted()
-    return fieldResult(request.kind, raw)
+    const result = fieldResult(request.kind, raw)
+    if (checks || request.kind !== 'write_field') checkAccess(request.kind)
+    checks?.record(request.kind, result.status, result.evidence)
+    return result
   }
 
   // Keep the binding private to this action. Every operation crosses the
@@ -221,7 +260,7 @@ export const computerTools = (
         }
         const prepared = prepare(action, index)
         report(action.kind)
-        signal.throwIfAborted()
+        beforeInput(action.kind)
         // Even a failed attempt may have changed the screen.
         frame = undefined
         attempted++
@@ -243,13 +282,17 @@ export const computerTools = (
         signal.throwIfAborted()
         const label = action.kind === 'pointer_path' ? `pointer_path (${action.mode}, count ${action.paths.length})` : action.kind
         if (expect?.mode === 'observe') {
+          checks?.record(action.kind, 'sent')
           note(`${index + 1}. ${label} sent. Inspect the screenshot. Skipped ${plan.length - attempted} input(s).`)
           break
         }
         if (expect || index < plan.length - 1) {
           const started = performance.now()
+          if (checks) checkAccess('look_at_screen')
           const result = await verify(desktop, expect, signal)
           signal.throwIfAborted()
+          if (checks) checkAccess('look_at_screen')
+          checks?.record(action.kind, result.outcome, result.reason)
           if (callId) diagnostics?.recordVerification(callId, index + 1, expect, result, Math.round(performance.now() - started))
           const next = plan[index + 1]?.action
           // A pending text insertion could still arrive after inspection.
@@ -260,7 +303,7 @@ export const computerTools = (
           if (result.outcome !== 'confirmed') throw new Error(expect
             ? `Input sent. Verification ${result.outcome}. Check the screen before continuing.`
             : 'Input sent without a check. Verify the screen before continuing.')
-        }
+        } else checks?.record(action.kind, 'sent')
         note(`${index + 1}. ${label} ${expect ? 'confirmed' : 'sent'}.`)
       } catch (error) {
         signal.throwIfAborted()
@@ -320,7 +363,7 @@ export const computerTools = (
   const names = tools.map(t => t.name)
   return {
     name: 'computer',
-    instructions: instructions(permissions, desktop.platform) + (desktop.field ? fieldInstructions(permissions.input) : '') +
+    instructions: instructions(permissions, desktop.platform, !!frame) + (desktop.field ? fieldInstructions(permissions.input) : '') +
       (optionalWindow ? '\nIn observation-only mode on macOS, use look_at_screen with for_field true before inspect_field_at.' : ''),
     server: createSdkMcpServer({ name: 'computer', preload: names, tools }),
     canUseTool: async (name, input, stop, toolUseID) => {

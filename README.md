@@ -38,6 +38,42 @@ For these batches, Tomo starts listening for app switches and accessibility chan
 
 For a single key or shortcut, Tomo uses `press_keys`. To select the previous word, use `Ctrl+Shift+Left` on Windows or `Option+Shift+Left` on macOS. For literal text, Tomo uses `type_text`. If a shortcut is invalid, Tomo rejects the entire batch before sending input and reports the reason without echoing the rejected keys.
 
+### Steer a desktop task from a host
+
+The terminal still runs one instruction. A TypeScript host can use [createComputerTask](src/main/computer/run.ts) to keep one task across attempts in the same process. Run `bun test test/steering.test.ts` for a [working offline example](test/steering.test.ts) with a disposable draft, scripted responses and no credentials or desktop access.
+
+```ts
+import { createComputerTask, type ComputerTaskRequest } from './src/main/computer/run'
+
+// The host supplies current permissions and a target check for each attempt.
+export function editCaptions(access: () => ComputerTaskRequest) {
+  const task = createComputerTask('Finish the captions in the current project.')
+  let attempt = task.start(access())
+  return {
+    task,
+    get result() { return attempt },
+    async handOff() { // “Wait, let me try.”
+      task.pause()
+      await attempt // Wait for the helper to release the desktop before editing.
+    },
+    carryOn() { // Only when the user asks to resume after editing.
+      task.guide('Actually use the previous style.')
+      attempt = task.resume(access())
+      return attempt
+    }
+  }
+}
+```
+
+Use the same request fields as [runComputer](src/main/computer/run.ts) except for the instruction. Supply a fresh request on resume. The `open(takeover)` factory must be able to open a new helper on each call. Pass the current `permissions` object and keep it current during the attempt. Use the attempt's abort signal for cancellation. The required synchronous `checkTarget(desktop)` checks the host's authorized workspace, for example whether the selected disposable workspace is still active. Return true only when the target is in scope. A false or unavailable check pauses work. The generic desktop adapter cannot identify a logical document for you. The model still needs to check the app, document and edits in the fresh image.
+
+- Call `task.guide('Make captions smaller.')` while running to discard pending work and replan in the same attempt. Guidance while paused changes the instructions only. A new plan uses a fresh helper, model session and screenshot. Already dispatched input may still land.
+- For clarification, keep the task handle. When `const state = await task.start(request)` yields `state.question`, present its text and pass the original reference to `task.answer(state.question, answer)`. Corrections invalidate pending questions. Stale or repeated answers throw. An answer leaves the task paused and grants no access. Resume explicitly when requested.
+- `task.stop()` or cancellation of a running request ends the task. Physical takeover ends the attempt with status `takeover`. It allows an explicit resume. Wait for the previous attempt to settle first. Failures reject the promise. A normal `returned` means the model replied, with no guarantee of task completion.
+- Read `task.snapshot` for the task ID, version, attempt number, instructions, question and operation outcomes. Treat streamed `onText` as provisional when work is redirected. The task retains user text and answered questions in memory. It carries no old frames, field handles or input payloads into a new plan. Optional diagnostics can still contain private model text and screenshots.
+
+See [ADR 0003](docs/decisions/0003-steering.md) for recovery limits and offline evidence.
+
 ### Verify a batch
 
 The wait after an action gives the app time to respond. The action’s `expect` describes the result Tomo needs to verify before sending the next input. The model can choose one of three modes.

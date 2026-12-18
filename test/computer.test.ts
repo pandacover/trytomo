@@ -6,7 +6,7 @@ import { toolLogInput } from '../src/main/agent/runtime/toolLog'
 import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
 import type { Action, Desktop, Frame } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
-import { runComputer, type ComputerRequest } from '../src/main/computer/run'
+import { createComputerTask, runComputer, type ComputerRequest } from '../src/main/computer/run'
 import { call, calls, fakeApi, hanging, httpError, text, type Responder } from './fakeResponses'
 import { useTempDirs } from './kit'
 
@@ -1148,4 +1148,120 @@ test('fill returns refusal or uncertain readback without replay, leaking private
     if (status === 'unchanged' || status === 'changed') expect(output).toContain('"evidence":"' + status + '"')
     expect(JSON.stringify(f.api.requests)).not.toContain('Private')
   }
+})
+
+test.each(['pause', 'guide', 'stop', 'abort', 'takeover'] as const)(
+  '%s yields even when the model ignores cancellation, then drops its late call', async event => {
+    const pending = Promise.withResolvers<Response>()
+    const started = Promise.withResolvers<void>()
+    const f = fixture(() => {
+      started.resolve()
+      return pending.promise
+    }, text('Fresh reply.'))
+    const task = createComputerTask(f.request.instruction)
+    const request = { ...f.request, checkTarget: () => true }
+    const result = task.start(request)
+    await started.promise
+    if (event === 'guide') task.guide('Use the original style.')
+    else if (event === 'takeover') f.takeover()
+    else if (event === 'abort') f.controller.abort()
+    else task[event]()
+    expect(f.api.requests[0]!.signal?.aborted).toBe(true)
+    const expected = event === 'guide' ? 'returned' : event === 'pause' ? 'paused' : event === 'takeover' ? 'takeover' : 'stopped'
+    const snapshot = await result
+    expect(snapshot.status).toBe(expected)
+    expect(f.closed()).toBe(true)
+    expect(f.sent).toEqual(event === 'guide' ? [{ kind: 'look_at_screen' }] : [])
+    if (event === 'guide') expect(JSON.stringify(f.api.requests[1]!.body.input)).toContain('Use the original style.')
+    else if (expected === 'stopped') await expect(task.resume(request)).rejects.toThrow()
+    else expect(await task.resume(request)).toMatchObject({ id: snapshot.id, attempt: 2, status: 'returned' })
+    pending.resolve(type('stale'))
+    await Bun.sleep(0)
+    expect(f.answer()).toBe(expected === 'stopped' ? '' : 'Fresh reply.')
+    expect(f.sent.every(action => action.kind === 'look_at_screen')).toBe(true)
+    expect(task.snapshot.progress).toEqual([])
+  }
+)
+
+test('an old monitor cannot cancel a new attempt and resume cannot race desktop shutdown', async () => {
+  const task = createComputerTask('Test the draft.')
+  const closing = Promise.withResolvers<void>()
+  const closed = Promise.withResolvers<void>()
+  const f = fixture(text('First.'), text('Second.'))
+  const monitors: (() => void)[] = []
+  const request = { ...f.request, checkTarget: () => true, open: async (takeover: () => void) => {
+    monitors.push(takeover)
+    monitors[0]!()
+    if (monitors.length > 1) return f.desktop
+    return { ...f.desktop, async close() { closing.resolve(); await closed.promise } }
+  } }
+  const first = task.start(request)
+  await closing.promise
+  await expect(task.resume(request)).rejects.toThrow()
+  closed.resolve()
+  expect((await first).status).toBe('takeover')
+  expect((await task.resume(request)).status).toBe('returned')
+  expect(f.answer()).toBe('First.')
+})
+
+test('a failed desktop shutdown prevents automatic continuation after a correction', async () => {
+  const task = createComputerTask('Test the draft.')
+  const f = fixture(() => {
+    task.guide('Use smaller text.')
+    return text('Superseded')
+  }, text('Unwanted'))
+  f.desktop.close = async () => { throw new Error('Shutdown failed') }
+  await expect(task.start({ ...f.request, checkTarget: () => true })).rejects.toThrow('Shutdown failed')
+  expect(task.snapshot.status).toBe('failed')
+  expect(f.api.requests).toHaveLength(1)
+})
+
+test('task diagnostics omit the composed prompt and clarification arguments', async () => {
+  const name = 'mcp__task__ask_user'
+  expect(toolLogInput(name, { question: 'private', extra: 'private' })).toEqual({ question: '[hidden]' })
+  const f = fixture(call(name, { question: 'Private question?' }), text('Thanks.'))
+  const log = await f.log()
+  const request = { ...f.request, checkTarget: () => true }
+  const task = createComputerTask('Private instruction')
+  const { question } = await task.start(request)
+  task.answer(question!, 'Private answer')
+  await task.resume(request)
+  expect(events(log).filter(e => e.event === 'run.end').map(e => e.outcome)).toEqual(['waiting', 'returned'])
+  expect(JSON.stringify(events(log))).not.toMatch(/Private|YWJj/)
+})
+
+test('a replan cannot reuse a field binding from the superseded reply', async () => {
+  const task = createComputerTask('Edit one field.')
+  let oldToken = ''
+  const f = fixture(inspectField(), ({ body }) => {
+    oldToken = JSON.parse(body.input.at(-1).output).token
+    task.guide('Leave the earlier field alone.')
+    return writeField(oldToken)
+  }, () => writeField(oldToken), text('Stopped.'))
+  const field = readyField()
+  f.desktop.field = field
+  const result = await task.start({ ...f.request, checkTarget: () => true })
+  expect(oldToken).toHaveLength(24)
+  expect(field).toHaveBeenCalledTimes(1)
+  expect(f.output()).toContain('stale')
+  expect(JSON.stringify(f.api.requests[2]!.body.input)).not.toContain(oldToken)
+  expect(JSON.stringify(result)).not.toMatch(/Private|token/)
+})
+
+test('a correction during local inspection cancels the pending fill and keeps only newer guidance', async () => {
+  const task = createComputerTask('Edit one field.')
+  const f = fixture(batch(fill), text('Replanned.'))
+  const sent: string[] = []
+  f.desktop.field = async request => {
+    sent.push(request.kind)
+    task.guide('Use a smaller size.')
+    task.guide('Actually, keep the previous size.')
+    return { status: 'ready' }
+  }
+  const result = await task.start({ ...f.request, checkTarget: () => true })
+  expect(sent).toEqual(['inspect_field'])
+  expect(result.progress).toEqual([])
+  expect(f.api.requests).toHaveLength(2)
+  expect(JSON.stringify(f.api.requests[1]!.body.input)).toMatch(/smaller size.*previous size/)
+  expect(JSON.stringify(f.api.requests[1]!.body.input)).not.toContain('Private')
 })

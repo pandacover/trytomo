@@ -24,6 +24,7 @@ function maskExpectation(logged: Record<string, unknown>) {
 
 /** The original arguments go to permission checks and dispatch only. */
 export const toolLogInput = (name: string, input: Record<string, unknown>): Record<string, unknown> => {
+  if (name === 'mcp__task__ask_user') return { question: '[hidden]' }
   if (name === 'mcp__approval__ask_approval' || name === 'mcp__computer__ask_approval') {
     return { action: '[hidden]', detail: '[hidden]' }
   }

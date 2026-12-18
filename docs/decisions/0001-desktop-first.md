@@ -16,6 +16,6 @@ Support Windows and macOS as primary platforms. WSL uses the Windows adapter. Sh
 
 The [terminal runner](../../src/main/computer/run.ts) can change models or reuse a sign-in without tying the user's identity or future tasks to a model session. Authentication does not grant desktop access. [Setup and defaults](../../README.md#try-computer-use) can change independently.
 
-The runner has no persistent task owner. A new attempt starts fresh. Test real workflows and takeover on both platforms before adding constraints. A drawing demo exercises pointer control. An editor or draft email tests navigation and focus. A cross-app edit also tests memory and recovery.
+The terminal client starts fresh. [ADR 0003](0003-steering.md) adds continuity to a programmatic host within one process. Test real workflows and takeover on both platforms before adding constraints. A drawing demo exercises pointer control. An editor or draft email tests navigation and focus. A cross-app edit also tests memory and recovery.
 
 Continuous screen or audio streaming would change the permission and retention model. Revisit it separately if on-demand observation proves insufficient.

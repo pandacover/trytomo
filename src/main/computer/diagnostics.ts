@@ -14,7 +14,7 @@ type RunEvent = QueryDiagnostic
   | { event: 'desktop.wait'; callId: string; actionIndex: number; kind: Action['kind']; durationMs: number; outcome: 'returned' | 'failed' }
   | { event: 'desktop.verify'; callId: string; actionIndex: number; expected: string[]; result: Verification; durationMs: number }
   | { event: 'run.stop'; reason: string }
-  | { event: 'run.end'; outcome: 'returned' | 'failed' | 'stopped' | 'takeover' | 'timeout'; error?: string }
+  | { event: 'run.end'; outcome: 'returned' | 'failed' | 'stopped' | 'takeover' | 'timeout' | 'revised' | 'paused' | 'waiting'; error?: string }
 
 export const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
