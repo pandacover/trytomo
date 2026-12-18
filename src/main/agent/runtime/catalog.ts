@@ -1,5 +1,5 @@
 import { EFFORTS, isOpenAIModel, modelName, type ChatModel } from '@shared/models'
-import { DEFAULT_BASE_URL } from './client'
+import { apiBaseURL, authHeaders, bearer } from './client'
 import type { Options } from './types'
 
 const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object'
@@ -39,15 +39,15 @@ export const parseCatalog = (body: unknown): ChatModel[] | null => {
 export const fetchCatalog = async (o: Options): Promise<ChatModel[] | null> => {
   const c = o.credentials
   if (!c) return null
-  const url = (o.baseURL ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '') + '/models'
+  const url = apiBaseURL(o.baseURL) + '/models'
   const signal = AbortSignal.timeout(10_000)
   const request = (token: string) => (o.fetch ?? fetch)(url, {
     cache: 'no-store',
-    headers: { authorization: 'Bearer ' + token, accept: 'application/json', ...(o.clientApp ? { 'user-agent': o.clientApp } : {}) },
+    headers: { ...authHeaders(token, o.clientApp), accept: 'application/json' },
     signal
   })
   try {
-    const token = c.kind === 'apiKey' ? c.key : await c.token()
+    const token = await bearer(c)
     let response = await request(token)
     if (response.status === 401 && c.kind === 'chatgpt' && c.refresh) {
       await response.body?.cancel()

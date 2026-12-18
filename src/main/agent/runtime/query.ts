@@ -10,7 +10,7 @@ import { ApiError, abortError, backoff, createResponseStream, sleep, streamRespo
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
 import { modelEfforts, supportedEffort } from '@shared/models'
-import { chainOf, inputOf, newestTurns, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
+import { chainOf, hasImage, inputOf, newestTurns, readEntries, sessionFile, SessionWriter, type Entry, type Item } from './sessions'
 import { apiName, apiTool, searchAnswer, searchTools, TOOL_SEARCH, toolSearchDef, type ToolDef } from './tools'
 import type {
   CallUsage,
@@ -51,8 +51,7 @@ const predictNext = (
     if (text.length > 512) break
     if (e.type !== 'response.completed') continue
     const r = e.response as { output?: Item[]; usage?: Record<string, unknown> }
-    const usage = usageOf(r.usage)
-    const cost = costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
+    const cost = callCost(model, usageOf(r.usage))
     if (r.output?.length) {
       const items = r.output.filter(i => i.type !== 'reasoning')
       const parts = items.length === 1 && items[0]!.type === 'message' ? items[0]!.content as Item[] : []
@@ -64,17 +63,11 @@ const predictNext = (
 }
 
 const VERSION = '1.0.0'
-/** How long a server of the user's gets to connect (Claude Code's MCP_TIMEOUT default). */
 const CONNECT_TIMEOUT_MS = 30_000
-/** How long the first model call waits for the user's servers before going without their tools. */
 const FIRST_CALL_WAIT_MS = 5_000
-/** How long ToolSearch waits for servers still connecting, when the ones up don't have what it asks for. */
 const SEARCH_WAIT_MS = 3_000
-/** A tool call on an in-process server, or a user's server with no timeout of its own. */
 const TOOL_TIMEOUT_MS = 24 * 60 * 60 * 1000
-/** How many times one model call's stream is tried again after it broke (dropped or went quiet). */
 const MAX_STREAM_RETRIES = 5
-/** Told to the model when its reply's stream broke and the call goes again from what was shown. */
 const CONTINUE_NOTE =
   'Your reply above was cut off by a network error. Continue it from exactly where it stopped: do not repeat any of it and do not mention the interruption.'
 const assistantText = (text: string): Item => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] })
@@ -210,7 +203,8 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
   const run = async () => {
     const client = await connect()
     s.client = client
-    s.serverInfo = client.getServerVersion() ? { name: client.getServerVersion()!.name, version: client.getServerVersion()!.version } : undefined
+    const info = client.getServerVersion()
+    if (info) s.serverInfo = { name: info.name, version: info.version }
     const listed: Array<{ name: string; description?: string; inputSchema: Record<string, unknown>; annotations?: Record<string, unknown>; _meta?: Record<string, unknown> }> = []
     let cursor: string | undefined
     do {
@@ -255,13 +249,16 @@ const searchAnswered = (query: string, found: readonly ToolDef[]) => {
 
 const dataUrl = (media: string, data: string) => `data:${media};base64,${data}`
 
-const userParts = (content: SDKUserMessage['message']['content']): Item[] => {
+const inputParts = (content: SDKUserMessage['message']['content'], source: 'user' | 'tool'): Item[] => {
   if (typeof content === 'string') return [{ type: 'input_text', text: content }]
   return content.flatMap((b): Item[] => {
     if (b.type === 'text') return [{ type: 'input_text', text: b.text }]
     if (b.type === 'image') return [{ type: 'input_image', image_url: dataUrl(b.source.media_type, b.source.data), detail: 'auto' }]
-    if (b.type === 'document')
-      return [{ type: 'input_file', filename: b.title ? `${b.title.replace(/\.pdf$/i, '')}.pdf` : 'document.pdf', file_data: dataUrl('application/pdf', b.source.data) }]
+    if (b.type === 'document') {
+      let filename = b.title ?? 'document.pdf'
+      if (source === 'user') filename = b.title ? `${b.title.replace(/\.pdf$/i, '')}.pdf` : 'document.pdf'
+      return [{ type: 'input_file', filename, file_data: dataUrl('application/pdf', b.source.data) }]
+    }
     if (b.type === 'tool_result') return [{ type: 'input_text', text: typeof b.content === 'string' ? b.content : textOf(b.content) }]
     return []
   })
@@ -290,14 +287,7 @@ const blocksOfMcp = (r: CallToolResult): ContentBlock[] =>
 
 /** Tool output for the API: plain text, or parts when it carries images or files. */
 const outputOf = (blocks: ContentBlock[]): string | Item[] =>
-  blocks.every((b) => b.type === 'text') ? textOf(blocks) : outputParts(blocks)
-
-const outputParts = (blocks: ContentBlock[]) =>
-  blocks.map((b): Item => {
-    if (b.type === 'text') return { type: 'input_text', text: b.text }
-    if (b.type === 'image') return { type: 'input_image', image_url: dataUrl(b.source.media_type, b.source.data), detail: 'auto' }
-    return { type: 'input_file', filename: b.title ?? 'document.pdf', file_data: dataUrl('application/pdf', b.source.data) }
-  })
+  blocks.every((b) => b.type === 'text') ? textOf(blocks) : inputParts(blocks, 'tool')
 
 const parseArgs = (raw: unknown): Record<string, unknown> => {
   if (typeof raw === 'string') {
@@ -310,13 +300,8 @@ const parseArgs = (raw: unknown): Record<string, unknown> => {
   throw new Error('The model returned invalid tool arguments. No actions from this batch were run.')
 }
 
-const zeroUsage = (): CallUsage => ({
-  input_tokens: 0,
-  cache_read_input_tokens: 0,
-  cache_creation_input_tokens: 0,
-  output_tokens: 0,
-  output_tokens_details: { thinking_tokens: 0 }
-})
+const callCost = (model: string, usage: CallUsage) =>
+  costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
 
 const addUsage = (a: CallUsage, b: CallUsage) => {
   a.input_tokens += b.input_tokens
@@ -325,7 +310,7 @@ const addUsage = (a: CallUsage, b: CallUsage) => {
   a.output_tokens_details = { thinking_tokens: (a.output_tokens_details?.thinking_tokens ?? 0) + (b.output_tokens_details?.thinking_tokens ?? 0) }
 }
 
-const usageOf = (u: Record<string, unknown> | undefined): CallUsage => {
+const usageOf = (u?: Record<string, unknown>): CallUsage => {
   const input = Number(u?.input_tokens ?? 0)
   const cached = Number((u?.input_tokens_details as { cached_tokens?: number } | undefined)?.cached_tokens ?? 0)
   const output = Number(u?.output_tokens ?? 0)
@@ -363,20 +348,19 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const connection = o.websocket ? createResponseStream() : undefined
   const stream = connection?.stream ?? streamResponse
   const model = o.model ?? 'gpt-6.2-sol'
-  const offered = new Set(o.tools ?? [])
-  const toolSearch = offered.has(TOOL_SEARCH)
+  const toolSearch = o.tools?.includes(TOOL_SEARCH) ?? false
   const persist = o.persistSession !== false
   const sessionsDir = o.sessionsDir ?? null
 
   let chain: Entry[] = []
-  let baseCost = 0
+  let cost = 0
   const fromFile = o.resume && sessionsDir ? readEntries(sessionFile(sessionsDir, o.resume)) : []
   let setupError: Error | null = null
   try {
     if (o.resume && sessionsDir) {
       if (fromFile.length === 0) throw Object.assign(new Error(`No conversation found with session ID: ${o.resume}`), { code: 'no_session' })
       chain = chainOf(fromFile, o.resumeSessionAt)
-      baseCost = fromFile.reduce((m, e) => Math.max(m, e.cost), 0)
+      cost = fromFile.reduce((m, e) => Math.max(m, e.cost), 0)
     }
   } catch (e) {
     setupError = e as Error
@@ -385,8 +369,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const writer = persist && sessionsDir ? SessionWriter.create(sessionsDir, sessionId) : null
   // A fork starts as a copy of the chain it continues.
   if (writer && o.resume && o.forkSession && chain.length > 0) writer.write(chain)
-  let parent: string | null = chain.at(-1)?.uuid ?? null
-  let cost = baseCost
   const loaded = new Set(chain.flatMap((e) => e.loaded ?? []))
   // The journal identifies a tool execution by call_id, including across Continue.
   // Distinct ids with identical arguments can be intentional (e.g. pressing Tab twice).
@@ -394,9 +376,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   for (const e of chain) for (const i of e.items)
     if (i.type === 'function_call' && typeof i.call_id === 'string') seenCalls.add(i.call_id)
   const record = (kind: Entry['kind'], items: Item[], uuid: string = randomUUID(), extra: Pick<Entry, 'error' | 'failed' | 'running'> = {}) => {
-    const e: Entry = { uuid, parentUuid: parent, kind, items, cost, ...extra, ...(loaded.size > 0 ? { loaded: [...loaded] } : {}), at: new Date().toISOString() }
+    const e: Entry = {
+      uuid, parentUuid: chain.at(-1)?.uuid ?? null, kind, items, cost, ...extra,
+      ...(loaded.size > 0 ? { loaded: [...loaded] } : {}), at: new Date().toISOString()
+    }
     chain.push(e)
-    parent = uuid
     writer?.write([e])
     return e
   }
@@ -418,25 +402,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     reconnecting = true
     out.push({ type: 'system', subtype: 'api_retry', attempt, error, session_id: sessionId, uuid: randomUUID() })
   }
-  const connected = () => {
-    if (!reconnecting) return
-    reconnecting = false
-    out.push({ type: 'system', subtype: 'api_reconnected', session_id: sessionId, uuid: randomUUID() })
-  }
   const streamEvent = (event: SDKStreamEvent['event']) => out.push({ type: 'stream_event', event, parent_tool_use_id: null, uuid: randomUUID(), session_id: sessionId })
-
-  const clientOptions = (signal: AbortSignal): ClientOptions => {
-    if (!o.credentials) throw new ApiError('authentication_failed', 'Not signed in: add an OpenAI API key or sign in with ChatGPT.')
-    return {
-      credentials: o.credentials,
-      ...(o.baseURL ? { baseURL: o.baseURL } : {}),
-      ...(o.fetch ? { fetch: o.fetch } : {}),
-      ...(o.clientApp ? { clientApp: o.clientApp } : {}),
-      signal,
-      onRetry: retried,
-      onOpen: connected
-    }
-  }
 
   let levels = modelEfforts(model, o.supportedEfforts)
   const reasoning = () => {
@@ -462,7 +428,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   // Serialize prompts even for parallel reads. A second approval card would dismiss the first.
   let asked: Promise<unknown> = Promise.resolve()
   const askInTurn = <A>(f: () => Promise<A>): Promise<A> => {
-    const next = asked.then(f, f)
+    const next = asked.then(f)
     asked = next.catch(() => undefined)
     return next
   }
@@ -523,6 +489,12 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let response: unknown
     let replan = false
     let verified = false
+    const hookFields = () => ({
+      session_id: sessionId,
+      tool_name: def.name,
+      tool_input: toolLogInput(def.name, input),
+      tool_use_id: call.call_id
+    })
     let loadedNow: ToolDef[] = []
     try {
       if (def.kind === 'toolsearch') {
@@ -558,25 +530,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       const error = interrupt ? 'The user stopped the reply while this tool ran.' : ((e as Error)?.message ?? String(e))
       const answers = interrupt
         ? []
-        : await runHooks({
-            hook_event_name: 'PostToolUseFailure',
-            session_id: sessionId,
-            tool_name: def.name,
-            tool_input: toolLogInput(def.name, input),
-            tool_use_id: call.call_id,
-            error,
-            is_interrupt: interrupt
-          })
+        : await runHooks({ ...hookFields(), hook_event_name: 'PostToolUseFailure', error, is_interrupt: interrupt })
       return applyHooks(finish([{ type: 'text', text: `<tool_use_error>${error}</tool_use_error>` }], true), answers)
     }
-    const answers = await runHooks({
-      hook_event_name: 'PostToolUse',
-      session_id: sessionId,
-      tool_name: def.name,
-      tool_input: toolLogInput(def.name, input),
-      tool_use_id: call.call_id,
-      tool_response: response
-    })
+    const answers = await runHooks({ ...hookFields(), hook_event_name: 'PostToolUse', tool_response: response })
     return applyHooks(finish(blocks, isError, { loaded: loadedNow, replan, verified }), answers)
   }
 
@@ -647,7 +604,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     }
     const items: Item[] = []
     let text = ''
-    let usage = zeroUsage()
+    let usage = usageOf()
     let incomplete: string | null = null
     let id: string = randomUUID()
     let block = -1
@@ -663,20 +620,26 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     for (let attempt = 0; ; attempt++) {
       let opened = false
       try {
+        if (!o.credentials) throw new ApiError('authentication_failed', 'Not signed in: add an OpenAI API key or sign in with ChatGPT.')
         for await (const e of stream(body, {
-          ...clientOptions(step.signal),
+          credentials: o.credentials,
+          baseURL: o.baseURL || undefined,
+          fetch: o.fetch,
+          clientApp: o.clientApp,
+          signal: step.signal,
+          onRetry: retried,
           onOpen: () => {
             opened = true
             o.onDiagnostic?.({ event: 'model.stream' })
-            connected()
+            if (!reconnecting) return
+            reconnecting = false
+            out.push({ type: 'system', subtype: 'api_reconnected', session_id: sessionId, uuid: randomUUID() })
           },
           onRequest: (transport, input, previousResponseId) => {
             o.onDiagnostic?.({
               event: 'model.request', model, effort: mainReasoning.reasoning?.effort ?? null,
               transport, incremental: !!previousResponseId,
-              imageCallIds: (input as Item[]).flatMap(i =>
-                i.type === 'function_call_output' && Array.isArray(i.output) && i.output.some(b => b.type === 'input_image')
-                  ? [String(i.call_id)] : [])
+              imageCallIds: (input as Item[]).filter(hasImage).map(i => String(i.call_id))
             })
             onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
             onModelRequest = undefined
@@ -798,7 +761,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     for (const i of kept)
       if (i.type === 'message')
         for (const p of (i.content as Array<{ type: string; text?: string }>) ?? []) if (p.type === 'output_text') text += (text ? '\n\n' : '') + (p.text ?? '')
-    cost += costOf(model, { uncached: usage.input_tokens, cached: usage.cache_read_input_tokens, output: usage.output_tokens })
+    cost += callCost(model, usage)
     if (o.onPromptSample && !calls.length && !incomplete && text.trim() && o.credentials) {
       const { credentials, baseURL, fetch, clientApp } = o
       o.onPromptSample(predictNext({ credentials, baseURL, fetch, clientApp }, body, model, kept, supportedEffort(levels, 'low')))
@@ -823,7 +786,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   })
 
   const runTurn = async (user: SDKUserMessage) => {
-    const usage = zeroUsage()
+    const usage = usageOf()
     let turns = 0
     let lastText = ''
     const finish = (r: Parameters<typeof result>[0]) => out.push(result(r, turns, usage))
@@ -841,14 +804,12 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       })
       finish({ subtype: 'success', is_error: true, result: message })
     }
-    const asked = [{ type: 'message', role: 'user', content: userParts(user.message.content) }]
-    // The same message sent again after its model call failed (Continue after an error, again and
-    // again): the failed try is left out, so the model doesn't get the message once per try.
+    const asked = [{ type: 'message', role: 'user', content: inputParts(user.message.content, 'user') }]
+    // Retrying the same prompt should include it only once in the conversation.
     while (chain.length >= 2) {
       const [u, failed] = chain.slice(-2) as [Entry, Entry]
       if (!(failed.error !== undefined && failed.items.length === 0 && u.kind === 'user' && JSON.stringify(u.items) === JSON.stringify(asked))) break
       chain.splice(-2)
-      parent = chain.at(-1)?.uuid ?? null
     }
     record('user', asked, user.uuid)
     if (servers.some((s) => s.status === 'pending')) await orAfter(Promise.all(servers.map((s) => s.ready)), FIRST_CALL_WAIT_MS, null)
@@ -888,14 +849,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (interrupted) return interruptedEnd()
       // Save parallel results as they finish so a crash loses only unfinished work.
       const outcomes: CallOutcome[] = []
-      let last: Entry | null = null
       const save = (r: CallOutcome) => {
         o.onDiagnostic?.({
           event: 'tool.result', callId: r.block.tool_use_id, content: r.block.content,
           status: r.denied ? 'denied' : r.block.skipped ? 'skipped' : r.block.is_error ? 'error' : 'ok'
         })
         for (const t of r.loaded) loaded.add(t.name)
-        last = record('tools', [r.item], undefined, r.block.is_error ? { failed: [r.block.tool_use_id] } : {})
+        record('tools', [r.item], undefined, r.block.is_error ? { failed: [r.block.tool_use_id] } : {})
         return r
       }
       if (call.calls.every((c) => c.def?.readOnly && !approvalRequest(c.name))) {
@@ -915,9 +875,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         }
       }
       if (userAbort.signal.aborted) throw abortError()
-      const u = last ?? record('tools', [])
+      const checkpoint = chain.at(-1)!.uuid
       await writer?.flush()
-      out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: u.uuid, session_id: sessionId })
+      out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: checkpoint, session_id: sessionId })
       if (interrupted) return interruptedEnd()
       const stop = outcomes.find((r) => r.stop)
       if (stop) return finish({ subtype: 'success', is_error: false, result: stop.stopReason ?? lastText })

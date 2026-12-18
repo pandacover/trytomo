@@ -1,9 +1,5 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
-import { inProcess } from '../../../src/main/agent/module'
-import type { Action, Desktop, Verification } from '../../../src/main/computer/desktop'
-import { computerTools } from '../../../src/main/computer/tools'
+import type { Desktop } from '../../../src/main/computer/desktop'
+import { offlineSession } from '../offline'
 import { destinationScenarios, type DestinationScenario } from './destination-cases'
 import { bindDestination, recheckDestination } from './destination-guard'
 import { canContinue } from './policy'
@@ -15,7 +11,7 @@ type Policy = typeof policies[number]
 // Hypothetical costs in ms. The harness never sleeps or contacts a model.
 export const costs = { model: 2000, capture: 200, input: 100, check: 20 }
 
-function encode(action: Action) {
+function encode(action: Scenario['first']) {
   return action.kind === 'press_keys' ? { kind: action.kind, combo: action.keys.join('+') } : action
 }
 
@@ -24,7 +20,6 @@ export async function replay(s: Scenario | DestinationScenario, policy: Policy) 
   const { signal } = controller
   const permissions = { input: true, screenshots: true }
   const trace: string[] = []
-  let proof: Verification | undefined
   const destination = 'observed' in s ? s : undefined
   let binding: ReturnType<typeof bindDestination>
   let local = false, continued = false
@@ -82,44 +77,22 @@ export async function replay(s: Scenario | DestinationScenario, policy: Policy) 
     },
     async close() {}
   }
-  // Observe the executor's normalized result in memory. Never turn unknown into matched.
-  const tools = computerTools(desktop, permissions, () => {}, {
-    desktop: s.platform, directory: '', record() {}, async flush() {},
-    recordVerification(_id, _index, _check, result) { proof = result }
-  })({ signal, sessionId: s.id, messageId: policy, async step() {}, async attach() {} })
-  const server = inProcess(tools)
-  const client = new Client({ name: 'offline', version: '1' })
-  const [ours, theirs] = InMemoryTransport.createLinkedPair()
-  async function invoke(name: string, args: Record<string, unknown>) {
-    const gate = await tools.canUseTool!(`mcp__computer__${name}`, args, signal, String(trace.length))
-    if (gate?.behavior !== 'allow') throw new Error('Unexpected tool denial')
-    const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }))
-    signal.throwIfAborted()
-    const image = result.content.find(block => block.type === 'image')
-    if (!image) throw new Error(`No frame from ${name} in ${s.id}`)
-    return {
-      frame: Buffer.from(image.data, 'base64').toString(),
-      skipped: result.content.some(block => block.type === 'text' && block.text.includes('Skipped 1 input(s).'))
-    }
-  }
-
   function decision() {
     modelCalls++
     trace.push('model')
   }
   let complete = false
-  try {
-    await server.connect(theirs)
-    await client.connect(ours)
+  const run = offlineSession(desktop, s.id, policy, permissions, signal)
+  const { proof } = await run(async invoke => {
     decision()
-    await invoke('look_at_screen', {})
+    await invoke('look_at_screen')
     decision()
-    const next = encode(s.next)
-    let receipt = await invoke('computer', { actions: [{ ...encode(s.first), expect: s.check }, next] })
+    let receipt = await invoke('computer', { actions: [{ ...encode(s.first), expect: s.check }, s.next] })
 
     // Capture clears native bindings. Only consider a new one after the
     // executor has returned its early-stop frame and normalized the proof.
-    const pending = receipt.skipped && permissions.input
+    const proof = receipt.proof
+    const pending = receipt.text.includes('Skipped 1 input(s).') && permissions.input
     const eligible = pending && proof !== undefined &&
       canContinue(s.first, s.check, proof, [s.next], s.candidate)
     const guarded = eligible && policy === 'destination'
@@ -134,16 +107,11 @@ export async function replay(s: Scenario | DestinationScenario, policy: Policy) 
     if (!local) decision()
     // Do not fall back to unbound typing on the same frame after a failed guard.
     if (local || (!guarded && pending && receipt.frame === 'intended' && proof?.outcome !== 'contradicted')) {
-      receipt = await invoke('computer', { actions: [next] })
+      receipt = await invoke('computer', { actions: [s.next] })
       decision()
     }
     complete = receipt.frame === 'complete'
-  } catch (error) {
-    if (!signal.aborted || error !== signal.reason) throw error
-  } finally {
-    await client.close()
-    await server.close()
-  }
+  })
   // Three decisions on the direct path: request initial view, issue batch, evaluate result.
   const extraTurns = Math.max(0, modelCalls - 3)
   const simulatedMs = costs.model * modelCalls + costs.capture * captures + costs.input * inputs + costs.check * checks

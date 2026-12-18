@@ -358,6 +358,14 @@ struct FieldBinding {
     let section: AXUIElement?
 }
 
+// Swift String equality accepts canonically equivalent spellings. Field
+// identifiers, prior text and readback must match the supplied bytes.
+private extension String {
+    func exactlyMatches<S: StringProtocol>(_ other: S) -> Bool {
+        utf8.elementsEqual(other.utf8)
+    }
+}
+
 final class FieldResolver {
     private var binding: FieldBinding?
     func reset() { binding = nil }
@@ -433,17 +441,17 @@ final class FieldResolver {
         let app = try frontApp()
         let process = try pid(app)
         guard let running = NSRunningApplication(processIdentifier: process),
-              running.localizedName?.utf8.elementsEqual(query.application.utf8) == true else { throw Issue.not_found }
+              running.localizedName?.exactlyMatches(query.application) == true else { throw Issue.not_found }
         let front = try element(app, "AXFocusedWindow")
         guard try role(front) == "AXWindow" else { throw Issue.incomplete }
         var match: AXUIElement?
         for candidate in NSWorkspace.shared.runningApplications where
-            candidate.localizedName?.utf8.elementsEqual(query.application.utf8) == true {
+            candidate.localizedName?.exactlyMatches(query.application) == true {
             let application = AXUIElementCreateApplication(candidate.processIdentifier)
             for item in try nodes(application, "AXWindows", limit: 128) {
                 try check()
                 guard let title = try string(item, "AXTitle") else { throw Issue.incomplete }
-                if title.utf8.elementsEqual(query.window.utf8) {
+                if title.exactlyMatches(query.window) {
                     guard match == nil else { throw Issue.ambiguous }
                     match = item
                 }
@@ -465,7 +473,7 @@ final class FieldResolver {
             let kind = try role(node)
             if textRole(kind) {
                 guard let label = try name(node) else { throw Issue.incomplete }
-                if label.utf8.elementsEqual(query.name.utf8) {
+                if label.exactlyMatches(query.name) {
                     var index = parent
                     var parents: [AXUIElement] = []
                     var section: AXUIElement?
@@ -474,7 +482,7 @@ final class FieldResolver {
                         let ancestor = queue[i].node
                         parents.append(ancestor)
                         if let wanted = query.section, i != 0, section == nil,
-                           try name(ancestor)?.utf8.elementsEqual(wanted.utf8) == true { section = ancestor }
+                           try name(ancestor)?.exactlyMatches(wanted) == true { section = ancestor }
                         index = queue[i].parent
                     }
                     if query.section == nil || section != nil {
@@ -517,7 +525,7 @@ final class FieldResolver {
             child = parent
         }
         if let section = target.section, let label = target.query.section,
-           try name(section)?.utf8.elementsEqual(label.utf8) != true { throw Issue.stale }
+           try name(section)?.exactlyMatches(label) != true { throw Issue.stale }
     }
 
     private func checkFocus(_ field: AXUIElement) throws {
@@ -576,11 +584,11 @@ final class FieldResolver {
         try check()
         let query = target.query, process = target.pid, field = target.field, window = target.window
         guard try pid(window) == process, try CFEqual(frontWindow(), window),
-              NSRunningApplication(processIdentifier: process)?.localizedName?.utf8.elementsEqual(query.application.utf8) == true,
-              try role(window) == "AXWindow", try string(window, "AXTitle")?.utf8.elementsEqual(query.window.utf8) == true,
+              NSRunningApplication(processIdentifier: process)?.localizedName?.exactlyMatches(query.application) == true,
+              try role(window) == "AXWindow", try string(window, "AXTitle")?.exactlyMatches(query.window) == true,
               try string(window, "AXDocument") == target.document,
               try pid(field) == process, try CFEqual(element(field, "AXWindow"), window),
-              try name(field)?.utf8.elementsEqual(query.name.utf8) == true,
+              try name(field)?.exactlyMatches(query.name) == true,
               try string(field, "AXIdentifier") == target.identifier,
               try (optionalAttribute(field, "AXHidden") as? Bool) != true,
               try (optionalAttribute(window, "AXMinimized") as? Bool) != true,
@@ -629,9 +637,9 @@ final class FieldResolver {
                 if attempt == 1 { try checkStop(0.05) }
                 try validate(target)
                 let observed = try current(target)
-                if observed.utf8.elementsEqual(text.utf8) { return result("written", method) }
+                if observed.exactlyMatches(text) { return result("written", method) }
                 if attempt == 1 {
-                    return result("uncertain", method, observed.utf8.elementsEqual(target.query.expected.utf8) ? "unchanged" : "changed")
+                    return result("uncertain", method, observed.exactlyMatches(target.query.expected) ? "unchanged" : "changed")
                 }
             } catch let issue as Issue where issue != .incomplete {
                 break
@@ -645,23 +653,21 @@ final class FieldResolver {
         try checkEnabled(target.field)
         let observed = try current(target)
         // The provider may change role or protection while reading text.
-        // Check the current capabilities after that read, before comparing
-        // again and dispatching to the bound recipient.
         try checkProtection(target.field, target.role)
         let method = try inputMethod(target)
-        guard observed.utf8.elementsEqual(target.query.expected.utf8) else { throw Issue.value_mismatch }
-        if observed.utf8.elementsEqual(text.utf8) { return result("written") }
+        guard observed.exactlyMatches(target.query.expected) else { throw Issue.value_mismatch }
+        if observed.exactlyMatches(text) { return result("written") }
         switch method {
         case .direct, .selection:
             let attribute = method == .direct ? "AXValue" : "AXSelectedText"
             // AX has no atomic compare-and-set. Catch edits during the
             // foreground check, with no AX calls between the final read
             // and the object-bound setter. A later change can still race.
-            guard try value(target).utf8.elementsEqual(observed.utf8) else { throw Issue.value_mismatch }
+            guard try value(target).exactlyMatches(observed) else { throw Issue.value_mismatch }
             try check()
             _ = AXUIElementSetAttributeValue(target.field, attribute as CFString, text as CFString)
         case .keyboard:
-            // Never select or delete existing content or invoke Return/Tab.
+            // Never invoke Return or Tab as a side effect of typing.
             guard text.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else { throw Issue.not_editable }
             var prefix = ""
             do {
@@ -671,15 +677,15 @@ final class FieldResolver {
                         _ = try inputMethod(target)
                     }
                     let observed = try value(target)
-                    if !observed.utf8.elementsEqual(prefix.utf8) {
+                    if !observed.exactlyMatches(prefix) {
                         // The last event may still be queued. Only wait for
                         // that event, never resend a character or erase text.
-                        guard !prefix.isEmpty, observed.utf8.elementsEqual(prefix.dropLast().utf8)
+                        guard !prefix.isEmpty, observed.exactlyMatches(prefix.dropLast())
                         else { throw Issue.value_mismatch }
                         try checkStop(0.05)
                         try validate(target)
                         _ = try inputMethod(target)
-                        guard try value(target).utf8.elementsEqual(prefix.utf8) else { throw Issue.value_mismatch }
+                        guard try value(target).exactlyMatches(prefix) else { throw Issue.value_mismatch }
                     }
                     try checkProtection(target.field, target.role)
                     try checkFocus(target.field)
@@ -729,8 +735,8 @@ final class FieldResolver {
                 }
                 return try write(previous, text)
             }
-            let application, title, label: String
-            let exact = a.application != nil && a.window != nil && a.name != nil
+            var application = a.application, title = a.window, label = a.name
+            let exact = application != nil && title != nil && label != nil
             var location: (Frame, CGPoint)?
             var hit: AXUIElement?
             if a.kind == "inspect_field_at" {
@@ -741,22 +747,19 @@ final class FieldResolver {
                     hit = node
                     guard let app = try NSRunningApplication(processIdentifier: pid(window))?.localizedName,
                           let current = try string(window, "AXTitle"), let field = try name(node) else { throw Issue.not_found }
-                    guard a.application?.utf8.elementsEqual(app.utf8) != false,
-                          a.window?.utf8.elementsEqual(current.utf8) != false,
-                          a.name?.utf8.elementsEqual(field.utf8) != false else { throw Issue.stale }
+                    guard a.application?.exactlyMatches(app) != false,
+                          a.window?.exactlyMatches(current) != false,
+                          a.name?.exactlyMatches(field) != false else { throw Issue.stale }
                     (application, title, label) = (app, current, field)
                 } catch HitError.unavailable {
-                    guard let app = a.application, let titleFilter = a.window, let field = a.name else { throw Issue.incomplete }
-                    (application, title, label) = (app, titleFilter, field)
+                    guard exact else { throw Issue.incomplete }
                 }
                 location = (frame, point)
-            } else {
-                guard let app = a.application, let window = a.window, let field = a.name else { throw Issue.incomplete }
-                (application, title, label) = (app, window, field)
             }
-            guard let expected = a.expected_value, [application, title, label, a.section].compactMap({ $0 }).allSatisfy({
-                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            }) else { throw Issue.incomplete }
+            guard let application, let title, let label, let expected = a.expected_value,
+                  [application, title, label, a.section].compactMap({ $0 }).allSatisfy({
+                      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  }) else { throw Issue.incomplete }
             let query = FieldQuery(application: application, window: title, name: label, expected: expected, token: token,
                                    section: a.section, hit: location, allowFocusFallback: exact)
             let target = try find(query)
@@ -764,7 +767,7 @@ final class FieldResolver {
             try validate(target)
             _ = try inputMethod(target)
             let observed = try current(target)
-            guard observed.utf8.elementsEqual(expected.utf8) else { throw Issue.value_mismatch }
+            guard observed.exactlyMatches(expected) else { throw Issue.value_mismatch }
             if input { binding = target }
             return result("ready")
         } catch let issue as Issue {
@@ -1277,13 +1280,10 @@ func run() throws {
     guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
         throw Failure("Allow Screen Recording for your terminal in Privacy & Security, then restart it.")
     }
-    if start.input {
-        guard AXIsProcessTrusted() else {
-            throw Failure("Allow Accessibility for your terminal in Privacy & Security, then restart it.")
-        }
-    }
-    if start.input || AXIsProcessTrusted() {
+    if AXIsProcessTrusted() {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.35)
+    } else if start.input {
+        throw Failure("Allow Accessibility for your terminal in Privacy & Security, then restart it.")
     }
     guard CGPreflightListenEventAccess() || CGRequestListenEventAccess() else {
         throw Failure("Allow Input Monitoring for takeover in Privacy & Security, then restart your terminal.")
@@ -1299,12 +1299,10 @@ func run() throws {
                     do {
                         let action = try JSONDecoder().decode(Action.self, from: Data(line.utf8))
                         reply(try desktop.perform(action), unlessStopped: true)
-                    } catch let failure as Failure {
-                        updates.disarm()
-                        reply(["error": failure.message], unlessStopped: true)
                     } catch {
                         updates.disarm()
-                        reply(["error": "Invalid desktop action."], unlessStopped: true)
+                        let message = (error as? Failure)?.message ?? "Invalid desktop action."
+                        reply(["error": message], unlessStopped: true)
                     }
                 }
             }

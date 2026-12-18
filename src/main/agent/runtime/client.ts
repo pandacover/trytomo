@@ -1,7 +1,6 @@
 // Retry connection failures here. Once streaming starts, query.ts handles continuation.
 import { isDeepStrictEqual } from 'node:util'
 import { exchange } from './websocket'
-import { makeLineBuffer } from '@shared/lines'
 import type { Credentials, FetchFn, SDKAssistantMessageError } from './types'
 import { ChatGptAuthError } from './chatgpt'
 
@@ -12,7 +11,7 @@ const envMs = (name: string, fallback: number) => {
   return Number.isFinite(v) && v > 0 ? v : fallback
 }
 export const headersTimeoutMs = () => envMs('TOMO_HTTP_HEADERS_TIMEOUT_MS', 90_000)
-/** How long an open stream may go without a byte before it counts as dropped (TOMO_STREAM_IDLE_TIMEOUT_MS). Reasoning can be quiet for a while, so this is long. */
+// Reasoning can keep an open stream quiet for several minutes.
 export const idleTimeoutMs = () => envMs('TOMO_STREAM_IDLE_TIMEOUT_MS', 300_000)
 const retryBaseMs = () => envMs('TOMO_RETRY_BASE_MS', 500)
 
@@ -77,11 +76,7 @@ export const classify = (status: number | null, code: string | null, message: st
 
 // Proxies may return plain text and ChatGPT may use detail instead of error.
 export const errorFrom = async (res: Response): Promise<ApiError> => {
-  let raw = ''
-  try {
-    raw = await res.text()
-  } catch {
-  }
+  const raw = await res.text().catch(() => '')
   let message = ''
   let code: string | null = null
   try {
@@ -115,7 +110,7 @@ export const stalledError = (ms: number) =>
 export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: AbortSignal, idleMs?: number): AsyncGenerator<ResponseEvent> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
-  const lines = makeLineBuffer()
+  let pending = ''
   let data = ''
   let stalled = false
   let idle: ReturnType<typeof setTimeout> | undefined
@@ -139,7 +134,12 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>, signal: Abort
       if (stalled) throw stalledError(idleMs!)
       if (done) break
       // Split only completed lines. Rescanning a large unfinished JSON event per chunk is quadratic.
-      for (const line of lines.push(decoder.decode(value, { stream: true }))) {
+      const chunk = decoder.decode(value, { stream: true })
+      pending += chunk
+      if (!chunk.includes('\n')) continue
+      const lines = pending.split(/\r?\n/)
+      pending = lines.pop()!
+      for (const line of lines) {
         if (signal.aborted) throw abortError()
         if (line) {
           if (line.startsWith('data:')) data += (data ? '\n' : '') + line.slice(5).trimStart()
@@ -177,7 +177,12 @@ export const sleep = (ms: number, signal: AbortSignal) =>
 export const backoff = (attempt: number, retryAfter: number | null) =>
   retryAfter !== null ? Math.min(retryAfter * 1000, 60_000) : Math.min(retryBaseMs() * 2 ** (attempt - 1), 30_000) * (0.5 + Math.random())
 
-const bearer = async (c: Credentials) => (c.kind === 'apiKey' ? c.key : await c.token())
+export const apiBaseURL = (url?: string) => (url ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
+export const authHeaders = (token: string, app?: string) => ({
+  authorization: `Bearer ${token}`,
+  ...(app ? { 'user-agent': app } : {})
+})
+export const bearer = async (c: Credentials) => (c.kind === 'apiKey' ? c.key : await c.token())
 
 interface Opened {
   body: ReadableStream<Uint8Array>
@@ -186,9 +191,9 @@ interface Opened {
 }
 
 // Each attempt has its own timeout controller so a retry can reuse the parent signal.
-const open = async (path: string, body: Record<string, unknown>, o: ClientOptions): Promise<Opened> => {
+const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Opened> => {
   const f = o.fetch ?? fetch
-  const url = `${(o.baseURL ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '')}${path}`
+  const url = apiBaseURL(o.baseURL) + '/responses'
   const max = o.maxRetries ?? 8
   const waitMs = o.headersTimeoutMs ?? headersTimeoutMs()
   const payload = JSON.stringify(body)
@@ -210,10 +215,9 @@ const open = async (path: string, body: Record<string, unknown>, o: ClientOption
       const res = await f(url, {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${token}`,
+          ...authHeaders(token, o.clientApp),
           'content-type': 'application/json',
-          accept: 'text/event-stream',
-          ...(o.clientApp ? { 'user-agent': o.clientApp } : {})
+          accept: 'text/event-stream'
         },
         body: payload,
         signal: request.signal
@@ -266,7 +270,7 @@ const open = async (path: string, body: Record<string, unknown>, o: ClientOption
 }
 
 export async function* streamResponse(body: Record<string, unknown>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
-  const opened = await open('/responses', { ...body, stream: true, store: false }, o)
+  const opened = await open({ ...body, stream: true, store: false }, o)
   try {
     o.onOpen?.()
     yield* events(sseEvents(opened.body, o.signal, o.idleTimeoutMs ?? idleTimeoutMs()))
@@ -329,10 +333,8 @@ export function createResponseStream() {
       if (!socket) {
         const token = await bearer(o.credentials)
         if (o.signal.aborted) throw abortError()
-        const url = (o.baseURL ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '').replace(/^http/, 'ws')
-        socket = new WebSocket(url + '/responses', {
-          headers: { authorization: `Bearer ${token}`, ...(o.clientApp ? { 'user-agent': o.clientApp } : {}) }
-        })
+        const url = apiBaseURL(o.baseURL).replace(/^http/, 'ws')
+        socket = new WebSocket(url + '/responses', { headers: authHeaders(token, o.clientApp) })
       }
       const frames = exchange(socket, payload, o.signal, o.headersTimeoutMs ?? 12_000, o.idleTimeoutMs ?? idleTimeoutMs(),
         () => o.onRequest?.('websocket', input, prior?.id))

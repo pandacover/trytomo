@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { Expectation, Verification } from './desktop'
+import { pointShape } from './paths'
 
 // NUL can truncate a native string. Reject malformed Unicode before JSON
 // decoding or platform conversions can change the intended name or value.
@@ -12,10 +13,7 @@ export const inspectField = z.strictObject({
   section: exact.optional().describe('Exact accessible name of an enclosing section, if known.'),
   expected_value: literal.describe('Exact current non-sensitive text. Use "" for an empty field.')
 })
-export const inspectFieldAt = inspectField.partial({ application: true, window: true, name: true }).extend({
-  x: z.number().int().nonnegative(),
-  y: z.number().int().nonnegative()
-})
+export const inspectFieldAt = inspectField.partial({ application: true, window: true, name: true }).extend(pointShape)
 export const writeField = z.strictObject({
   token: z.string().min(1),
   text: literal.describe('Entire replacement value. Use "" only to intentionally clear the field.')

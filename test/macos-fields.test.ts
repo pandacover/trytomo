@@ -1,11 +1,10 @@
 import { expect, test } from 'bun:test'
-import { spawnSync } from 'node:child_process'
 import { join } from 'node:path'
 import { writeFileSync } from 'node:fs'
 import { openNative } from '../src/main/computer/native'
 import { useTempDirs } from './kit'
 import { fieldWorkflow } from './field-workflow'
-import { macFieldProvider } from './mac-field-provider'
+import { macFieldProvider, runSwift } from './mac-field-provider'
 
 // Exercise the shipped traversal, binding, setter and readback with Swift on
 // Linux or macOS. The synthetic provider has no desktop or keyboard APIs.
@@ -23,6 +22,10 @@ func check(_ request: Object, _ expected: String, input: Bool = true, image: Fra
     report["method"] = method
     report["evidence"] = evidence
     precondition(result.count == 1 && status == report, "Expected \\(expected), got \\(status)")
+}
+func inspectOriginal() throws {
+    tree = original
+    try check(inspect, "ready")
 }
 try check(inspect, "ready")
 try check(write, "written", method: "direct")
@@ -105,20 +108,17 @@ for (key, value, status) in [
 try check(inspect, "ready")
 tree[5]?["AXChildren"] = [11]
 try check(write, "stale")
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 tree[1]?["AXFocusedWindow"] = 3
 tree[2]?["AXTitle"] = "Old window"
 tree[3]?["AXTitle"] = "Private title"
 tree[3]?["AXChildren"] = [5]
 tree[10]?["AXWindow"] = 3
 try check(write, "stale")
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 tree[10]?["AXValue"] = "Manual edit"
 try check(write, "value_mismatch")
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 writable = false
 try check(write, "not_editable")
 writable = true
@@ -128,14 +128,11 @@ tree[10]?["AXProtectedContent"] = false
 try check(inspect, "ready")
 unsupported = false
 tree = original
-switchOnRead = true
+beforeReadback = { tree[1]?["AXFocusedWindow"] = 3 }
 try check(write, "stale")
-switchOnRead = false
-tree = original
-try check(inspect, "ready")
-stopOnRead = true
+try inspectOriginal()
+beforeReadback = { stopped = true }
 try check(write, "incomplete")
-stopOnRead = false
 stopped = false
 precondition(writes == [10, 10])
 try check(inspect, "ready")
@@ -152,13 +149,11 @@ writes.removeAll()
 
 // Recheck just the confirmed path, even if unrelated branches become
 // unreadable or global labels and window titles are no longer unique.
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 tree[6]?["AXChildren"] = nil
 tree[3]?["AXTitle"] = "Private title"
 try check(write, "written", method: "direct")
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 tree[5]?["AXChildren"] = [10, 11]
 try check(write, "written", method: "direct")
 tree = original
@@ -168,8 +163,7 @@ try check(inspect, "ready")
 tree[5]?["AXChildren"] = nil
 tree[2]?["AXChildren"] = nil
 try check(write, "written", method: "direct")
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 tree[10]?["AXParent"] = 6
 try check(write, "stale")
 // The detached object can still claim a parent after its replacement.
@@ -243,26 +237,22 @@ writes.removeAll()
 
 // A second compare catches a concurrent edit made while the first read
 // was in flight. A change inside the setter itself is still unobservable.
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 beforeReadback = { tree[10]?["AXSubrole"] = "AXSecureTextField" }
 try check(write, "protected")
 precondition(writes.isEmpty)
-tree = original
-try check(inspect, "ready")
-editAfterRead = true
+try inspectOriginal()
+beforeReadback = { tree[10]?["AXValue"] = "Manual edit" }
 try check(write, "value_mismatch")
 precondition(tree[10]?["AXValue"] as? String == "Manual edit" && writes.isEmpty)
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 editAtSetter = true
 try check(write, "written", method: "direct")
 precondition(overwrites == 1)
 editAtSetter = false
 writes.removeAll()
 
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 var noop = write
 noop["text"] = ""
 try check(noop, "written")
@@ -272,17 +262,14 @@ changeAfterWrite = true
 try check(write, "uncertain", method: "direct", evidence: "changed")
 precondition(tree[10]?["AXValue"] as? String == "Manual edit")
 changeAfterWrite = false
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 delayed = true
 try check(write, "written", method: "direct")
 delayed = false
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 missesAfterWrite = 1
 try check(write, "written", method: "direct")
-tree = original
-try check(inspect, "ready")
+try inspectOriginal()
 missesAfterWrite = 2
 try check(write, "uncertain", method: "direct")
 missesAfterWrite = 0
@@ -319,40 +306,24 @@ beforeReadback = { tree[10]?["AXProtectedContent"] = true }
 try check(write, "protected")
 tree[10]?["AXProtectedContent"] = false
 precondition(keyEvents.isEmpty)
-try check(inspect, "ready")
 keyWrite["text"] = "Café"
-try check(keyWrite, "written", method: "keyboard")
-precondition(keyEvents == "Café")
-keyEvents = ""
-tree[10]?["AXValue"] = ""
-try check(inspect, "ready")
-switchAfterKey = true
-try check(keyWrite, "uncertain", method: "keyboard", evidence: "changed")
-precondition(keyEvents == "C")
-keyEvents = ""
-switchAfterKey = false
-tree[0]?["AXFocusedUIElement"] = 10
-tree[10]?["AXValue"] = ""
-try check(inspect, "ready")
-ignoreNextKey = true
-try check(keyWrite, "uncertain", method: "keyboard", evidence: "unchanged")
-precondition(keyEvents == "C" && writes.isEmpty)
-keyEvents = ""
-ignoreNextKey = false
-delayedKey = true
-try check(inspect, "ready")
-try check(keyWrite, "written", method: "keyboard")
-precondition(keyEvents == "Café")
-keyEvents = ""
-delayedKey = false
-tree[10]?["AXValue"] = ""
-try check(inspect, "ready")
-stopAfterKey = true
-try check(keyWrite, "uncertain", method: "keyboard")
-precondition(keyEvents == "C")
+func checkKeys(_ mode: KeyDelivery, _ status: String, _ sent: String, evidence: String? = nil) throws {
+    delivery = mode
+    keyEvents = ""
+    tree[0]?["AXFocusedUIElement"] = 10
+    tree[10]?["AXValue"] = ""
+    try check(inspect, "ready")
+    try check(keyWrite, status, method: "keyboard", evidence: evidence)
+    precondition(keyEvents == sent && writes.isEmpty)
+}
+try checkKeys(.normal, "written", "Café")
+try checkKeys(.switchFocus, "uncertain", "C", evidence: "changed")
+try checkKeys(.ignored, "uncertain", "C", evidence: "unchanged")
+try checkKeys(.delayed, "written", "Café")
+try checkKeys(.stop, "uncertain", "C")
 keyEvents = ""
 stopped = false
-stopAfterKey = false
+delivery = .normal
 
 // An empty, writable selection offers object-bound insertion even when
 // system focus is elsewhere. Don't inject keys if delivery is uncertain.
@@ -371,9 +342,7 @@ try check(write, "uncertain", method: "direct", evidence: "unchanged")
 precondition(keyEvents.isEmpty && writes.count == 2)
 print("OK")
 `
-  const result = spawnSync('swift', ['-swift-version', '5', '-'], { input: fixture, encoding: 'utf8', timeout: 90_000 })
-  if (result.status !== 0) throw new Error(result.stderr || result.stdout)
-  expect(result.stdout.trim()).toBe('OK')
+  expect(runSwift(fixture)).toBe('OK')
 }, 95_000)
 
 const { tempDir } = useTempDirs('tomo-mac-fields-')

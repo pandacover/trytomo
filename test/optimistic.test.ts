@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import { costs, replay, totals } from '../scripts/desktop-bench/optimistic/run'
 import { scenarios } from '../scripts/desktop-bench/optimistic/scenarios'
 
+const policies = ['confirmed', 'optimistic'] as const
+
 for (const platform of ['macos', 'windows'] as const) {
   const cases = scenarios.filter(s => s.platform === platform)
   const scenario = (name: string) => cases.find(s => s.id === platform + '-' + name)!
@@ -9,7 +11,7 @@ for (const platform of ['macos', 'windows'] as const) {
   const finish = ['type_text', 'wait', 'look_at_screen', 'model']
 
   test(platform + ' keeps real batch confirmation separate from local continuation and fresh recovery', async () => {
-    for (const policy of ['confirmed', 'optimistic'] as const) {
+    for (const policy of policies) {
       const direct = await replay(scenario('confirmed'), policy)
       expect(direct.trace).toEqual([...start, 'verify', ...finish])
       expect(direct).toMatchObject({ continued: false, complete: true, modelCalls: 3, captures: 2 })
@@ -26,7 +28,7 @@ for (const platform of ['macos', 'windows'] as const) {
   })
 
   test(platform + ' scores the receiving field independently of partial evidence and screenshot judgment', async () => {
-    for (const policy of ['confirmed', 'optimistic'] as const) {
+    for (const policy of policies) {
       const wrong = await replay(scenario('unknown-wrong'), policy)
       expect(wrong.proof).toEqual(scenario('unknown').proof)
       expect(wrong).toMatchObject({
@@ -44,7 +46,7 @@ for (const platform of ['macos', 'windows'] as const) {
   })
 
   test(platform + ' preserves explicit observation, missing check, contradiction, permission and takeover boundaries', async () => {
-    for (const policy of ['confirmed', 'optimistic'] as const) {
+    for (const policy of policies) {
       const observe = await replay(scenario('observe'), policy)
       const missing = await replay(scenario('missing-check'), policy)
       expect(observe.trace).toEqual([...start, 'look_at_screen', 'model', ...finish])
@@ -75,7 +77,7 @@ for (const platform of ['macos', 'windows'] as const) {
 
   test(platform + ' reproduces the published matched totals', async () => {
     const clicks = platform === 'macos' ? 1 : 4
-    for (const policy of ['confirmed', 'optimistic'] as const) {
+    for (const policy of policies) {
       const rows = await Promise.all(cases.map(s => replay(s, policy)))
       const optimistic = policy === 'optimistic'
       expect(totals(rows)).toEqual({

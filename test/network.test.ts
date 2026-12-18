@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { z } from 'zod'
 import { sseEvents, streamResponse } from '../src/main/agent/runtime/client'
 import { INTERRUPTED_RUNNING, inputOf, readEntries, type Entry } from '../src/main/agent/runtime/sessions'
 import { createSdkMcpServer, query, sessionFile, tool } from '../src/main/agent/runtime'
-import { ask, call, calls, fakeApi, opts, run, text, toolResults } from './fakeResponses'
+import { ask, call, calls, collect, fakeApi, hanging, opts, run, text, toolResults } from './fakeResponses'
 import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-network-')
@@ -42,17 +42,10 @@ describe('streaming responses', () => {
   })
 
   test('is cut after the idle time and throws a retryable error', async () => {
-    const body = new ReadableStream<Uint8Array>({
-      start(c) {
-        c.enqueue(enc.encode('data: {"type":"response.created"}\n\n'))
-      }
-    })
-    const seen: string[] = []
-    const err = await (async () => {
-      for await (const e of sseEvents(body, new AbortController().signal, 50)) seen.push(e.type)
-    })().catch((e) => e)
-    expect(seen).toEqual(['response.created'])
-    expect(err).toMatchObject({ retryable: true, code: 'stream_stalled' })
+    const body = hanging([{ type: 'response.created' }]).body!
+    const events = sseEvents(body, new AbortController().signal, 50)
+    expect((await events.next()).value).toEqual({ type: 'response.created' })
+    await expect(events.next()).rejects.toMatchObject({ retryable: true, code: 'stream_stalled' })
   })
 })
 
@@ -122,12 +115,11 @@ describe('tool calls across a crash', () => {
     )
     const q = query({ prompt: ask('send both'), options: opts(first.fetch, { persistSession: true, sessionsDir: live, mcpServers: { act: server } }) })
     let sessionId = ''
-    const reading = (async () => {
-      for await (const m of q) if (m.type === 'system' && m.subtype === 'init') sessionId = m.session_id
-    })().catch(() => undefined)
+    const reading = collect(q, m => {
+      if (m.type === 'system' && m.subtype === 'init') sessionId = m.session_id
+    }).catch(() => undefined)
     await started.promise
     // The crash: the next run has only what is on disk now.
-    mkdirSync(after, { recursive: true })
     copyFileSync(sessionFile(live, sessionId), sessionFile(after, sessionId))
     q.close()
     release.resolve()

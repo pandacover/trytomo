@@ -1,9 +1,6 @@
 // Ordered from least to most reasoning. A model may support only a subset.
 export const EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type Effort = (typeof EFFORTS)[number]
-export const effortNames: Record<Effort, string> = {
-  none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max'
-}
 
 export interface ChatModel {
   id: string
@@ -24,7 +21,6 @@ export const MODELS: readonly ChatModel[] = [
 ]
 
 export const DEFAULT_MODEL = 'gpt-6.2-sol'
-export const SMALL_MODEL = 'gpt-6-luna'
 
 // Accept new slugs and fine-tunes without an allowlist of model generations. Older chats may
 // contain Claude or OpenRouter (provider/model) identifiers which must still fall back.

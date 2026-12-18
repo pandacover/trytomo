@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { runSwift, section, syntheticAX } from './mac-field-provider'
 import { fileURLToPath } from 'node:url'
 import { verification } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
@@ -40,20 +40,7 @@ test('the Mac helper protocol carries frames and verification and interrupts on 
 // Compile the shipped AX verifier against synthetic system-wide focus, window
 // and process metadata. No AppKit, Accessibility or event-posting APIs are linked.
 test.skipIf(!Bun.which('swift'))('AX resolves overlays, verifies exact and semantic checks and binds the input target', () => {
-  const source = readFileSync(new URL('../src/main/computer/macos.swift', import.meta.url), 'utf8')
-  const section = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end))
-  const fixture = `
-import Foundation
-${section('struct Failure', 'let outputLock')}
-typealias AXUIElement = Int
-typealias CFString = String
-typealias CFTypeRef = Any
-typealias DarwinBoolean = ObjCBool
-func CFGetTypeID(_ v: Any) -> Int { v is Int ? 1 : 0 }
-func AXUIElementGetTypeID() -> Int { 1 }
-func CFEqual(_ a: Int, _ b: Int) -> Bool { a == b }
-enum AXError { case success, attributeUnsupported, noValue, cannotComplete, failure }
-func AXUIElementCreateSystemWide() -> Int { 0 }
+  const fixture = syntheticAX + `
 var pid: pid_t = 1
 var field = 10
 var window: Int? = 20
@@ -98,7 +85,6 @@ func AXUIElementIsAttributeSettable(_ node: Int, _ key: String, _ value: inout D
     value = ObjCBool(writable)
     return .success
 }
-${section('func optionalAttribute(', 'func milliseconds(')}
 var typed = ""
 var changeOnType = false
 func checkStop(_ delay: Double) throws {}
@@ -250,10 +236,9 @@ try check(#"{"mode":"transition","window":"Private title"}"#, "unavailable", "un
 front = 22
 try check(#"{"mode":"transition","window":"Private title"}"#, "matched", "confirmed")
 `
-  const result = spawnSync('swift', ['-swift-version', '5', '-'], { input: fixture, encoding: 'utf8', timeout: 90_000 })
-  if (result.status !== 0) throw new Error(result.stderr || result.stdout)
-  expect(result.stdout).not.toContain('Private')
-  const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line))
+  const output = runSwift(fixture)
+  expect(output).not.toContain('Private')
+  const replies = output.split('\n').map(line => JSON.parse(line))
   for (const reply of replies) {
     expect(verification.parse(reply)).toEqual(reply)
     expect(reply.stage !== undefined && reply.detail !== undefined).toBe(!reply.verified)

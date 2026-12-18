@@ -53,6 +53,7 @@ describe('API keys', () => {
     expect(saved).toMatchObject({ hasOpenAIKey: true })
     expect(file(dir, 'secrets.json')).toEqual({ openai: 'xsk-proj-1' })
     expect(await start(dir, (s) => s.apiKey('openai'))).toBe('sk-proj-1')
+    await expect(start(dir, (s) => s.apiKey('openrouter' as never))).rejects.toThrow('Unsupported API key.')
   })
 
   test('OPENAI_API_KEY works in place of a saved key, and without either the error says where to add one', async () => {

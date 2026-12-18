@@ -1,5 +1,6 @@
 // A fake Responses API shared by runtime, recovery and network tests.
-import { query, type FetchFn, type Options, type SDKAssistantMessage, type SDKMessage, type SDKUserMessage } from '../src/main/agent/runtime'
+import { z } from 'zod'
+import { createSdkMcpServer, query, tool, type CanUseTool, type FetchFn, type Options, type SDKAssistantMessage, type SDKMessage, type SDKUserMessage } from '../src/main/agent/runtime'
 
 type Ev = Record<string, unknown> & { type: string }
 export interface Req {
@@ -23,7 +24,7 @@ export const hanging = (events: Ev[]) =>
     }),
     { status: 200, headers: { 'content-type': 'text/event-stream' } }
   )
-export const httpError = (status: number, error: { code: string | null; message: string; type: string }, headers: Record<string, string> = {}) =>
+export const httpError = (status: number, error: { code: string | null; message: string; type: string; param?: string }, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json', ...headers } })
 
 const USAGE = { input_tokens: 1000, input_tokens_details: { cached_tokens: 200 }, output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 } }
@@ -67,6 +68,19 @@ export const calls = (list: Array<{ name: string; args?: Record<string, unknown>
 
 export const call = (name: string, args: Record<string, unknown>, id = `call_${++ids}`) => calls([{ name, args, id }], true)
 
+export const echoServer = (ran: string[] = []) =>
+  createSdkMcpServer({
+    name: 'srv',
+    tools: [
+      tool('echo', 'Echoes the text back', { text: z.string() }, async ({ text }) => {
+        ran.push(text)
+        return { content: [{ type: 'text', text: `echo: ${text}` }] }
+      })
+    ]
+  })
+
+export const allow: CanUseTool = async () => ({ behavior: 'allow' })
+
 export const fakeApi = (...responders: Responder[]) => {
   const requests: Req[] = []
   const fetch: FetchFn = async (url, init) => {
@@ -79,10 +93,9 @@ export const fakeApi = (...responders: Responder[]) => {
   return { fetch, requests }
 }
 
-export const ask = (content: string): AsyncIterable<SDKUserMessage> =>
-  (async function* () {
-    yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
-  })()
+export async function* ask(content: string): AsyncGenerator<SDKUserMessage> {
+  yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
+}
 
 export const opts = (fetch: FetchFn, more: Partial<Options> = {}): Options => ({
   credentials: { kind: 'apiKey', key: 'sk-test' },

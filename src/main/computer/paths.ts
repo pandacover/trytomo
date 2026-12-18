@@ -1,7 +1,8 @@
 import { z } from 'zod'
 
-const pixel = z.number().int().nonnegative()
-const waypoint = z.union([z.array(pixel).length(2), z.strictObject({ x: pixel, y: pixel })])
+export const pixel = z.number().int().nonnegative()
+export const pointShape = { x: pixel, y: pixel }
+const waypoint = z.union([z.array(pixel).length(2), z.strictObject(pointShape)])
 const path = z.strictObject({
   points: z.array(waypoint).min(2).describe('Use [x,y] pairs in screenshot pixels.'),
   duration_ms: z.number().int().positive().optional().describe('Omit for automatic pacing. Set only for a specific duration.')

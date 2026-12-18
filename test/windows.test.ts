@@ -132,7 +132,7 @@ function windowsProvider() {
             return filtered;
         }
         public int values;
-        public System.Action onValue;
+        public System.Action onNextRead;
         public static AutomationElement hit;
         public static AutomationElement FromPoint(System.Windows.Point p) {
             return p.X == 960 && p.Y == 540 ? hit : null;
@@ -169,7 +169,9 @@ function windowsProvider() {
             if (property == NameProperty) return Name;
             values++;
             var snapshot = Value;
-            if (onValue != null) onValue();
+            var callback = onNextRead;
+            onNextRead = null;
+            if (callback != null) callback();
             if (Value == null) throw new Exception("Sensitive provider message");
             return snapshot;
         }
@@ -206,15 +208,18 @@ function windowsProvider() {
     static void ExpectFailure(Action action, string reason) {
         try {
             Dispatch(action);
-            throw new Exception("Expected a path error");
-        } catch (Exception e) { if (!e.Message.Contains(reason)) throw; }
-        if (armed) throw new Exception("Hooks still active after a path failure");
+        } catch (Exception e) {
+            if (!e.Message.Contains(reason)) throw;
+            if (armed) throw new Exception("Hooks still active after " + action.kind + " failure");
+            return;
+        }
+        throw new Exception("Expected " + action.kind + " to fail with " + reason);
     }
     static void TestPaths() {
         captured = new List<Input>();
         var look = new Action { kind = "look_at_screen" };
         Dispatch(look);
-        var gesture = new JavaScriptSerializer().Deserialize<Action>(@"{
+        var gesture = json.Deserialize<Action>(@"{
             ""kind"":""pointer_path"",""mode"":""move"",""paths"":[{""points"":[
                 {""x"":480,""y"":270,""ms"":0},{""x"":490,""y"":290,""ms"":40},
                 {""x"":480,""y"":270,""ms"":80}]}]}");
@@ -256,7 +261,7 @@ function windowsProvider() {
         ExpectEvents(start, 2, step, 4);
         Dispatch(look);
         // A gap larger than Int32.MaxValue must still notice a moved window.
-        gesture.paths[0].points[1] = new JavaScriptSerializer().Deserialize<Sample>(
+        gesture.paths[0].points[1] = json.Deserialize<Sample>(
             @"{""x"":490,""y"":290,""ms"":4294967296}");
         onInput = e => { if (e.u.mouse.flags == 2) bounds.top++; };
         ExpectFailure(gesture, "bounds changed");
@@ -272,13 +277,14 @@ function windowsProvider() {
         stop = new CancellationTokenSource();
         captured = null;
     }
+    static readonly JavaScriptSerializer json = new JavaScriptSerializer();
     static int checkCount;
     static Verification Check(Expectation expected, string reason) {
         checkCount++;
         var check = Verify(expected);
         if (check.reason != reason || check.verified != (reason == "matched"))
             throw new Exception("Check " + checkCount + " expected " + reason + " but got " + check.reason);
-        var json = new JavaScriptSerializer().Serialize(check);
+        var reply = json.Serialize(check);
         var outcome = reason == "matched" ? "confirmed" :
             (reason == "unavailable" || reason == "timeout" || reason == "missing_check") ? "unknown" : "contradicted";
         if (check.outcome != outcome) throw new Exception("Wrong outcome for " + reason);
@@ -286,13 +292,17 @@ function windowsProvider() {
             (check.baselineStage == null) != (check.baselineDetail == null) || (check.verified && check.baselineStage != null))
             throw new Exception("Wrong diagnostic status at check " + checkCount);
         foreach (var secret in new[] { "Editor", "Search", "Other", "Sensitive", "Private", "cats", "To recipients" })
-            if (json.Contains(secret)) throw new Exception("Exposed a private string");
+            if (reply.Contains(secret)) throw new Exception("Exposed a private string");
         return check;
     }
     static void Diagnostic(Verification result, string stage, string detail) {
         if (result.stage != stage || result.detail != detail)
             throw new Exception("Check " + checkCount + " expected " + stage + "/" + detail +
                                 " but got " + result.stage + "/" + result.detail);
+    }
+    static void MissingBaseline(Verification result, string stage) {
+        if (result.baselineStage != stage || result.baselineDetail != "missing")
+            throw new Exception("Check " + checkCount + " lost the pre-input failure at " + stage);
     }
     static void TestRecipient() {
         captured = new List<Input>();
@@ -323,20 +333,16 @@ function windowsProvider() {
         AutomationElement.FocusedElement = recipient;
         var missing = Check(expect, "unavailable");
         Diagnostic(missing, "baseline_window", "missing");
-        if (missing.baselineStage != "focused_element" || missing.baselineDetail != "missing")
-            throw new Exception("Lost pre-click failure");
+        MissingBaseline(missing, "focused_element");
         AutomationElement.FocusedElement = null;
         var both = Check(expect, "unavailable");
         Diagnostic(both, "focused_element", "missing");
-        if (both.baselineStage != "focused_element" || both.baselineDetail != "missing")
-            throw new Exception("Post-click lookup obscured the pre-click failure");
+        MissingBaseline(both, "focused_element");
         AutomationElement.FocusedElement = recipient;
         recipient.runtimeId = null;
         Dispatch(click);
         recipient.runtimeId = new[] { 106 };
-        missing = Check(expect, "unavailable");
-        if (missing.baselineStage != "runtime_id" || missing.baselineDetail != "missing")
-            throw new Exception("Lost pre-click runtime id failure");
+        MissingBaseline(Check(expect, "unavailable"), "runtime_id");
         captured = null;
     }
     static void TestVerification() {
@@ -366,7 +372,7 @@ function windowsProvider() {
         if (result.window != "match" || result.focus != "mismatch" || result.value != null ||
             result.hasKeyboardFocus != true || result.enabled != true || result.controlTypeId != 50004 ||
             field.reads != 1) throw new Exception("Wrong focus evidence");
-        Console.WriteLine(new JavaScriptSerializer().Serialize(Dispatch(new Action { kind = "verify", expect = other })));
+        Console.WriteLine(json.Serialize(Dispatch(new Action { kind = "verify", expect = other })));
         field.Name = "";
         if (Check(expected, "focus_mismatch").focus != "empty") throw new Exception("Missing empty name");
         field.Name = new object();
@@ -407,7 +413,7 @@ function windowsProvider() {
         var shortcut = new Action { kind = "press_keys", keys = new[] { "Enter" }, baseline = "transition" };
         var type = new Action { kind = "type_text", text = "A" };
         var field = AutomationElement.FocusedElement = new AutomationElement();
-        var expected = new JavaScriptSerializer().Deserialize<Expectation>(@"{
+        var expected = json.Deserialize<Expectation>(@"{
             ""mode"":""transition"",""application"":""PrivateOverlay"",""role"":""text_field"",
             ""editable"":true,""focused"":true,""enabled"":true,""selected"":false}");
         Check(new Expectation { mode = "transition", role = "text_field" }, "missing_check");
@@ -509,8 +515,7 @@ function windowsProvider() {
         field.HasKeyboardFocus = true;
         var unknown = Check(expected, "unavailable"); // unknown pre-action identity
         Diagnostic(unknown, "focus_window", "missing");
-        if (unknown.baselineStage != "focused_element" || unknown.baselineDetail != "missing")
-            throw new Exception("Lost transition baseline failure");
+        MissingBaseline(unknown, "focused_element");
         foreground = new IntPtr(2);
         Check(expected, "unavailable"); // changed HWND unrelated to focused control
         field.NativeWindowHandle = 2;
@@ -520,7 +525,6 @@ function windowsProvider() {
     }
     static bool keyboardField;
     static void Field(Action request, string status, string method = null, string evidence = null) {
-        var json = new JavaScriptSerializer();
         var reply = json.Serialize(Dispatch(request));
         var body = new Dictionary<string, string> { {"status", status} };
         if (method != null) body["method"] = method;
@@ -533,7 +537,7 @@ function windowsProvider() {
         captured = new List<Input>();
         foreground = new IntPtr(1);
         AutomationElement.FocusedElement = null;
-        var inspect = new JavaScriptSerializer().Deserialize<Action>(@"{
+        var inspect = json.Deserialize<Action>(@"{
             ""kind"":""inspect_field"",""application"":""PrivateEditor"",""window"":""Editor"",
             ""name"":""Search"",""expected_value"":""cats"",""token"":""first""}");
         var write = new Action { kind = "write_field", token = "first", text = "🐾" };
@@ -554,8 +558,7 @@ function windowsProvider() {
         inspect.expected_value = "";
         write.text = "private content";
 
-        // Replacing or obscuring the window, changing the label, replacing a
-        // matched element and changing its baseline must all prevent delivery.
+        // Duplicates affect fresh inspection but cannot redirect an existing binding.
         Field(inspect, "ready");
         titles[2] = "Editor";
         Field(write, "written", "direct");
@@ -568,39 +571,30 @@ function windowsProvider() {
         field.Value = "";
         titleError = 0;
         titles[2] = "Other";
-        Field(inspect, "ready");
-        foreground = new IntPtr(2);
-        Field(write, "stale");
+        System.Action<System.Action> expectStale = change => {
+            Field(inspect, "ready");
+            change();
+            Field(write, "stale");
+        };
+        expectStale(() => foreground = new IntPtr(2));
         Field(inspect, "stale");
         foreground = IntPtr.Zero;
         Field(inspect, "stale");
         foreground = new IntPtr(1);
-        Field(inspect, "ready");
-        editor.runtimeId = new[] { 10 };
-        Field(write, "stale");
-        Field(inspect, "ready");
-        field.runtimeId = new[] { 99 };
-        Field(write, "stale");
-        Field(inspect, "ready");
-        field.AutomationId = "replaced";
-        Field(write, "stale");
-        Field(inspect, "ready");
-        field.Parent = null; // Detached, even with a replacement that reuses the ID.
-        branch.child = new AutomationElement { Parent = branch, runtimeId = new[] { 99 }, Value = "" };
-        Field(write, "stale");
+        expectStale(() => editor.runtimeId = new[] { 10 });
+        expectStale(() => field.runtimeId = new[] { 99 });
+        expectStale(() => field.AutomationId = "replaced");
+        expectStale(() => {
+            field.Parent = null; // Detached, even with a replacement that reuses the ID.
+            branch.child = new AutomationElement { Parent = branch, runtimeId = new[] { 99 }, Value = "" };
+        });
         branch.child = field;
         field.Parent = branch;
-        Field(inspect, "ready");
-        branch.Name = "Project B";
-        Field(write, "stale");
+        expectStale(() => branch.Name = "Project B");
         branch.Name = "Project A";
-        Field(inspect, "ready");
-        field.NativeWindowHandle = 2;
-        Field(write, "stale");
+        expectStale(() => field.NativeWindowHandle = 2);
         field.NativeWindowHandle = 1;
-        Field(inspect, "ready");
-        field.Name = "Search plus suffix";
-        Field(write, "stale");
+        expectStale(() => field.Name = "Search plus suffix");
         Field(inspect, "not_found");
         field.Name = "Search";
         Field(inspect, "ready");
@@ -608,14 +602,10 @@ function windowsProvider() {
         Field(write, "value_mismatch");
         Field(inspect, "value_mismatch");
         field.Value = "";
-        Field(inspect, "ready");
-        write.token = "other";
-        Field(write, "stale");
+        expectStale(() => write.token = "other");
         write.token = "first";
         Field(write, "stale");
-        Field(inspect, "ready");
-        Dispatch(new Action { kind = "look_at_screen" });
-        Field(write, "stale");
+        expectStale(() => Dispatch(new Action { kind = "look_at_screen" }));
 
         // Keep traversing after a unique-looking hit. Include protected and
         // disabled duplicates. Reject inaccessible siblings and cutoffs.
@@ -669,12 +659,11 @@ function windowsProvider() {
         Field(inspect, "incomplete"); // provider exception
         field.Value = "";
         Field(inspect, "ready");
-        field.onValue = () => stop.Cancel();
+        field.onNextRead = () => stop.Cancel();
         try {
             Field(write, "written", "direct");
             throw new Exception("Did not cancel");
         } catch (OperationCanceledException) { }
-        field.onValue = null;
         stop = new CancellationTokenSource();
         if (sets != 6) throw new Exception("Unexpected direct write");
 
@@ -743,29 +732,32 @@ function windowsProvider() {
         onSet = f => { f.Value = ""; };
         Field(write, "uncertain", "direct", "unchanged");
         Field(inspect, "ready");
-        onSet = f => { f.onValue = () => { f.onValue = null; throw new Exception("Missing readback"); }; };
+        onSet = f => f.onNextRead = () => { throw new Exception("Missing readback"); };
         Field(write, "written", "direct");
         field.Value = "";
         Field(inspect, "ready");
-        onSet = f => { f.Value = ""; f.onValue = () => { f.onValue = null; f.Value = write.text; }; };
+        onSet = f => {
+            f.Value = "";
+            f.onNextRead = () => f.Value = write.text;
+        };
         Field(write, "written", "direct");
         field.Value = "";
         onSet = null;
         Field(inspect, "ready");
-        field.onValue = () => { field.onValue = null; field.Value = "late edit"; };
+        field.onNextRead = () => field.Value = "late edit";
         Field(write, "value_mismatch");
         if (sets != 13 || (string)field.Value != "late edit") throw new Exception("Lost edit before final comparison");
 
         field.Value = "";
         Field(inspect, "ready");
         values = field.values;
-        field.onValue = () => { field.onValue = null; field.IsPassword = true; };
+        field.onNextRead = () => field.IsPassword = true;
         Field(write, "protected");
         if (field.values != values + 1) throw new Exception("Reread a newly protected field");
         field.IsPassword = false;
 
         Field(inspect, "ready");
-        field.onValue = () => { field.onValue = null; branch.Name = "Project B"; };
+        field.onNextRead = () => branch.Name = "Project B";
         Field(write, "stale");
         branch.Name = "Project A";
         if (sets != 13) throw new Exception("Delivered to a document changed during preparation");
@@ -791,9 +783,7 @@ function windowsProvider() {
         other.Parent = new AutomationElement { Parent = editor, ControlType = ControlType.Menu, Name = AutomationElement.NotSupported };
         Field(inspect, "incomplete");
         other.Parent = editor;
-        Field(inspect, "ready");
-        branch.Name = "Project B";
-        Field(write, "stale");
+        expectStale(() => branch.Name = "Project B");
         branch.Name = "Project A";
         failWalk = true;
         Field(inspect, "incomplete");
@@ -831,12 +821,11 @@ function windowsProvider() {
         AutomationElement.FocusedElement = other;
         Field(write, "not_editable");
         AutomationElement.FocusedElement = field;
-        Field(inspect, "ready");
-        write.text = "A\\tB";
-        Field(write, "not_editable");
-        Field(inspect, "ready");
-        write.text = "A\\u2028B";
-        Field(write, "not_editable");
+        foreach (var unsafeText in new[] { "A\\tB", "A\\u2028B" }) {
+            Field(inspect, "ready");
+            write.text = unsafeText;
+            Field(write, "not_editable");
+        }
         write.text = "Café";
         foreach (int key in new[] { 16, 17, 18, 91, 92 }) {
             heldModifier = key;
@@ -846,7 +835,10 @@ function windowsProvider() {
         heldModifier = 0;
         if (captured.Count != 0) throw new Exception("Blind keyboard delivery");
         keyboardField = true;
-        onInput = e => { if (e.u.key.flags == 4) field.Value = (string)field.Value + (char)e.u.key.scan; };
+        System.Action<Input> append = e => {
+            if (e.u.key.flags == 4) field.Value = (string)field.Value + (char)e.u.key.scan;
+        };
+        onInput = append;
         Field(inspect, "ready");
         Field(write, "written", "keyboard");
         if (captured.Count != 8 || (string)field.Value != write.text || sets != 16)
@@ -854,19 +846,14 @@ function windowsProvider() {
         field.Value = "";
         captured.Clear();
         write.text = "123456789";
-        onInput = e => {
-            if (e.u.key.flags == 4) field.Value = (string)field.Value + (char)e.u.key.scan;
-            AutomationElement.FocusedElement = other;
-        };
+        onInput = e => { append(e); AutomationElement.FocusedElement = other; };
         Field(inspect, "ready");
         Field(write, "uncertain", "keyboard", "changed");
         if (captured.Count != 16) throw new Exception("Keyboard fallback continued after focus loss");
         AutomationElement.FocusedElement = field;
         field.Value = "";
         captured.Clear();
-        onInput = e => {
-            if (e.u.key.flags == 4) field.Value = (string)field.Value + (char)e.u.key.scan;
-        };
+        onInput = append;
         Field(inspect, "ready");
         Field(write, "written", "keyboard");
         if (captured.Count != 18) throw new Exception("Keyboard fallback missed a packet");
@@ -878,7 +865,6 @@ function windowsProvider() {
     public static void FieldWorkflow() {
         titles[2] = "Other";
         editor.child = AutomationElement.hit = new AutomationElement { Parent = editor, Value = "", HasKeyboardFocus = false };
-        var json = new JavaScriptSerializer();
         Console.WriteLine(json.Serialize(new { ready = true }));
         string line;
         while ((line = Console.ReadLine()) != null) {
@@ -907,18 +893,10 @@ function windowsProvider() {
         if (changed.WaitOne(0)) throw new Exception("Ignored synchronous notification");
         if (armed || busyChecks != -1) throw new Exception("Captured a busy frame");
         TestVerification();
-        try {
-            Dispatch(new Action { kind = "press_keys", keys = new[] { "Enter" } });
-            throw new Exception("Entered dialog");
-        } catch (Exception e) { if (!e.Message.Contains("after verification")) throw; }
-        if (armed) throw new Exception("Leaked hooks on failed input");
+        ExpectFailure(new Action { kind = "press_keys", keys = new[] { "Enter" } }, "after verification");
         Dispatch(new Action { kind = "type_text", text = "🐾" });
         busyChecks = int.MaxValue;
-        try {
-            Dispatch(settle);
-            throw new Exception("Continued through busy timeout");
-        } catch (Exception e) { if (!e.Message.Contains("still busy")) throw; }
-        if (armed) throw new Exception("Leaked hooks on timeout");
+        ExpectFailure(settle, "still busy");
         busyChecks = 0;
         Arm();
         Dispatch(settle); // responsive app with no events

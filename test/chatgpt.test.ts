@@ -30,14 +30,14 @@ const { privateKey: otherKey } = generateKeyPairSync('rsa', { modulusLength: 204
 const jwk = { ...(publicKey.export({ format: 'jwk' }) as Record<string, string>), kid: 'k1', use: 'sig', alg: 'RS256' }
 
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
-const idToken = (claims: Record<string, unknown>, key: KeyObject = privateKey, kid = 'k1') => {
-  const head = b64({ alg: 'RS256', kid, typ: 'JWT' })
+const idToken = (claims: Record<string, unknown>, key: KeyObject = privateKey) => {
+  const head = b64({ alg: 'RS256', kid: jwk.kid, typ: 'JWT' })
   const body = b64(claims)
   return `${head}.${body}.${sign('RSA-SHA256', Buffer.from(`${head}.${body}`), key).toString('base64url')}`
 }
 
 type Handler = (params: URLSearchParams) => { status: number; body: unknown } | Promise<{ status: number; body: unknown }>
-let tokenHandler: Handler = () => ({ status: 500, body: {} })
+let tokenHandler: Handler
 let revokeStatus = 200
 const tokenRequests: URLSearchParams[] = []
 const revokeRequests: URLSearchParams[] = []
@@ -77,11 +77,15 @@ beforeEach(() => {
   revokeRequests.length = 0
   jwksFetches = 0
   revokeStatus = 200
+  tokenHandler = () => ({ status: 500, body: {} })
   clearKeyCache()
 })
 
 /** The browser: reads the authorize URL and hits the callback with what `respond` says. */
-const browser = (respond: (q: URLSearchParams) => Array<Record<string, string | undefined>>) => {
+const browser = (
+  respond: (q: URLSearchParams) => Array<Record<string, string | undefined>> = ok,
+  tokenOptions?: Parameters<typeof tokens>[1]
+) => {
   const seen: URLSearchParams[] = []
   const openExternal = async (url: string) => {
     const u = new URL(url)
@@ -92,7 +96,10 @@ const browser = (respond: (q: URLSearchParams) => Array<Record<string, string | 
       await fetch(cb).then((r) => r.text())
     }
   }
-  return { openExternal, seen }
+  tokenHandler = tokens(seen, tokenOptions)
+  const login = (options: Partial<Parameters<typeof signIn>[1]> = {}) =>
+    signIn(deps(openExternal), { hostId: 'h', port: 0, ...options })
+  return { openExternal, seen, login }
 }
 
 const nowS = () => Math.floor(Date.now() / 1000)
@@ -153,10 +160,9 @@ test('desktop targets are Windows, WSL controlling Windows, and macOS', () => {
 test('computer sign-in reuses a saved profile, refreshes it and signs out', async () => {
   const file = join(tempDir(), 'chatgpt.json')
   const fixtureCipher = profileCipher(randomBytes(32))
-  const b = browser(q => ok(q))
+  const b = browser()
   const load = () => makeChatGpt(file, fixtureCipher, deps(b.openExternal))
   const signal = new AbortController().signal
-  tokenHandler = tokens(b.seen)
   await ensureLogin(load(), signal)
   expect(b.seen).toHaveLength(1)
   const saved = readFileSync(file, 'utf8')
@@ -185,8 +191,7 @@ test('cancelling computer sign-in leaves the profile signed out', async () => {
 
 describe('signIn', () => {
   test('first sign-in registers and returns the issued oaiapp_ id', async () => {
-    const b = browser((q) => ok(q))
-    tokenHandler = tokens(b.seen)
+    const b = browser()
     const hostId = newHostId()
     expect(hostId).toMatch(/^urn:uuid:[0-9a-f-]{36}$/)
     const c = await signIn({ ...deps(b.openExternal), appName: 'Tomo Test' }, { hostId, port: 0 })
@@ -224,40 +229,37 @@ describe('signIn', () => {
 
   test('a wrong state is ignored, then the right one is accepted', async () => {
     const b = browser((q) => [{ code: 'evil', state: 'nope', client_id: 'oaiapp_evil' }, { error: 'access_denied', state: 'nope' }, ...ok(q)])
-    tokenHandler = tokens(b.seen)
-    const c = await signIn(deps(b.openExternal), { hostId: 'h', port: 0 })
+    const c = await b.login()
     expect(c.clientId).toBe('oaiapp_new')
     expect(tokenRequests[0]!.get('code')).toBe('c-1')
   })
 
   test('access_denied', async () => {
     const b = browser((q) => [{ error: 'access_denied', state: q.get('state')! }])
-    expect(await codeOf(signIn(deps(b.openExternal), { hostId: 'h', port: 0 }))).toBe('access_denied')
+    expect(await codeOf(b.login())).toBe('access_denied')
     expect(tokenRequests.length).toBe(0)
   })
 
   test('registration without an issued id is incomplete', async () => {
     const b = browser((q) => [{ code: 'c', state: q.get('state')!, client_id: 'dynamic_agent_client' }])
-    expect(await codeOf(signIn(deps(b.openExternal), { hostId: 'h', port: 0 }))).toBe('registration_incomplete')
+    expect(await codeOf(b.login())).toBe('registration_incomplete')
   })
 
   test('reauthorization reuses the saved id, skips the app name and refuses another app', async () => {
     const b = browser((q) => ok(q, 'oaiapp_saved'))
-    tokenHandler = tokens(b.seen)
-    const c = await signIn(deps(b.openExternal), { hostId: 'h', clientId: 'oaiapp_saved', loginHint: 'a@example.com', port: 0 })
+    const c = await b.login({ clientId: 'oaiapp_saved', loginHint: 'a@example.com' })
     expect(c.clientId).toBe('oaiapp_saved')
     expect(b.seen[0]!.get('client_id')).toBe('oaiapp_saved')
     expect(b.seen[0]!.get('agent_name_hint')).toBeNull()
     expect(b.seen[0]!.get('login_hint')).toBe('a@example.com')
 
     const other = browser((q) => ok(q, 'oaiapp_other'))
-    expect(await codeOf(signIn(deps(other.openExternal), { hostId: 'h', clientId: 'oaiapp_saved', port: 0 }))).toBe('client_id_mismatch')
+    expect(await codeOf(other.login({ clientId: 'oaiapp_saved' }))).toBe('client_id_mismatch')
   })
 
   test('missing plan scope', async () => {
-    const b = browser((q) => ok(q))
-    tokenHandler = tokens(b.seen, { scope: 'openid profile email offline_access' })
-    expect(await codeOf(signIn(deps(b.openExternal), { hostId: 'h', port: 0 }))).toBe('plan_not_granted')
+    const b = browser(ok, { scope: 'openid profile email offline_access' })
+    expect(await codeOf(b.login())).toBe('plan_not_granted')
   })
 
   test('bad signature, nonce, audience, issuer and expiry are rejected', async () => {
@@ -269,23 +271,20 @@ describe('signIn', () => {
       { claims: { exp: nowS() - 3600 } }
     ]
     for (const o of cases) {
-      const b = browser((q) => ok(q))
-      tokenHandler = tokens(b.seen, o)
-      expect(await codeOf(signIn(deps(b.openExternal), { hostId: 'h', port: 0 }))).toBe('invalid_token')
+      expect(await codeOf(browser(ok, o).login())).toBe('invalid_token')
     }
   })
 
   test('reauth with a different account is refused', async () => {
-    const b = browser((q) => ok(q, 'oaiapp_saved'))
-    tokenHandler = tokens(b.seen, { claims: { sub: 'user-2' } })
-    const p = signIn(deps(b.openExternal), { hostId: 'h', clientId: 'oaiapp_saved', expectedSubject: 'user-1', port: 0 })
+    const b = browser((q) => ok(q, 'oaiapp_saved'), { claims: { sub: 'user-2' } })
+    const p = b.login({ clientId: 'oaiapp_saved', expectedSubject: 'user-1' })
     expect(await codeOf(p)).toBe('account_mismatch')
   })
 
   test('timeout and abort', async () => {
     expect(await codeOf(signIn(deps(() => {}), { hostId: 'h', port: 0, timeoutMs: 50 }))).toBe('timeout')
     const ac = new AbortController()
-    const p = signIn(deps(() => setTimeout(() => ac.abort(), 20) as unknown as void), { hostId: 'h', port: 0, signal: ac.signal })
+    const p = signIn(deps(() => { setTimeout(() => ac.abort(), 20) }), { hostId: 'h', port: 0, signal: ac.signal })
     expect(await codeOf(p)).toBe('aborted')
   })
 
@@ -300,7 +299,7 @@ describe('signIn', () => {
   })
 
   test('a browser launch that never returns does not hold sign-in past its timeout', async () => {
-    const never = () => new Promise<void>(() => {}) as unknown as void
+    const never = () => new Promise<void>(() => {})
     const p = codeOf(signIn(deps(never), { hostId: 'h', port: 0, timeoutMs: 50 }))
     expect(await Promise.race([p, new Promise((r) => setTimeout(() => r('hung'), 2000))])).toBe('timeout')
   })
@@ -310,9 +309,8 @@ describe('signIn', () => {
     await new Promise<void>((r) => busy.listen(0, '127.0.0.1', () => r()))
     const port = (busy.address() as { port: number }).port
     try {
-      const b = browser((q) => ok(q))
-      tokenHandler = tokens(b.seen)
-      const c = await signIn(deps(b.openExternal), { hostId: 'h', port })
+      const b = browser()
+      const c = await b.login({ port })
       expect(c.clientId).toBe('oaiapp_new')
       expect(b.seen[0]!.get('redirect_uri')).not.toContain(`:${port}/`)
     } finally {
@@ -320,8 +318,6 @@ describe('signIn', () => {
     }
   })
 })
-
-// Refresh and revoke
 
 const creds = (o: Partial<ChatGptCredentials> = {}): ChatGptCredentials => ({
   clientId: 'oaiapp_x',
@@ -387,23 +383,21 @@ describe('revoke', () => {
   })
 })
 
-// Session
-
-const memStore = (initial: ChatGptCredentials | null) => {
-  let saved = initial
-  let clientId = initial?.clientId ?? null
-  const store: CredentialStore & { saves: number; current: () => ChatGptCredentials | null } = {
-    saves: 0,
+const memStore = (saved: ChatGptCredentials | null): CredentialStore => {
+  let clientId = saved?.clientId ?? null
+  return {
     load: () => saved,
-    save: (c) => {
-      store.saves++
+    save: c => {
       saved = c
       if (c) clientId = c.clientId
     },
-    clientId: () => clientId,
-    current: () => saved
+    clientId: () => clientId
   }
-  return store
+}
+
+const rotate: Handler = () => {
+  const n = tokenRequests.length
+  return { status: 200, body: { access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 3600 } }
 }
 
 describe('ChatGptSession', () => {
@@ -431,51 +425,27 @@ describe('ChatGptSession', () => {
     expect(s.account()).toEqual({ email: 'a@example.com', plan: 'plus', subject: 'user-1' })
   })
 
-  test('refreshes near expiry, one refresh for concurrent callers, and saves the rotation', async () => {
-    let n = 0
-    tokenHandler = async () => {
-      n++
-      await Bun.sleep(30)
-      return { status: 200, body: { access_token: `at-${n}`, refresh_token: `rt-${n}`, expires_in: 3600 } }
-    }
-    const store = memStore(creds({ expiresAt: Date.now() + 2 * 60_000 }))
-    const s = new ChatGptSession(store, noBrowser)
-    const got = await Promise.all([s.token(), s.token(), s.token()])
-    expect(got).toEqual(['at-1', 'at-1', 'at-1'])
-    expect(tokenRequests.length).toBe(1)
-    expect(store.current()?.refreshToken).toBe('rt-1')
-    expect(await s.token()).toBe('at-1')
-    expect(tokenRequests.length).toBe(1)
-  })
+  for (const forced of [false, true]) {
+    const reason = forced ? 'forced refresh with fresh credentials' : 'automatic refresh near expiry'
+    test(`${reason} shares one request and saves the rotated token`, async () => {
+      tokenHandler = rotate
+      const store = memStore(creds(forced ? {} : { expiresAt: Date.now() + 2 * 60_000 }))
+      const s = new ChatGptSession(store, noBrowser)
+      const requests = forced ? [s.refreshNow(), s.refreshNow()] : [s.token(), s.token(), s.token()]
+      expect(await Promise.all(requests)).toEqual(requests.map(() => 'at-1'))
+      expect(store.load()?.refreshToken).toBe('rt-1')
+      expect(await s.token()).toBe('at-1')
+      expect(tokenRequests).toHaveLength(1)
+    })
+  }
 
-  test('refreshNow gets a new token even when the saved one looks fresh, sharing one refresh', async () => {
-    let n = 0
-    tokenHandler = async () => {
-      n++
-      await Bun.sleep(20)
-      return { status: 200, body: { access_token: `at-now-${n}`, refresh_token: `rt-now-${n}`, expires_in: 3600 } }
-    }
-    const store = memStore(creds())
-    const s = new ChatGptSession(store, noBrowser)
-    expect(await Promise.all([s.refreshNow(), s.refreshNow()])).toEqual(['at-now-1', 'at-now-1'])
-    expect(tokenRequests.length).toBe(1)
-    expect(store.current()?.refreshToken).toBe('rt-now-1')
-    expect(await s.token()).toBe('at-now-1')
-  })
-
-  test('refreshNow for a token another refresh already replaced returns the new one without refreshing again', async () => {
-    let n = 0
-    tokenHandler = async () => {
-      n++
-      return { status: 200, body: { access_token: `at-new-${n}`, refresh_token: `rt-new-${n}`, expires_in: 3600 } }
-    }
+  test('a late refusal of an old token reuses the new token', async () => {
+    tokenHandler = rotate
     const s = new ChatGptSession(memStore(creds()), noBrowser)
-    expect(await s.refreshNow('at-old')).toBe('at-new-1')
-    // A second request that was refused with the old token, arriving after the refresh.
-    expect(await s.refreshNow('at-old')).toBe('at-new-1')
+    expect(await s.refreshNow('at-old')).toBe('at-1')
+    expect(await s.refreshNow('at-old')).toBe('at-1')
     expect(tokenRequests.length).toBe(1)
-    // The new token refused too: that one is refreshed.
-    expect(await s.refreshNow('at-new-1')).toBe('at-new-2')
+    expect(await s.refreshNow('at-1')).toBe('at-2')
     expect(tokenRequests.length).toBe(2)
   })
 
@@ -495,7 +465,7 @@ describe('ChatGptSession', () => {
     expect(await codeOf(s.token())).toBe('reauth_required')
     expect(tokenRequests.length).toBe(1)
     expect(s.account()).toBeNull()
-    expect(store.current()).toBeNull()
+    expect(store.load()).toBeNull()
     expect(s.clientId()).toBe('oaiapp_x')
     expect(savedClientId(store)).toBe('oaiapp_x')
 

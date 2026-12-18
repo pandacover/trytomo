@@ -1,6 +1,6 @@
 import { orAfter } from '../bounded'
 import { existsSync, rmSync } from 'node:fs'
-import type { CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
+import type { CallUsage, CanUseTool, FetchFn, HookCallback, HookJSONOutput, McpServerConfig, McpServerStatus, Options, QueryFn, SDKAssistantMessageError, SDKMessage, SDKResultMessage, SDKUserMessage } from './runtime'
 import type { ChatModel } from '@shared/models'
 import { fetchCatalog } from './runtime/catalog'
 import { abortError } from './runtime/client'
@@ -97,10 +97,7 @@ export interface AskRequest {
 
 export class AgentError extends Error {}
 
-/**
- * The session a reply was to resume isn't there to resume from (its file is gone, or lacks the
- * entry the reply's checkpoint names): nothing ran, so the turn can be planned again without it.
- */
+// A missing session or checkpoint fails before dispatch. The host can replan safely.
 export class SessionGone extends AgentError {
   constructor(
     message: string,
@@ -120,16 +117,13 @@ const sessionGone = (e: unknown) => {
 const INTERRUPT_GRACE_MS = 5000
 
 const once = async function* (content: PromptBlock[]): AsyncGenerator<SDKUserMessage> {
-  yield { type: 'user', message: { role: 'user', content: content as SDKUserMessage['message']['content'] }, parent_tool_use_id: null }
+  yield { type: 'user', message: { role: 'user', content }, parent_tool_use_id: null }
 }
 
 const textOf = (content: unknown) =>
   Array.isArray(content) ? content.map((b: { type?: string; text?: string }) => (b.type === 'text' ? (b.text ?? '') : '')).join('') : ''
 
-/**
- * The HTTP status and message of an API error as the runtime words it, e.g. `API Error: 500 The
- * server had an error`, or with a JSON body after the status.
- */
+// The runtime can report a plain message or a JSON body after the status.
 export const apiErrorOf = (text: string): { status: number; message: string | null } | null => {
   const m = /API Error:\s*(\d{3})\b\s*([\s\S]*)/i.exec(text)
   if (!m) return null
@@ -192,32 +186,23 @@ const kindOf = (text: string): SDKAssistantMessageError | null =>
 
 type Failure = { kind: SDKAssistantMessageError; text: string }
 
-/**
- * The message for a query that failed: from its error message if there was one, else from what the
- * runtime threw or the result said. An 'unknown' kind is read from the words (an API 500 can come so).
- */
+// An unknown error can still have a recognizable status or message.
 const explain = (failure: Failure | null, said: string, auth: Auth, model: string, retries = 0) => {
   const detail = failure?.text || said
   const kind = failure?.kind && failure.kind !== 'unknown' ? failure.kind : (kindOf(detail) ?? failure?.kind ?? null)
   return describeFailure(kind, detail, auth, model, retries)
 }
 
-type CallUsage = { input_tokens?: number | null; cache_read_input_tokens?: number | null; cache_creation_input_tokens?: number | null; output_tokens?: number | null }
-
-/** What one model call read (all of its input) and wrote: the session's size after it. */
 const callSize = (u: CallUsage | null | undefined): number | null => {
   if (!u || typeof u.input_tokens !== 'number') return null
   return u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0)
 }
 
-/**
- * The reply's usage. The result sums every model call, so the session's size is the last call's
- * (`lastCall`); without one, a one-call reply's sum is that call.
- */
+// Session size comes from the last call. The result aggregates all calls in the reply.
 const usageOf = (r: SDKResultMessage, cost: number | null, lastCall: number | null = null): Usage => {
   const u = r.usage
   const input = u.input_tokens + u.cache_read_input_tokens + u.cache_creation_input_tokens
-  const thinking = (u as { output_tokens_details?: { thinking_tokens?: number } }).output_tokens_details?.thinking_tokens ?? 0
+  const thinking = u.output_tokens_details?.thinking_tokens ?? 0
   const contextTokens = lastCall ?? (r.num_turns <= 1 ? input + u.output_tokens : null)
   return {
     ...(contextTokens !== null ? { contextTokens } : {}),
@@ -243,11 +228,7 @@ export const failureLine = (content: unknown): string | null => {
   return line ? ellipsize(line, 160) : null
 }
 
-/**
- * Tool results reach the watch as soon as the runtime has them, before the model sees them: a
- * nudge rides along with the result (additionalContext), and a pause stops the reply right there
- * (continue: false). What came for the reply meanwhile (`steer`) rides along the same way.
- */
+// Deliver steering with the tool result before the model can plan another action.
 export const replyHooks = (watch: Watch | null, steer: (() => string | null) | undefined): Options['hooks'] => {
   const answer = (a: HookAnswer, event: 'PostToolUse' | 'PostToolUseFailure'): HookJSONOutput => {
     if (a.stop) return { continue: false, stopReason: a.stop.reason }
@@ -292,11 +273,10 @@ export const unreachableStep = (s: Pick<McpServerStatus, 'name' | 'status' | 'er
 
 // Probe MCP status without consuming the query or starting a model call.
 export const probeMcp = async (query: QueryFn, options: Options, servers: Record<string, McpServerConfig>, timeoutMs = 45_000, pollMs = 300): Promise<McpServerStatus[]> => {
-  let release = () => {}
-  const held = new Promise<void>((r) => (release = r))
+  const held = Promise.withResolvers<void>()
   const abort = new AbortController()
   const prompt = (async function* (): AsyncGenerator<SDKUserMessage> {
-    await held
+    await held.promise
   })()
   const q = query({ prompt, options: { ...options, abortController: abort, persistSession: false, tools: [], maxTurns: 1, mcpServers: servers } }) as AsyncIterable<SDKMessage> &
     StatusQuery & { close?: () => void }
@@ -312,15 +292,14 @@ export const probeMcp = async (query: QueryFn, options: Options, servers: Record
   try {
     if (typeof q.mcpServerStatus !== 'function') throw new Error("This agent runtime can't report MCP servers.")
     const until = Date.now() + timeoutMs
-    let last: McpServerStatus[] = []
     for (;;) {
       if (ended) throw ended
-      last = await q.mcpServerStatus()
+      const last = await q.mcpServerStatus()
       if (!last.some((s) => s.status === 'pending') || Date.now() >= until) return last
       await new Promise((r) => setTimeout(r, pollMs))
     }
   } finally {
-    release()
+    held.resolve()
     abort.abort()
     try {
       q.close?.()
@@ -347,11 +326,11 @@ export interface AgentApi {
 export const makeAgent = (deps: AgentDeps): AgentApi => {
   const base = (auth: Auth): Options => ({
     credentials: auth.kind === 'apiKey' ? { kind: 'apiKey', key: auth.key } : {
-            kind: 'chatgpt',
-            token: deps.chatgptToken,
-            ...(deps.chatgptInvalidate ? { invalidate: deps.chatgptInvalidate } : {}),
-            ...(deps.chatgptRefresh ? { refresh: deps.chatgptRefresh } : {})
-          },
+      kind: 'chatgpt',
+      token: deps.chatgptToken,
+      ...(deps.chatgptInvalidate ? { invalidate: deps.chatgptInvalidate } : {}),
+      ...(deps.chatgptRefresh ? { refresh: deps.chatgptRefresh } : {})
+    },
     sessionsDir: deps.sessionsDir,
     clientApp: deps.clientApp,
     ...(deps.fetch ? { fetch: deps.fetch } : {}),
@@ -424,10 +403,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       }
     }
     const watch = req.watch?.(control) ?? null
-    /**
-     * The user's own servers not known to be up yet. The runtime connects to them while the reply
-     * starts; one that fails gets a step line, so the user knows why its tools didn't come.
-     */
+    // Report each external connection failure once, as servers settle.
     const unsettled = new Set<string>()
     let checking = false
     const checkServers = () => {
@@ -445,7 +421,6 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         .catch(() => undefined)
         .finally(() => (checking = false))
     }
-    /** The size of the session after the reply's latest model call, as that call reported it. */
     let lastCall: number | null = null
     const pausedResult = (result: SDKResultMessage | null): ReplyResult | null => {
       const p = watch?.paused ?? pausing
@@ -540,9 +515,9 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
             }
           } else if (m.type === 'assistant') {
             hooks.checkpoint(m.uuid)
-            lastCall = callSize((m.message as { usage?: CallUsage }).usage) ?? lastCall
+            lastCall = callSize(m.message.usage) ?? lastCall
             // One model call can come as several assistant messages, all with its message id.
-            watch?.step((m.message as { id?: string }).id ?? m.uuid)
+            watch?.step(m.message.id ?? m.uuid)
             if (m.error) failure = { kind: m.error, text: textOf(m.message.content) }
             else if (retries > 0) {
               retries = 0
@@ -561,22 +536,18 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
               if (step) externalCalls.set(b.id, step)
             }
           } else if (m.type === 'user') {
-            // Tool results: a reply stopped after one continues from there.
-            const uuid = (m as { uuid?: string }).uuid
-            if (uuid) hooks.checkpoint(uuid)
+            if (m.uuid) hooks.checkpoint(m.uuid)
             const content = m.message.content
-            if (Array.isArray(content)) {
-              const failed = content.some((b) => b.type === 'tool_result' && b.is_error)
-              activity({ kind: failed ? 'recovery' : 'planning' })
-            }
-            for (const b of Array.isArray(content) ? content : []) {
-              if (b.type === 'tool_result') {
-                if (b.skipped) watch?.skipped?.(b.tool_use_id)
-                else watch?.result(b.tool_use_id, b.content, b.is_error ?? false)
-                if (pendingCalls.delete(b.tool_use_id) && pendingCalls.size === 0) hooks.tool?.(false)
-              }
-              const step = b.type === 'tool_result' ? externalCalls.get(b.tool_use_id) : undefined
-              if (!step || b.type !== 'tool_result') continue
+            if (!Array.isArray(content)) continue
+            const failed = content.some((b) => b.type === 'tool_result' && b.is_error)
+            activity({ kind: failed ? 'recovery' : 'planning' })
+            for (const b of content) {
+              if (b.type !== 'tool_result') continue
+              if (b.skipped) watch?.skipped?.(b.tool_use_id)
+              else watch?.result(b.tool_use_id, b.content, b.is_error ?? false)
+              if (pendingCalls.delete(b.tool_use_id) && pendingCalls.size === 0) hooks.tool?.(false)
+              const step = externalCalls.get(b.tool_use_id)
+              if (!step) continue
               externalCalls.delete(b.tool_use_id)
               if (b.skipped) continue
               // A failed tool says why on its step line, not only that it failed.
@@ -590,9 +561,10 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
         const p = pausedResult(result)
         if (p) return p
         if (abort.signal.aborted) throw abortError()
-        if (resume && sessionGone(e)) throw new SessionGone(errorMessage(e), resume.session)
-        limited(errorMessage(e))
-        throw new AgentError(explain(failure, errorMessage(e), req.auth, req.model, retries))
+        const message = errorMessage(e)
+        if (resume && sessionGone(e)) throw new SessionGone(message, resume.session)
+        limited(message)
+        throw new AgentError(explain(failure, message, req.auth, req.model, retries))
       }
       const p = pausedResult(result)
       if (p) return p
@@ -611,8 +583,7 @@ export const makeAgent = (deps: AgentDeps): AgentApi => {
       if (grace) clearTimeout(grace)
       watch?.end()
       abort.abort()
-      // A cleanup that stalls (a page that never answers) can't keep the reply from ending: its
-      // thread would hold every later message, and Stop couldn't end it either.
+      // A stalled cleanup would otherwise block later replies even after Stop.
       const cleaned = await orAfter(Promise.allSettled(modules.map((m) => m.end?.())), deps.moduleEndMs ?? MODULE_END_MS, 'stalled' as const)
       if (cleaned === 'stalled') console.warn(`A tool set's cleanup took over ${deps.moduleEndMs ?? MODULE_END_MS} ms; the reply ended without waiting for it.`)
     }

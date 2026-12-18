@@ -1,9 +1,16 @@
 import { readFileSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
 
-export function macFieldProvider() {
-  const source = readFileSync(new URL('../src/main/computer/macos.swift', import.meta.url), 'utf8')
-  const section = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end))
-  return `
+export function runSwift(input: string) {
+  const result = spawnSync('swift', ['-swift-version', '5', '-'], { input, encoding: 'utf8', timeout: 90_000 })
+  if (result.status !== 0) throw new Error(result.stderr || result.stdout)
+  return result.stdout.trim()
+}
+
+const source = readFileSync(new URL('../src/main/computer/macos.swift', import.meta.url), 'utf8')
+export const section = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end))
+
+export const syntheticAX = `
 import Foundation
 ${section('struct Failure', 'let outputLock')}
 typealias AXUIElement = Int
@@ -18,28 +25,34 @@ func CFGetTypeID(_ v: Any) -> Int { v is Int ? 1 : 0 }
 func AXUIElementGetTypeID() -> Int { 1 }
 func CFEqual(_ a: Int, _ b: Int) -> Bool { a == b }
 func AXUIElementCreateSystemWide() -> Int { 0 }
+${section('func optionalAttribute(', 'func milliseconds(')}
+`
+
+export function macFieldProvider() {
+  return syntheticAX + `
 func AXUIElementCreateApplication(_ pid: pid_t) -> Int { Int(pid) }
 func CGMainDisplayID() -> Int { 1 }
 func CGDisplayBounds(_ id: Int) -> CGRect { CGRect(x: 0, y: 0, width: 2880, height: 1800) }
 
 var trusted = true, stopped = false, writable = true, ignored = false, timeout = false
-var unsupported = false, truncated = false, stopOnRead = false, switchOnRead = false
+var unsupported = false, truncated = false
 var hit = 12, reads = 0, clock = 0, delay = 0
 var writes: [Int] = []
 var nextHit: Int?
 var ranged = false, missHit = false, selectionEditable = false, delayed = false
-var unreadable = 0, missesAfterWrite = 0, changeAfterWrite = false, editAfterRead = false, editAtSetter = false, overwrites = 0
-var keyEvents = "", switchAfterKey = false, ignoreNextKey = false
-var stopAfterKey = false, delayedKey = false
+var unreadable = 0, missesAfterWrite = 0, changeAfterWrite = false, editAtSetter = false, overwrites = 0
+enum KeyDelivery { case normal, switchFocus, ignored, delayed, stop }
+var delivery = KeyDelivery.normal
+var keyEvents = ""
 var beforeReadback: (() -> Void)?
 func key(_ code: Int, _ flags: [Int], _ value: String) throws {
     precondition(!stopped && tree[0]?["AXFocusedUIElement"] as? Int == 10)
     keyEvents += value
     let prior = tree[10]?["AXValue"] as! String
-    if delayedKey { beforeReadback = { tree[10]?["AXValue"] = prior + value } }
-    else if !ignoreNextKey { tree[10]?["AXValue"] = prior + value }
-    if stopAfterKey { stopped = true }
-    if switchAfterKey { tree[0]?["AXFocusedUIElement"] = 8 }
+    if delivery == .delayed { beforeReadback = { tree[10]?["AXValue"] = prior + value } }
+    else if delivery != .ignored { tree[10]?["AXValue"] = prior + value }
+    if delivery == .stop { stopped = true }
+    if delivery == .switchFocus { tree[0]?["AXFocusedUIElement"] = 8 }
 }
 var target: Object = ["AXRole": "AXTextField", "AXDescription": "Private label", "AXWindow": 2,
     "AXValue": "", "AXEnabled": true, "AXFocused": false, "AXIdentifier": "A"]
@@ -90,8 +103,6 @@ func AXUIElementCopyAttributeValue(_ node: Int, _ key: String, _ out: inout Any?
         precondition(node == 10)
         reads += 1
         if unreadable > 0 { unreadable -= 1; return .cannotComplete }
-        if switchOnRead { tree[1]?["AXFocusedWindow"] = 3 }
-        if stopOnRead { stopped = true }
     }
     if unsupported && key == "AXSubrole" { return .attributeUnsupported }
     if node == 5 && key == "AXChildren" && ranged { return .cannotComplete }
@@ -99,7 +110,6 @@ func AXUIElementCopyAttributeValue(_ node: Int, _ key: String, _ out: inout Any?
     if key == "AXValue" {
         beforeReadback?()
         beforeReadback = nil
-        if editAfterRead { editAfterRead = false; tree[node]?[key] = "Manual edit" }
     }
     return out == nil ? .noValue : .success
 }
@@ -125,7 +135,6 @@ func AXUIElementSetAttributeValue(_ node: Int, _ key: String, _ value: String) -
     else if !ignored { tree[node]?[key] = value }
     return timeout ? .cannotComplete : .success
 }
-${section('func optionalAttribute(', 'func milliseconds(')}
 ${section('struct Frame {', '// ScreenCaptureKit')}
 ${section('struct FieldQuery {', 'func post(')}
 

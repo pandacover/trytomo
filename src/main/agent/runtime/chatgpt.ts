@@ -12,7 +12,6 @@ export const RESOURCE = 'https://api.openai.com/v1'
 export const CALLBACK_PATH = '/auth/callback'
 const AUTHORIZE_PATH = '/api/accounts/authorize'
 const TOKEN_PATH = '/api/accounts/oauth/token'
-// From the OpenID configuration's revocation_endpoint, as the docs give it.
 const REVOKE_PATH = '/oauth/revoke'
 const JWKS_PATH = '/.well-known/jwks.json'
 const PLAN_CLAIM = 'https://api.openai.com/auth'
@@ -96,7 +95,7 @@ const sameString = (a: string, b: string) => {
   return x.length === y.length && timingSafeEqual(x, y)
 }
 
-/** Seconds the access token lives, clamped to 0..1 day. */
+// The token endpoint reports seconds. Limit the stored lifetime to one day.
 const lifetimeMs = (expiresIn: unknown) => {
   const s = typeof expiresIn === 'number' && Number.isFinite(expiresIn) ? expiresIn : 3600
   return Math.min(Math.max(s, 0), 86_400) * 1000
@@ -140,13 +139,7 @@ const tokenRequest = async (deps: AuthDeps, params: Record<string, string>, sign
     if (signal?.aborted) throw err('aborted', 'Sign-in was cancelled.')
     throw err('network', `Could not reach OpenAI: ${(e as Error).message}`)
   }
-  const text = await res.text().catch(() => '')
-  let body: unknown = null
-  try {
-    body = text ? JSON.parse(text) : null
-  } catch {
-    body = null
-  }
+  const body: unknown = await res.json().catch(() => null)
   if (!res.ok) {
     const code = oauthCode(body)
     if (code === 'invalid_client') throw err('invalid_client', "OpenAI rejected Tomo's client id.")
@@ -201,25 +194,17 @@ const fetchKeys = async (deps: AuthDeps, url: string): Promise<Map<string, KeyOb
 /** The key for kid, fetching the set when missing and refetching once on an unknown kid. */
 const keyFor = async (deps: AuthDeps, kid: string): Promise<KeyObject | undefined> => {
   const url = deps.jwksUrl ?? `${base(deps)}${JWKS_PATH}`
-  let entry = keyCaches.get(url)
-  if (!entry) {
-    entry = { keys: new Map(), pending: null }
-    keyCaches.set(url, entry)
-  }
+  const entry = keyCaches.get(url) ?? { keys: new Map<string, KeyObject>(), pending: null }
   const hit = entry.keys.get(kid)
   if (hit) return hit
   // Concurrent misses share one fetch.
-  const e = entry
-  const pending =
-    e.pending ??
-    (e.pending = fetchKeys(deps, url)
-      .then((keys) => {
-        e.keys = keys
-        return keys
-      })
-      .finally(() => {
-        e.pending = null
-      }))
+  keyCaches.set(url, entry)
+  const pending = entry.pending ??= fetchKeys(deps, url)
+    .then(keys => {
+      entry.keys = keys
+      return keys
+    })
+    .finally(() => { entry.pending = null })
   return (await pending).get(kid)
 }
 
@@ -320,13 +305,7 @@ const listenWithFallback = async (port: number): Promise<Server> => {
     return await listen(port)
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
-    if (port !== 0 && (code === 'EADDRINUSE' || code === 'EACCES')) {
-      try {
-        return await listen(0)
-      } catch (e2) {
-        throw err('port_in_use', `Could not listen for the sign-in: ${(e2 as Error).message}`)
-      }
-    }
+    if (port !== 0 && (code === 'EADDRINUSE' || code === 'EACCES')) return listenWithFallback(0)
     throw err('port_in_use', `Could not listen for the sign-in: ${(e as Error).message}`)
   }
 }
@@ -384,8 +363,7 @@ export const signIn = async (
     const timer = setTimeout(() => reject(err('timeout', 'Sign-in timed out.')), o.timeoutMs ?? 5 * 60_000)
     const onAbort = () => reject(err('aborted', 'Sign-in was cancelled.'))
     o.signal?.addEventListener('abort', onAbort, { once: true })
-    // Cancelled while the server was starting (the await above): the listener came too late to hear
-    // it, and the wait would hold the port until the timeout.
+    // An abort during listenWithFallback predates this listener.
     if (o.signal?.aborted) onAbort()
     cleanup = () => {
       cleanup = () => {}
@@ -513,10 +491,7 @@ export const revoke = async (deps: AuthDeps, c: ChatGptCredentials): Promise<boo
   }
 }
 
-/**
- * Persists credentials. save(null) clears the tokens but keeps the last issued client id,
- * which clientId() returns (see the note at the top of this file).
- */
+// save(null) drops the tokens but retains the issued client ID for reauthorization.
 export interface CredentialStore {
   load(): ChatGptCredentials | null
   save(c: ChatGptCredentials | null): void
@@ -544,18 +519,20 @@ export class ChatGptSession {
     this.lastClientId = this.creds?.clientId ?? store.clientId?.() ?? null
   }
 
-  /** A valid access token, refreshed when it expires within 5 minutes (one refresh at a time). Throws ChatGptAuthError('reauth_required') when signed out or the refresh token is dead. */
-  async token(): Promise<string> {
+  private signedIn() {
     if (this.dead) throw this.dead
-    const c = this.creds
-    if (!c || !c.accessToken) throw err('reauth_required', 'Not signed in to ChatGPT.')
+    if (!this.creds?.accessToken) throw err('reauth_required', 'Not signed in to ChatGPT.')
+    return this.creds
+  }
+
+  async token(): Promise<string> {
+    const c = this.signedIn()
     if (!hasScope(c.scope, PLAN_SCOPE)) throw err('plan_not_granted', 'ChatGPT plan usage was not granted.')
     const now = nowOf(this.deps)
     if (now + REFRESH_MARGIN_MS < c.expiresAt) return c.accessToken
-    const stillValid = now < c.expiresAt
 
     if (!this.refreshing && now < this.retryAt) {
-      if (stillValid) return c.accessToken
+      if (now < c.expiresAt) return c.accessToken
       throw this.lastError ?? err('network', 'Could not refresh the ChatGPT sign-in.')
     }
     try {
@@ -571,9 +548,7 @@ export class ChatGptSession {
 
   // Concurrent 401s share a refresh. A late 401 for a replaced token reuses the current token.
   async refreshNow(stale?: string): Promise<string> {
-    if (this.dead) throw this.dead
-    const c = this.creds
-    if (!c || !c.accessToken) throw err('reauth_required', 'Not signed in to ChatGPT.')
+    const c = this.signedIn()
     if (stale !== undefined && c.accessToken !== stale && !this.refreshing) return c.accessToken
     const pending = this.refreshing ??= this.runRefresh(c)
     try {

@@ -7,15 +7,15 @@ import {
   sessionFile,
   tool,
   type CanUseTool,
-  type Hooks,
-  type SDKMessage,
-  type SDKResultMessage
+  type HookCallback,
+  type Options,
+  type SDKMessage
 } from '../src/main/agent/runtime'
 import { useTempDirs } from './kit'
-import { ask, assistants, call, calls, fakeApi, hanging, httpError, opts, run, sse, text, textEvents, toolResults, type Req, type Responder } from './fakeResponses'
+import { allow, ask, assistants, call, calls, echoServer, fakeApi, hanging, httpError, opts, run, sse, text, textEvents, toolResults, type Req, type Responder } from './fakeResponses'
 
 const resultOf = (msgs: SDKMessage[]) => {
-  const r = msgs.filter((m): m is SDKResultMessage => m.type === 'result')
+  const r = msgs.filter(m => m.type === 'result')
   expect(r).toHaveLength(1)
   return r[0]!
 }
@@ -23,20 +23,14 @@ const outputText = (o: unknown) => (typeof o === 'string' ? o : JSON.stringify(o
 const outputsIn = (req: Req) => (req.body.input as Array<Record<string, unknown>>).filter((i) => i.type === 'function_call_output')
 const toolNames = (req: Req) => ((req.body.tools ?? []) as Array<{ name: string }>).map((t) => t.name)
 
-const echoServer = (ran: string[] = []) =>
-  createSdkMcpServer({
-    name: 'srv',
-    tools: [
-      tool('echo', 'Echoes the text back', { text: z.string() }, async ({ text }) => {
-        ran.push(text)
-        return { content: [{ type: 'text', text: `echo: ${text}` }] }
-      })
-    ]
-  })
-
-const allow: CanUseTool = async () => ({ behavior: 'allow' })
-
 const { tempDir } = useTempDirs('tomo-runtime-')
+
+async function runEcho(value: string, id: string, options: Pick<Options, 'canUseTool' | 'hooks' | 'maxTurns'>, ...responses: Response[]) {
+  const ran: string[] = []
+  const api = fakeApi(call('mcp__srv__echo', { text: value }, id), ...responses)
+  const msgs = await run(`echo ${value}`, opts(api.fetch, { mcpServers: { srv: echoServer(ran) }, canUseTool: allow, ...options }))
+  return { ran, api, msgs }
+}
 
 describe('streaming', () => {
   test('text streams as deltas, then an assistant message and a priced success result; the request is well formed', async () => {
@@ -115,19 +109,13 @@ describe('tools', () => {
   })
 
   test('an in-process MCP tool runs after canUseTool, and its output goes back as function_call_output', async () => {
-    const ran: string[] = []
     const asked: Array<{ name: string; input: Record<string, unknown>; id: string }> = []
-    const api = fakeApi(call('mcp__srv__echo', { text: 'ping' }, 'call_a'), text('Done.'))
-    const msgs = await run(
-      'echo ping',
-      opts(api.fetch, {
-        mcpServers: { srv: echoServer(ran) },
-        canUseTool: async (name, input, { toolUseID }) => {
-          asked.push({ name, input, id: toolUseID })
-          return { behavior: 'allow' }
-        }
-      })
-    )
+    const { ran, api, msgs } = await runEcho('ping', 'call_a', {
+      canUseTool: async (name, input, { toolUseID }) => {
+        asked.push({ name, input, id: toolUseID })
+        return { behavior: 'allow' }
+      }
+    }, text('Done.'))
 
     expect(asked).toEqual([{ name: 'mcp__srv__echo', input: { text: 'ping' }, id: 'call_a' }])
     expect(ran).toEqual(['ping'])
@@ -215,9 +203,9 @@ describe('canUseTool', () => {
   })
 
   test('a denial is an error tool_result, and the model is told why', async () => {
-    const ran: string[] = []
-    const api = fakeApi(call('mcp__srv__echo', { text: 'x' }, 'call_d'), text('OK, I will not.'))
-    const msgs = await run('echo x', opts(api.fetch, { mcpServers: { srv: echoServer(ran) }, canUseTool: async () => ({ behavior: 'deny', message: 'Not allowed here.' }) }))
+    const { ran, api, msgs } = await runEcho('x', 'call_d', {
+      canUseTool: async () => ({ behavior: 'deny', message: 'Not allowed here.' })
+    }, text('OK, I will not.'))
 
     expect(ran).toEqual([])
     expect(toolResults(msgs)).toEqual([{ type: 'tool_result', tool_use_id: 'call_d', content: [{ type: 'text', text: 'Not allowed here.' }], is_error: true }])
@@ -226,12 +214,9 @@ describe('canUseTool', () => {
   })
 
   test('a denial with interrupt ends the query after the tool result', async () => {
-    const ran: string[] = []
-    const api = fakeApi(call('mcp__srv__echo', { text: 'x' }, 'call_i'))
-    const msgs = await run(
-      'echo x',
-      opts(api.fetch, { mcpServers: { srv: echoServer(ran) }, canUseTool: async () => ({ behavior: 'deny', message: 'Stopped.', interrupt: true }) })
-    )
+    const { ran, api, msgs } = await runEcho('x', 'call_i', {
+      canUseTool: async () => ({ behavior: 'deny', message: 'Stopped.', interrupt: true })
+    })
 
     expect(ran).toEqual([])
     expect(api.requests).toHaveLength(1)
@@ -241,25 +226,18 @@ describe('canUseTool', () => {
 })
 
 describe('hooks', () => {
+  const post = (callback: HookCallback) => ({ PostToolUse: [{ hooks: [callback] }] })
+
   test('PostToolUse additionalContext rides along with the tool output as a system reminder', async () => {
     const seen: Array<{ tool: string; response: unknown }> = []
-    const hooks: Hooks = {
-      PostToolUse: [
-        {
-          hooks: [
-            async (input) => {
-              if (input.hook_event_name === 'PostToolUse') seen.push({ tool: input.tool_name, response: input.tool_response })
-              return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'Remember the plan.' } }
-            }
-          ]
-        }
-      ]
-    }
-    const api = fakeApi(call('mcp__srv__echo', { text: 'y' }, 'call_h'), text('Fine.'))
-    const msgs = await run('echo y', opts(api.fetch, { mcpServers: { srv: echoServer() }, canUseTool: allow, hooks }))
+    const hooks = post(async input => {
+      if (input.hook_event_name === 'PostToolUse') seen.push({ tool: input.tool_name, response: input.tool_response })
+      return { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'Remember the plan.' } }
+    })
+    const { api, msgs } = await runEcho('y', 'call_h', { hooks }, text('Fine.'))
 
     expect(seen).toHaveLength(1)
-    expect(seen[0]!.tool).toBe('mcp__srv__echo')
+    expect(seen[0]).toMatchObject({ tool: 'mcp__srv__echo', response: { content: [{ type: 'text', text: 'echo: y' }] } })
     expect(outputsIn(api.requests[1]!)).toEqual([
       { type: 'function_call_output', call_id: 'call_h', output: 'echo: y\n\n<system-reminder>\nRemember the plan.\n</system-reminder>' }
     ])
@@ -269,10 +247,8 @@ describe('hooks', () => {
   })
 
   test('continue: false stops the reply after the tool', async () => {
-    const ran: string[] = []
-    const hooks: Hooks = { PostToolUse: [{ hooks: [async () => ({ continue: false, stopReason: 'Hook said stop.' })] }] }
-    const api = fakeApi(call('mcp__srv__echo', { text: 'z' }, 'call_s'))
-    const msgs = await run('echo z', opts(api.fetch, { mcpServers: { srv: echoServer(ran) }, canUseTool: allow, hooks }))
+    const hooks = post(async () => ({ continue: false, stopReason: 'Hook said stop.' }))
+    const { ran, api, msgs } = await runEcho('z', 'call_s', { hooks })
 
     expect(ran).toEqual(['z'])
     expect(api.requests).toHaveLength(1)
@@ -332,67 +308,51 @@ describe('retries', () => {
   afterEach(() => {
     for (const k of Object.keys(short)) saved[k] === undefined ? delete process.env[k] : (process.env[k] = saved[k])
   })
-  test('a 500 is retried, and the reply succeeds once', async () => {
-    const api = fakeApi(httpError(500, { code: null, message: 'boom', type: 'server_error' }, { 'retry-after': '0.01' }), text('Recovered'))
-    const msgs = await run('hi', opts(api.fetch))
-
+  const retry = async (first: Responder, includePartialMessages = false) => {
+    const api = fakeApi(first, text('Recovered'))
+    const msgs = await run('hi', opts(api.fetch, { includePartialMessages }))
     expect(api.requests).toHaveLength(2)
-    expect(msgs.filter((m) => m.type === 'system' && m.subtype === 'api_retry')).toHaveLength(1)
     expect(assistants(msgs)).toHaveLength(1)
     expect(resultOf(msgs)).toMatchObject({ subtype: 'success', is_error: false, result: 'Recovered' })
+    const retries = msgs.filter(m => m.type === 'system' && m.subtype === 'api_retry')
+    expect(retries).toHaveLength(1)
+    return retries[0]
+  }
+
+  test('a 500 is retried, and the reply succeeds once', async () => {
+    await retry(httpError(500, { code: null, message: 'boom', type: 'server_error' }, { 'retry-after': '0.01' }))
   })
 
   test('a stream cut off before any text is retried', async () => {
-    const api = fakeApi(sse(textEvents([], { complete: false })), text('Second try'))
-    const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
-
-    expect(api.requests).toHaveLength(2)
-    expect(msgs.filter((m) => m.type === 'system' && m.subtype === 'api_retry')).toHaveLength(1)
-    expect(resultOf(msgs)).toMatchObject({ subtype: 'success', is_error: false, result: 'Second try' })
-  })
-
-  test('a stream cut off after text streamed continues from where it stopped, as one message', async () => {
-    const api = fakeApi(sse(textEvents(['Half ', 'way'], { complete: false })), text(' there.'))
-    const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
-
-    expect(api.requests).toHaveLength(2)
-    // The second call carries what was shown, and asks the model to go on from it.
-    const input = api.requests[1]!.body.input as Array<Record<string, any>>
-    expect(input.at(-2)).toMatchObject({ role: 'assistant', content: [{ type: 'output_text', text: 'Half way' }] })
-    expect(input.at(-1)).toMatchObject({ role: 'developer' })
-    const deltas = msgs.flatMap((m) => (m.type === 'stream_event' && m.event.type === 'content_block_delta' ? [m.event.delta.text] : []))
-    expect(deltas.join('')).toBe('Half way there.')
-    expect(msgs.filter((m) => m.type === 'stream_event' && m.event.type === 'content_block_start')).toHaveLength(1)
-    expect(resultOf(msgs)).toMatchObject({ subtype: 'success', is_error: false, result: 'Half way there.' })
-  })
-
-  test('a continuation that starts over is not shown twice', async () => {
-    const api = fakeApi(sse(textEvents(['Half ', 'way'], { complete: false })), text('Half ', 'way', ' there.'))
-    const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
-
-    const deltas = msgs.flatMap((m) => (m.type === 'stream_event' && m.event.type === 'content_block_delta' ? [m.event.delta.text] : []))
-    expect(deltas.join('')).toBe('Half way there.')
-    expect(resultOf(msgs)).toMatchObject({ is_error: false, result: 'Half way there.' })
+    await retry(sse(textEvents([], { complete: false })), true)
   })
 
   test('a stream that goes quiet is dropped and tried again', async () => {
-    const api = fakeApi(hanging(textEvents([], { complete: false }).slice(0, 1)), text('Back'))
-    const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
-
-    expect(api.requests).toHaveLength(2)
-    expect(msgs.find((m) => m.type === 'system' && m.subtype === 'api_retry')).toMatchObject({ error: expect.stringContaining('went quiet') })
-    expect(resultOf(msgs)).toMatchObject({ is_error: false, result: 'Back' })
+    const event = await retry(hanging(textEvents([], { complete: false }).slice(0, 1)), true)
+    expect(event).toMatchObject({ error: expect.stringContaining('went quiet') })
   })
 
   test('a server that never answers is given up on and the request goes again', async () => {
-    const never: Responder = (req) =>
-      new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))))
-    const api = fakeApi(never, text('Answered'))
-    const msgs = await run('hi', opts(api.fetch))
-
-    expect(api.requests).toHaveLength(2)
-    expect(resultOf(msgs)).toMatchObject({ is_error: false, result: 'Answered' })
+    await retry(req => new Promise((_, reject) => req.signal?.addEventListener('abort', () => reject(req.signal?.reason))))
   })
+
+  for (const restart of [false, true]) {
+    test(restart ? 'a continuation that starts over is not shown twice' : 'a cut stream continues as one message', async () => {
+      const partial = ['Half ', 'way']
+      const continuation = restart ? [...partial, ' there.'] : [' there.']
+      const api = fakeApi(sse(textEvents(partial, { complete: false })), text(...continuation))
+      const msgs = await run('hi', opts(api.fetch, { includePartialMessages: true }))
+
+      expect(api.requests).toHaveLength(2)
+      const input = api.requests[1]!.body.input
+      expect(input.at(-2)).toMatchObject({ role: 'assistant', content: [{ type: 'output_text', text: 'Half way' }] })
+      expect(input.at(-1)).toMatchObject({ role: 'developer' })
+      const events = msgs.flatMap(m => m.type === 'stream_event' ? [m.event] : [])
+      expect(events.filter(e => e.type === 'content_block_start')).toHaveLength(1)
+      expect(events.filter(e => e.type === 'content_block_delta').map(e => e.delta.text).join('')).toBe('Half way there.')
+      expect(resultOf(msgs)).toMatchObject({ subtype: 'success', is_error: false, result: 'Half way there.' })
+    })
+  }
 
   test('a ChatGPT token refused as expired is refreshed once and the request goes again', async () => {
     let token = 'old'
@@ -467,12 +427,7 @@ describe('errors', () => {
 })
 
 describe('stopping', () => {
-  const started = () =>
-    hanging([
-      { type: 'response.created', response: { id: 'resp_h', status: 'in_progress', output: [] } },
-      { type: 'response.content_part.added', output_index: 0, content_index: 0, part: { type: 'output_text', text: '' } },
-      { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'Thinking about' }
-    ])
+  const started = () => hanging(textEvents(['Thinking about'], { complete: false }))
 
   test('interrupt() mid-stream ends with error_during_execution', async () => {
     const api = fakeApi(started())
@@ -490,26 +445,16 @@ describe('stopping', () => {
   test('aborting the abortController throws an AbortError', async () => {
     const api = fakeApi(started())
     const abortController = new AbortController()
-    const q = query({ prompt: ask('hi'), options: opts(api.fetch, { includePartialMessages: true, abortController }) })
     const msgs: SDKMessage[] = []
-    let thrown: unknown = null
-    try {
-      for await (const m of q) {
-        msgs.push(m)
-        if (m.type === 'stream_event' && m.event.type === 'content_block_delta') abortController.abort()
-      }
-    } catch (e) {
-      thrown = e
-    }
-
-    expect((thrown as Error | null)?.name).toBe('AbortError')
-    expect(msgs.some((m) => m.type === 'result')).toBe(false)
+    await expect(run('hi', opts(api.fetch, { includePartialMessages: true, abortController }), m => {
+      msgs.push(m)
+      if (m.type === 'stream_event' && m.event.type === 'content_block_delta') abortController.abort()
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(msgs.some(m => m.type === 'result')).toBe(false)
   })
 
   test('maxTurns: 1 ends a reply that calls a tool with error_max_turns', async () => {
-    const ran: string[] = []
-    const api = fakeApi(call('mcp__srv__echo', { text: 'once' }, 'call_m'), text('never'))
-    const msgs = await run('echo once', opts(api.fetch, { mcpServers: { srv: echoServer(ran) }, canUseTool: allow, maxTurns: 1 }))
+    const { ran, api, msgs } = await runEcho('once', 'call_m', { maxTurns: 1 }, text('never'))
 
     expect(api.requests).toHaveLength(1)
     expect(ran).toEqual(['once'])
@@ -536,24 +481,23 @@ describe('ChatGPT sign-in requests', () => {
 
   test("a refused parameter shows OpenAI's own message and the parameter, not just the status", async () => {
     const api = fakeApi(
-      httpError(400, { code: 'subscription_sharing_unsupported_capability', message: 'This parameter is not supported with ChatGPT tokens.', type: 'invalid_request_error', param: 'truncation' } as never)
+      httpError(400, { code: 'subscription_sharing_unsupported_capability', message: 'This parameter is not supported with ChatGPT tokens.', type: 'invalid_request_error', param: 'truncation' })
     )
     const msgs = await run('hi', opts(api.fetch, { credentials: chatgpt }))
     expect(resultOf(msgs).result).toBe('API Error: 400 This parameter is not supported with ChatGPT tokens. (parameter: truncation)')
   })
 
   test('a `detail` body and a plain-text body are shown as they are', async () => {
-    const detail = fakeApi(new Response(JSON.stringify({ detail: 'Unsupported model for this plan.' }), { status: 400, headers: { 'content-type': 'application/json' } }))
-    expect(resultOf(await run('hi', opts(detail.fetch, { credentials: chatgpt }))).result).toBe('API Error: 400 Unsupported model for this plan.')
-
-    const list = fakeApi(new Response(JSON.stringify({ detail: [{ msg: 'field required' }, { msg: 'bad value' }] }), { status: 400 }))
-    expect(resultOf(await run('hi', opts(list.fetch, { credentials: chatgpt }))).result).toBe('API Error: 400 field required; bad value')
-
-    const plain = fakeApi(new Response('Bad request from upstream', { status: 400 }))
-    expect(resultOf(await run('hi', opts(plain.fetch, { credentials: chatgpt }))).result).toBe('API Error: 400 Bad request from upstream')
-
-    const empty = fakeApi(new Response('', { status: 400 }))
-    expect(resultOf(await run('hi', opts(empty.fetch, { credentials: chatgpt }))).result).not.toBe('API Error: 400 400')
+    const error = async (body: string, headers?: Record<string, string>) => {
+      const api = fakeApi(new Response(body, { status: 400, headers }))
+      return resultOf(await run('hi', opts(api.fetch, { credentials: chatgpt }))).result
+    }
+    const detail = JSON.stringify({ detail: 'Unsupported model for this plan.' })
+    expect(await error(detail, { 'content-type': 'application/json' })).toBe('API Error: 400 Unsupported model for this plan.')
+    const list = JSON.stringify({ detail: [{ msg: 'field required' }, { msg: 'bad value' }] })
+    expect(await error(list)).toBe('API Error: 400 field required; bad value')
+    expect(await error('Bad request from upstream')).toBe('API Error: 400 Bad request from upstream')
+    expect(await error('')).toBe('API Error: 400 No details were given.')
   })
 })
 

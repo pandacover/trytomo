@@ -228,9 +228,8 @@ public static class TomoDesktop
             return new { field = report.Response(status) };
         }
         if (action.kind == "verify") return new { verification = Verify(action.expect) };
-        if (action.kind == "look_at_screen") return new { frame = Perform(action) };
         try {
-            Arm();
+            if (action.kind != "look_at_screen") Arm();
             return new { frame = Perform(action) };
         } catch { Disarm(); throw; }
     }
@@ -246,14 +245,11 @@ public static class TomoDesktop
             int remaining = Math.Max(0, 1000 - (int)clock.ElapsedMilliseconds);
             int index = WaitHandle.WaitAny(handles, Math.Min(wait, remaining));
             stop.Token.ThrowIfCancellationRequested();
-            if (index == 0 && clock.ElapsedMilliseconds < 1000) {
-                wait = 32;
-                continue;
-            }
+            wait = 32;
+            if (index == 0 && clock.ElapsedMilliseconds < 1000) continue;
             if (!Busy()) return;
             if (clock.ElapsedMilliseconds >= 1000)
                 throw new Exception("Input sent. The foreground app is still busy. Check the screen before continuing.");
-            wait = 32;
         }
     }
 
@@ -578,6 +574,14 @@ public static class TomoDesktop
             return direct != null ? field.GetCurrentPropertyValue(ValuePattern.ValueProperty, true) as string :
                 text.DocumentRange.GetText(-1);
         }
+
+        public string CheckPrior(FieldBinding target, Stopwatch clock)
+        {
+            var value = Read();
+            if (value == null || clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
+            if (value != target.query.expected_value) return "value_mismatch";
+            return target.window == GetForegroundWindow() ? null : "stale";
+        }
     }
 
     static string CheckProtection(AutomationElement field)
@@ -753,18 +757,14 @@ public static class TomoDesktop
                     if (current.process <= 0 || current.fieldId == null || current.fieldId.Length == 0) return "incomplete";
                 }
                 FieldAccess access;
-                var failure = ValidateField(current, clock, false, out access);
+                var failure = ValidateField(current, clock, false, out access) ?? access.CheckPrior(current, clock);
                 if (failure != null) return failure;
-                var prior = access.Read();
-                if (prior == null || clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
-                if (prior != query.expected_value) return "value_mismatch";
-                if (current.window != GetForegroundWindow()) return "stale";
                 if (!write) return "ready";
                 // A slow value read can straddle a document switch in the
                 // same window. Check the bound ancestry before the last read.
                 failure = CheckContext(current, clock);
                 if (failure != null) return failure;
-                if (prior == action.text) return "written";
+                if (query.expected_value == action.text) return "written";
 
                 try {
                     if (access.direct == null) {
@@ -773,12 +773,8 @@ public static class TomoDesktop
                     } else {
                         // UIA has SetValue(string), no atomic compare-and-set.
                         // A fresh read catches a stale first value snapshot.
-                        failure = CheckProtection(current.element);
+                        failure = CheckProtection(current.element) ?? access.CheckPrior(current, clock);
                         if (failure != null) return failure;
-                        var finalValue = access.Read();
-                        if (finalValue == null || clock.ElapsedMilliseconds >= FieldTimeoutMs) return "incomplete";
-                        if (finalValue != prior) return "value_mismatch";
-                        if (current.window != GetForegroundWindow()) return "stale";
                         cancellation.ThrowIfCancellationRequested();
                         report.method = "direct";
                         access.direct.SetValue(action.text);

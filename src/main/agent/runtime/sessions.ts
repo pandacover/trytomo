@@ -131,7 +131,7 @@ export const INTERRUPTED_RUNNING =
 export const KEEP_IMAGES = 4
 export const IMAGE_OMITTED = '[screenshot omitted — taken earlier]'
 
-const hasImage = (i: Item) => i.type === 'function_call_output' && Array.isArray(i.output) && (i.output as Item[]).some((p) => p.type === 'input_image')
+export const hasImage = (i: Item) => i.type === 'function_call_output' && Array.isArray(i.output) && (i.output as Item[]).some((p) => p.type === 'input_image')
 
 // Remove old screenshots in batches to keep the prompt prefix cacheable. Preserve originals for export.
 export const withRecentImages = (items: Item[], keep = KEEP_IMAGES): Item[] => {

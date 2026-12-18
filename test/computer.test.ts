@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, mock, test } from 'bun:test'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { TimedOut } from '../src/main/bounded'
@@ -44,8 +44,24 @@ function fixture(...responses: Responder[]) {
     open: async stop => { takeover = stop; return desktop },
     onText: delta => { answer += delta }
   }
+  async function log(platform = 'fixture') {
+    request.diagnostics = await createDiagnostics(platform, tempDir())
+    return request.diagnostics
+  }
+  const output = (index = -1) => api.requests.at(index)!.body.input.at(-1).output
   return {
-    request, desktop, sent, controller, api, frame,
+    request, desktop, sent, controller, api, frame, log, output,
+    kinds: () => sent.map(a => a.kind),
+    screenshotResult(index?: number) {
+      const result = output(index)
+      expect(result.at(-1).type).toBe('input_image')
+      return result
+    },
+    async runLogged(platform?: string) {
+      const diagnostics = await log(platform)
+      await runComputer(request)
+      return events(diagnostics)
+    },
     run: () => runComputer(request),
     takeover: () => takeover(),
     closed: () => closed,
@@ -53,7 +69,7 @@ function fixture(...responses: Responder[]) {
   }
 }
 
-test('both desktops keep guidance for continuing existing work after a screenshot or a stalled batch', async () => {
+test('desktop requests keep navigation and continuation guidance after a screenshot or a stalled batch', async () => {
   for (const platform of ['macos', 'windows'] as const) {
     const f = fixture(look(), batch(
       { kind: 'click', x: 50, y: 50, expect: { focus: 'Name' } },
@@ -62,32 +78,19 @@ test('both desktops keep guidance for continuing existing work after a screensho
     f.request.open = async () => ({ ...f.desktop, platform, verify: async () => mismatch })
     await f.run()
     expect(f.api.requests).toHaveLength(3)
-    expect(f.api.requests[2]!.body.input.at(-1).output[0].text).toContain('Skipped 1')
+    expect(f.output(2)[0].text).toContain('Skipped 1')
     for (const { body } of f.api.requests) {
-      expect(body.instructions).toContain('inspect an existing example')
-      expect(body.instructions).toContain('first unfinished')
-      expect(body.instructions).toMatch(/reversible change.*[Vv]erify/)
-      expect(body.instructions).toContain('specific question')
+      const prompt = body.instructions
+      for (const phrase of ['inspect an existing example', 'first unfinished', 'specific question',
+        'unlabeled icons', 'right name before launching', 'account or profile', 'expect.focus', 'mode: "observe"'])
+        expect(prompt).toContain(phrase)
+      expect(prompt).toMatch(/reversible change.*[Vv]erify/)
+      expect(prompt).toMatch(/mid-transition.*target or its position uncertain.*look_at_screen again/)
+      if (platform === 'windows') {
+        for (const phrase of ['Windows Search', 'Alt+Tab', 'Win+S', 'Win+Tab', 'process name without .exe'])
+          expect(prompt).toContain(phrase)
+      }
     }
-  }
-})
-
-test('each model request gets Windows navigation and verification advice', async () => {
-  const f = fixture(look(), text('Ready.'))
-  await f.run()
-  for (const { body } of f.api.requests) {
-    const prompt = body.instructions
-    expect(prompt).toContain('unlabeled icons')
-    expect(prompt).toContain('Windows Search')
-    expect(prompt).toContain('right name before launching')
-    expect(prompt).toContain('account or profile')
-    expect(prompt).toContain('Alt+Tab')
-    expect(prompt).toContain('Win+S')
-    expect(prompt).toContain('Win+Tab')
-    expect(prompt).toContain('expect.focus')
-    expect(prompt).toContain('process name without .exe')
-    expect(prompt).toContain('mode: "observe"')
-    expect(prompt).toMatch(/mid-transition.*target or its position uncertain.*look_at_screen again/)
   }
 })
 
@@ -102,13 +105,12 @@ test('the Mac desktop gets Spotlight guidance, Command shortcuts and exact focus
     expect(body.instructions).toContain('Cmd+Space')
     expect(body.instructions).toContain('mode: "transition", application: "Spotlight", role: "text_field"')
     expect(body.instructions).toContain('Cmd+Tab')
-    expect(body.instructions).toMatch(/mid-transition.*target or its position uncertain.*look_at_screen again/)
     expect(body.instructions).not.toMatch(/Win\+|Windows Search/)
     expect(JSON.stringify(body.tools)).toContain('Cmd+Space')
   }
   expect(f.sent[1]).toEqual({ kind: 'press_keys', keys: ['cmd', 'space'] })
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen', 'type_text', 'look_at_screen'])
-  expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 1')
+  expect(f.kinds()).toEqual(['look_at_screen', 'press_keys', 'look_at_screen', 'type_text', 'look_at_screen'])
+  expect(f.output()[0].text).toContain('Skipped 1')
 })
 
 test('a confirmed overlay transition allows typing before a single screenshot', async () => {
@@ -140,7 +142,7 @@ test('a confirmed overlay transition allows typing before a single screenshot', 
     { kind: 'look_at_screen' }
   ])
   expect(f.api.requests).toHaveLength(2)
-  expect(f.api.requests[1]!.body.input.at(-1).output[0].text).toContain('confirmed')
+  expect(f.output(1)[0].text).toContain('confirmed')
 })
 
 test('only matching evidence of a changed destination allows a transition, with private strings kept local', async () => {
@@ -162,16 +164,13 @@ test('only matching evidence of a changed destination allows a transition, with 
       { kind: 'press_keys', combo: 'Win+S', expect: target },
       { kind: 'type_text', text: 'Private query' }
     ), text('Stopped.'))
-    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
     f.desktop.verify = async () => ({ ...result, observed: 'Private observed name' })
-    await f.run()
-    expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
-    const output = f.api.requests.at(-1)!.body.input.at(-1).output
+    const rows = await f.runLogged()
+    expect(f.kinds()).toEqual(['press_keys', 'look_at_screen'])
+    const output = f.screenshotResult()
     const outcome = result.outcome === 'contradicted' ? 'contradicted' : 'unknown'
     expect(output[0].text).toContain(outcome)
     expect(output[0].text).toContain('Skipped 1')
-    expect(output.at(-1).type).toBe('input_image')
-    const rows = events(log)
     expect(rows.find(r => r.event === 'desktop.verify')).toMatchObject({
       expected: ['mode', 'application', 'role', 'editable', 'focused'], result: { outcome }
     })
@@ -191,7 +190,7 @@ test('same-window checks compare semantic state including false and require wind
   }
   await f.run()
   expect(checks).toEqual([check, check, check])
-  expect(f.sent.map(a => a.kind)).toEqual([
+  expect(f.kinds()).toEqual([
     'press_keys', 'press_keys', 'look_at_screen', 'press_keys', 'look_at_screen', 'press_keys', 'look_at_screen'
   ])
 })
@@ -201,20 +200,17 @@ test('observe waits for readiness, skips queued actions and returns a single scr
     { kind: 'press_keys', combo: 'Win+S', expect: { mode: 'observe' } },
     { kind: 'type_text', text: 'Private query' }
   ), text('Stopped.'))
-  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
-  let waits = 0, checks = 0
-  f.desktop.waitForUpdate = async () => { waits++ }
-  f.desktop.verify = async () => { checks++; return matched }
-  await f.run()
-  expect(waits).toBe(1)
-  expect(checks).toBe(0)
-  expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
+  f.desktop.waitForUpdate = mock(async () => {})
+  f.desktop.verify = mock(async () => matched)
+  const rows = await f.runLogged()
+  expect(f.desktop.waitForUpdate).toHaveBeenCalledTimes(1)
+  expect(f.desktop.verify).not.toHaveBeenCalled()
+  expect(f.kinds()).toEqual(['press_keys', 'look_at_screen'])
   expect(f.api.requests).toHaveLength(2)
-  const output = f.api.requests[1]!.body.input.at(-1).output
+  const output = f.screenshotResult(1)
   expect(output[0].text).toContain('Skipped 1')
   expect(output[0].text).not.toMatch(/verified|confirmed/)
-  expect(output.at(-1).type).toBe('input_image')
-  expect(events(log).find(r => r.event === 'tool.result').status).toBe('ok')
+  expect(rows.find(r => r.event === 'tool.result').status).toBe('ok')
 })
 
 test('observe without screenshot permission sends no input', async () => {
@@ -222,11 +218,17 @@ test('observe without screenshot permission sends no input', async () => {
   f.request.permissions.screenshots = false
   await f.run()
   expect(f.sent).toEqual([])
-  expect(f.api.requests[1]!.body.input.at(-1).output).toContain('screenshot permission')
+  expect(f.output(1)).toContain('screenshot permission')
 })
 
-test('invalid checks and unidentifiable transitions are rejected before any input', async () => {
+test('invalid checks and unidentifiable transitions are rejected before input and stay private', async () => {
+  const malformed = ['Private text', ['Private entry'], { 'Private key': 'Private value' }, { focus: { name: 'Private name' } }]
+  for (const check of [...malformed, { focus: 'Private control', window: 'Private window', value: 'Private value' }]) {
+    const logged = toolLogInput('mcp__computer__press_keys', { combo: 'Tab', expect: check })
+    expect(JSON.stringify(logged)).not.toContain('Private')
+  }
   const invalid = [
+    ...malformed,
     {}, { mode: 'same' }, { mode: 'observe', focus: 'Private name' },
     { mode: 'transition', focused: true, role: 'text_field', editable: true },
     { mode: 'transition', focus: 'Private name' }, { mode: 'transition', application: ' ' },
@@ -234,10 +236,9 @@ test('invalid checks and unidentifiable transitions are rejected before any inpu
     { window: 'Private title', value: 'Private value' }
   ]
   const f = fixture(...invalid.map(check => action('press_keys', { combo: 'Tab', expect: check })), text('Stopped.'))
-  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
-  await f.run()
+  const rows = await f.runLogged()
   expect(f.sent).toEqual([])
-  expect(JSON.stringify([events(log), f.api.requests])).not.toContain('Private')
+  expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
 })
 
 test('Mac readiness replies gate verification, queued input and automatic screenshots across the native pipe', async () => {
@@ -270,9 +271,7 @@ test('Mac readiness replies gate verification, queued input and automatic screen
   f.request.open = stop => openNative('macos', process.execPath, ['-e', helper], '{"input":true}', stop)
   await expect(f.run()).rejects.toThrow('took over')
   expect(f.api.requests).toHaveLength(2)
-  const result = f.api.requests[1]!.body.input.at(-1).output
-  expect(result[1].text).toContain('still busy. Skipped 1')
-  expect(result.at(-1).type).toBe('input_image')
+  expect(f.screenshotResult(1)[1].text).toContain('still busy. Skipped 1')
   expect(JSON.stringify(f.api.requests)).not.toContain('Ada')
 }, 15_000)
 
@@ -281,9 +280,7 @@ test('the desktop runner passes the turn 40 screenshot to the next request and c
     action('press_keys', { combo: 'Escape' }), text('Checked.'))
   await f.run()
   expect(f.api.requests).toHaveLength(42)
-  const result = f.api.requests[40]!.body.input.at(-1).output
-  expect(result[0].text).toContain('click sent')
-  expect(result.at(-1).type).toBe('input_image')
+  expect(f.screenshotResult(40)[0].text).toContain('click sent')
   expect(f.sent.at(-2)).toEqual({ kind: 'press_keys', keys: ['escape'] })
   expect(f.answer()).toBe('Checked.')
   expect(f.closed()).toBe(true)
@@ -330,7 +327,7 @@ test('no input permission, even when the model claims success', async () => {
   expect(f.api.requests[0]!.body.instructions).not.toContain('Win+S')
   expect(f.api.requests[0]!.body.instructions).not.toContain('reversible change')
   expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
-  expect(f.api.requests[2]!.body.input.at(-1).output).toContain('permission unavailable')
+  expect(f.output(2)).toContain('permission unavailable')
   expect(f.answer()).toBe('Done!')
 })
 
@@ -347,13 +344,15 @@ test('check both drag endpoints against the observed screenshot', async () => {
   expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
 })
 
+const typeThenLook = () => calls([
+  { name: 'mcp__computer__computer', args: { actions: [{ kind: 'type_text', text: 'Blue moon' }] }, id: 'type' },
+  { name: 'mcp__computer__look_at_screen', id: 'inspect' }
+])
+
 test('an extra tool call cannot duplicate an automatic screenshot', async () => {
-  const f = fixture(calls([
-    { name: 'mcp__computer__computer', args: { actions: [{ kind: 'type_text', text: 'Blue moon' }] }, id: 'type' },
-    { name: 'mcp__computer__look_at_screen', id: 'inspect' }
-  ]), text('Finished.'))
+  const f = fixture(typeThenLook(), text('Finished.'))
   await f.run()
-  expect(f.sent.map(a => a.kind)).toEqual(['type_text', 'look_at_screen'])
+  expect(f.kinds()).toEqual(['type_text', 'look_at_screen'])
 })
 
 test('verified inputs execute in order and return one screenshot under the batch ID', async () => {
@@ -366,20 +365,18 @@ test('verified inputs execute in order and return one screenshot under the batch
   ] }, 'go'), text('Finished.'))
   const waits: number[] = []
   f.desktop.waitForUpdate = async () => { waits.push(f.sent.length) }
-  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
   const checks: unknown[] = []
   f.desktop.verify = async check => {
     checks.push([waits.length, check])
     return check.value === undefined ? matched : { ...matched, value: 'match' }
   }
-  await f.run()
+  const rows = await f.runLogged()
   expect(waits).toEqual([1, 2, 3])
   expect(checks).toEqual([[1, { focus }], [2, { focus, value }]])
   expect(f.sent).toEqual([
     { kind: 'press_keys', keys: ['ctrl', 'l'] }, { kind: 'type_text', text: value },
     { kind: 'press_keys', keys: ['enter'] }, { kind: 'look_at_screen' }
   ])
-  const rows = events(log)
   expect(rows.filter(r => r.event === 'model.request').at(-1).imageCallIds).toEqual(['go'])
   const timing = rows.filter(r => r.event === 'desktop.wait')
   expect(timing.map(r => [r.callId, r.actionIndex, r.kind, r.outcome])).toEqual([
@@ -403,25 +400,23 @@ test('a focused control with a different accessible name stops input and leaves 
     { kind: 'type_text', text: 'Private text', expect: { window: 'Private skipped title', focus: 'Private skipped label' } },
     { kind: 'press_keys', combo: 'Enter' }
   ] }, 'recipient'), text('Stopped.'))
-  const log = f.request.diagnostics = await createDiagnostics('windows', tempDir())
   const result = { ...mismatch, window: 'match' as const, enabled: true, hasKeyboardFocus: true, controlTypeId: 50004 }
   let received: unknown
   f.desktop.verify = async expected => {
     received = expected
     return { ...result, name: 'Private observed label', title: 'Private observed window' }
   }
-  await f.run()
+  const rows = await f.runLogged('windows')
   expect(received).toEqual(check)
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'click', 'look_at_screen'])
+  expect(f.kinds()).toEqual(['look_at_screen', 'click', 'look_at_screen'])
   expect(f.api.requests).toHaveLength(3)
-  const rows = events(log)
   const checks = rows.filter(r => r.event === 'desktop.verify')
   expect(checks).toHaveLength(1)
   expect(checks[0]).toMatchObject({ turn: 2, request: 2, callId: 'recipient', actionIndex: 1, expected: ['window', 'focus', 'value'] })
   expect(checks[0].result).toEqual(result)
   expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
   expect(JSON.stringify(f.api.requests)).not.toMatch(/focus_mismatch|hasKeyboardFocus|50004/)
-  expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 2')
+  expect(f.output()[0].text).toContain('Skipped 2')
 })
 
 test('Windows draft recipient distinguishes a name mismatch from missing value evidence after replanning', async () => {
@@ -439,7 +434,6 @@ test('Windows draft recipient distinguishes a name mismatch from missing value e
     const f = fixture(look(), recipient('exact', exact), recipient('semantic', field), text('Draft only.'))
     f.frame.width = 1440
     f.request.instruction = 'Fill in the recipient of this draft. Do not send.'
-    const log = f.request.diagnostics = await createDiagnostics('windows', tempDir())
     const edit = { ...confirmed, sameWindow: true, role: 'match', editable: true } as const
     const checks: unknown[] = []
     f.desktop.verify = async check => {
@@ -455,7 +449,7 @@ test('Windows draft recipient distinguishes a name mismatch from missing value e
       }
       return { ...edit, value: 'match' }
     }
-    await f.run()
+    const rows = await f.runLogged('windows')
     expect(checks).toEqual([exact, field, { ...field, value: address }])
     const screen: Action = { kind: 'look_at_screen' }
     const click: Action = { kind: 'click', x: 973, y: 346, button: 'left', count: 1 }
@@ -463,7 +457,6 @@ test('Windows draft recipient distinguishes a name mismatch from missing value e
     expect(f.sent).toEqual([
       screen, click, screen, click, { kind: 'type_text', text: address }, ...(readable ? [enter] : []), screen
     ])
-    const rows = events(log)
     const evidence = rows.filter(r => r.event === 'desktop.verify')
     expect(evidence).toHaveLength(3)
     for (const row of evidence) expect(row.durationMs).toBeGreaterThanOrEqual(0)
@@ -476,12 +469,8 @@ test('Windows draft recipient distinguishes a name mismatch from missing value e
         : { outcome: 'unknown', stage: 'value', detail: 'unsupported' }
     })
     expect(rows.find(r => r.event === 'model.request' && r.turn === 3).imageCallIds).toContain('exact')
-    const failed = f.api.requests[2]!.body.input.at(-1).output
-    expect(failed[0].text).toMatch(/contradicted.*Skipped 2/)
-    expect(failed.at(-1).type).toBe('input_image')
-    const retry = f.api.requests[3]!.body.input.at(-1).output
-    expect(retry[1].text).toMatch(readable ? /type_text confirmed/ : /unknown.*Skipped 1/)
-    expect(retry.at(-1).type).toBe('input_image')
+    expect(f.screenshotResult(2)[0].text).toMatch(/contradicted.*Skipped 2/)
+    expect(f.screenshotResult(3)[1].text).toMatch(readable ? /type_text confirmed/ : /unknown.*Skipped 1/)
     expect(JSON.stringify([rows, f.api.requests])).not.toMatch(/To recipients|Private observed|recipient@example/)
     expect(JSON.stringify(f.api.requests)).not.toMatch(/focus_name|focus_mismatch|hasKeyboardFocus|50004|"unsupported"|"mismatch"/)
   }
@@ -498,19 +487,6 @@ test('replay preserves validated verification metadata and hides private strings
     const invalid = toolLogInput('mcp__computer__press_keys', { expect: { ...check, [field]: 'Private text' } })
     expect(JSON.stringify(invalid)).not.toContain('Private')
   }
-})
-
-test('malformed expectations and unknown fields stay out of replay, validation errors and legacy tool logs', async () => {
-  const invalid = ['Private text', ['Private entry'], { 'Private key': 'Private value' }, { focus: { name: 'Private name' } }]
-  for (const check of [...invalid, { focus: 'Private control', window: 'Private window', value: 'Private value' }]) {
-    const logged = toolLogInput('mcp__computer__press_keys', { combo: 'Tab', expect: check })
-    expect(JSON.stringify(logged)).not.toContain('Private')
-  }
-  const f = fixture(...invalid.map(check => action('press_keys', { combo: 'Tab', expect: check })), text('Stopped.'))
-  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
-  await f.run()
-  expect(f.sent).toEqual([])
-  expect(JSON.stringify([events(log), f.api.requests])).not.toContain('Private')
 })
 
 test('missing, unavailable and mismatched checks stop the batch and show the last attempted input', async () => {
@@ -530,31 +506,28 @@ test('missing, unavailable and mismatched checks stop the batch and show the las
     if (mode === 'mismatch') f.desktop.verify = async () => mismatch
     if (mode === 'error') f.desktop.verify = async () => { throw new Error('Private verification error') }
     if (mode === 'timeout') f.desktop.verify = async () => { throw new TimedOut('Private check', 100) }
-    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
-    await f.run()
-    const rows = events(log)
+    const rows = await f.runLogged()
     const check = rows.find(r => r.event === 'desktop.verify')
     expect(check.result).toMatchObject({ verified: false, ...evidence })
     expect(check.durationMs).toBeGreaterThanOrEqual(0)
     expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
-    expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
-    const attempt = f.api.requests.at(-1)!.body.input.at(-1)
-    expect(attempt.output.at(-1).type).toBe('input_image')
-    expect(attempt.output[0].text).toContain('Skipped 2')
+    expect(f.kinds()).toEqual(['press_keys', 'look_at_screen'])
+    expect(f.screenshotResult()[0].text).toContain('Skipped 2')
   }
 })
 
-test('takeover during verification prevents both queued input and automatic capture', async () => {
+test.each(['verification', 'readiness'])('takeover during %s stops queued input and automatic capture', async stage => {
   const f = fixture(batch(
-    { kind: 'press_keys', combo: 'Ctrl+L', expect: { focus: 'Address' } },
+    { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Name' } },
     { kind: 'type_text', text: 'unwanted' }
   ))
-  f.desktop.verify = async () => {
+  if (stage === 'readiness') f.desktop.waitForUpdate = async () => f.takeover()
+  else f.desktop.verify = async () => {
     f.takeover()
     return matched
   }
   await expect(f.run()).rejects.toThrow('took over')
-  expect(f.sent.map(a => a.kind)).toEqual(['press_keys'])
+  expect(f.kinds()).toEqual(['press_keys'])
   expect(f.closed()).toBe(true)
 })
 
@@ -565,7 +538,7 @@ test('without diagnostics a protected field still stops the batch without extra 
   ), text('Stopped.'))
   f.desktop.verify = async () => ({ outcome: 'contradicted', verified: false, reason: 'password', enabled: true })
   await f.run()
-  expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
+  expect(f.kinds()).toEqual(['press_keys', 'look_at_screen'])
   expect(f.api.requests).toHaveLength(2)
   expect(JSON.stringify(f.api.requests)).not.toMatch(/Private|password|desktop\.verify/)
   expect(readdirSync(f.request.sessionsDir)).toEqual([])
@@ -578,8 +551,8 @@ test('even a verified action cannot authorize stale pixel targets', async () => 
   ), text('Stopped.'))
   f.desktop.verify = async () => ({ ...confirmed, window: 'match' })
   await f.run()
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'click', 'look_at_screen'])
-  expect(f.api.requests.at(-1)!.body.input.at(-1).output[1].text).toContain('screen may have changed')
+  expect(f.kinds()).toEqual(['look_at_screen', 'click', 'look_at_screen'])
+  expect(f.output()[1].text).toContain('screen may have changed')
 })
 
 test('partial input returns a frame, while failed capture leaves no usable pixel coordinates', async () => {
@@ -592,18 +565,16 @@ test('partial input returns a frame, while failed capture leaves no usable pixel
     return result
   }
   await f.run()
-  const partial = f.api.requests[2]!.body.input.at(-1).output
-  expect(partial[0].text).toContain('Partial input')
-  expect(partial.at(-1).type).toBe('input_image')
-  expect(f.api.requests[3]!.body.input.at(-1).output).toContain('Screenshot failed')
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'type_text', 'look_at_screen', 'type_text', 'look_at_screen'])
+  expect(f.screenshotResult(2)[0].text).toContain('Partial input')
+  expect(f.output(3)).toContain('Screenshot failed')
+  expect(f.kinds()).toEqual(['look_at_screen', 'type_text', 'look_at_screen', 'type_text', 'look_at_screen'])
 })
 
 test('automatic feedback requires screenshot permission and stops on takeover', async () => {
   const f = fixture(type('allowed'), text('Sent.'))
   f.request.permissions.screenshots = false
   await f.run()
-  expect(f.sent.map(a => a.kind)).toEqual(['type_text'])
+  expect(f.kinds()).toEqual(['type_text'])
 
   const stopped = fixture(type('allowed'))
   const perform = stopped.desktop.perform
@@ -617,10 +588,7 @@ test('automatic feedback requires screenshot permission and stops on takeover', 
 })
 
 test('Stop during an action aborts it, skips subsequent calls and closes the desktop', async () => {
-  const f = fixture(calls([
-    { name: 'mcp__computer__computer', args: { actions: [{ kind: 'type_text', text: 'Blue moon' }] }, id: 'type' },
-    { name: 'mcp__computer__look_at_screen', id: 'inspect' }
-  ]))
+  const f = fixture(typeThenLook())
   let aborted = false
   f.desktop.perform = async (a, signal) => {
     f.sent.push(a)
@@ -633,20 +601,8 @@ test('Stop during an action aborts it, skips subsequent calls and closes the des
   expect(f.closed()).toBe(true)
 })
 
-test('user takeover cancels a pending model stream and releases the desktop', async () => {
-  const f = fixture(look(), () => {
-    setTimeout(f.takeover, 10)
-    return hanging([])
-  })
-  await expect(f.run()).rejects.toThrow('took over')
-  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
-  expect(f.closed()).toBe(true)
-})
-
 test('the runner uses the ChatGPT session throughout the tool loop, including after a 401', async () => {
   const f = fixture(httpError(401, { code: null, type: 'invalid_request_error', message: 'Expired' }), look(), text('Ready.'))
-  const log = await createDiagnostics('fixture', tempDir())
-  f.request.diagnostics = log
   let token = 'stale'
   let stale: string | undefined
   f.request.auth = { kind: 'login', account: {
@@ -654,11 +610,10 @@ test('the runner uses the ChatGPT session throughout the tool loop, including af
     refresh: async value => { stale = value; token = 'fresh'; return token },
     invalidate() { throw new Error('Unexpected invalidation') }
   } }
-  await f.run()
+  const rows = await f.runLogged()
   expect(stale).toBe('stale')
   expect(f.api.requests.map(r => r.headers.get('authorization'))).toEqual(['Bearer stale', 'Bearer fresh', 'Bearer fresh'])
   expect(f.api.requests[0]!.body.truncation).toBeUndefined()
-  const rows = events(log)
   expect(rows.filter(r => r.event === 'model.request').map(r => [r.turn, r.request])).toEqual([[1, 1], [1, 2], [2, 3]])
   expect(rows.filter(r => r.event === 'model.retry')).toHaveLength(1)
   expect(JSON.stringify(rows)).not.toMatch(/Bearer stale|Bearer fresh/)
@@ -687,8 +642,7 @@ function events(log: Diagnostics) {
 test('diagnostics link screenshot files to the requests that actually included them', async () => {
   const f = fixture(call('mcp__computer__look_at_screen', {}, 'screen1'), action('click', { x: 43, y: 57 }),
     type('private typed content'), action('press_keys', { combo: 'Ctrl+Z' }), look(), text('I checked.'))
-  const log = await createDiagnostics('fixture', tempDir())
-  f.request.diagnostics = log
+  const log = await f.log()
   f.request.auth = { kind: 'apiKey', key: 'never-log-this-credential' }
   await f.run()
   const rows = events(log)
@@ -711,7 +665,7 @@ test('diagnostics link screenshot files to the requests that actually included t
   expect(requests[2].imageCallIds).toEqual(['screen1', click])
   expect(readdirSync(log.directory).sort()).toEqual(['001.png', '002.png', '003.png', '004.png', '005.png', 'events.jsonl'])
   const png = join(log.directory, '001.png')
-  expect(readFileSync(png).toString('base64')).toBe(f.api.requests[1]!.body.input.at(-1).output[1].image_url.split(',')[1])
+  expect(readFileSync(png).toString('base64')).toBe(f.output(1)[1].image_url.split(',')[1])
   if (process.platform !== 'win32') {
     expect(statSync(log.directory).mode & 0o077).toBe(0)
     expect(statSync(png).mode & 0o077).toBe(0)
@@ -720,15 +674,17 @@ test('diagnostics link screenshot files to the requests that actually included t
   expect(JSON.stringify(rows)).not.toMatch(/never-log-this-credential|private typed content|YWJj|data:image/)
 })
 
-test('an interrupted stream retains the last completed screenshot and the unfinished request', async () => {
+test.each([false, true])('takeover cancels the pending stream and closes the desktop (diagnostics %s)', async diagnostics => {
   const f = fixture(look(), () => {
     setTimeout(f.takeover, 20)
     return hanging([])
   })
-  const log = await createDiagnostics('windows', tempDir())
-  f.request.diagnostics = log
-  f.frame.mimeType = 'image/jpeg'
+  const log = diagnostics ? await f.log('windows') : null
+  if (log) f.frame.mimeType = 'image/jpeg'
   await expect(f.run()).rejects.toThrow('took over')
+  expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
+  expect(f.closed()).toBe(true)
+  if (!log) return
   const rows = events(log)
   expect(rows.find(r => r.event === 'run.stop')).toMatchObject({ lastEvent: 'model.stream', turn: 2, request: 2 })
   expect(rows.at(-1).outcome).toBe('takeover')
@@ -738,8 +694,7 @@ test('an interrupted stream retains the last completed screenshot and the unfini
 
 test('takeover during capture leaves a start and stop without inventing a screenshot', async () => {
   const f = fixture(look())
-  const log = await createDiagnostics('fixture', tempDir())
-  f.request.diagnostics = log
+  const log = await f.log()
   f.desktop.perform = async () => { f.takeover() }
   await expect(f.run()).rejects.toThrow('took over')
   expect(events(log).find(r => r.event === 'run.stop')).toMatchObject({ lastEvent: 'tool.start', request: 1 })
@@ -753,8 +708,7 @@ test('diagnostics distinguish denied, skipped and failed calls and failed model 
   ]), look(), httpError(400, { type: 'invalid_request_error', code: 'invalid_request', message: 'Invalid request' }))
   f.request.permissions.input = false
   f.desktop.perform = async () => { throw new Error('Capture failed') }
-  const log = await createDiagnostics('fixture', tempDir())
-  f.request.diagnostics = log
+  const log = await f.log()
   await expect(f.run()).rejects.toThrow()
   const rows = events(log)
   const results = rows.filter(r => r.event === 'tool.result')
@@ -770,24 +724,11 @@ test('a busy app stops the array and returns the current screen for a new decisi
     { kind: 'type_text', text: 'unwanted' }
   ), text('Still loading.'))
   f.desktop.waitForUpdate = async () => { throw new Error('Still loading') }
-  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
   f.desktop.verify = async () => matched
-  await f.run()
-  expect(events(log).filter(r => r.event === 'desktop.wait').map(r => r.outcome)).toEqual(['failed'])
-  expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
-  const result = f.api.requests[1]!.body.input.at(-1).output
-  expect(result[0].text).toContain('Still loading')
-  expect(result.at(-1).type).toBe('input_image')
-})
-
-test('takeover during readiness checks cancels queued actions and the capture', async () => {
-  const f = fixture(batch(
-    { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Name' } },
-    { kind: 'type_text', text: 'unwanted' }
-  ))
-  f.desktop.waitForUpdate = async () => { f.takeover() }
-  await expect(f.run()).rejects.toThrow('took over')
-  expect(f.sent.map(a => a.kind)).toEqual(['press_keys'])
+  const rows = await f.runLogged()
+  expect(rows.filter(r => r.event === 'desktop.wait').map(r => r.outcome)).toEqual(['failed'])
+  expect(f.kinds()).toEqual(['press_keys', 'look_at_screen'])
+  expect(f.screenshotResult(1)[0].text).toContain('Still loading')
 })
 
 test('malformed arrays are rejected before dispatch and nested text and printable keys stay private', async () => {
@@ -812,16 +753,14 @@ test('invalid shortcuts stop the entire batch and give a private, actionable dia
     { kind: 'press_keys', combo: 'Tab', expect: { focus: 'Name' } },
     { kind: 'press_keys', combo: 'Ctrl+privateValue' }
   ), text('Stopped.'))
-  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
   f.desktop.verify = async () => matched
-  await f.run()
+  const rows = await f.runLogged()
   expect(f.sent).toEqual([])
   const history = f.api.requests[1]!.body.input
   const reason = history.at(-1).output
   expect(reason).toContain('Input 2 (press_keys)')
   expect(reason).toContain('type_text')
   expect(reason).toContain('No inputs sent')
-  const rows = events(log)
   expect(rows.find(r => r.event === 'tool.result').content[0]).toContain('Unsupported shortcut key')
   expect(JSON.stringify([history, rows])).not.toContain('privateValue')
 })
@@ -862,21 +801,16 @@ test('the computer tool runs 11 strokes in one dispatch with one wait and one au
   }))
   const draw = { kind: 'pointer_path', mode: 'drag', paths }
   const f = fixture(look(), batch(draw), text('Finished.'))
-  const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
-  let waits = 0
-  f.desktop.waitForUpdate = async () => { waits++ }
-  await f.run()
-  expect(JSON.stringify(f.api.requests[0]!.body.tools)).toContain('pointer_path')
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
-  expect(waits).toBe(1)
+  f.desktop.waitForUpdate = mock(async () => {})
+  const rows = await f.runLogged()
+  expect(f.kinds()).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
+  expect(f.desktop.waitForUpdate).toHaveBeenCalledTimes(1)
   const sent = f.sent[1]!
   if (sent.kind !== 'pointer_path') throw new Error('Expected a pointer path')
   expect(sent.mode).toBe('drag')
   expect(sent.paths).toHaveLength(11)
   expect(sent.paths[10]!.points.at(-1)).toEqual({ x: 250, y: 240, ms: 200 })
-  const last = f.api.requests.at(-1)!.body.input.at(-1)
-  expect(last.output.filter((b: { type: string }) => b.type === 'input_image')).toHaveLength(1)
-  const rows = events(log)
+  expect(f.output().filter((b: { type: string }) => b.type === 'input_image')).toHaveLength(1)
   // Log model waypoints, not every native motion sample.
   expect(rows.find(r => r.event === 'model.response' && r.turn === 2).calls[0].input.actions).toEqual([draw])
   expect(rows.find(r => r.event === 'tool.result' && r.turn === 2).content.at(-1)).toEqual({ screenshot: '002.png' })
@@ -886,7 +820,7 @@ test('a verified hover path can precede a keyboard action without reusing pixels
   const f = fixture(look(), batch({ ...hover, expect: { focus: 'Menu' } }, { kind: 'press_keys', combo: 'Enter' }), text('Done.'))
   f.desktop.verify = async check => check.focus === 'Menu' ? matched : mismatch
   await f.run()
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'press_keys', 'look_at_screen'])
+  expect(f.kinds()).toEqual(['look_at_screen', 'pointer_path', 'press_keys', 'look_at_screen'])
   expect(f.sent[1]).toMatchObject({ mode: 'move' })
 })
 
@@ -896,14 +830,14 @@ test('paths require permission, a fresh frame and in-bounds waypoints throughout
     batch({ kind: 'press_keys', combo: 'Tab', expect: { window: 'Editor' } }, hover), text('Stopped.'))
   f.desktop.verify = async () => ({ ...confirmed, window: 'match' })
   await f.run()
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
-  expect(f.api.requests[1]!.body.input.at(-1).output).toContain('Look at the screen first')
-  expect(f.api.requests[3]!.body.input.at(-1).output).toContain('outside the screenshot')
-  expect(f.api.requests[4]!.body.input.at(-1).output[1].text).toContain('screen may have changed')
+  expect(f.kinds()).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
+  expect(f.output(1)).toContain('Look at the screen first')
+  expect(f.output(3)).toContain('outside the screenshot')
+  expect(f.output(4)[1].text).toContain('screen may have changed')
   const denied = fixture(look(), batch(hover), text('No permission.'))
   denied.request.permissions.input = false
   await denied.run()
-  expect(denied.sent.map(a => a.kind)).toEqual(['look_at_screen'])
+  expect(denied.kinds()).toEqual(['look_at_screen'])
 })
 
 test('partial strokes stop the batch and return a fresh screenshot without replaying input', async () => {
@@ -916,15 +850,14 @@ test('partial strokes stop the batch and return a fresh screenshot without repla
     return result
   }
   await f.run()
-  expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
-  const result = f.api.requests[2]!.body.input.at(-1).output
-  expect(result[0].text).toContain('Completed 1 of 2 paths.')
-  expect(result.at(-1).type).toBe('input_image')
+  expect(f.kinds()).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
+  expect(f.screenshotResult(2)[0].text).toContain('Completed 1 of 2 paths.')
 })
 
 const fieldQuery = {
   application: 'PrivateEditor', window: 'Private draft', name: 'Private subject', expected_value: 'Private old'
 }
+const readyField = () => mock(async () => ({ status: 'ready' as const }))
 const inspectField = () => call('mcp__computer__inspect_field', fieldQuery)
 const writeField = (token: string) => call('mcp__computer__write_field', { token, text: 'Private new' })
 
@@ -954,20 +887,18 @@ test('scripted model discovers a field from pixels, compares, replaces once and 
       return writeField(token)
     }, () => writeField(token), text('Finished.'))
     f.request.open = takeover => openNative(platform, process.execPath, ['-e', helper], '{"start":true}', takeover)
-    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
     const actions: string[] = []
     f.request.onAction = kind => actions.push(kind)
-    await f.run()
+    const rows = await f.runLogged()
     expect(token).toMatch(/^[a-f0-9]{24}$/)
-    const bodies = f.api.requests.map(r => r.body)
-    expect(bodies[0]!.instructions).toContain('inspect_field_at')
-    expect(bodies[0]!.tools.map((t: { name: string }) => t.name)).toContain('mcp__computer__inspect_field')
-    expect(bodies[3]!.input.at(-1).output[0].text).toBe('{"status":"written"}')
-    expect(bodies[3]!.input.at(-1).output.at(-1).type).toBe('input_image')
-    expect(bodies[4]!.input.at(-1).output).toBe('{"status":"stale"}')
+    const first = f.api.requests[0]!.body
+    expect(first.instructions).toContain('inspect_field_at')
+    expect(first.tools.map((t: { name: string }) => t.name)).toContain('mcp__computer__inspect_field')
+    expect(f.screenshotResult(3)[0].text).toBe('{"status":"written"}')
+    expect(f.output(4)).toBe('{"status":"stale"}')
     expect(actions).toEqual(['look_at_screen', 'inspect_field_at', 'write_field', 'look_at_screen'])
-    expect(JSON.stringify([bodies, events(log)])).not.toContain('Private')
-    expect(JSON.stringify(events(log))).not.toContain(token)
+    expect(JSON.stringify([f.api.requests, rows])).not.toContain('Private')
+    expect(JSON.stringify(rows)).not.toContain(token)
   }
 }, 15_000)
 
@@ -975,16 +906,13 @@ test('field comparisons require observation, replacements require input too and 
   for (const screenshots of [true, false]) {
     const f = fixture(inspectField(), writeField('invalid'), text('Stopped.'))
     f.request.permissions = { screenshots, input: !screenshots }
-    let reads = 0
-    f.desktop.field = async request => {
-      expect(request).toMatchObject({ ...fieldQuery, kind: 'inspect_field' })
-      reads++
-      return { status: 'ready' }
-    }
+    f.desktop.field = readyField()
     await f.run()
-    expect(reads).toBe(Number(screenshots))
-    expect(f.api.requests[1]!.body.input.at(-1).output).toContain(screenshots ? '{"status":"ready"}' : 'permission unavailable')
-    expect(f.api.requests[2]!.body.input.at(-1).output).toContain('permission unavailable')
+    expect(f.desktop.field).toHaveBeenCalledTimes(Number(screenshots))
+    if (screenshots) expect(f.desktop.field).toHaveBeenCalledWith(
+      expect.objectContaining({ ...fieldQuery, kind: 'inspect_field' }), expect.any(AbortSignal))
+    expect(f.output(1)).toContain(screenshots ? '{"status":"ready"}' : 'permission unavailable')
+    expect(f.output(2)).toContain('permission unavailable')
     expect(f.sent).toEqual([])
     expect(JSON.stringify(f.api.requests)).not.toContain('Private')
   }
@@ -997,10 +925,9 @@ test('missing value, unknown constraints, invalid strings and stale pixels canno
   ].map(args => call('mcp__computer__inspect_field', args)),
   call('mcp__computer__inspect_field_at', { x: 0, y: 0, expected_value: '' }),
   look(), call('mcp__computer__inspect_field_at', { x: 800, y: 0, expected_value: '' }), text('Stopped.'))
-  let inspections = 0
-  f.desktop.field = async () => { inspections++; return { status: 'ready' } }
+  f.desktop.field = readyField()
   await f.run()
-  expect(inspections).toBe(0)
+  expect(f.desktop.field).not.toHaveBeenCalled()
   expect(JSON.stringify(f.api.requests)).not.toContain('Private')
   expect(f.sent).toEqual([{ kind: 'look_at_screen' }])
 })
@@ -1022,7 +949,7 @@ test('a capture, intervening input, permission loss or a rejected token invalida
     f.desktop.field = async r => { requests.push(r.kind); return { status: 'ready' } }
     await f.run()
     expect(requests).toEqual(['inspect_field'])
-    expect(f.api.requests[3]!.body.input.at(-1).output).toContain('stale')
+    expect(f.output(3)).toContain('stale')
   }
 })
 
@@ -1046,7 +973,7 @@ test('inconsistent field evidence or exceptions never authorize queued inputs or
     expect(JSON.stringify(history)).toContain(invalid === 'inspect' ? 'incomplete' : 'uncertain')
     expect(history.at(-1).output).toContain('Skipped')
     expect(JSON.stringify(f.api.requests)).not.toContain('Private')
-    expect(f.sent.map(a => a.kind)).toEqual(invalid === 'inspect' ? [] : ['look_at_screen'])
+    expect(f.kinds()).toEqual(invalid === 'inspect' ? [] : ['look_at_screen'])
   }
 })
 
@@ -1099,7 +1026,7 @@ test('macOS observation-only captures prepare for point inspection only on reque
   await f.run()
   expect(f.api.requests[0]!.body.instructions).toContain('for_field true')
   expect(f.sent).toEqual([{ kind: 'look_at_screen' }, { kind: 'look_at_screen', for_field: true }])
-  expect(f.api.requests.at(-1)!.body.input.at(-1).output).toBe('{"status":"ready"}')
+  expect(f.output()).toBe('{"status":"ready"}')
 })
 
 const fill = { kind: 'fill_field', ...fieldQuery, section: 'Private section', text: 'Private new' }
@@ -1114,7 +1041,6 @@ const noBaseline = {
 test('one model call checks the current field independently and preserves an unknown transition in receipts and diagnostics', async () => {
   for (const proof of [noBaseline, { ...confirmed, application: 'match', focus: 'match', transitioned: true }] as const) {
     const f = fixture(look(), batch(openFind, fill), text('Checked.'))
-    const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
     f.desktop.verify = async () => proof
     const requests: object[] = []
     let token = ''
@@ -1124,20 +1050,19 @@ test('one model call checks the current field independently and preserves an unk
       token = r.token
       return { status: 'ready' }
     }
-    await f.run()
+    const rows = await f.runLogged()
     expect(requests).toEqual([
       { kind: 'inspect_field', ...fieldQuery, section: fill.section, token },
       { kind: 'write_field', token, text: fill.text }
     ])
     expect(token).toHaveLength(24)
-    expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
+    expect(f.kinds()).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
     expect(f.api.requests).toHaveLength(3)
-    const output = f.api.requests.at(-1)!.body.input.at(-1).output
+    const output = f.screenshotResult()
     expect(output[0].text).toContain(proof.outcome)
     expect(output[1].text).toContain('fill_field {"status":"written","method":"direct"}')
-    expect(output.at(-1).type).toBe('input_image')
-    expect(events(log).find(r => r.event === 'desktop.verify').result.outcome).toBe(proof.outcome)
-    const history = JSON.stringify([events(log), f.api.requests])
+    expect(rows.find(r => r.event === 'desktop.verify').result.outcome).toBe(proof.outcome)
+    const history = JSON.stringify([rows, f.api.requests])
     expect(history).not.toContain('Private')
     expect(history).not.toContain(token)
   }
@@ -1159,11 +1084,10 @@ test('a field cannot bypass observe, a missing check, contradictory evidence, ma
   ] as const) {
     const f = fixture(batch(action, fill), text('Stopped.'))
     f.desktop.verify = async () => proof
-    let reads = 0
-    f.desktop.field = async () => { reads++; return { status: 'ready' } }
+    f.desktop.field = readyField()
     await f.run()
-    expect(reads).toBe(0)
-    expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 1')
+    expect(f.desktop.field).not.toHaveBeenCalled()
+    expect(f.output()[0].text).toContain('Skipped 1')
     expect(JSON.stringify(f.api.requests)).not.toContain('Private')
   }
 })
@@ -1176,10 +1100,9 @@ test('fill requires a complete destination and both permissions before the first
       batch(openFind, fill, { kind: 'press_keys', combo: 'Enter' })
     ] : [batch(openFind, fill)]), text('Stopped.'))
     f.request.permissions = { screenshots, input }
-    let reads = 0
-    f.desktop.field = async () => { reads++; return { status: 'ready' } }
+    f.desktop.field = readyField()
     await f.run()
-    expect(reads).toBe(0)
+    expect(f.desktop.field).not.toHaveBeenCalled()
     expect(f.sent).toEqual([])
     expect(JSON.stringify(f.api.requests)).not.toContain('Private')
   }
@@ -1200,7 +1123,7 @@ test('conditional fill respects loss of permission, Stop and takeover between in
     if (loss === 'stop' || loss === 'takeover') await expect(f.run()).rejects.toThrow(/Stopped|took over/)
     else await f.run()
     expect(requests).toEqual(['inspect_field'])
-    expect(f.sent.map(a => a.kind)).toEqual(loss === 'input' ? ['press_keys', 'look_at_screen'] : ['press_keys'])
+    expect(f.kinds()).toEqual(loss === 'input' ? ['press_keys', 'look_at_screen'] : ['press_keys'])
   }
 })
 
@@ -1219,8 +1142,8 @@ test('fill returns refusal or uncertain readback without replay, leaking private
     }
     await f.run()
     expect(requests).toEqual(attempted ? ['inspect_field', 'write_field'] : ['inspect_field'])
-    expect(f.sent.map(a => a.kind)).toEqual(['look_at_screen'])
-    const output = f.api.requests.at(-1)!.body.input.at(-1).output[0].text
+    expect(f.kinds()).toEqual(['look_at_screen'])
+    const output = f.output()[0].text
     expect(output).toContain(attempted ? 'uncertain' : status)
     if (status === 'unchanged' || status === 'changed') expect(output).toContain('"evidence":"' + status + '"')
     expect(JSON.stringify(f.api.requests)).not.toContain('Private')

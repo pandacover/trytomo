@@ -1,12 +1,12 @@
 import { expect, test } from 'bun:test'
 import { decode, fixture, tasks } from './fixture'
 
-const rename: { kind: string, text?: string, combo?: string, expect?: { focus: string, value: string } }[] = [
-  { kind: 'press_keys', combo: 'Ctrl+A', expect: { focus: 'Name', value: 'Pine' } },
-  { kind: 'type_text', text: 'Cedar', expect: { focus: 'Name', value: 'Cedar' } },
-  { kind: 'press_keys', combo: 'Enter' }
-]
-function bothFormats(actions: typeof rename) {
+function renameBatches(check?: { focus: string, value: string }) {
+  const actions = [
+    { kind: 'press_keys', combo: 'Ctrl+A', expect: { focus: 'Name', value: 'Pine' } },
+    { kind: 'type_text', text: 'Cedar', expect: check },
+    { kind: 'press_keys', combo: 'Enter' }
+  ]
   const individual = actions.map(({ kind, ...args }, i) => ({
     name: kind, arguments: JSON.stringify(args), call_id: String(i)
   }))
@@ -15,7 +15,7 @@ function bothFormats(actions: typeof rename) {
 }
 
 test('multiple individual calls and one ordered array both save in one batch', () => {
-  for (const actions of bothFormats(rename)) {
+  for (const actions of renameBatches({ focus: 'Name', value: 'Cedar' })) {
     const gui = fixture(tasks[0]!)
     expect(gui.execute(actions)).toEqual(['verified', 'verified', 'sent'])
     expect(gui.saved()).toBe(true)
@@ -24,7 +24,7 @@ test('multiple individual calls and one ordered array both save in one batch', (
 
 test('failed and missing intermediate checks stop both batches', () => {
   for (const check of [undefined, { focus: 'Wrong', value: 'Cedar' }]) {
-    for (const actions of bothFormats([rename[0]!, { ...rename[1]!, expect: check }, rename[2]!])) {
+    for (const actions of renameBatches(check)) {
       const gui = fixture(tasks[0]!)
       expect(gui.execute(actions)).toEqual(['verified', check ? 'check failed' : 'sent'])
       expect(gui.saved()).toBe(false)

@@ -9,15 +9,11 @@ export const shortcutDescription = 'One key, optionally with Ctrl, Alt, Shift or
   'arrows (ArrowLeft etc.), Home, End, PageUp, PageDown, Menu, PrintScreen, Pause, CapsLock, NumLock or ScrollLock. ' +
   'Letters are case-insensitive. Use Shift for uppercase. Send sequences as separate actions and text via type_text.'
 
-const modifiers = new Map(Object.entries({
-  ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', opt: 'alt', shift: 'shift',
-  win: 'win', windows: 'win', super: 'win', meta: 'win'
-}))
-
-const macModifiers = new Map(Object.entries({
-  ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', opt: 'alt', shift: 'shift',
-  cmd: 'cmd', command: 'cmd', super: 'cmd', meta: 'cmd'
-}))
+const common = { ctrl: 'ctrl', control: 'ctrl', alt: 'alt', option: 'alt', opt: 'alt', shift: 'shift' }
+const modifiers = {
+  windows: new Map(Object.entries({ ...common, win: 'win', windows: 'win', super: 'win', meta: 'win' })),
+  macos: new Map(Object.entries({ ...common, cmd: 'cmd', command: 'cmd', super: 'cmd', meta: 'cmd' }))
+}
 
 const names = new Map(Object.entries({
   enter: 'enter', return: 'enter', tab: 'tab', space: 'space', spacebar: 'space',
@@ -40,14 +36,14 @@ const shifted = new Map(Object.entries({
   ')': '0', '_': '-', '+': '=', '{': '[', '}': ']', '|': '\\', ':': ';', '"': "'", '<': ',', '>': '.', '?': '/'
 }))
 
-function singleKey(key: string, modifiers: Map<string, string>): string {
+function singleKey(key: string, aliases: Map<string, string>): string {
   if (/^(?:[a-z0-9]|numpad[0-9]|f(?:[1-9]|1[0-9]|2[0-4]))$/.test(key)) return key
   if (/^(?:key[a-z]|(?:digit|d)[0-9])$/.test(key)) return key.slice(-1)
   if (key.length === 1 && ("-=[]\\;',./`".includes(key) || shifted.has(key))) return key
 
   // Normalize separators only in known multiword key names, never arbitrary input.
   const name = key.replace(/^(arrow|page|pg|space|back|scroll|caps|num|print|context|bracket)[ _-](?=[a-z])/, '$1')
-  const resolved = modifiers.get(key) ?? names.get(name)
+  const resolved = aliases.get(key) ?? names.get(name)
   if (resolved) return resolved
   throw new Error('Unsupported shortcut key. Use one key name such as Enter, ArrowLeft or F1, with + between keys (Ctrl+L). Use type_text for text.')
 }
@@ -55,7 +51,7 @@ function singleKey(key: string, modifiers: Map<string, string>): string {
 /** Errors reach the model and diagnostic logs. Never include the submitted keys. */
 export function parseShortcut(combo: string, platform: DesktopPlatform = 'windows'): string[] {
   const mac = platform === 'macos'
-  const aliases = mac ? macModifiers : modifiers
+  const aliases = modifiers[platform]
   if (combo === ' ') return ['space']
   const parts = combo.trim().toLowerCase().split('+').map(s => s.trim())
   if (parts.includes('[key hidden]'))

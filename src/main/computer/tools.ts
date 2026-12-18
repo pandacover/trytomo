@@ -11,7 +11,7 @@ import {
 import { canResolveField, fieldResult, fillField, inspectField, inspectFieldAt, writeField, type FieldRequest, type FieldResult } from './fields'
 import type { Diagnostics } from './diagnostics'
 import { macShortcutDescription, parseShortcut, shortcutDescription } from './keys'
-import { planPath, pointerPathSchema } from './paths'
+import { pixel, planPath, pointShape, pointerPathSchema } from './paths'
 
 export type DesktopOperation = Action['kind'] | FieldRequest['kind']
 
@@ -56,14 +56,12 @@ For a visible, named text field in the foreground window, inspect_field compares
 To replace the whole value intentionally, call write_field with the ready token as your very next tool call. Or use fill_field as the last computer action to inspect and replace a known field locally in one step. Give application, window, name, expected_value, text and any known section. For example, open Find with a shortcut and expect {mode:"same",application:"Editor",focus:"Find"}, then {kind:"fill_field",application:"Editor",window:"Project A",name:"Find",expected_value:"",text:"alpine"}. Omit the shortcut if already open.
 Use this sequence only if the named edit makes sense even when the previous transition is unknown. The field is checked independently. A contradiction or observe stops it. Direct replacement needs no focus. If unavailable, the helper may type into a verified focused empty field. Written confirms current text only. Check the requested effect. An uncertain write may have taken effect even if readback was unchanged. Never blindly retry or fall back to typing.` : ''}`
 
-const pixel = z.number().int().nonnegative()
-const point = { x: pixel, y: pixel }
 const expect = expectation.optional()
 
 const inputSchema = (platform: DesktopPlatform) => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('move_mouse'), ...point, expect }),
+  z.strictObject({ kind: z.literal('move_mouse'), ...pointShape, expect }),
   z.strictObject({
-    kind: z.literal('click'), ...point, button: z.enum(['left', 'right', 'middle']).default('left'),
+    kind: z.literal('click'), ...pointShape, button: z.enum(['left', 'right', 'middle']).default('left'),
     count: z.number().int().min(1).max(3).default(1), expect
   }),
   z.strictObject({ kind: z.literal('type_text'), text: z.string().min(1), expect }),
@@ -71,10 +69,10 @@ const inputSchema = (platform: DesktopPlatform) => z.discriminatedUnion('kind', 
     kind: z.literal('press_keys'), combo: z.string().min(1).describe(platform === 'macos' ? macShortcutDescription : shortcutDescription), expect
   }),
   z.strictObject({
-    kind: z.literal('scroll'), ...point, direction: z.enum(['up', 'down', 'left', 'right']),
+    kind: z.literal('scroll'), ...pointShape, direction: z.enum(['up', 'down', 'left', 'right']),
     amount: z.number().int().min(1).max(30).describe('Wheel ticks'), expect
   }),
-  z.strictObject({ kind: z.literal('drag'), from_x: pixel, from_y: pixel, ...point, expect }),
+  z.strictObject({ kind: z.literal('drag'), from_x: pixel, from_y: pixel, ...pointShape, expect }),
   pointerPathSchema.safeExtend({ expect }),
   fillField
 ])
@@ -125,7 +123,7 @@ export const computerTools = (
     return permissions.screenshots && (kind !== 'write_field' || permissions.input)
   }
 
-  const capture = async (signal: AbortSignal, forField = false): Promise<CallToolResult> => {
+  const capture = async (forField = false): Promise<CallToolResult> => {
     binding = undefined
     frame = undefined
     signal.throwIfAborted()
@@ -143,6 +141,18 @@ export const computerTools = (
       { type: 'text', text: `Screenshot (${width} × ${height} pixels).` },
       { type: 'image', mimeType, data }
     ] }
+  }
+
+  async function withScreenshot(result: CallToolResult) {
+    if (!permissions.screenshots) return result
+    try {
+      result.content.push(...(await capture()).content)
+    } catch {
+      signal.throwIfAborted()
+      result.isError = true
+      result.content.push({ type: 'text', text: 'Screenshot failed. Look again before retrying any input.' })
+    }
+    return result
   }
 
   function prepare(action: Exclude<ReturnType<typeof decode>['action'], { kind: 'fill_field' }>, index: number): Action {
@@ -169,7 +179,6 @@ export const computerTools = (
       raw = await desktop.field(request, signal)
     } catch {
       // A provider exception may quote private data or follow delivery.
-      signal.throwIfAborted()
     }
     signal.throwIfAborted()
     return fieldResult(request.kind, raw)
@@ -196,6 +205,7 @@ export const computerTools = (
       throw new Error('Field replacement requires field support and screenshot permission. No inputs sent.')
     const plan = actions.map((action, index) => decode(action, index, desktop.platform))
     const content: CallToolResult['content'] = []
+    const note = (text: string) => content.push({ type: 'text', text })
     let attempted = 0
     let failed = false
     for (const [index, { action, expect }] of plan.entries()) {
@@ -206,7 +216,7 @@ export const computerTools = (
           attempted++
           const result = await fill(action)
           failed = result.status !== 'written'
-          content.push({ type: 'text', text: `${index + 1}. fill_field ${JSON.stringify(result)}.` })
+          note(`${index + 1}. fill_field ${JSON.stringify(result)}.`)
           break
         }
         const prepared = prepare(action, index)
@@ -233,7 +243,7 @@ export const computerTools = (
         signal.throwIfAborted()
         const label = action.kind === 'pointer_path' ? `pointer_path (${action.mode}, count ${action.paths.length})` : action.kind
         if (expect?.mode === 'observe') {
-          content.push({ type: 'text', text: `${index + 1}. ${label} sent. Inspect the screenshot. Skipped ${plan.length - attempted} input(s).` })
+          note(`${index + 1}. ${label} sent. Inspect the screenshot. Skipped ${plan.length - attempted} input(s).`)
           break
         }
         if (expect || index < plan.length - 1) {
@@ -244,33 +254,25 @@ export const computerTools = (
           const next = plan[index + 1]?.action
           // A pending text insertion could still arrive after inspection.
           if (action.kind !== 'type_text' && expect && next?.kind === 'fill_field' && canResolveField(next, expect, result)) {
-            content.push({ type: 'text', text: `${index + 1}. ${label} sent. Verification unknown. Checking the field independently.` })
+            note(`${index + 1}. ${label} sent. Verification unknown. Checking the field independently.`)
             continue
           }
           if (result.outcome !== 'confirmed') throw new Error(expect
             ? `Input sent. Verification ${result.outcome}. Check the screen before continuing.`
             : 'Input sent without a check. Verify the screen before continuing.')
         }
-        content.push({ type: 'text', text: `${index + 1}. ${label} ${expect ? 'confirmed' : 'sent'}.` })
+        note(`${index + 1}. ${label} ${expect ? 'confirmed' : 'sent'}.`)
       } catch (error) {
         signal.throwIfAborted()
         failed = true
         const reason = error instanceof Error ? error.message : 'Input failed.'
         const skipped = plan.length - attempted
-        content.push({ type: 'text', text: `${index + 1}. ${action.kind} stopped. ${reason} Skipped ${skipped} input(s).` })
+        note(`${index + 1}. ${action.kind} stopped. ${reason} Skipped ${skipped} input(s).`)
         break
       }
     }
-    if (attempted && permissions.screenshots) {
-      try {
-        content.push(...(await capture(signal)).content)
-      } catch {
-        signal.throwIfAborted()
-        failed = true
-        content.push({ type: 'text', text: 'Screenshot failed. Look again before retrying any input.' })
-      }
-    }
-    return { content, isError: failed, _meta: { 'tomo/replan': true } }
+    const result = { content, isError: failed, _meta: { 'tomo/replan': true } }
+    return attempted ? withScreenshot(result) : result
   }
 
   // A token identifies one inspection in this attempt. The native helper
@@ -290,22 +292,10 @@ export const computerTools = (
     if (request.kind === 'inspect_field_at' &&
         (!frame || request.x >= frame.width || request.y >= frame.height)) return receipt({ status: 'stale' })
     const response = await requestField(request)
-    if (!write) {
-      if (!permissions.screenshots) throw new Error('Desktop permission unavailable.')
-      if (response.status === 'ready' && permissions.input) binding = request.token
-      return receipt(response, binding)
-    }
-    const result = receipt(response)
-    if (permissions.screenshots) {
-      try {
-        result.content.push(...(await capture(signal)).content)
-      } catch {
-        signal.throwIfAborted()
-        result.isError = true
-        result.content.push({ type: 'text', text: 'Screenshot failed. Look again before retrying any input.' })
-      }
-    }
-    return result
+    if (write) return withScreenshot(receipt(response))
+    if (!permissions.screenshots) throw new Error('Desktop permission unavailable.')
+    if (response.status === 'ready' && permissions.input) binding = request.token
+    return receipt(response, binding)
   }
 
   const fieldTools = desktop.field ? [
@@ -320,8 +310,8 @@ export const computerTools = (
   const look = optionalWindow
     ? tool('look_at_screen', 'Capture the current screen.',
         { for_field: z.boolean().optional().describe('Set true to prepare for inspect_field_at.') },
-        args => capture(signal, args.for_field))
-    : tool('look_at_screen', 'Capture the current screen.', {}, () => capture(signal))
+        args => capture(args.for_field))
+    : tool('look_at_screen', 'Capture the current screen.', {}, () => capture())
   const tools = [
     ...fieldTools, look,
     tool('computer', 'Execute one or more inputs in order. Include expect on each intermediate action. Returns a fresh screenshot.',

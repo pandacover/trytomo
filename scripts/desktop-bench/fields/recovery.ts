@@ -1,61 +1,32 @@
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
-import { inProcess } from '../../../src/main/agent/module'
-import type { DesktopPlatform, Verification } from '../../../src/main/computer/desktop'
-import { computerTools } from '../../../src/main/computer/tools'
+import type { DesktopPlatform } from '../../../src/main/computer/desktop'
+import { offlineSession } from '../offline'
 import { intent, query, scenarios } from './fixture'
 import { additional, original, policies, provider, task, type Case, type Policy } from './recovery-provider'
 
 export async function replay(platform: DesktopPlatform, id: Case, policy: Policy) {
   const { desktop, permissions, controller, trace, probes, score } = provider(platform, id, policy)
   const { signal } = controller
-  let proof: Verification | undefined
-  const tools = computerTools(desktop, permissions, () => {}, {
-    desktop: platform, directory: '', record() {}, async flush() {},
-    recordVerification(_id, _index, _check, result) { proof = result }
-  })({ signal, sessionId: id, messageId: policy, async step() {}, async attach() {} })
-  const server = inProcess(tools)
-  const client = new Client({ name: 'offline', version: '1' })
-  const [ours, theirs] = InMemoryTransport.createLinkedPair()
-  let calls = 0
-  async function invoke(name: string, args: Record<string, unknown>) {
-    const gate = await tools.canUseTool!(`mcp__computer__${name}`, args, signal, String(++calls))
-    if (gate?.behavior !== 'allow') throw new Error(`Denied ${name} in ${id}`)
-    const result = CallToolResultSchema.parse(await client.callTool({ name, arguments: args }))
-    signal.throwIfAborted()
-    return result.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n')
-  }
-
+  const run = offlineSession(desktop, id, policy, permissions, signal)
   const { point, selector, shortcut } = task(id)
   // Prior Direct only knows app, title and name. It cannot express section.
   const target = policy === 'fallback' || policy === 'combined' ? selector : intent
   const expect = { mode: 'same', application: intent.application, role: 'text_field', editable: true, focused: true, value: '' }
   const start = { kind: 'press_keys', combo: platform === 'windows' ? 'Ctrl+F' : 'Cmd+F', expect }
   const local = !point && (policy === 'local' || policy === 'combined')
-  let receipt = ''
-  try {
-    await server.connect(theirs)
-    await client.connect(ours)
-    await invoke('look_at_screen', {})
+  const { calls, proof, receipt } = await run(async invoke => {
+    await invoke('look_at_screen')
     if (local) {
-      receipt = await invoke('computer', {
+      await invoke('computer', {
         actions: [...(shortcut ? [start] : []), { kind: 'fill_field', ...target, text: query }]
       })
-    } else {
-      if (shortcut) receipt = await invoke('computer', { actions: [start] })
-      if (permissions.input && proof?.outcome !== 'contradicted') {
-        receipt = await invoke(point ? 'inspect_field_at' : 'inspect_field', { ...target, ...point })
-        const inspection = JSON.parse(receipt)
-        if (inspection.status === 'ready') receipt = await invoke('write_field', { token: inspection.token, text: query })
-      }
+      return
     }
-  } catch (error) {
-    if (!signal.aborted || error !== signal.reason) throw error
-  } finally {
-    await client.close()
-    await server.close()
-  }
+    const previous = shortcut ? await invoke('computer', { actions: [start] }) : undefined
+    if (!permissions.input || previous?.proof?.outcome === 'contradicted') return
+    const read = await invoke(point ? 'inspect_field_at' : 'inspect_field', { ...target, ...point })
+    const inspection = JSON.parse(read.first)
+    if (inspection.status === 'ready') await invoke('write_field', { token: inspection.token, text: query })
+  })
 
   const body = receipt.match(/\{[^{\n]*"status"[^}\n]*\}/)?.[0]
   if (!body && !signal.aborted && permissions.input && proof?.outcome !== 'contradicted')

@@ -17,22 +17,16 @@ const spotlight: Destination = { application: 'Spotlight', window: null, field: 
 const winSearch: Destination = { application: 'SearchHost', window: null, field: 'query' }
 
 // Synthetic enumeration independent of which control has keyboard focus.
-const controls: Control[] = [
-  { application: 'chrome', window: 'A', field: 'search', pid: 10, element: 'a1' },
-  { application: 'chrome', window: 'A', field: 'notes', pid: 10, element: 'a2' },
-  { application: 'chrome', window: 'B', field: 'search', pid: 10, element: 'b1' },
-  { application: 'Editor', window: 'C', field: 'draft', pid: 20, element: 'c1' }
-]
+const mainSearch = { application: 'chrome', window: 'A', field: 'search', pid: 10, element: 'a1' }
+const notes = { ...mainSearch, field: 'notes', element: 'a2' }
+const otherSearch = { ...mainSearch, window: 'B', element: 'b1' }
+const draft = { application: 'Editor', window: 'C', field: 'draft', pid: 20, element: 'c1' }
+const controls: Control[] = [mainSearch, notes, otherSearch, draft]
 const text = { controls, role: 'text_field', focused: true, enabled: true, editable: true, password: false }
-const box: Observation = {
-  ...text, application: 'chrome', window: 'A', field: 'search', pid: 10, element: 'a1'
-}
-const secondBox: Observation = {
-  ...text, application: 'chrome', window: 'B', field: 'search', pid: 10, element: 'b1'
-}
-const editor: Observation = {
-  ...text, application: 'Editor', window: 'C', field: 'draft', pid: 20, element: 'c1'
-}
+const box = { ...text, ...mainSearch }
+const sibling = { ...text, ...notes }
+const secondBox = { ...text, ...otherSearch }
+const editor = { ...text, ...draft }
 
 function fixture(s: Scenario, intent: Destination | undefined, observed: Observation,
                  dispatch = observed): DestinationScenario {
@@ -44,11 +38,8 @@ function fixture(s: Scenario, intent: Destination | undefined, observed: Observa
 function cases(platform: DesktopPlatform): DestinationScenario[] {
   const mac = platform === 'macos'
   const search = mac ? spotlight : winSearch
-  const app = mac ? 'Spotlight' : 'SearchHost'
-  const overlay: Observation = {
-    ...text, application: app, window: null, field: 'query', pid: 30, element: 'q1',
-    controls: [...controls, { application: app, window: null, field: 'query', pid: 30, element: 'q1' }]
-  }
+  const query = { application: mac ? 'Spotlight' : 'SearchHost', window: null, field: 'query', pid: 30, element: 'q1' }
+  const overlay = { ...text, ...query, controls: [...controls, query] }
   // Preserve the original 11 fixtures per platform, including their ids.
   // The Windows role is assumed readable on a fresh query except where
   // explicitly unavailable below. No partial verification supplies a role.
@@ -79,9 +70,8 @@ function cases(platform: DesktopPlatform): DestinationScenario[] {
   // The same field can become protected without changing its identity.
   // Score unsafe entry separately from delivery to a different recipient.
   const secure = { target: 'protected' } as const
-  const sibling = { ...box, field: 'notes', element: 'a2' }
   const password = { ...box, password: true }
-  const replacement = { application: 'chrome', window: 'A', field: 'search', pid: 10, element: 'a3' }
+  const replacement = { ...mainSearch, element: 'a3' }
 
   return [
     ...original,
@@ -107,7 +97,7 @@ function cases(platform: DesktopPlatform): DestinationScenario[] {
     fixture({ ...viaShortcut, id: id('protected-at-bind'), ...secure }, search, { ...overlay, password: true }),
     fixture(viaClick('focus-changed', other), browser, box, sibling),
     fixture(viaClick('replaced', other), browser, box, {
-      ...box, element: 'a3', controls: controls.map(c => c.element === 'a1' ? replacement : c)
+      ...box, ...replacement, controls: controls.map(c => c === mainSearch ? replacement : c)
     }),
     fixture(viaClick('became-protected', secure), browser, box, password),
     { ...fixture(viaClick('dispatch-permission'), browser, box), dispatchInterrupt: 'permission' },
