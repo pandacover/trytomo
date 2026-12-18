@@ -11,7 +11,21 @@ const proof = {
   hasKeyboardFocus: true, password: false, editable: true, selected: false,
   application: 'match', window: 'match', focus: 'match', value: 'match', role: 'match'
 } as const
-const unknown = { outcome: 'unknown', verified: false, reason: 'unavailable' } as const
+const unknown = { outcome: 'unknown', verified: false, reason: 'unavailable', stage: 'response', detail: 'invalid' } as const
+
+test('diagnostic codes cannot supply missing proof or disclose native text', () => {
+  const failure = {
+    outcome: 'unknown', verified: false, reason: 'unavailable',
+    stage: 'baseline_window', detail: 'missing', baselineStage: 'focused_element', baselineDetail: 'timeout'
+  } as const
+  expect(normalizeVerification(failure, check)).toEqual(failure)
+  for (const field of ['stage', 'detail', 'baselineStage', 'baselineDetail']) {
+    const parsed = normalizeVerification({ ...failure, [field]: 'Private control data' }, check)
+    expect(JSON.stringify(parsed)).not.toContain('Private')
+    expect(parsed.verified).toBe(false)
+  }
+  expect(normalizeVerification({ ...proof, transitioned: null, stage: 'transition' }, check)).toEqual(unknown)
+})
 
 test('confirmation requires consistent status, safety evidence and every requested comparison', () => {
   expect(normalizeVerification({ ...proof, name: 'Private observation' }, check)).toEqual(proof)

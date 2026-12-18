@@ -1,0 +1,23 @@
+# Communication and collaboration
+
+- Be concise and direct. Lead with the answer or outcome. When the user describes a concept informally, introduce the established term naturally and explain it briefly if useful. Avoid unnecessary jargon and repeated explanations.
+- For substantial or ambiguous work, infer the intended outcome from the conversation, code and references. Briefly restate it before implementing. Flag important conflicts or edge cases and ask only when the answer would materially change the result. Preserve the full scope.
+- Exercise independent judgment. Challenge assumptions with evidence, distinguish observations from hypotheses and explain what changed your view. Treat questions as requests for understanding unless the user also asks for a change.
+- Use parallel subagents when independent work can meaningfully shorten delivery. Give each a clear scope, then integrate and verify the combined result.
+
+# Working principles
+
+1. **Keep the goal in focus.** Choose the simplest approach that fully meets the user's goal. Prefer general-purpose capabilities over app-specific workarounds. Add complexity only when a concrete requirement justifies it.
+2. **Find the root cause.** Reproduce the problem and trace where behavior first diverges from the intended outcome. Fix it at the source when possible. Be explicit about what remains uncertain.
+3. **Try the functionality before adding guardrails.** Exercise the intended workflow through automated tests and hands-on use. Tie restrictions and limits to observed problems or known requirements. Keep them narrow and recheck that the intended workflow still works.
+4. **Measure before drawing architectural conclusions.** Compare alternatives on equivalent, representative workflows. Check correctness alongside speed and cost. Distinguish simulated results from live observations and state which platforms were tested.
+
+# Tomo domain discussions
+
+For work involving Tomo's domain model, read [Tomo's domain language](docs/domain-language.md) first. Use its vocabulary across sessions and preserve the distinction between agreed direction, working definitions and open questions.
+
+# Architecture decisions
+
+Read [the architecture overview](docs/architecture.md) and the relevant decision records before proposing or changing architecture. The older shared foundation document is a proposal.
+
+Keep the overview current in the same change that alters the design, implementation status or evidence for a decision. Capture significant decisions from discussions even when implementation is deferred. Label suggestions as proposed until agreed. Update the domain language when a definition changes. For a reversal, link a new record to the one it supersedes so the original reasoning remains available. Routine implementation details belong in code, tests or the README.

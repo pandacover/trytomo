@@ -1,5 +1,7 @@
 # Tomo
 
+Start with [Tomo's architecture and decision records](docs/architecture.md) for the overall design, what works today and what remains open. [Tomo's domain language](docs/domain-language.md) defines the vocabulary.
+
 Tomo targets two desktop operating systems, **Windows and macOS**. WSL runs the Windows adapter. Native Linux desktops are outside the project scope.
 
 This branch has a headless model runtime and a [terminal runner](src/main/computer/cli.ts) for trying one instruction on a visible desktop. The [shared foundation](docs/shared-foundation.md) is an earlier design proposal. The runner starts no persistent service and keeps its ChatGPT sign-in separate from the desktop app.
@@ -30,7 +32,7 @@ On Windows, Tomo can inspect open windows with Win+Tab and search with Win+S. On
 
 The model chooses when to look, move, click, type, press a shortcut, scroll or drag. The terminal shows action names and model text. Check the actual result in the app.
 
-The model sends a single ordered array of actions to the `computer` tool. Tomo returns one screenshot after the batch, even for a single input. It can request another screenshot while an app loads. Within a batch, Tomo runs actions in order and checks the expected state locally before sending the next input. A missing or failed check stops the remaining inputs and returns the current screen. Tomo needs a fresh image before choosing another pixel target. Stop and takeover cancel the run without a final capture.
+The model sends a single ordered array of actions to the `computer` tool. Tomo returns one screenshot after the batch, even for a single input. If loading or a window animation leaves the target unclear, the model can request another screenshot with `look_at_screen`. Within a batch, Tomo runs actions in order and checks the expected state locally before sending the next input. A missing or failed check stops the remaining inputs and returns the current screen. Tomo needs a fresh image before choosing another pixel target. Stop and takeover cancel the run without a final capture.
 
 On both platforms, Tomo starts listening for app switches and accessibility changes before sending input. After input, it waits for 32 ms of quiet following a change, or 250 ms if no event arrives. It then checks whether the foreground app responds. Windows also checks for busy cursors. The wait and readiness checks share a one-second limit. If the app stays busy, Tomo stops the batch and returns the current screen. A responsive app can still be loading, so the model must check the result.
 
@@ -95,7 +97,18 @@ Each automatic screenshot belongs to the single batch call. The result lists whi
 
 For timing comparisons, use `durationMs` on each `desktop.wait` event. It measures the wait after input, including communication with the native helper. It excludes input delivery, verification, screenshot capture and model time. A `returned` outcome means the wait ended normally. Check the verification and screenshot to see whether the action succeeded.
 
-For a stopped batch, find `desktop.verify` by `turn`, `callId` and one-based `actionIndex`. The `expected` list names the properties requested. Check `result.outcome` and `result.reason`. For example, `focus_mismatch` with `hasKeyboardFocus: true` means a control had keyboard focus but its accessible name differed from the expected name. A null or omitted comparison means it wasn't made. A missing intermediate check returns `missing_check`. An intentional `observe` ends the batch without a verification event.
+For a stopped batch, find `desktop.verify` by `turn`, `callId` and one-based `actionIndex`. The `expected` list names the properties requested. Its `durationMs` measures verification after the wait, excluding pre-input observations. Check `result.outcome` and `result.reason`. A missing intermediate check returns `missing_check`. An intentional `observe` ends the batch without a verification event.
+
+On failure, `result.stage` identifies the check that stopped and `result.detail` explains why. A null or omitted comparison means it wasn't made. If an earlier lookup also failed, `baselineStage` and `baselineDetail` describe the target **before** input.
+
+| Example stage and detail | What the evidence establishes |
+| --- | --- |
+| `focus_name` / `mismatch` with `hasKeyboardFocus: true` | A control had keyboard focus, but its accessible name differed. This alone cannot identify the intended field. |
+| `baseline_window` / `missing` with `baselineStage: focused_element` | Tomo could not establish the original window because it could not identify the focused control before input. |
+| `value` / `unsupported` | The provider did not expose the value for comparison. Inspect the screenshot before retrying text that may already have been entered. |
+| `transport` / `timeout` or `response` / `invalid` | The helper did not answer in time or returned unusable evidence. Neither identifies a control mismatch. |
+
+Run `bun test test/computer.test.ts -t "Windows draft recipient"` for the offline recipient regression. It uses a scripted model and simulated desktop, with no account or send action. The Windows helper checks in `bun test test/windows.test.ts` require Windows PowerShell and use simulated controls.
 
 The runner masks expected application names, titles, control names and values in tool arguments before logging or replay. It keeps comparison details local and omits raw accessibility text. **Screenshots and conversation text can contain private information.** These local files are unencrypted and remain until you delete the run folder. Review them before sharing. Use `bun run computer --no-diagnostics` to skip saving them for a run.
 

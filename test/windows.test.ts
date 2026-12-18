@@ -61,6 +61,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
     }
     class AutomationElement {
         public const int IsPasswordProperty = 2, NameProperty = 3, IsEnabledProperty = 6, HasKeyboardFocusProperty = 7;
+        public static readonly object NotSupported = new object();
         public static AutomationElement FocusedElement = new AutomationElement(), RootElement = new AutomationElement();
         public AutomationElement Current { get { return this; } }
         public AutomationElement Parent;
@@ -192,9 +193,62 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         var outcome = reason == "matched" ? "confirmed" :
             (reason == "unavailable" || reason == "timeout" || reason == "missing_check") ? "unknown" : "contradicted";
         if (check.outcome != outcome) throw new Exception("Wrong outcome for " + reason);
-        foreach (var secret in new[] { "Editor", "Search", "Other", "Sensitive", "Private", "cats" })
+        if ((check.stage == null) != check.verified || (check.detail == null) != check.verified ||
+            (check.baselineStage == null) != (check.baselineDetail == null) || (check.verified && check.baselineStage != null))
+            throw new Exception("Wrong diagnostic status at check " + checkCount);
+        foreach (var secret in new[] { "Editor", "Search", "Other", "Sensitive", "Private", "cats", "To recipients" })
             if (json.Contains(secret)) throw new Exception("Exposed a private string");
         return check;
+    }
+    static void Diagnostic(Verification result, string stage, string detail) {
+        if (result.stage != stage || result.detail != detail)
+            throw new Exception("Check " + checkCount + " expected " + stage + "/" + detail +
+                                " but got " + result.stage + "/" + result.detail);
+    }
+    static void TestRecipient() {
+        captured = new List<Input>();
+        var click = new Action { kind = "click", x = 500, y = 300, count = 1, baseline = "same" };
+        var expect = new Expectation { focus = "To recipients" };
+        var recipient = new AutomationElement { Name = "Private recipient", runtimeId = new[] { 106 } };
+        foreground = new IntPtr(1);
+        AutomationElement.FocusedElement = new AutomationElement();
+        onInput = e => { if (e.u.mouse.flags == 2) AutomationElement.FocusedElement = recipient; };
+        Dispatch(click);
+        ExpectEvents(0x8001, 2, 4);
+        var mismatch = Check(expect, "focus_mismatch");
+        Diagnostic(mismatch, "focus_name", "mismatch");
+        if (mismatch.sameWindow != true || mismatch.hasKeyboardFocus != true ||
+            mismatch.controlTypeId != 50004 || mismatch.focus != "mismatch")
+            throw new Exception("Lost recipient focus evidence");
+        // The same control can satisfy a role check even when its name differs.
+        Check(new Expectation { mode = "same", role = "text_field", editable = true, focused = true }, "matched");
+        recipient.Name = AutomationElement.NotSupported;
+        Diagnostic(Check(expect, "unavailable"), "focus_name", "unsupported");
+        recipient.Name = "To recipients";
+        Dispatch(click);
+        Check(expect, "matched");
+        Dispatch(new Action { kind = "type_text", text = "A" });
+        if (captured.Count != 5) throw new Exception("Expected a click then one character");
+        AutomationElement.FocusedElement = null;
+        Dispatch(click);
+        AutomationElement.FocusedElement = recipient;
+        var missing = Check(expect, "unavailable");
+        Diagnostic(missing, "baseline_window", "missing");
+        if (missing.baselineStage != "focused_element" || missing.baselineDetail != "missing")
+            throw new Exception("Lost pre-click failure");
+        AutomationElement.FocusedElement = null;
+        var both = Check(expect, "unavailable");
+        Diagnostic(both, "focused_element", "missing");
+        if (both.baselineStage != "focused_element" || both.baselineDetail != "missing")
+            throw new Exception("Post-click lookup obscured the pre-click failure");
+        AutomationElement.FocusedElement = recipient;
+        recipient.runtimeId = null;
+        Dispatch(click);
+        recipient.runtimeId = new[] { 106 };
+        missing = Check(expect, "unavailable");
+        if (missing.baselineStage != "runtime_id" || missing.baselineDetail != "missing")
+            throw new Exception("Lost pre-click runtime id failure");
+        captured = null;
     }
     static void TestVerification() {
         var field = AutomationElement.FocusedElement;
@@ -202,17 +256,17 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Check(new Expectation(), "missing_check");
         Check(new Expectation { window = "Editor", value = "cats" }, "missing_check");
         foreground = IntPtr.Zero;
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "foreground", "missing");
         foreground = baseline.foreground;
         AutomationElement.FocusedElement = null;
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "focused_element", "missing");
         AutomationElement.FocusedElement = field;
         if (Check(new Expectation { window = "Edit" }, "window_mismatch").window != "mismatch")
             throw new Exception("Accepted a title prefix");
         field.IsPassword = true;
         Check(expected, "password");
         field.IsPassword = new object();
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "password", "invalid");
         if (field.reads != 0) throw new Exception("Read a protected field");
         field.IsPassword = false;
         field.IsEnabled = false;
@@ -232,9 +286,9 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         var value = Check(new Expectation { focus = "Search", value = "cat" }, "value_mismatch");
         if (value.focus != "match" || value.value != "mismatch") throw new Exception("Wrong value evidence");
         field.Value = null;
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "value", "exception");
         field.Value = new object();
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "value", "invalid");
         field.Value = "";
         Check(new Expectation { focus = "Search", value = "" }, "matched");
         field.Value = "cats";
@@ -243,8 +297,8 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         field.HasKeyboardFocus = true;
         field.block = new ManualResetEvent(false);
         try {
-            Check(expected, "timeout");
-            Check(expected, "timeout"); // previous UIA worker is still blocked
+            Diagnostic(Check(expected, "timeout"), "focus_name", "timeout");
+            Diagnostic(Check(expected, "timeout"), "worker", "busy"); // previous UIA worker is still blocked
         } finally { field.block.Set(); }
         checking.Wait();
         field.block = null;
@@ -300,7 +354,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Check(new Expectation { mode = "transition", window = "Editor" }, "matched");
         Check(new Expectation { mode = "same", role = "text_field", value = "cats" }, "matched");
         field.ProcessId = 3;
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "application", "exception");
         field.ProcessId = 2;
         field.NativeWindowHandle = 0;
         Check(new Expectation { window = "Editor" }, "unavailable"); // no borrowing background titles
@@ -317,18 +371,18 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         field.ReadOnly = true;
         Check(expected, "editable_mismatch");
         field.ReadOnly = new object();
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "editable", "invalid");
         field.ReadOnly = false;
         field.Selected = true;
         Check(expected, "selected_mismatch");
         field.Selected = new object();
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "selected", "invalid");
         field.Selected = false;
         field.HasKeyboardFocus = new object();
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "keyboard_focus", "invalid");
         field.HasKeyboardFocus = true;
         field.IsEnabled = new object();
-        Check(expected, "unavailable");
+        Diagnostic(Check(expected, "unavailable"), "enabled", "invalid");
         field.IsEnabled = true;
         var proof = Check(expected, "matched");
         if (proof.application != "match" || proof.role != "match" || proof.enabled != true ||
@@ -364,7 +418,10 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Dispatch(shortcut);
         AutomationElement.FocusedElement = field;
         field.HasKeyboardFocus = true;
-        Check(expected, "unavailable"); // unknown pre-action identity
+        var unknown = Check(expected, "unavailable"); // unknown pre-action identity
+        Diagnostic(unknown, "focus_window", "missing");
+        if (unknown.baselineStage != "focused_element" || unknown.baselineDetail != "missing")
+            throw new Exception("Lost transition baseline failure");
         foreground = new IntPtr(2);
         Check(expected, "unavailable"); // changed HWND unrelated to focused control
         field.NativeWindowHandle = 2;
@@ -407,6 +464,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
         Dispatch(settle); // responsive app with no events
         if (armed || busyChecks != -1) throw new Exception("Missing readiness check");
         TestTransitions();
+        TestRecipient();
         TestPaths();
         try {
             Dispatch(new Action { kind = "drag", from_x = 480, from_y = 270, x = 10, y = 10 });
@@ -440,6 +498,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, shor
     'key 17 0 0', 'key 16 0 0', 'key 37 0 1', 'key 37 0 3', 'key 16 0 2', 'key 17 0 2',
     { verification: {
       verified: false, outcome: 'contradicted', reason: 'focus_mismatch', window: 'match', focus: 'mismatch',
+      stage: 'focus_name', detail: 'mismatch', baselineStage: null, baselineDetail: null,
       value: null, enabled: true, hasKeyboardFocus: true, password: false, controlTypeId: 50004,
       sameWindow: null, transitioned: null, application: null, role: null, editable: null, selected: null
     } },

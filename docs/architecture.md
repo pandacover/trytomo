@@ -1,0 +1,54 @@
+# Tomo architecture
+
+**One assistant, one ongoing conversation.** You can ask a question, watch Tomo work, correct it and come back later. Changing the model, switching apps or asking about something else should leave unfinished work intact.
+
+**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. **Next** we need to learn why native verification misses valid targets and how Tomo should recover. Live guidance and continuity across attempts are still ahead.
+
+## Decision register
+
+An Architecture Decision Record (ADR) explains a choice and its consequences. Accepted decisions set direction. Proposals stay open until agreed. Delivery is tracked separately.
+
+| Record | Status | Delivery |
+| --- | --- | --- |
+| [0001 · Visible, on-demand desktop use](decisions/0001-desktop-first.md) | Accepted | Terminal runner on both platforms |
+| [0002 · Ordered batches and verification](decisions/0002-desktop-verification.md) | Accepted | On both platforms the model can request another screenshot when a window transition makes a target unclear. Live evaluation pending |
+| [0003 · Shared steering for guidance and clarification](decisions/0003-steering.md) | Planned direction | Driver hooks exist. Interactive feature deferred |
+| [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only |
+
+## How the pieces fit
+
+| Part | Intended responsibility | What exists today |
+| --- | --- | --- |
+| Conversation | Let people move between subjects and interfaces without managing threads or projects. | A [terminal client](../src/main/computer/cli.ts) starts a fresh attempt per instruction. |
+| Work | Track the outcome, instructions, progress and evidence for each task. A standing responsibility can produce many tasks. | The [runner](../src/main/computer/run.ts) manages one attempt. Durable tasks and recovery are proposed. |
+| Context | Bring together permitted history, memories, observations and artifacts. Preserve sources and uncertainty. | Each [model request](../src/main/agent/runtime/query.ts) draws on conversation items and [recent screenshots](../src/main/agent/runtime/sessions.ts). |
+| Model and tools | A replaceable model decides how to help. The host determines what it may do. | The [driver](../src/main/agent/driver.ts) accepts [tool modules](../src/main/agent/module.ts). The runner exposes only desktop tools. |
+| Desktop | Deliver input, observe results and yield to the user. | A [shared executor](../src/main/computer/tools.ts) calls native [Windows](../src/main/computer/windows.cs) and [macOS](../src/main/computer/macos.swift) adapters. |
+| Intervention | Route corrections, pauses, questions and approvals to the right task. | Stop and takeover end the attempt locally. The runner has no live steering interface. |
+
+### One task across these boundaries
+
+Suppose you ask Tomo to finish captions using a timed transcript and the style of your first few clips.
+
+1. **Gather context.** The transcript is a reference. The timeline is the artifact. A remembered image can show the style. A fresh observation establishes what is selected now.
+2. **Act and verify.** An attempt can span many model calls and batches. Closing an import dialog leaves the result uncertain. Check the actual clips for timing, coverage and style.
+3. **Handle intervention.** “Make the captions smaller” revises the work. “Let me try” yields the desktop. A later “carry on” should start from the actual timeline, including your edits. Reconcile uncertain changes before retrying.
+
+The current runner cannot yet preserve the task across takeover. Its local diagnostic files can contain private screenshots. They serve troubleshooting and are separate from the proposed working memory.
+
+## Where to pick up
+
+Suggested investigations, in order, using equivalent disposable workflows on Windows and macOS.
+
+1. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), check whether the model requests another look when a window is mid-animation and proceeds when only unrelated content moves. Measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.
+2. **Test recovery.** Compare stopping for a fresh model decision with optimistic continuation for predictable low-risk inputs. Measure wrong-target actions, completion, extra turns and time. The continuation policy is open.
+3. **Test reference retention.** Repeat a cross-app edit after the source leaves recent images. Measure accuracy and cost.
+4. **Test persistence.** Can Tomo inspect partial progress, try another approach or explain a concrete blocker without duplicating edits or giving up early?
+
+**Deferred** work includes the steering interface, speech input, a distinct visual cursor, a model picker, background web tools and durable recovery. The interface, speech provider and storage design remain open. Continuous observation would require separate opt-in beyond V1.
+
+## Keeping this current
+
+- Use [domain language](domain-language.md) for definitions and the [README](../README.md) for setup, defaults and diagnostics. The [shared foundation proposal](shared-foundation.md) explores storage, scheduling and recovery. Its milestone order is historical.
+- For a significant choice, add the next numbered Markdown file under `decisions/` with a title, date, status, context, choice, consequences and a way to check it. Link it above. Record unresolved alternatives as proposals.
+- Update the register and affected sections when a decision changes or ships. When replacing a decision, mark the old one **Superseded** and link both ways. Preserve the original rationale.

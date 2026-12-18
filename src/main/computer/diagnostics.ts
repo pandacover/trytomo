@@ -12,7 +12,7 @@ type RunEvent = QueryDiagnostic
   | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string }
   | { event: 'desktop.ready' | 'desktop.close' }
   | { event: 'desktop.wait'; callId: string; actionIndex: number; kind: Action['kind']; durationMs: number; outcome: 'returned' | 'failed' }
-  | { event: 'desktop.verify'; callId: string; actionIndex: number; expected: string[]; result: Verification }
+  | { event: 'desktop.verify'; callId: string; actionIndex: number; expected: string[]; result: Verification; durationMs: number }
   | { event: 'run.stop'; reason: string }
   | { event: 'run.end'; outcome: 'returned' | 'failed' | 'stopped' | 'takeover' | 'timeout'; error?: string }
 
@@ -84,11 +84,11 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     enqueue(() => appendFile(file, line + '\n', { mode: 0o600 }))
   }
 
-  function recordVerification(callId: string, actionIndex: number, check: Expectation | undefined, raw: Verification) {
+  function recordVerification(callId: string, actionIndex: number, check: Expectation | undefined, raw: Verification, durationMs: number) {
     const expected = expectation.keyof().options.filter(key => check?.[key] !== undefined)
     const parsed = verification.safeParse(raw)
     record({
-      event: 'desktop.verify', callId, actionIndex, expected,
+      event: 'desktop.verify', callId, actionIndex, expected, durationMs,
       result: parsed.success ? parsed.data : unknownVerification()
     })
   }

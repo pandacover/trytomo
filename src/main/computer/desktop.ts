@@ -49,6 +49,18 @@ export type Expectation = z.infer<typeof expectation>
 // Only these comparisons and fixed accessibility metadata may leave the
 // verifier. Strip unknown fields, including anything added by a native helper.
 const comparison = z.enum(['match', 'mismatch', 'unavailable', 'empty']).nullish()
+
+// These describe where a check stopped. They never establish a match. Discard
+// unrecognized diagnostic codes independently of the underlying evidence.
+const stage = z.enum([
+  'expectation', 'transport', 'response', 'worker', 'foreground', 'focused_element',
+  'process_id', 'runtime_id', 'focus_window', 'baseline_window', 'same_window',
+  'transition', 'application', 'window_title', 'enabled', 'password', 'keyboard_focus',
+  'role', 'editable', 'selected', 'focus_name', 'value', 'target_identity'
+]).nullish().catch(undefined)
+const detail = z.enum([
+  'missing', 'unsupported', 'invalid', 'exception', 'timeout', 'mismatch', 'changed', 'unchanged', 'busy'
+]).nullish().catch(undefined)
 export const verification = z.object({
   verified: z.boolean(),
   outcome: z.enum(['confirmed', 'contradicted', 'unknown']),
@@ -58,6 +70,7 @@ export const verification = z.object({
     'focused_mismatch', 'enabled_mismatch', 'target_changed', 'unchanged',
     'disabled', 'password', 'no_keyboard_focus', 'unavailable', 'timeout', 'missing_check'
   ]),
+  stage, detail, baselineStage: stage, baselineDetail: detail,
   sameWindow: z.boolean().nullish(),
   transitioned: z.boolean().nullish(),
   application: comparison,
@@ -101,8 +114,12 @@ function matches(check: Expectation, proof: Verification) {
     (check.selected === undefined || proof.selected === check.selected)
 }
 
-export function unknownVerification(reason: 'missing_check' | 'timeout' | 'unavailable' = 'unavailable'): Verification {
-  return { verified: false, outcome: 'unknown', reason }
+export function unknownVerification(
+  stage: 'expectation' | 'transport' | 'response' = 'response',
+  detail: 'missing' | 'unsupported' | 'timeout' | 'exception' | 'invalid' = 'invalid'
+): Verification {
+  const reason = stage === 'expectation' ? 'missing_check' : detail === 'timeout' ? 'timeout' : 'unavailable'
+  return { verified: false, outcome: 'unknown', reason, stage, detail }
 }
 
 /** An incomplete or inconsistent helper reply never authorizes another input. */

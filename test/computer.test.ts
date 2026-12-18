@@ -68,6 +68,7 @@ test('each model request gets Windows navigation and verification advice', async
     expect(prompt).toContain('expect.focus')
     expect(prompt).toContain('process name without .exe')
     expect(prompt).toContain('mode: "observe"')
+    expect(prompt).toMatch(/mid-transition.*target or its position uncertain.*look_at_screen again/)
   }
 })
 
@@ -82,6 +83,7 @@ test('the Mac desktop gets Spotlight guidance, Command shortcuts and exact focus
     expect(body.instructions).toContain('Cmd+Space')
     expect(body.instructions).toContain('mode: "transition", application: "Spotlight", role: "text_field"')
     expect(body.instructions).toContain('Cmd+Tab')
+    expect(body.instructions).toMatch(/mid-transition.*target or its position uncertain.*look_at_screen again/)
     expect(body.instructions).not.toMatch(/Win\+|Windows Search/)
     expect(JSON.stringify(body.tools)).toContain('Cmd+Space')
   }
@@ -387,6 +389,69 @@ test('a focused control with a different accessible name stops input and leaves 
   expect(f.api.requests.at(-1)!.body.input.at(-1).output[0].text).toContain('Skipped 2')
 })
 
+test('Windows draft recipient distinguishes a name mismatch from missing value evidence after replanning', async () => {
+  // Replay the recipient batch from the Windows run. The second batch is a
+  // scripted alternative after inspecting the screenshot, never an automatic retry.
+  const address = 'recipient@example.invalid'
+  const exact = { focus: 'To recipients' }
+  const field = { mode: 'same', role: 'text_field', editable: true, focused: true }
+  const recipient = (id: string, target: object) => call('mcp__computer__computer', { actions: [
+    { kind: 'click', x: 973, y: 346, expect: target },
+    { kind: 'type_text', text: address, expect: { ...target, value: address } },
+    { kind: 'press_keys', combo: 'Enter' }
+  ] }, id)
+  for (const readable of [true, false]) {
+    const f = fixture(look(), recipient('exact', exact), recipient('semantic', field), text('Draft only.'))
+    f.frame.width = 1440
+    f.request.instruction = 'Fill in the recipient of this draft. Do not send.'
+    const log = f.request.diagnostics = await createDiagnostics('windows', tempDir())
+    const edit = { ...confirmed, sameWindow: true, role: 'match', editable: true } as const
+    const checks: unknown[] = []
+    f.desktop.verify = async check => {
+      checks.push(check)
+      if (check.focus) return {
+        ...mismatch, sameWindow: true, enabled: true, password: false, hasKeyboardFocus: true, controlTypeId: 50004,
+        stage: 'focus_name', detail: 'mismatch', name: 'Private observed recipient name'
+      }
+      if (check.value === undefined) return edit
+      if (!readable) return {
+        ...edit, verified: false, outcome: 'unknown', reason: 'unavailable',
+        value: 'unavailable', stage: 'value', detail: 'unsupported'
+      }
+      return { ...edit, value: 'match' }
+    }
+    await f.run()
+    expect(checks).toEqual([exact, field, { ...field, value: address }])
+    const screen: Action = { kind: 'look_at_screen' }
+    const click: Action = { kind: 'click', x: 973, y: 346, button: 'left', count: 1 }
+    const enter: Action = { kind: 'press_keys', keys: ['enter'] }
+    expect(f.sent).toEqual([
+      screen, click, screen, click, { kind: 'type_text', text: address }, ...(readable ? [enter] : []), screen
+    ])
+    const rows = events(log)
+    const evidence = rows.filter(r => r.event === 'desktop.verify')
+    expect(evidence).toHaveLength(3)
+    for (const row of evidence) expect(row.durationMs).toBeGreaterThanOrEqual(0)
+    expect(evidence[0]).toMatchObject({
+      callId: 'exact', actionIndex: 1, expected: ['focus'],
+      result: { stage: 'focus_name', detail: 'mismatch', reason: 'focus_mismatch', hasKeyboardFocus: true }
+    })
+    expect(evidence[2]).toMatchObject({
+      callId: 'semantic', actionIndex: 2, result: readable ? { outcome: 'confirmed', value: 'match' }
+        : { outcome: 'unknown', stage: 'value', detail: 'unsupported' }
+    })
+    expect(rows.find(r => r.event === 'model.request' && r.turn === 3).imageCallIds).toContain('exact')
+    const failed = f.api.requests[2]!.body.input.at(-1).output
+    expect(failed[0].text).toMatch(/contradicted.*Skipped 2/)
+    expect(failed.at(-1).type).toBe('input_image')
+    const retry = f.api.requests[3]!.body.input.at(-1).output
+    expect(retry[1].text).toMatch(readable ? /type_text confirmed/ : /unknown.*Skipped 1/)
+    expect(retry.at(-1).type).toBe('input_image')
+    expect(JSON.stringify([rows, f.api.requests])).not.toMatch(/To recipients|Private observed|recipient@example/)
+    expect(JSON.stringify(f.api.requests)).not.toMatch(/focus_name|focus_mismatch|hasKeyboardFocus|50004|"unsupported"|"mismatch"/)
+  }
+})
+
 test('replay preserves validated verification metadata and hides private strings', () => {
   const safe = { mode: 'transition', role: 'text_field', editable: true, focused: true, enabled: true, selected: false }
   const check = { ...safe, application: 'Private app', window: 'Private title', focus: 'Private name', value: 'Private text' }
@@ -414,7 +479,14 @@ test('malformed expectations and unknown fields stay out of replay, validation e
 })
 
 test('missing, unavailable and mismatched checks stop the batch and show the last attempted input', async () => {
-  for (const mode of ['missing', 'unavailable', 'mismatch', 'error', 'timeout']) {
+  const cases = {
+    missing: { reason: 'missing_check', stage: 'expectation', detail: 'missing' },
+    unavailable: { reason: 'unavailable', stage: 'transport', detail: 'unsupported' },
+    mismatch: { reason: 'focus_mismatch' },
+    error: { reason: 'unavailable', stage: 'transport', detail: 'exception' },
+    timeout: { reason: 'timeout', stage: 'transport', detail: 'timeout' }
+  }
+  for (const [mode, evidence] of Object.entries(cases)) {
     const f = fixture(batch(
       { kind: 'press_keys', combo: 'Ctrl+L', expect: mode === 'missing' ? undefined : { focus: 'Address' } },
       { kind: 'type_text', text: 'unwanted' },
@@ -426,9 +498,9 @@ test('missing, unavailable and mismatched checks stop the batch and show the las
     const log = f.request.diagnostics = await createDiagnostics('fixture', tempDir())
     await f.run()
     const rows = events(log)
-    const reason = mode === 'missing' ? 'missing_check' : mode === 'mismatch' ? 'focus_mismatch'
-      : mode === 'timeout' ? 'timeout' : 'unavailable'
-    expect(rows.find(r => r.event === 'desktop.verify').result).toMatchObject({ verified: false, reason })
+    const check = rows.find(r => r.event === 'desktop.verify')
+    expect(check.result).toMatchObject({ verified: false, ...evidence })
+    expect(check.durationMs).toBeGreaterThanOrEqual(0)
     expect(JSON.stringify([rows, f.api.requests])).not.toContain('Private')
     expect(f.sent.map(a => a.kind)).toEqual(['press_keys', 'look_at_screen'])
     const attempt = f.api.requests.at(-1)!.body.input.at(-1)

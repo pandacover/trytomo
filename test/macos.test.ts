@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { verification } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
 
 test.skipIf(process.platform !== 'darwin')('native macOS helper self-test requires no desktop permissions', () => {
@@ -51,7 +52,7 @@ typealias DarwinBoolean = ObjCBool
 func CFGetTypeID(_ v: Any) -> Int { v is Int ? 1 : 0 }
 func AXUIElementGetTypeID() -> Int { 1 }
 func CFEqual(_ a: Int, _ b: Int) -> Bool { a == b }
-enum AXError { case success, attributeUnsupported, noValue, cannotComplete }
+enum AXError { case success, attributeUnsupported, noValue, cannotComplete, failure }
 func AXUIElementCreateSystemWide() -> Int { 0 }
 var pid: pid_t = 1
 var field = 10
@@ -62,6 +63,7 @@ var properties: Object = ["AXEnabled": true, "AXFocused": true, "AXRole": "AXTex
 var writable: Bool? = true
 var reads = 0
 var timedOut: String?
+var unsupported: String?
 var switchOnRead = false
 func AXUIElementGetPid(_ element: Int, _ result: inout pid_t) -> AXError {
     result = pid
@@ -75,6 +77,7 @@ struct NSRunningApplication {
 }
 func AXUIElementCopyAttributeValue(_ node: Int, _ key: String, _ value: inout Any?) -> AXError {
     if timedOut == key { return .cannotComplete }
+    if unsupported == key { return .attributeUnsupported }
     switch (node, key) {
     case (0, "AXFocusedUIElement"): value = field
     case (0, "AXFocusedApplication"): value = 1
@@ -105,11 +108,18 @@ func key(_ code: Int, _ flags: [Int], _ value: String = "") throws {
 }
 ${section('func typeText(', '// One serial worker')}
 let verifier = Verifier()
-func check(_ json: String, _ reason: String, _ outcome: String = "contradicted") throws {
+func check(_ json: String, _ reason: String, _ outcome: String = "contradicted",
+           stage: String? = nil, detail: String? = nil, baseline: (String, String)? = nil) throws {
     let expected = try JSONDecoder().decode(Expectation.self, from: Data(json.utf8))
     let result = verifier.verify(expected)["verification"] as! Object
     precondition(result["reason"] as? String == reason && result["outcome"] as? String == outcome, "Unexpected result: \\(result)")
     precondition(result["verified"] as? Bool == (outcome == "confirmed"))
+    if let stage = stage {
+        precondition(result["stage"] as? String == stage && result["detail"] as? String == detail)
+    }
+    if let baseline = baseline {
+        precondition(result["baselineStage"] as? String == baseline.0 && result["baselineDetail"] as? String == baseline.1)
+    }
     print(String(decoding: try JSONSerialization.data(withJSONObject: result), as: UTF8.self))
 }
 let overlay = #"{"mode":"transition","application":"Private search","role":"text_field","editable":true,"focused":true}"#
@@ -118,29 +128,42 @@ try check(overlay, "unavailable", "unknown")
 window = nil
 _ = try verifier.beforeInput(baseline: "same")
 window = 20
-try check(#"{"mode":"same","role":"text_field"}"#, "unavailable", "unknown")
+try check(#"{"mode":"same","role":"text_field"}"#, "unavailable", "unknown",
+          stage: "baseline_window", detail: "missing", baseline: ("focus_window", "missing"))
 window = 21
 _ = try verifier.beforeInput(baseline: "same")
 window = 20
-try check(exact, "window_changed")
+try check(exact, "window_changed", stage: "same_window", detail: "changed")
 _ = try verifier.beforeInput(baseline: "transition")
+unsupported = "AXFocusedUIElement"
+try check(overlay, "unavailable", "unknown", stage: "focused_element", detail: "unsupported")
+unsupported = nil
+pid = 0
+try check(overlay, "unavailable", "unknown", stage: "process_id", detail: "invalid")
+pid = 1
+timedOut = "AXWindow"
+try check(overlay, "timeout", "unknown", stage: "focus_window", detail: "timeout")
+timedOut = nil
+unsupported = "AXWindow"
+try check(exact, "unavailable", "unknown", stage: "focus_window", detail: "unsupported")
+unsupported = nil
 try check(#"{"mode":"transition","role":"text_field"}"#, "missing_check", "unknown")
-try check(#"{"mode":"transition","application":"Private editor"}"#, "unchanged")
+try check(#"{"mode":"transition","application":"Private editor"}"#, "unchanged", stage: "transition", detail: "unchanged")
 field = 11
 try check(overlay, "application_mismatch")
 pid = 3
-try check(overlay, "unavailable", "unknown")
+try check(overlay, "unavailable", "unknown", stage: "application", detail: "missing")
 pid = 2
 window = nil
-try check(#"{"mode":"transition","window":"Private title"}"#, "unavailable", "unknown")
-try check(exact, "unavailable", "unknown")
+try check(#"{"mode":"transition","window":"Private title"}"#, "unavailable", "unknown", stage: "focus_window", detail: "missing")
+try check(exact, "unavailable", "unknown", stage: "focus_window", detail: "missing")
 properties["AXRole"] = "AXButton"
 try check(overlay, "role_mismatch")
 properties["AXRole"] = "AXCustom"
-try check(overlay, "unavailable", "unknown")
+try check(overlay, "unavailable", "unknown", stage: "role", detail: "unsupported")
 properties["AXRole"] = "AXTextField"
 writable = nil
-try check(overlay, "unavailable", "unknown")
+try check(overlay, "unavailable", "unknown", stage: "editable", detail: "unsupported")
 writable = false
 try check(overlay, "editable_mismatch")
 writable = true
@@ -163,12 +186,12 @@ precondition(typed == "abcx")
 pid = 1
 window = 20
 _ = try verifier.beforeInput(baseline: "same")
-try check(#"{"focus":"Private nam"}"#, "focus_mismatch")
+try check(#"{"focus":"Private nam"}"#, "focus_mismatch", stage: "focus_name", detail: "mismatch")
 try check(#"{"window":"Private titl"}"#, "window_mismatch")
 try check(#"{"value":"Private text"}"#, "missing_check", "unknown")
 try check(#"{"enabled":false}"#, "enabled_mismatch")
 try check(#"{"focused":false}"#, "focused_mismatch")
-try check(#"{"selected":false}"#, "unavailable", "unknown")
+try check(#"{"selected":false}"#, "unavailable", "unknown", stage: "selected", detail: "missing")
 properties["AXSelected"] = true
 try check(#"{"selected":false}"#, "selected_mismatch")
 try check(#"{"selected":true,"enabled":true}"#, "matched", "confirmed")
@@ -189,10 +212,10 @@ try check(exact, "unavailable", "unknown")
 precondition(reads == 0)
 properties["AXSubrole"] = nil
 timedOut = "AXSubrole"
-try check(exact, "timeout", "unknown")
+try check(exact, "timeout", "unknown", stage: "password", detail: "timeout")
 properties["AXDescription"] = "Private name"
 timedOut = "AXTitle"
-try check(exact, "timeout", "unknown")
+try check(exact, "timeout", "unknown", stage: "focus_name", detail: "timeout")
 timedOut = nil
 properties["AXTitle"] = ""
 try check(#"{"focus":"Private name","value":"Private tex"}"#, "value_mismatch")
@@ -203,7 +226,7 @@ do {
     preconditionFailure("Changed control in same window accepted")
 } catch is Failure {}
 switchOnRead = true
-try check(#"{"role":"text_field"}"#, "target_changed")
+try check(#"{"role":"text_field"}"#, "target_changed", stage: "target_identity", detail: "changed")
 switchOnRead = false
 _ = try verifier.beforeInput(baseline: "transition")
 window = 21
@@ -218,8 +241,12 @@ verifier.reset()
 timedOut = "AXFocusedUIElement"
 _ = try verifier.beforeInput(baseline: "transition")
 timedOut = nil
+window = nil
+try check(overlay, "unavailable", "unknown", stage: "focus_window", detail: "missing",
+          baseline: ("focused_element", "timeout"))
 window = 22
-try check(#"{"mode":"transition","window":"Private title"}"#, "unavailable", "unknown")
+try check(#"{"mode":"transition","window":"Private title"}"#, "unavailable", "unknown",
+          stage: "foreground", detail: "mismatch", baseline: ("focused_element", "timeout"))
 front = 22
 try check(#"{"mode":"transition","window":"Private title"}"#, "matched", "confirmed")
 `
@@ -227,6 +254,11 @@ try check(#"{"mode":"transition","window":"Private title"}"#, "matched", "confir
   if (result.status !== 0) throw new Error(result.stderr || result.stdout)
   expect(result.stdout).not.toContain('Private')
   const replies = result.stdout.trim().split('\n').map(line => JSON.parse(line))
+  for (const reply of replies) {
+    expect(verification.parse(reply)).toEqual(reply)
+    expect(reply.stage !== undefined && reply.detail !== undefined).toBe(!reply.verified)
+    if (reply.verified) expect(Object.keys(reply)).not.toContain('baselineStage')
+  }
   expect(replies).toContainEqual({
     outcome: 'confirmed', verified: true, reason: 'matched', transitioned: true, application: 'match',
     role: 'match', editable: true, enabled: true, password: false, hasKeyboardFocus: true

@@ -1,7 +1,10 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { TimedOut, within } from '../bounded'
-import type { Action, Baseline, Desktop, DesktopPlatform, Expectation, Frame, Verification } from './desktop'
+import {
+  unknownVerification, type Action, type Baseline, type Desktop, type DesktopPlatform,
+  type Expectation, type Frame, type Verification
+} from './desktop'
 import type { PointerPath } from './paths'
 import { armPathTimeout } from './pathTimeout'
 
@@ -99,8 +102,7 @@ export async function openNative(
       await send({ kind: 'waitForUpdate' }, signal)
     },
     async verify(expect, signal) {
-      return (await send({ kind: 'verify', expect }, signal)).verification ??
-        { verified: false, outcome: 'unknown', reason: 'unavailable' }
+      return (await send({ kind: 'verify', expect }, signal)).verification ?? unknownVerification('response', 'missing')
     },
     close
   }

@@ -2,6 +2,10 @@
 
 **Proposed architecture · Based on `25d8598` · Design only**
 
+See the [architecture overview and decision records](architecture.md) for the current direction. The build order below describes the proposed durable Core. The team chose to try visible desktop work first, independently of that build order.
+
+This proposal predates the [current domain language](domain-language.md). Read “the task owns continuity” as applying to commitments Tomo has accepted. The project and thread structures below remain design proposals.
+
 Build one local runtime that can answer a question, keep a promise and show what actually happened after the original window, model call or process is gone. **The task owns continuity.** A model invocation is replaceable. The user can return to the same work through any authorized interface.
 
 This branch contains the [reusable components](../README.md) selected from the original application. The proposed domain types and SQLite store below are new work. Keep the model runtime behind an adapter. The appearance and number of future clients are open decisions.
