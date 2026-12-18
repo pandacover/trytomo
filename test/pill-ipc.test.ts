@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
 import { connect, spawnPill } from '../src/main/pill/cli'
 import type { Recognize } from '../src/main/pill/voice'
+import { openNative } from '../src/main/computer/native'
+import { call, fakeApi, text } from './fakeResponses'
+import { useTempDirs } from './kit'
+
+const { tempDir } = useTempDirs('tomo-pill-ipc-')
 
 // Exercise the production channel in both directions without a desktop or account.
 async function fixture(script: string, recognize?: Recognize) {
@@ -64,4 +69,67 @@ test('voice frames and release reach the recognizer through JSON IPC', async () 
     cancel() { events.push('cancel') }
   }))
   expect(events).toEqual(['audio 2', 'end', 'cancel'])
+})
+
+// Exercise the second helper, opened only after submission. Run this test
+// with native Windows Bun to catch detached PowerShell losing its pipes.
+for (const review of [false, true]) test.skipIf(!Bun.which('powershell.exe'))(
+  'Ctrl+Alt release in look mode completes the Windows desktop handshake ' + (review ? 'after editing' : 'automatically'), async () => {
+  const api = fakeApi(call('mcp__computer__look_at_screen', {}), text('Finished'))
+  const samples: number[] = []
+  const child = spawnPill(process.execPath, ['--no-env-file', '-e', `
+    process.on('disconnect', () => process.exit(0))
+    const commands = ${review} ? ['check', 'review', 'restore', 'confirm', 'confirm'] : ['check', 'done', 'confirm']
+    process.on('message', ({ state, capture, token, id, command }) => {
+      if (capture === 'start') {
+        process.send({ action: 'pcm', token, data: 'AQD//w==' })
+        process.send({ action: 'up' })
+        process.send({ action: 'clear' })
+      }
+      if (capture === 'end') {
+        process.send({ action: 'pcm', token, data: 'AgA=' })
+        process.send({ action: 'drained', token })
+      }
+      if (command) process.send({ id, ok: command === commands.shift() })
+      if (state?.editing && state.transcript === 'Draw a cat on X Kill a draw')
+        process.send({ action: 'submit', text: 'Draw a cat on Excalidraw' })
+      if (state?.error) process.send({ action: 'quit', text: state.error })
+      if (state?.reply === 'Finished' && !commands.length) process.send({ action: 'quit' })
+    })
+    process.send({ action: 'ready' })
+    if (${review}) process.send({ action: 'review-on' })
+    process.send({ action: 'down', text: '123' })
+  `])
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    if ([Console]::ReadLine().Length -ne 90000) { exit 2 }
+    [Console]::WriteLine('{"ready":true}')
+    while ($null -ne ($line = [Console]::ReadLine())) {
+      if (($line | ConvertFrom-Json).kind -ne 'look_at_screen') { exit 3 }
+      [Console]::WriteLine('{"frame":{"width":2,"height":2,"mimeType":"image/png","data":"YWJj"}}')
+    }
+  `
+  await connect(child, emit => ({
+    audio(data) { samples.push(...data) },
+    end() { emit('final', review ? 'Draw a cat on X Kill a draw' : 'Draw a cat on Excalidraw') },
+    cancel() {}
+  }), AbortSignal.timeout(12_000), 'Ctrl + Alt', () => ({
+    auth: { kind: 'apiKey', key: 'fixture' }, fetch: api.fetch, sessionsDir: tempDir(),
+    signal: new AbortController().signal, permissions: { screenshots: true, input: false },
+    checkTarget: () => true,
+    open: take => openNative('windows', 'powershell.exe',
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], 'A'.repeat(90_000), take)
+  }))
+  expect(child.exitCode).toBe(0)
+  expect(samples).toEqual([1, 0, 255, 255, 2, 0])
+  expect(api.requests).toHaveLength(2)
+  expect(JSON.stringify(api.requests[0]!.body.input)).toContain('Draw a cat on Excalidraw')
+  expect(JSON.stringify(api.requests[0]!.body.input)).not.toContain('X Kill a draw')
+  expect(JSON.stringify(api.requests[1]!.body.input)).toContain('YWJj')
+}, 16_000)
+
+test('early Windows helper exit reports the stage and code without echoing stderr', async () => {
+  const script = "console.error('private startup details'); process.exit(7)"
+  await expect(openNative('windows', process.execPath, ['--no-env-file', '-e', script], 'fixture', () => {}))
+    .rejects.toThrow(/^Windows desktop helper exited before ready \(exit 7\)\. Check Windows PowerShell 5\.1 and Add-Type access\.$/)
 })

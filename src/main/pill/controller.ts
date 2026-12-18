@@ -13,7 +13,7 @@ export interface PillPorts {
     open(takeover: (shortcut?: string) => void): ReturnType<ComputerTaskRequest['open']>
   }
   display(state: PillState): void
-  window(command: 'focus' | 'restore' | 'check' | 'confirm' | 'done'): Promise<boolean>
+  window(command: 'focus' | 'review' | 'restore' | 'check' | 'confirm' | 'done'): Promise<boolean>
   audio(command: 'start' | 'end' | 'cancel', id: number): void
   shortcut: string
 }
@@ -21,6 +21,7 @@ export interface PillPorts {
 export interface PillState {
   phase: 'idle' | 'listening' | 'finishing' | 'thinking' | 'working' | 'waiting' | 'paused' | 'takeover'
   editing: boolean
+  resumeOnSubmit: boolean
   active: boolean
   busy: boolean
   shortcut: string
@@ -36,6 +37,7 @@ interface Entry {
   id: number
   version: number | undefined
   voice: boolean
+  review: boolean
   interrupted: boolean
   shortcut?: string
   released: boolean
@@ -51,6 +53,7 @@ export class Pill {
   private attempt?: Promise<void>
   private entry?: Entry
   private serial = 0
+  private reviewEnabled = false
   // The desktop and shortcut taps run in separate processes. Match their first
   // hardware event, never a time window that could swallow a real takeover.
   private physical?: { shortcut?: string }
@@ -60,7 +63,7 @@ export class Pill {
   private readonly view: PillState
   constructor(private readonly ports: PillPorts) {
     this.view = {
-      phase: 'idle', active: false, busy: false, editing: false, shortcut: ports.shortcut,
+      phase: 'idle', active: false, busy: false, editing: false, resumeOnSubmit: false, shortcut: ports.shortcut,
       activity: '', question: '', transcript: '', levels: [], reply: '', error: ''
     }
   }
@@ -72,6 +75,7 @@ export class Pill {
     v.question = s?.question?.question ?? ''
     v.active = !!s && s.status !== 'stopped'
     v.busy = !!this.attempt || !!this.entry?.submitting
+    v.resumeOnSubmit = !!(v.editing && this.entry && this.redirects(this.entry))
     v.phase = this.entry?.voice ? this.entry.released ? 'finishing' : 'listening'
       : s?.status === 'running' ? v.activity ? 'working' : 'thinking'
       : s?.status === 'waiting' || s?.status === 'takeover' || s?.status === 'paused' ? s.status : 'idle'
@@ -134,6 +138,22 @@ export class Pill {
     this.render()
   }
 
+  cancelVoice() {
+    if (this.entry?.voice) this.cancel()
+  }
+
+  reviewVoice(enabled: boolean) {
+    this.reviewEnabled = enabled
+  }
+
+  private async edit(entry: Entry) {
+    const ok = await this.ports.window(entry.review ? 'review' : 'focus')
+    if (entry !== this.entry) return
+    if (!ok) return this.fail('Focus the app you want Tomo to use, then try again.')
+    this.view.editing = true
+    this.render()
+  }
+
   begin(voice: boolean, shortcut?: string) {
     if (this.entry || this.snapshot?.status === 'stopped' && this.attempt || voice && !this.view.shortcut) {
       if (voice) void this.ports.window('done')
@@ -143,7 +163,8 @@ export class Pill {
     if (interrupted) this.task!.pause()
     this.notice()
     const entry: Entry = {
-      id: ++this.serial, version: this.snapshot?.version, voice, interrupted, shortcut, released: false, clear: false
+      id: ++this.serial, version: this.snapshot?.version, voice, review: voice && this.reviewEnabled,
+      interrupted, shortcut, released: false, clear: false
     }
     this.entry = entry
     this.render()
@@ -154,12 +175,7 @@ export class Pill {
       }, 120_000)
       this.watchdog.unref()
       this.ports.audio('start', entry.id)
-    } else void this.ports.window('focus').then(ok => {
-      if (entry !== this.entry) return
-      if (!ok) return this.fail('Focus the app you want Tomo to use, then click the pill again.')
-      this.view.editing = true
-      this.render()
-    })
+    } else void this.edit(entry)
   }
 
   draft(value: string) {
@@ -218,6 +234,11 @@ export class Pill {
     this.run(true)
   }
 
+  private redirects(e: Entry) {
+    return (e.voice || e.review) && !!e.shortcut &&
+      (e.interrupted && !this.physical || this.physical?.shortcut === e.shortcut)
+  }
+
   private async commit(e: Entry, value: string) {
     if (e.submitting) return
     e.submitting = true
@@ -226,19 +247,28 @@ export class Pill {
     const restored = e.voice || await this.ports.window('restore')
     await this.attempt
     if (this.entry !== e) return
-    const safe = restored && await this.ports.window('check')
+    // A reviewed submission must still address the target authorized before editing.
+    const safe = restored && await this.ports.window(e.review && !e.voice ? 'confirm' : 'check')
     if (this.entry !== e) return
     if (!safe || this.snapshot?.version !== e.version)
       return this.fail('The target or task changed. Focus the intended app and try again.')
-    const physical = this.physical
+    if (e.voice && e.review) {
+      clearTimeout(this.watchdog)
+      this.ports.audio('cancel', e.id)
+      // From this point cancellation must restore focus, even while focus is pending.
+      e.voice = false
+      e.submitting = false
+      this.view.levels = []
+      this.view.transcript = value.replace(/\r\n?|\n/g, ' ')
+      return this.edit(e)
+    }
+    const redirect = this.redirects(e)
     this.clearEntry()
     const question = this.snapshot?.question
     if (question) {
       this.task!.answer(question, value)
       this.run(true)
     } else if (this.task && this.snapshot?.status !== 'stopped') {
-      const matched = e.shortcut && physical?.shortcut === e.shortcut
-      const redirect = e.voice && e.shortcut && (e.interrupted && !physical || matched)
       this.task.guide(value)
       if (redirect) return this.run(true)
       this.notice('', 'Correction saved. Choose Resume to continue.')

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { Scribe } from '../src/main/pill/scribe'
+import { parseKeyterms, Scribe } from '../src/main/pill/scribe'
 
 const frame = new Uint8Array(3200).fill(7)
 const tail = new Uint8Array([1, 2, 3, 4])
@@ -29,12 +29,16 @@ test('Bun authenticates on upgrade and streams a held utterance to a loopback Sc
     events.push(kind + ' ' + text)
     if (kind === 'partial') client.end()
     else done.resolve()
-  }, (url, options) => {
-    const target = new URL(url)
-    expect(target.origin).toBe('wss://api.elevenlabs.io')
-    return new WebSocket('ws://127.0.0.1:' + server.port + target.pathname + target.search, options)
-  }, 1500)
+  }, {
+    timeoutMs: 1500,
+    connect(url, options) {
+      const target = new URL(url)
+      expect(target.origin).toBe('wss://api.elevenlabs.io')
+      return new WebSocket('ws://127.0.0.1:' + server.port + target.pathname + target.search, options)
+    }
+  })
   try {
+    client.audio(frame)
     client.audio(frame)
     client.audio(tail)
     await done.promise
@@ -45,7 +49,7 @@ test('Bun authenticates on upgrade and streams a held utterance to a loopback Sc
     expect(Object.fromEntries(url.searchParams)).toEqual({
       model_id: 'scribe_v3_live', commit_strategy: 'manual', audio_format: 'pcm_16000', enable_logging: 'false'
     })
-    expect(chunks).toEqual([frame, tail].map((data, i) => ({
+    expect(chunks).toEqual([frame, Buffer.concat([frame, tail])].map((data, i) => ({
       message_type: 'input_audio_chunk', sample_rate: 16000, audio_base_64: Buffer.from(data).toString('base64'),
       commit: i === 1
     })))
@@ -56,7 +60,7 @@ test('Bun authenticates on upgrade and streams a held utterance to a loopback Sc
   }
 })
 
-function fixture(timeoutMs?: number) {
+function fixture(timeoutMs?: number, keyterms?: string[]) {
   const sent: { audio_base_64: string; commit: boolean }[] = []
   const events: string[] = []
   let closed = 0
@@ -65,14 +69,44 @@ function fixture(timeoutMs?: number) {
     bufferedAmount: 0, close() { closed++ },
     send(data: string) { sent.push(JSON.parse(data)) }
   }
-  const client = new Scribe('fixture', (kind, text) => events.push(kind + ' ' + text), () => socket, timeoutMs)
+  let endpoint = ''
+  const client = new Scribe('fixture', (kind, text) => events.push(kind + ' ' + text), {
+    timeoutMs, keyterms, connect(url) { endpoint = url; return socket }
+  })
   function deliver(message_type: string, text?: string) {
     socket.onmessage!.call(socket as WebSocket, new MessageEvent('message', {
       data: JSON.stringify({ message_type, text, error: 'sensitive failure details' })
     }))
   }
-  return { sent, socket, client, events, get closed() { return closed }, deliver }
+  return { sent, socket, client, events, endpoint, get closed() { return closed }, deliver }
 }
+
+test('optional keyterms are individually encoded and never rewrite the transcript', () => {
+  expect(parseKeyterms(undefined)).toEqual([])
+  expect(parseKeyterms(', ,')).toEqual([])
+  const terms = parseKeyterms(' Excalidraw, ,Excalidraw, 東京, A&B+C #1, X&enable_logging=true ')
+  expect(terms).toEqual(['Excalidraw', '東京', 'A&B+C #1', 'X&enable_logging=true'])
+  const f = fixture(undefined, terms)
+  const url = new URL(f.endpoint)
+  expect(url.searchParams.getAll('keyterms')).toEqual(terms)
+  expect(url.searchParams.getAll('enable_logging')).toEqual(['false'])
+  expect(f.endpoint).not.toContain('fixture')
+  f.deliver('session_started')
+  f.client.audio(frame)
+  f.client.end()
+  f.deliver('committed_transcript', 'X Kill a draw')
+  expect(f.events).toEqual(['final X Kill a draw'])
+})
+
+test('keyterm limits apply to distinct terms and Unicode characters without exposing the list', () => {
+  const terms = Array.from({ length: 100 }, (_, i) => 'term' + i)
+  expect(parseKeyterms([...terms, terms[0]].join(','))).toEqual(terms)
+  const long = '𐐀'.repeat(1000)
+  expect(parseKeyterms(long)).toEqual([long])
+  for (const input of [terms.join(','), long]) {
+    expect(() => parseKeyterms(input + ',PrivateTerm')).toThrow(/^TOMO_VOICE_KEYTERMS allows up to 100 terms and 1,000 characters in total\.$/)
+  }
+})
 
 test('quick release before session start commits only the last chunk, even for a short hold', () => {
   const f = fixture()
@@ -93,10 +127,24 @@ test('quick release before session start commits only the last chunk, even for a
   expect(f.closed).toBe(1)
 })
 
-test('a boundary commit in flight at release cannot submit a truncated instruction', () => {
+test('a short release tail stays with the held frame even at a segment boundary', () => {
   const f = fixture()
   f.deliver('session_started')
   for (let i = 0; i < 250; i++) f.client.audio(frame)
+  f.client.audio(tail)
+  f.client.end()
+  expect(f.sent.filter(x => x.commit)).toHaveLength(1)
+  expect(f.sent.at(-1)).toMatchObject({
+    audio_base_64: Buffer.concat([frame, tail]).toString('base64'), commit: true
+  })
+  f.deliver('committed_transcript', 'Keep the draft.')
+  expect(f.events).toEqual(['final Keep the draft.'])
+})
+
+test('a boundary commit in flight at release cannot submit a truncated instruction', () => {
+  const f = fixture()
+  f.deliver('session_started')
+  for (let i = 0; i < 251; i++) f.client.audio(frame)
   f.client.audio(tail)
   f.client.end()
   expect(f.sent.filter(x => x.commit)).toHaveLength(2)
@@ -105,6 +153,27 @@ test('a boundary commit in flight at release cannot submit a truncated instructi
   expect(f.events).toEqual(['partial Keep the draft.', 'partial Keep the draft. Do'])
   f.deliver('committed_transcript', 'Do not send.')
   expect(f.events.at(-1)).toBe('final Keep the draft. Do not send.')
+})
+
+test('long holds preserve all samples and commit before the automatic split', () => {
+  const f = fixture()
+  const samples = Array.from({ length: 520 }, (_, i) => Buffer.alloc(frame.length, i % 256))
+  for (const [i, data] of samples.entries()) {
+    f.client.audio(data)
+    if (i === 3) f.deliver('session_started')
+    if (i === 252) f.deliver('committed_transcript', 'First.')
+    if (i === 505) f.deliver('committed_transcript', 'Second.')
+  }
+  f.client.audio(tail)
+  f.client.end()
+  expect(f.sent.flatMap((x, i) => x.commit ? [i + 1] : [])).toEqual([250, 500, 520])
+  const received = Buffer.concat(f.sent.map(x => Buffer.from(x.audio_base_64, 'base64')))
+  expect(received.equals(Buffer.concat([...samples, tail]))).toBe(true)
+  f.deliver('partial_transcript', 'Draft')
+  f.deliver('committed_transcript', 'Last.')
+  expect(f.events).toEqual([
+    'partial First.', 'partial First. Second.', 'partial First. Second. Draft', 'final First. Second. Last.'
+  ])
 })
 
 test('server segments stay provisional until the final manual commit, even if the tail is silent', () => {
@@ -153,11 +222,14 @@ test('every error is terminal and omits server or transport details', async () =
     expect(f.closed).toBe(1)
   }
   const events: string[] = []
-  new Scribe('fixture', (kind, text) => events.push(kind + ' ' + text), () => { throw Error('sensitive') })
+  new Scribe('fixture', (kind, text) => events.push(kind + ' ' + text), {
+    keyterms: ['PrivateTerm'],
+    connect(url, options) { throw Error(url + options.headers['xi-api-key']) }
+  })
   expect(events).toHaveLength(0)
   await Promise.resolve()
   expect(events[0]).toStartWith('error ')
-  expect(events[0]).not.toContain('sensitive')
+  expect(events[0]).not.toMatch(/PrivateTerm|fixture/)
 })
 
 test('setup and commitment timeouts discard partials, and audio backlog is bounded', async () => {

@@ -28,16 +28,19 @@ if (process.argv.includes('--pill')) {
     if (result) ipcRenderer.send('audio', job.token, result)
   }
 
+  async function openMic(job, fail) {
+    job.stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: { channelCount: 1 } })
+    // A permission prompt may outlive release, cancellation or a worklet failure.
+    if (current !== job) return stopTracks(job)
+    for (const track of job.stream.getTracks()) track.onended = fail
+  }
+
   async function start(job) {
     const fail = () => finish(job, 'mic-error')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: false, audio: { channelCount: 1 } })
-      job.stream = stream
-      // An OS permission prompt may have outlived this hold.
-      if (current !== job) return stopTracks(job)
-      for (const track of stream.getTracks()) track.onended = fail
+      // Load the processor while the device opens to reduce lost speech at onset.
       const context = job.context = new AudioContext({ sampleRate: 16000 })
-      await Promise.all([context.resume(), context.audioWorklet.addModule('./audio-worklet.js')])
+      await Promise.all([context.resume(), context.audioWorklet.addModule('./audio-worklet.js'), openMic(job, fail)])
       if (current !== job) return
       const node = job.node = new AudioWorkletNode(context, 'pill-microphone', {
         channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 0
@@ -48,7 +51,7 @@ if (process.argv.includes('--pill')) {
         if (data === null) finish(job, 'drained')
         else ipcRenderer.send('audio', job.token, data)
       }
-      context.createMediaStreamSource(stream).connect(node)
+      context.createMediaStreamSource(job.stream).connect(node)
     } catch { fail() }
   }
 

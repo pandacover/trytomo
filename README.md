@@ -245,9 +245,22 @@ bash -c 'read -rsp "ElevenLabs key: " ELEVENLABS_API_KEY && echo && export ELEVE
 
 If the key is already in the native Windows or Mac environment, simply run `bun run pill --look --voice`. Replace `--look` with `--allow` only when you want to permit desktop input.
 
-Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. Release either to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
+Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. Wait for **Opening mic** to change to **Listening** before speaking. Release either key to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
+
+By default, releasing submits the final transcript once all keys are up. To correct names before submission, right-click the pill and turn on **Review voice before sending**. The next hold opens the transcript in the existing editor after release. Edit and press Enter to send, or Esc to discard. The setting lasts until you turn it off or quit. Review still streams audio to ElevenLabs. Only the submitted text goes to the task.
+
+For names such as Excalidraw, you can supply [keyterms](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/batch/keyterm-prompting) to guide recognition. **This is optional and costs extra.** The [ElevenLabs realtime API](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) lists a 20% premium on base transcription cost. In PowerShell with your API key already set, run the following.
+
+```powershell
+$env:TOMO_VOICE_KEYTERMS = 'Excalidraw'
+bun run pill --look --voice
+```
+
+Separate multiple words or phrases with commas, up to 100 terms and 1,000 characters total. Tomo sends the list as WebSocket query parameters to ElevenLabs for each utterance. URLs and shell history may retain these terms. Use only names you are comfortable sharing. No terms are included by default. Tomo never builds the list from screen contents or prior speech. Hints do not guarantee the spelling. To disable them, quit, run `Remove-Item Env:TOMO_VOICE_KEYTERMS` and restart.
 
 Grant microphone access separately for Electron in OS privacy settings. On Windows allow desktop apps to access the microphone. If the first permission prompt interrupts capture, try again. For missing captions check the default microphone, shortcut permissions, network, ElevenLabs speech-to-text access and quota. A short phrase can finish before interim text arrives. On an error Tomo discards the pending utterance. Click to type or try another hold.
+
+**Windows diagnostics.** The pill shortcut helper starts at launch. The desktop helper starts after a typed or spoken submission, including in `--look`. If an error persists, note which helper, whether the pill stayed open, the startup stage or exit code, and `bun --version`. Run `bun test test/pill-ipc.test.ts test/pill-windows.test.ts` for an offline check with simulated input and PowerShell. Share only the failing test name and helper status. Keep transcripts, keys, request URLs, screenshots and raw logs private.
 
 **Remove the optional components** after quitting by deleting only `gui/node_modules`. Clear the shell variable if you exported it separately. There is no local speech runtime or model to uninstall. The shared ChatGPT sign-in remains until you run `bun run computer --logout`. See [ADR 0007](docs/decisions/0007-floating-pill.md) for test coverage and native limitations.
 

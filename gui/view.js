@@ -80,9 +80,10 @@ function showPill() {
     paused: 'Paused', takeover: 'You took over', waiting: 'Answer & resume', finishing: 'Transcribing'
   }
 
-  ui.onState(({ phase, editing, active, busy, shortcut, activity, levels, question }) => {
+  ui.onState(({ phase, editing, active, busy, shortcut, activity, levels, question, transcript, resumeOnSubmit }) => {
     const entering = editing && editor.hidden
     const recording = phase === 'listening'
+    const label = recording && !levels.length ? 'Opening mic' : labels[phase]
     const voice = recording || phase === 'finishing'
     const paused = phase === 'paused' || phase === 'takeover'
     const detail = phase === 'working' ? activity : ''
@@ -90,7 +91,7 @@ function showPill() {
 
     pill.dataset.phase = phase
     pill.dataset.editing = String(editing)
-    if (element('label').textContent !== labels[phase]) element('label').textContent = labels[phase]
+    if (element('label').textContent !== label) element('label').textContent = label
     element('activity').textContent = detail
     element('activity').hidden = !detail
     wave.hidden = !recording
@@ -105,7 +106,7 @@ function showPill() {
     edit.hidden = editing
     edit.disabled = voice
     edit.title = voice ? 'Esc to cancel' : 'Click to type' + (shortcut ? ' or hold ' + shortcut + ' to speak' : '')
-    edit.setAttribute('aria-label', [labels[phase], detail, edit.title].filter(Boolean).join('. '))
+    edit.setAttribute('aria-label', [label, detail, edit.title].filter(Boolean).join('. '))
     element('pause').hidden = editing || !active || !['thinking', 'working'].includes(phase)
     element('resume').hidden = editing || !paused
     element('resume').disabled = busy
@@ -119,11 +120,16 @@ function showPill() {
     } else {
       draft.placeholder = screen.width < 430 && active ? (question ? 'Reply' : 'Edit') : prompt
       draft.setAttribute('aria-label', prompt)
-      element('verb').textContent = question ? 'Answer & resume' : paused ? 'Save correction' : ''
+      element('verb').textContent = question ? 'Answer & resume' : resumeOnSubmit ? 'Send & resume' : paused ? 'Save correction' : ''
       submit.setAttribute('aria-label', element('verb').textContent || 'Submit')
     }
     pill.hidden = false
-    if (entering) draft.focus()
+    if (entering) {
+      // Seed only once. Later state updates can lag behind local keystrokes.
+      draft.value = transcript
+      submit.disabled = !draft.value.trim()
+      draft.focus()
+    }
   })
 }
 

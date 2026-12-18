@@ -27,8 +27,12 @@ export async function openNative(
   const label = platform === 'macos' ? 'macOS' : 'Windows'
   const env = { ...process.env }
   delete env.OPENAI_API_KEY
+  delete env.ELEVENLABS_API_KEY
+  delete env.TOMO_VOICE_KEYTERMS
+  // Native Windows Bun loses the PowerShell pipes when detached. Keep the
+  // separate process group on POSIX so Stop can still release input on EOF.
   const child = spawn(command, args,
-    { env, windowsHide: true, detached: true, stdio: 'pipe' })
+    { env, windowsHide: true, detached: process.platform !== 'win32', stdio: 'pipe' })
   const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
   let startupError: string | undefined = ''
   let failure: Error | undefined
@@ -44,9 +48,15 @@ export async function openNative(
   // Compiler diagnostics are useful before startup. After that, stderr can
   // contain private request data and the failure is reused on later inputs.
   child.stderr.setEncoding('utf8').on('data', chunk => {
-    if (startupError !== undefined && startupError.length < 500) startupError += chunk
+    if (platform === 'macos' && startupError !== undefined && startupError.length < 500) startupError += chunk
   })
-  child.on('close', () => fail(new Error(`${label} desktop helper exited. ${startupError?.trim().slice(0, 500) ?? ''}`.trim())))
+  child.on('close', code => {
+    if (platform === 'windows' && startupError !== undefined) {
+      const hint = code === 0 ? 'Check the Bun version and restart Tomo.' : 'Check Windows PowerShell 5.1 and Add-Type access.'
+      return fail(new Error(`Windows desktop helper exited before ready (exit ${code}). ${hint}`))
+    }
+    fail(new Error(`${label} desktop helper exited. ${startupError?.trim().slice(0, 500) ?? ''}`.trim()))
+  })
   createInterface({ input: child.stdout }).on('line', line => {
     let message: Response
     try { message = JSON.parse(line) }

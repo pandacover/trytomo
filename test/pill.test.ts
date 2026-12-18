@@ -19,7 +19,7 @@ function fixture(...replies: Responder[]) {
   let takeover!: (shortcut?: string) => void
   let token = 0
   let views = 0
-  const gates = { check: async () => true, restore: true, confirm: true }
+  const gates = { check: async () => true, review: async () => true, restore: true, confirm: true }
   const pill = new Pill({
     request: () => ({
       auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir: tempDir(),
@@ -44,6 +44,7 @@ function fixture(...replies: Responder[]) {
     audio(command, id) { events.push(command); token = id },
     async window(command) {
       events.push(command)
+      if (command === 'review') return gates.review()
       if (command === 'confirm') return gates.confirm
       if (command === 'restore') return gates.restore
       return command !== 'check' || gates.check()
@@ -112,6 +113,133 @@ test('voice awaits final and all modifiers in either order and submits each turn
   expect(f.state.reply).toBe('Finished')
   expect(f.events.filter(e => e === 'end')).toHaveLength(2)
   expect(f.requests).toHaveLength(2)
+})
+
+test('review is per hold and only edited text reaches a new task and its clarification', async () => {
+  const f = fixture(question(), text('Finished'))
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '9')
+  f.pill.reviewVoice(false)
+  f.pill.release()
+  f.pill.speech(f.token, 'final', 'Wrong phrase.')
+  await Bun.sleep(0)
+  expect(f.events).toEqual(['start', 'end'])
+  f.pill.keysClear()
+  f.pill.keysClear()
+  await until(() => f.state.editing)
+  expect(f.events).toEqual(['start', 'end', 'check', 'cancel', 'review'])
+  expect(f.state.transcript).toBe('Wrong phrase.')
+  f.pill.draft('Edited instruction.')
+  f.pill.cancelVoice()
+  f.pill.speech(f.token, 'final', 'stale')
+  f.pill.keysClear()
+  expect(f.state.transcript).toBe('Edited instruction.')
+  expect(f.requests).toHaveLength(0)
+  f.pill.submit('Edited instruction.')
+  f.pill.submit('duplicate')
+  await f.settled()
+  expect(f.events.slice(5, 8)).toEqual(['restore', 'confirm', 'open'])
+  expect(f.state.question).toBe('Keep the original?')
+  expect(JSON.stringify(f.requests[0]!.body.input)).toContain('Edited instruction.')
+  expect(JSON.stringify(f.requests[0]!.body.input)).not.toContain('Wrong phrase.')
+
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '10')
+  f.pill.release()
+  f.pill.keysClear()
+  await Bun.sleep(0)
+  expect(f.state.editing).toBe(false)
+  f.pill.speech(f.token, 'final', 'Maybe')
+  await until(() => f.state.editing)
+  expect(f.state).toMatchObject({ question: 'Keep the original?', transcript: 'Maybe' })
+  expect(f.requests).toHaveLength(1)
+  f.pill.submit('Yes')
+  await f.settled()
+  expect(f.requests).toHaveLength(2)
+  expect(JSON.stringify(f.requests[1]!.body.input)).toContain('Yes')
+  expect(f.state).toMatchObject({ reply: 'Finished', transcript: '', editing: false })
+})
+
+test('review requires the original target throughout focus and restore', async () => {
+  for (const step of ['check', 'review', 'restore', 'confirm']) {
+    const f = fixture()
+    f.pill.reviewVoice(true)
+    f.pill.begin(true, '3')
+    if (step === 'check') f.gates.check = async () => false
+    if (step === 'review') f.gates.review = async () => false
+    if (step === 'restore') f.gates.restore = false
+    if (step === 'confirm') f.gates.confirm = false
+    f.say('Wrong app')
+    if (step === 'restore' || step === 'confirm') {
+      await until(() => f.state.editing)
+      f.pill.submit('Wrong app')
+    }
+    await until(() => !!f.state.error)
+    expect(f.state).toMatchObject({ editing: false, transcript: '' })
+    expect(f.events.includes('review')).toBe(step !== 'check')
+    expect(f.events).not.toContain('open')
+  }
+})
+
+test('Stop during focus and Esc during review restore the target and discard the draft', async () => {
+  const f = fixture()
+  const gate = Promise.withResolvers<boolean>()
+  f.gates.review = () => gate.promise
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '12')
+  f.say('Discard this')
+  await until(() => f.events.includes('review'))
+  f.pill.stop()
+  gate.resolve(true)
+  await Bun.sleep(0)
+  expect(f.state).toMatchObject({ editing: false, transcript: '' })
+  f.pill.begin(true, '14')
+  f.say('Discard too')
+  await until(() => f.state.editing)
+  f.pill.cancel()
+  f.pill.submit('stale')
+  f.pill.begin(false)
+  await until(() => f.state.editing)
+  expect(f.state.transcript).toBe('')
+  expect(f.events.filter(e => e === 'restore')).toHaveLength(2)
+  expect(f.requests).toHaveLength(0)
+  f.pill.cancel()
+})
+
+test('reviewed interruption resumes once with the corrected words', async () => {
+  const f = fixture(waiting(), text('Corrected'))
+  await f.type('Draft')
+  await until(() => f.requests.length === 1)
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '20')
+  f.take('20')
+  f.say('Longer')
+  await until(() => f.state.editing)
+  expect(f.state.resumeOnSubmit).toBe(true)
+  expect(f.requests).toHaveLength(1)
+  f.pill.submit('Shorter')
+  await f.settled()
+  expect(f.state.reply).toBe('Corrected')
+  expect(f.requests).toHaveLength(2)
+  expect(JSON.stringify(f.requests[1]!.body.input)).toContain('Shorter')
+})
+
+test('review after unrelated takeover saves the correction without restarting', async () => {
+  const f = fixture(waiting())
+  await f.type('Draft')
+  await until(() => f.requests.length === 1)
+  f.take('4')
+  await f.settled()
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '5')
+  f.say('Longer')
+  await until(() => f.state.editing)
+  expect(f.state.resumeOnSubmit).toBe(false)
+  f.pill.submit('Shorter')
+  await f.settled()
+  expect(f.state.phase).toBe('takeover')
+  expect(f.requests).toHaveLength(1)
+  expect(f.state.reply).toContain('Resume')
 })
 
 for (const order of ['shortcut first', 'desktop first', 'shortcut only']) {

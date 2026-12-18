@@ -10,9 +10,9 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows pill hold, cancel and focus h
   const timestamp = desktop.slice(desktop.indexOf('    static string ShortcutTime'), desktop.indexOf('    static Hook Watch'))
   const fixture = source.replace('class TomoPill', 'class SyntheticPill')
     .replace(/    \[DllImport[^\n]+GetAsyncKeyState[\s\S]*?(?=    static bool KeysUp)/, `
-    static int foreground = 1, restores, held;
+    static int foreground = 1, restores, held, newOwner;
     static IntPtr GetForegroundWindow() { return new IntPtr(foreground); }
-    static uint GetWindowThreadProcessId(IntPtr window, out int process) { process = window.ToInt32(); return 1; }
+    static uint GetWindowThreadProcessId(IntPtr window, out int process) { process = newOwner == 0 ? window.ToInt32() : newOwner; return 1; }
     static bool SetForegroundWindow(IntPtr window) { foreground = window.ToInt32(); restores++; return true; }
     static short GetAsyncKeyState(int key) { return held == key ? short.MinValue : (short)0; }
     static void Check(bool ok) { if (!ok) throw new Exception("Failed check: " + events); }
@@ -75,6 +75,45 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows pill hold, cancel and focus h
         Check(!Command("check", 2, f));
         foreground = 3;
         Check(!Command("restore", 2, f) && restores == 1);
+        held = 0;
+        events = "";
+        var voice = new Shortcut("chord", emit, () => BeginVoice(2, true));
+        voice.Key(Ctrl, 0, 25); voice.Key(Alt, 0, 26);
+        voice.Key(Ctrl, up, 27); voice.Key(Alt, up, 27);
+        Check(voice.Released() && voice.Released() && events == "down up clear ");
+        Check(Command("check", 2, voice));
+        // A recycled HWND no longer identifies the original foreground app.
+        newOwner = 4;
+        Check(!Command("check", 2, voice));
+        Check(!Command("confirm", 2, voice));
+        newOwner = 0;
+        Check(!Command("check", 2, voice) && events == "down up clear cancel ");
+        voice.Done();
+        Check(!Command("confirm", 2, voice));
+        events = "";
+        // A rejected hold over the pill must not cancel text editing. Key
+        // repeat after the editor blurs doesn't start a new physical hold.
+        foreground = 2;
+        voice.Key(Ctrl, 0, 30); voice.Key(Alt, 0, 31);
+        foreground = 3;
+        voice.Key(Alt, 0, 32); voice.Cancel();
+        voice.Key(Alt, up); voice.Key(Ctrl, up); voice.Released();
+        Check(events == "");
+        // Review must consume exactly the released hold, keep the same
+        // target through editing, and reject a switch after the check.
+        voice.Key(Ctrl, 0, 40); voice.Key(Alt, 0, 41);
+        voice.Key(Ctrl, up); voice.Key(Alt, up); voice.Released();
+        Check(Command("check", 2, voice));
+        Check(Command("review", 2, voice) && !voice.Pending);
+        foreground = 2;
+        Check(Command("restore", 2, voice) && foreground == 3);
+        Check(Command("confirm", 2, voice) && !Command("review", 2, voice));
+        voice.Key(Ctrl, 0, 50); voice.Key(Alt, 0, 51);
+        voice.Key(Ctrl, up); voice.Key(Alt, up); voice.Released();
+        Check(Command("check", 2, voice));
+        foreground = 1;
+        Check(!Command("review", 2, voice) && !voice.Pending);
+        Check(!Command("restore", 2, voice));
     }
 `)
   const script = `

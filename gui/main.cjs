@@ -76,9 +76,10 @@ function native(command) {
 }
 
 let editing = false
+let reviewVoice = false
 async function windowCommand(command) {
-  if (command === 'focus') {
-    if (!await native('remember')) return false
+  if (command === 'focus' || command === 'review') {
+    if (!await native(command === 'review' ? 'review' : 'remember')) return false
     editing = true
     pill.setFocusable(true)
     pill.show()
@@ -88,6 +89,7 @@ async function windowCommand(command) {
     return pill.isFocused()
   }
   if (command === 'restore') {
+    if (!editing) return false
     editing = false
     let ok = await native('restore')
     pill.blur()
@@ -152,17 +154,24 @@ async function start() {
   })
   pill.webContents.on('context-menu', () => Menu.buildFromTemplate([
     { label: state?.shortcut ? 'Hold ' + state.shortcut + ' to speak' : 'Click to type', enabled: false },
+    { label: 'Review voice before sending', type: 'checkbox', visible: !!state?.shortcut, checked: reviewVoice,
+      click(item) {
+        reviewVoice = item.checked
+        act(reviewVoice ? 'review-on' : 'review-off')
+      } },
     { label: 'Pause', enabled: !!state?.active, click: () => act('pause') },
     { label: 'Stop', click: () => act('stop') }, { type: 'separator' },
     { label: 'Quit Tomo', click: () => shutdown() }
   ]).popup({ window: pill }))
   await Promise.all([pill, overlay].map(win => win.loadFile(join(__dirname, 'index.html'))))
   helper = require(mac ? './mac.cjs' : './windows.cjs')(shortcut)
-  const helperFailed = () => shutdown(mac
-    ? 'Pill helper failed. Check Xcode Command Line Tools and shortcut permissions.'
-    : 'Pill helper failed. Check Windows PowerShell 5.1 and permission to run Add-Type.')
-  helper.on('error', helperFailed).on('close', helperFailed)
-  helper.stdin.on('error', helperFailed)
+  let ready = false
+  const helperFailed = reason => shutdown(ready
+    ? `${mac ? 'Mac' : 'Windows'} pill shortcut helper stopped (${reason}). Restart Tomo.`
+    : mac ? 'Pill helper failed. Check Xcode Command Line Tools and shortcut permissions.'
+    : `Windows pill shortcut helper failed before ready (${reason}). Check PowerShell 5.1 and Add-Type access.`)
+  helper.on('error', () => helperFailed('process error')).on('close', code => helperFailed('exit ' + code))
+  helper.stdin.on('error', () => helperFailed('pipe error'))
   helper.stderr.resume()
   createInterface({ input: helper.stdout }).on('line', line => {
     const message = JSON.parse(line)
@@ -172,9 +181,14 @@ async function start() {
       inset = message.inset
       layout()
       if (message.event === 'ready') {
+        ready = true
         pill.showInactive()
         act('ready')
       }
+    } else if (message.event === 'cancel') {
+      // A late cancellation of a rejected shortcut must not discard typed text.
+      audio?.edge('cancel')
+      send({ action: 'cancel-voice' })
     } else act(message.event, message.shortcut)
   })
 }

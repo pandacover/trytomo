@@ -227,6 +227,12 @@ func command(_ request: Request, pill: pid_t) {
     let app = NSWorkspace.shared.frontmostApplication
     let external = app.map { !$0.isTerminated && $0.processIdentifier != pill } ?? false
     switch request.command {
+    case "review":
+        let ok = gesture.pending && gesture.canSubmit && external && app == authorized &&
+            heldKeys().isEmpty && !mouseDown()
+        gesture.done()
+        remembered = ok ? app : nil
+        reply(ok)
     case "remember":
         remembered = external ? app : nil
         reply(external)

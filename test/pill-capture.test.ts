@@ -84,11 +84,12 @@ test('worklet sends signed little-endian 16 kHz frames, clips peaks and drains a
   expect(processor.process([[last]])).toBe(false)
 })
 
-test('no mic on load, late permission releases its track, denial reports a fixed error', async () => {
+test('no mic on load, late permission after release or startup failure releases its track', async () => {
   type Stream = { getTracks(): { stop(): void }[] }
   let grant = Promise.withResolvers<Stream>()
   let starts = 0
   let stops = 0
+  let workletFailed = false
   const messages: unknown[][] = []
   let capture!: (event: object, command: string, token: number) => void
   const ipcRenderer = {
@@ -98,7 +99,12 @@ test('no mic on load, late permission releases its track, denial reports a fixed
   runInNewContext(source('preload.cjs'), {
     require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld() {} } }),
     process: { argv: ['--pill'] }, window: { addEventListener() {} }, clearTimeout,
-    navigator: { mediaDevices: { getUserMedia() { starts++; return grant.promise } } }
+    navigator: { mediaDevices: { getUserMedia() { starts++; return grant.promise } } },
+    AudioContext: class {
+      audioWorklet = { async addModule() { if (workletFailed) throw new Error('private path') } }
+      async resume() {}
+      async close() {}
+    }
   })
   expect(starts).toBe(0)
   capture({}, 'start', 1)
@@ -112,4 +118,92 @@ test('no mic on load, late permission releases its track, denial reports a fixed
   grant.reject(new Error('private device name'))
   await Bun.sleep(0)
   expect(messages).toEqual([['audio', 1, 'drained'], ['audio', 2, 'mic-error']])
+  grant = Promise.withResolvers<Stream>()
+  workletFailed = true
+  capture({}, 'start', 3)
+  await Bun.sleep(0)
+  expect(messages.at(-1)).toEqual(['audio', 3, 'mic-error'])
+  grant.resolve({ getTracks: () => [{ stop() { stops++ } }] })
+  await Bun.sleep(0)
+  expect(stops).toBe(2)
+  expect(messages).toHaveLength(3)
+})
+
+test('prepares the worklet during mic startup and delivers onset to release before draining', async () => {
+  const grant = Promise.withResolvers<{ getTracks(): { stop(): void }[] }>()
+  const frames: Buffer[] = []
+  const events: string[] = []
+  let capture!: (event: object, command: string, token: number) => void
+  const ipcRenderer = {
+    on(name: string, handler: typeof capture) { if (name === 'capture') capture = handler },
+    send(_: string, token: number, data: ArrayBuffer | string) {
+      expect(token).toBe(7)
+      if (typeof data === 'string') events.push(data)
+      else {
+        frames.push(Buffer.from(data))
+        events.push('pcm')
+      }
+    }
+  }
+
+  // Dispatch queued audio asynchronously, including the last partial frame.
+  let processor!: { process(inputs: Float32Array[][]): boolean }
+  const port = {
+    onmessage() {},
+    postMessage(data: ArrayBuffer | null) {
+      queueMicrotask(() => node.port.onmessage({ data }))
+    }
+  }
+  const node = {
+    disconnect() {},
+    port: {
+      close() {},
+      postMessage() { port.onmessage() },
+      onmessage(_event: { data: ArrayBuffer | null }) {}
+    }
+  }
+  class Context {
+    constructor(options: { sampleRate: number }) { expect(options.sampleRate).toBe(16000) }
+    audioWorklet = {
+      async addModule() {
+        events.push('prepare')
+        runInNewContext(source('audio-worklet.js'), {
+          AudioWorkletProcessor: class { port = port },
+          registerProcessor(_: string, Node: new () => typeof processor) { processor = new Node() }
+        })
+      }
+    }
+    async resume() {}
+    async close() {}
+    createMediaStreamSource() { return { connect() { events.push('connect') } } }
+  }
+  runInNewContext(source('preload.cjs'), {
+    require: () => ({ ipcRenderer, contextBridge: { exposeInMainWorld() {} } }),
+    process: { argv: ['--pill'] }, window: { addEventListener() {} }, clearTimeout, setTimeout,
+    navigator: { mediaDevices: { getUserMedia: () => grant.promise } },
+    AudioContext: Context,
+    AudioWorkletNode: class { constructor() { return node } }
+  })
+  expect(events).toEqual([])
+  capture({}, 'start', 7)
+  await Bun.sleep(0)
+  expect(events).toEqual(['prepare'])
+  grant.resolve({ getTracks: () => [{ stop() { events.push('stop') } }] })
+  await Bun.sleep(0)
+  expect(events).toEqual(['prepare', 'connect'])
+
+  const expected = Buffer.alloc(13 * 128 * 2)
+  for (let i = 0; i < 13; i++) {
+    const samples = Float32Array.from({ length: 128 }, (_, j) => {
+      const value = 128 * i + j - 1024
+      expected.writeInt16LE(value, 2 * (128 * i + j))
+      return value / 32768
+    })
+    processor.process([[samples]])
+  }
+  capture({}, 'end', 7)
+  expect(events.at(-1)).toBe('stop')
+  await Bun.sleep(0)
+  expect(events).toEqual(['prepare', 'connect', 'stop', 'pcm', 'pcm', 'drained'])
+  expect(Buffer.concat(frames)).toEqual(expected)
 })

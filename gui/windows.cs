@@ -63,9 +63,11 @@ public static class TomoPill
         public bool Key(int key, int flags, uint time = 0)
         {
             if ((flags & 0x10) != 0) return false; // LLKHF_INJECTED
+            bool down = (flags & 0x80) == 0;
+            // A repeat cannot turn a rejected chord into a new hold.
+            if (down && chord && ((key == Ctrl && ctrl) || (key == Alt && alt))) return false;
             var candidate = first;
             first = null;
-            bool down = (flags & 0x80) == 0;
             if (key == Esc && (escape || (down && pending))) {
                 escape = down;
                 Cancel();
@@ -130,13 +132,40 @@ public static class TomoPill
     }
 
     static IntPtr prior, voiceTarget, authorized;
-    static int authorizedOwner;
-    static int priorOwner;
+    static int priorOwner, voiceOwner, authorizedOwner;
+    static bool BeginVoice(int pill, bool chord)
+    {
+        if (!KeysUp(chord)) return false;
+        voiceTarget = GetForegroundWindow();
+        voiceOwner = Owner(voiceTarget);
+        return voiceOwner != 0 && voiceOwner != pill;
+    }
+
+    static void CheckVoiceTarget(Shortcut shortcut, IntPtr window, int owner)
+    {
+        // The host can retry a check while keys settle. A changed target
+        // must invalidate this hold even if focus returns on a later retry.
+        if (window == voiceTarget && owner == voiceOwner) return;
+        authorized = IntPtr.Zero;
+        shortcut.Cancel();
+    }
+
     static bool Command(string command, int pill, Shortcut shortcut)
     {
         if (command == "done") { shortcut.Done(); return true; }
         var current = GetForegroundWindow();
         var owner = Owner(current);
+        if (command == "review") {
+            // Transfer this released gesture to the editor only while the
+            // window checked before review is still the foreground target.
+            bool ok = shortcut.Pending && !shortcut.Canceled && shortcut.Released() &&
+                current == voiceTarget && owner == voiceOwner && current == authorized &&
+                owner == authorizedOwner && owner != 0 && owner != pill && KeysUp(false);
+            shortcut.Done();
+            prior = ok ? current : IntPtr.Zero;
+            priorOwner = owner;
+            return ok;
+        }
         if (command == "remember") {
             prior = owner != pill && owner != 0 ? current : IntPtr.Zero;
             priorOwner = owner;
@@ -148,9 +177,10 @@ public static class TomoPill
             // Never override a newly selected foreground app.
             return owner == pill && SetForegroundWindow(prior) && GetForegroundWindow() == prior;
         }
+        if (shortcut.Pending) CheckVoiceTarget(shortcut, current, owner);
         if (owner == 0 || owner == pill || !KeysUp(false) || !shortcut.Released()) return false;
         if (command == "confirm") return current == authorized && owner == authorizedOwner;
-        if (command != "check" || (shortcut.Pending && (shortcut.Canceled || current != voiceTarget))) return false;
+        if (command != "check" || shortcut.Canceled) return false;
         authorized = current;
         authorizedOwner = owner;
         return true;
@@ -171,12 +201,11 @@ public static class TomoPill
             dispatcher.CreateControl();
             // Keep pipe I/O out of both low-level callbacks.
             var shortcut = new Shortcut(mode, (name, stamp) => {
-                if (name == "down") voiceTarget = GetForegroundWindow();
                 dispatcher.BeginInvoke(new Action(() => {
                     if (stamp == null) Reply(new { @event = name });
                     else Reply(new { @event = name, shortcut = stamp });
                 }));
-            }, () => KeysUp(mode == "chord"));
+            }, () => BeginVoice(pill, mode == "chord"));
             Hook keyboard = (code, message, data) => {
                 if (code >= 0 && shortcut.Key(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 8),
                     unchecked((uint)Marshal.ReadInt32(data, 12)))) return new IntPtr(1);
@@ -197,7 +226,10 @@ public static class TomoPill
                         return;
                     }
                     timer.Tick += (sender, args) => {
-                        if (shortcut.Pending && GetForegroundWindow() != voiceTarget) shortcut.Cancel();
+                        if (shortcut.Pending) {
+                            var window = GetForegroundWindow();
+                            CheckVoiceTarget(shortcut, window, Owner(window));
+                        }
                         if (shortcut.HasModifier) shortcut.Reconcile(GetAsyncKeyState(Ctrl) < 0, GetAsyncKeyState(Alt) < 0);
                         if (shortcut.Releasing && KeysUp(false)) shortcut.Released();
                     };

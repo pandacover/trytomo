@@ -8,7 +8,7 @@ import { computerAccount, ensureLogin, type ComputerAuth } from '../computer/aut
 import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
 import { Pill, type PillPorts } from './controller'
-import { Scribe } from './scribe'
+import { parseKeyterms, Scribe } from './scribe'
 import { Voice, type Recognize } from './voice'
 
 const gui = resolve(import.meta.dir, '../../../gui')
@@ -17,8 +17,9 @@ Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
 in ANY focused app. Instructions, final transcripts, screenshots and results go to OpenAI.
 --voice streams push-to-talk audio to ElevenLabs (usage may be billed). Set ELEVENLABS_API_KEY
-in the host environment. Without both, only typing is enabled.
-Right-click to quit, or press Ctrl+C here. See README for optional dependencies.`
+in the host environment. Without both, only typing is enabled. Optional TOMO_VOICE_KEYTERMS
+sends comma-separated vocabulary hints to ElevenLabs at additional cost.
+Right-click for voice review or Quit, or press Ctrl+C here. See README for setup.`
 
 // Windows Electron can print a blank line before main runs and expose stdin
 // as an already-ended stream. Keep both directions on Node's JSON IPC channel.
@@ -26,6 +27,7 @@ export function spawnPill(command: string, args: string[]) {
   const env = { ...process.env }
   delete env.OPENAI_API_KEY
   delete env.ELEVENLABS_API_KEY
+  delete env.TOMO_VOICE_KEYTERMS
   return spawn(command, args, {
     env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'json', windowsHide: true
   })
@@ -34,7 +36,8 @@ export function spawnPill(command: string, args: string[]) {
 const token = z.int().positive()
 const response = z.union([
   z.strictObject({ id: token, ok: z.boolean() }),
-  z.strictObject({ action: z.enum(['ready', 'up', 'clear', 'edit', 'cancel', 'pause', 'resume', 'stop']) }),
+  z.strictObject({ action: z.enum(['ready', 'up', 'clear', 'edit', 'cancel', 'cancel-voice',
+    'review-on', 'review-off', 'pause', 'resume', 'stop']) }),
   z.strictObject({ action: z.enum(['down', 'quit']), text: z.string().optional() }),
   z.strictObject({ action: z.enum(['draft', 'submit']), text: z.string() }),
   z.strictObject({ action: z.literal('pcm'), token, data: z.string() }),
@@ -43,8 +46,8 @@ const response = z.union([
 ])
 
 async function launch(auth: ComputerAuth, signal: AbortSignal, dir: string, input: boolean,
-  electron: string, speechKey: string | undefined, mode: string) {
-  const recognize: Recognize | undefined = speechKey ? emit => new Scribe(speechKey, emit) : undefined
+  electron: string, speechKey: string | undefined, keyterms: string[], mode: string) {
+  const recognize: Recognize | undefined = speechKey ? emit => new Scribe(speechKey, emit, { keyterms }) : undefined
   signal.throwIfAborted()
   const mac = process.platform === 'darwin'
   const shortcut = !recognize ? '' : mode === 'f8' ? 'F8' : mac ? 'Control + Option' : 'Ctrl + Alt'
@@ -131,6 +134,8 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
       case 'draft': return pill.draft(message.text)
       case 'submit': return pill.submit(message.text)
       case 'cancel': return pill.cancel()
+      case 'cancel-voice': return pill.cancelVoice()
+      case 'review-on': case 'review-off': return pill.reviewVoice(message.action === 'review-on')
       case 'pause': return pill.pause()
       case 'resume': return void pill.resume()
       case 'stop': return pill.stop()
@@ -160,6 +165,9 @@ async function main() {
   // helper (including Electron's installer) can inherit the environment.
   const speechKey = values.voice ? process.env.ELEVENLABS_API_KEY?.trim() : undefined
   delete process.env.ELEVENLABS_API_KEY
+  const keyterms = parseKeyterms(speechKey ? process.env.TOMO_VOICE_KEYTERMS : undefined)
+  delete process.env.TOMO_VOICE_KEYTERMS
+  if (keyterms.length) console.warn('Voice vocabulary enabled. ElevenLabs charges extra for keyterms.')
   if (values.voice && !speechKey) console.warn('ELEVENLABS_API_KEY is missing. Voice is off. Click the pill to type.')
   let electron: string
   try { electron = require(join(gui, 'node_modules/electron')) }
@@ -181,7 +189,7 @@ async function main() {
       await ensureLogin(account, stop.signal)
       auth = { kind: 'login', account }
     }
-    await launch(auth, stop.signal, dir, !!values.allow, electron, speechKey, values.shortcut)
+    await launch(auth, stop.signal, dir, !!values.allow, electron, speechKey, keyterms, values.shortcut)
   } finally {
     abort()
     await rm(dir, { recursive: true, force: true, maxRetries: 3 })

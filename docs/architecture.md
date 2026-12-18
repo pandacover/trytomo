@@ -16,7 +16,7 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | [0004 · Visual working memory across apps](decisions/0004-visual-working-memory.md) | Proposed | Recent images only. A duplicate screenshot counted toward the cutoff that removed the transcript in a MacBook run |
 | [0005 · Inspect a field before replacing its value](decisions/0005-desktop-fields.md) | Accepted scope | Standalone tools implemented on both platforms. Dispatch rules amended by 0006 |
 | [0006 · Verify a named destination independently](decisions/0006-independent-field-execution.md) | Accepted scope | Local field execution, fallback, readback recovery and concurrent edit checks implemented. Synthetic tests on both adapters. Live coverage remains open. |
-| [0007 · Floating pill and push-to-talk](decisions/0007-floating-pill.md) | Accepted interaction scope, proposed stack | Optional Electron client, ElevenLabs streaming transcription and native companions implemented. Windows typing-only startup and shutdown verified offline. Live interaction and macOS startup pending |
+| [0007 · Floating pill and push-to-talk](decisions/0007-floating-pill.md) | Accepted interaction scope, proposed stack | Electron client, streaming voice, optional vocabulary hints and transcript review implemented. Native Windows Bun and PowerShell tested offline through release and simulated observation. Live interaction, recognition quality and macOS startup pending |
 
 ## How the pieces fit
 
