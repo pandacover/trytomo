@@ -1,9 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createInterface } from 'node:readline'
 import { parseArgs } from 'node:util'
+import { z } from 'zod'
 import { computerAccount, ensureLogin, type ComputerAuth } from '../computer/auth'
 import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
@@ -20,19 +20,27 @@ in ANY focused app. Instructions, final transcripts, screenshots and results go 
 in the host environment. Without both, only typing is enabled.
 Right-click to quit, or press Ctrl+C here. See README for optional dependencies.`
 
-function child(command: string, args: string[]) {
+// Windows Electron can print a blank line before main runs and expose stdin
+// as an already-ended stream. Keep both directions on Node's JSON IPC channel.
+export function spawnPill(command: string, args: string[]) {
   const env = { ...process.env }
   delete env.OPENAI_API_KEY
   delete env.ELEVENLABS_API_KEY
-  const p = spawn(command, args, { env, stdio: 'pipe', windowsHide: true })
-  p.stderr.resume()
-  p.stdin.on('error', () => p.kill())
-  return p
+  return spawn(command, args, {
+    env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'json', windowsHide: true
+  })
 }
 
-function write(p: ChildProcessWithoutNullStreams, message: object) {
-  if (p.stdin.writable) p.stdin.write(JSON.stringify(message) + '\n')
-}
+const token = z.int().positive()
+const response = z.union([
+  z.strictObject({ id: token, ok: z.boolean() }),
+  z.strictObject({ action: z.enum(['ready', 'up', 'clear', 'edit', 'cancel', 'pause', 'resume', 'stop']) }),
+  z.strictObject({ action: z.enum(['down', 'quit']), text: z.string().optional() }),
+  z.strictObject({ action: z.enum(['draft', 'submit']), text: z.string() }),
+  z.strictObject({ action: z.literal('pcm'), token, data: z.string() }),
+  z.strictObject({ action: z.literal('drained'), token }),
+  z.strictObject({ action: z.literal('mic-error'), token, text: z.string() })
+])
 
 async function launch(auth: ComputerAuth, signal: AbortSignal, dir: string, input: boolean,
   electron: string, speechKey: string | undefined, mode: string) {
@@ -40,7 +48,7 @@ async function launch(auth: ComputerAuth, signal: AbortSignal, dir: string, inpu
   signal.throwIfAborted()
   const mac = process.platform === 'darwin'
   const shortcut = !recognize ? '' : mode === 'f8' ? 'F8' : mac ? 'Control + Option' : 'Ctrl + Alt'
-  const window = child(electron, ['--user-data-dir=' + dir, gui, recognize ? mode : 'off'])
+  const window = spawnPill(electron, ['--user-data-dir=' + dir, gui, recognize ? mode : 'off'])
   process.env.TOMO_PILL_PID = String(window.pid)
   return connect(window, recognize, signal, shortcut, () => ({
     auth, model: process.env.TOMO_MODEL?.trim() || undefined, sessionsDir: dir,
@@ -51,32 +59,38 @@ async function launch(auth: ComputerAuth, signal: AbortSignal, dir: string, inpu
   }))
 }
 
-export async function connect(window: ChildProcessWithoutNullStreams, recognize: Recognize | undefined,
+export async function connect(window: ChildProcess, recognize: Recognize | undefined,
   signal: AbortSignal, shortcut: string, request: PillPorts['request']) {
   let count = 0
   let ready = false
+  let closed = false
+  function write(message: object) {
+    if (!closed && window.connected) window.send(message)
+  }
   const pending = new Map<number, (ok: boolean) => void>()
   const done = Promise.withResolvers<void>()
   const voice = recognize && new Voice(recognize,
-    (capture, token) => write(window, { capture, token }),
+    (capture, token) => write({ capture, token }),
     (token, kind, text) => pill.speech(token, kind, text),
     (token, level) => pill.level(token, level))
   const pill: Pill = new Pill({
     shortcut,
     request,
     audio(command, id) { voice?.command(command, id) },
-    display(state) { if (ready) write(window, { state }) },
+    display(state) { if (ready) write({ state }) },
     window(command) {
       if (!ready) return Promise.resolve(false)
       const id = ++count
       return new Promise<boolean>(resolve => {
         const timeout = setTimeout(() => { pending.delete(id); resolve(false) }, 5000)
         pending.set(id, ok => { clearTimeout(timeout); pending.delete(id); resolve(ok) })
-        write(window, { id, command })
+        write({ id, command })
       })
     }
   })
   function quit(message?: string) {
+    if (closed) return
+    closed = true
     if (message) done.reject(new Error(message))
     else done.resolve()
     ready = false
@@ -85,41 +99,48 @@ export async function connect(window: ChildProcessWithoutNullStreams, recognize:
   }
   if (signal.aborted) quit()
   else signal.addEventListener('abort', () => quit(), { once: true })
-  window.on('error', () => quit('Electron failed to launch. Install the GUI dependencies.'))
-  window.on('close', () => quit('The pill exited. Check the native helper and shortcut permissions.'))
-  createInterface({ input: window.stdout }).on('line', line => {
-    try {
-      const { id, ok, action, text, token, data } = JSON.parse(line)
-      if (id) return pending.get(id)?.(ok === true)
-      if (action === 'quit') return quit(text)
-      if (action === 'ready') {
-        ready = true
-        pill.render()
-        console.log('Tomo ready. Click to type.' + (shortcut ? ' Hold ' + shortcut + ' to speak.' : '') + ' Right-click to quit.')
-        return
-      }
-      if (!ready) return
-      switch (action) {
-        case 'pcm': case 'drained': case 'mic-error':
-          return voice?.receive(action, token, action === 'pcm' ? data : text)
-        case 'down': return pill.begin(true, text)
-        case 'up': return pill.release()
-        case 'clear': return pill.keysClear()
-        case 'edit': return pill.begin(false)
-        case 'draft': return pill.draft(text)
-        case 'submit': return pill.submit(text)
-        case 'cancel': return pill.cancel()
-        case 'pause': return pill.pause()
-        case 'resume': return void pill.resume()
-        case 'stop': return pill.stop()
-      }
-    } catch { quit('Invalid response from the pill.') }
+  window.on('error', () => quit(ready ? 'Lost the Electron connection. Restart the pill.'
+    : 'Electron failed to launch. Check the GUI installation and run bun gui/node_modules/electron/install.js.'))
+  window.on('close', code => quit(ready ? 'The pill exited unexpectedly. Restart the pill.'
+    : `Electron exited before the pill was ready (exit ${code}). Check the GUI installation and native helper.`))
+  window.on('message', raw => {
+    if (closed) return
+    const parsed = response.safeParse(raw)
+    if (!parsed.success) return quit('Invalid response from the pill. Check that the GUI and host versions match.')
+    const message = parsed.data
+    if ('action' in message && message.action === 'quit') {
+      return quit(message.text || (ready ? undefined : 'The pill closed before startup completed. Check the native helper.'))
+    }
+    if ('action' in message && message.action === 'ready') {
+      if (ready) return quit('Unexpected second ready message from the pill.')
+      ready = true
+      pill.render()
+      console.log('Tomo ready. Click to type.' + (shortcut ? ' Hold ' + shortcut + ' to speak.' : '') + ' Right-click to quit.')
+      return
+    }
+    if (!ready) return quit('Unexpected message before the pill was ready. Check the GUI installation.')
+    if ('id' in message) return pending.get(message.id)?.(message.ok)
+    switch (message.action) {
+      case 'pcm': return voice?.receive(message.action, message.token, message.data)
+      case 'drained': return voice?.receive(message.action, message.token)
+      case 'mic-error': return voice?.receive(message.action, message.token, message.text)
+      case 'down': return pill.begin(true, message.text)
+      case 'up': return pill.release()
+      case 'clear': return pill.keysClear()
+      case 'edit': return pill.begin(false)
+      case 'draft': return pill.draft(message.text)
+      case 'submit': return pill.submit(message.text)
+      case 'cancel': return pill.cancel()
+      case 'pause': return pill.pause()
+      case 'resume': return void pill.resume()
+      case 'stop': return pill.stop()
+    }
   })
   try {
     const startup = setTimeout(() => { if (!ready) quit('The pill did not start. Check the native helper and shortcut permissions.') }, 60_000)
     try { await done.promise } finally { clearTimeout(startup) }
   } finally {
-    window.stdin.end()
+    if (window.connected) window.disconnect()
     const timeout = setTimeout(() => window.kill(), 2500)
     await Promise.all([pill.close(), window.exitCode !== null || window.signalCode !== null || !window.pid
       ? undefined : new Promise<void>(resolve => window.once('close', () => resolve()))])

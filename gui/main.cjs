@@ -11,7 +11,7 @@ const shortcut = process.argv.at(-1)
 let pill, overlay, helper, audio, state, inset = 0, id = 0, quitting = false
 let size = { width: 600, height: 100 }
 const pending = new Map()
-const send = message => { if (!quitting) process.stdout.write(JSON.stringify(message) + '\n') }
+const send = message => { if (!quitting && process.connected) process.send(message) }
 function act(action, text) {
   send({ action, text })
   audio?.edge(action)
@@ -19,13 +19,16 @@ function act(action, text) {
 
 function shutdown(message) {
   if (quitting) return
-  act('quit', message)
   quitting = true
+  audio?.edge('quit')
   helper?.stdin.end()
-  app.exit(message ? 1 : 0)
+  const exit = () => app.exit(message ? 1 : 0)
+  if (process.connected) process.send({ action: 'quit', text: message }, exit)
+  else exit()
 }
 const failed = () => shutdown('Pill window or shortcut helper unavailable. Check native setup and restart.')
-process.stdout.on('error', failed)
+process.on('disconnect', () => shutdown())
+process.on('error', failed)
 process.on('uncaughtException', failed)
 process.on('unhandledRejection', failed)
 app.on('before-quit', () => shutdown())
@@ -106,8 +109,8 @@ async function windowCommand(command) {
 
 let hideOverlay
 let queue = Promise.resolve()
-createInterface({ input: process.stdin }).on('close', () => shutdown()).on('line', line => {
-  const message = JSON.parse(line)
+process.on('message', message => {
+  if (quitting) return
   if (message.capture) {
     audio.command(message.capture, message.token)
   } else if (message.command) {
@@ -136,8 +139,11 @@ async function start() {
   for (const name of ['suspend', 'lock-screen']) powerMonitor.on(name, () => act('pause'))
   pill.on('blur', () => { if (editing) act('cancel') })
   ipcMain.on('action', (event, action, text) => {
-    if (event.sender === pill.webContents && ['edit','draft','submit','cancel','stop','pause','resume','quit'].includes(action))
-      act(action, typeof text === 'string' ? text : '')
+    if (event.sender !== pill.webContents) return
+    if (action === 'quit') return shutdown()
+    if (action === 'draft' || action === 'submit') {
+      if (typeof text === 'string') act(action, text)
+    } else if (['edit', 'cancel', 'stop', 'pause', 'resume'].includes(action)) act(action)
   })
   ipcMain.on('size', (event, width, height) => {
     if (event.sender !== pill.webContents || !Number.isFinite(width) || !Number.isFinite(height)) return
@@ -152,8 +158,11 @@ async function start() {
   ]).popup({ window: pill }))
   await Promise.all([pill, overlay].map(win => win.loadFile(join(__dirname, 'index.html'))))
   helper = require(mac ? './mac.cjs' : './windows.cjs')(shortcut)
-  helper.on('error', failed).on('close', failed)
-  helper.stdin.on('error', failed)
+  const helperFailed = () => shutdown(mac
+    ? 'Pill helper failed. Check Xcode Command Line Tools and shortcut permissions.'
+    : 'Pill helper failed. Check Windows PowerShell 5.1 and permission to run Add-Type.')
+  helper.on('error', helperFailed).on('close', helperFailed)
+  helper.stdin.on('error', helperFailed)
   helper.stderr.resume()
   createInterface({ input: helper.stdout }).on('line', line => {
     const message = JSON.parse(line)
@@ -169,4 +178,5 @@ async function start() {
     } else act(message.event, message.shortcut)
   })
 }
-app.whenReady().then(start)
+if (process.connected) app.whenReady().then(start)
+else app.exit(1)
