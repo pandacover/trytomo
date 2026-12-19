@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { schedule, score, scoreValidation } from '../scripts/desktop-bench/hands-free/pilot'
+import { schedule, score, scoreTransport, scoreValidation } from '../scripts/desktop-bench/hands-free/pilot'
 import { COMPUTER_EFFORT, COMPUTER_MODEL } from '../src/main/computer/run'
 import { useTempDirs } from './kit'
 
@@ -93,4 +93,28 @@ test('missing timings stay unknown and a denial without a validation event is ne
     ...decision(1, 100, 80, ['missing']),
     { event: 'tool.result', status: 'denied' }
   ]))).toMatchObject({ retained: 1, unevaluated: 1, rejected: 0, rejectionRate: null })
+})
+
+test('transport report separates prompt caching from reuse and omits arbitrary content, including IDs', async () => {
+  const start = {
+    event: 'model.request', run: 1, turn: 1, request: 1, transport: 'websocket', socketReused: true,
+    incremental: false, reuseReason: 'arguments-changed', prepareMs: 2, inputItems: 4, payloadBytes: 999,
+    model: privateText, imageCallIds: [privateText]
+  }
+  const end = {
+    event: 'model.end', run: 1, turn: 1, request: 1, durationMs: 12, firstOutputMs: 7, outcome: 'completed',
+    usage: { inputTokens: 200, cachedTokens: 180, outputTokens: 10, extra: privateText }
+  }
+  const report = await scoreTransport(await log([
+    start, end, { ...start, request: 2, incremental: true, reuseReason: 'matched', payloadBytes: 333 },
+    { ...end, request: 2, usage: { inputTokens: 100, cachedTokens: 0, outputTokens: 4 } }
+  ]))
+  expect(report).toMatchObject({
+    requests: 2, incremental: 1, payloadBytes: 1332, inputTokens: 300, cachedTokens: 180, outputTokens: 14,
+    details: [{ reuseReason: 'arguments-changed', prepareMs: 2, durationMs: 12 }, { reuseReason: 'matched' }]
+  })
+  expect(JSON.stringify(report)).not.toContain(privateText)
+  const gap = await scoreTransport(await log([{ ...start, reuseReason: privateText }, { ...end, run: 2 }]))
+  expect(gap).toMatchObject({ inputTokens: null, cachedTokens: null, details: [{ reuseReason: null, usage: null }] })
+  expect(JSON.stringify(gap)).not.toContain(privateText)
 })

@@ -44,8 +44,12 @@ export const toolLogInput = (name: string, input: Record<string, unknown>, plann
     // Validation happens after journaling, so also mask malformed actions.
     if (!Array.isArray(input.actions)) return { actions: [] }
     const actions = input.actions.map(action => {
-      if (!actionSchema.safeParse(action).success) return '[invalid action]'
-      if (planning) return { kind: action.kind }
+      const parsed = actionSchema.safeParse(action)
+      if (!parsed.success) return '[invalid action]'
+      if (planning) {
+        const { data } = parsed
+        return data.kind === 'pointer_path' ? { kind: data.kind, mode: data.mode } : { kind: data.kind }
+      }
       if (action.kind === 'fill_field') return { kind: 'fill_field', text: '[text hidden]' }
       const logged = { ...action }
       if ('text' in logged) logged.text = '[text hidden]'

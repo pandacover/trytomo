@@ -14,7 +14,7 @@ type RunEvent = QueryDiagnostic
   | { event: 'computer.validation'; callId: string; status: 'accepted' }
   | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)
   | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string;
-      taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example' }
+      taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example'; reconnectIdle?: boolean }
   | { event: 'decision.invalidate'; previous: number; version: number }
   | { event: 'desktop.access_lost' }
   | { event: 'desktop.release'; outcome: 'posted' | 'failed'; nativeStopToReleaseMs: number | null }

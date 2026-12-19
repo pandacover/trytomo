@@ -1,5 +1,6 @@
-// Local scoring only. Select numeric fields explicitly, never export a raw row.
+// Local scoring only. Select measurements and fixed codes explicitly, never export a raw row.
 import { z } from 'zod'
+import { reuseReasons } from '../../../src/main/agent/runtime/types'
 import { COMPUTER_EFFORT, COMPUTER_MODEL } from '../../../src/main/computer/run'
 
 const count = z.int().nonnegative()
@@ -147,6 +148,48 @@ export async function scoreValidation(path: string) {
   return validationSummary([await readLog(path)])
 }
 
+// Project only allowlisted fields from the private timeline. A retry within
+// one decision has its own request number and may have no reported usage.
+const requestKey = { run: count, turn: count, request: count }
+const requestMetrics = z.object({
+  ...requestKey, transport: z.enum(['http', 'websocket']), incremental: z.boolean(),
+  reuseReason: z.enum(reuseReasons).nullish().catch(null),
+  socketReused: z.boolean().optional(), contextRefreshed: z.boolean().optional(),
+  fullInputItems: count.optional(), prefixItems: count.optional(), matchedItems: count.nullish(),
+  inputItems: count, payloadBytes: count, prepareMs: count.optional()
+})
+const endMetrics = z.object({
+  ...requestKey, outcome: z.enum(['completed', 'failed', 'aborted', 'incomplete']),
+  durationMs: count.nullable(), firstOutputMs: count.nullable(),
+  usage: usage.extend({ cachedTokens: count.nullable() }).nullable()
+})
+export async function scoreTransport(path: string) {
+  const requests = []
+  const ends = new Map<string, z.infer<typeof endMetrics>>()
+  const key = (r: z.infer<typeof requestMetrics> | z.infer<typeof endMetrics>) => [r.run, r.turn, r.request].join('/')
+  for (const line of (await Bun.file(path).text()).trim().split('\n')) {
+    const e = JSON.parse(line)
+    if (e.event === 'model.request') requests.push(requestMetrics.parse(e))
+    if (e.event === 'model.end') {
+      const end = endMetrics.parse(e)
+      ends.set(key(end), end)
+    }
+  }
+  const details = requests.map(r => {
+    const end = ends.get(key(r))
+    return { ...r, outcome: end?.outcome ?? null, durationMs: end?.durationMs ?? null,
+      firstOutputMs: end?.firstOutputMs ?? null, usage: end?.usage ?? null }
+  })
+  const total = (field: 'inputTokens' | 'cachedTokens' | 'outputTokens') =>
+    details.length && details.every(r => r.usage?.[field] != null)
+      ? details.reduce((n, r) => n + r.usage![field]!, 0) : null
+  return {
+    requests: details.length, incremental: details.filter(r => r.incremental).length,
+    payloadBytes: details.reduce((sum, r) => sum + r.payloadBytes, 0),
+    inputTokens: total('inputTokens'), cachedTokens: total('cachedTokens'), outputTokens: total('outputTokens'), details
+  }
+}
+
 export async function score(input: unknown) {
   const trials = z.array(trial).parse(input)
   const seen = new Set<string>()
@@ -233,11 +276,12 @@ export async function score(input: unknown) {
 if (import.meta.main) {
   const path = process.argv[2]
   try {
-    const report = path === '--validation' ? await scoreValidation(process.argv[3]!)
+    const report = path === '--transport' ? await scoreTransport(process.argv[3]!)
+      : path === '--validation' ? await scoreValidation(process.argv[3]!)
       : path ? await score(await Bun.file(path).json()) : schedule()
     console.log(JSON.stringify(report, null, 2))
   } catch {
-    console.error(path === '--validation' ? 'Use --validation with a local events.jsonl file.'
+    console.error(path === '--transport' || path === '--validation' ? `Use ${path} with a local events.jsonl file.`
       : 'Check the score sheet and logs locally. Use one complete, distinct hands-free task per trial with the matching platform, prompt and default Terra settings.')
     process.exitCode = 1
   }

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { createResponseStream, Superseded, type ClientOptions } from '../src/main/agent/runtime/client'
+import type { RequestReuse } from '../src/main/agent/runtime/types'
 import { createSdkMcpServer, tool } from '../src/main/agent/runtime'
 import { run, sse, text, toolResults } from './fakeResponses'
 
@@ -10,6 +11,7 @@ function fixture(reply: (ws: Bun.ServerWebSocket<unknown>, turn: number) => void
   const sockets: Record<string, any>[] = []
   const http: Record<string, any>[] = []
   const upgrades: Headers[] = []
+  const requests: (RequestReuse & { payloadBytes: number })[] = []
   const closed = Promise.withResolvers<void>()
   const server = Bun.serve({
     hostname: '127.0.0.1', port: 0,
@@ -34,14 +36,15 @@ function fixture(reply: (ws: Bun.ServerWebSocket<unknown>, turn: number) => void
   const options: ClientOptions = {
     credentials: { kind: 'chatgpt', token: async () => 'fixture' },
     baseURL: `http://127.0.0.1:${server.port}/v1/`, clientApp: 'tomo/computer',
-    signal: new AbortController().signal, maxRetries: 0
+    signal: new AbortController().signal, maxRetries: 0,
+    onRequest: (_transport, _input, _previous, payloadBytes, reuse) => { requests.push({ ...reuse, payloadBytes }) }
   }
   const session = createResponseStream()
   cleanup.push(() => { session.close(); void server.stop(true) })
   const request = (input: unknown[], extra?: Partial<ClientOptions>) => Array.fromAsync(session.stream({
     model: 'test', input, instructions: 'test', tools: [], reasoning: { effort: 'medium' }
   }, { ...options, ...extra }))
-  return { ...session, options, request, sockets, upgrades, http, closed: closed.promise }
+  return { ...session, options, request, requests, sockets, upgrades, http, closed: closed.promise }
 }
 
 const prompt = { type: 'message', role: 'user', content: 'go' }
@@ -65,6 +68,13 @@ test('reuses one authenticated socket, sends only new input and resets after a h
   expect(f.sockets[2]).not.toHaveProperty('previous_response_id')
   expect(f.sockets[2]!.input).toHaveLength(4)
   expect(f.http).toHaveLength(0)
+  expect(f.requests).toMatchObject([
+    { reuseReason: 'initial', socketReused: false, prefixItems: 0, matchedItems: null, fullInputItems: 1 },
+    { reuseReason: 'matched', socketReused: true, prefixItems: 2, matchedItems: 2, fullInputItems: 3 },
+    { reuseReason: 'history-changed', socketReused: true, prefixItems: 3, matchedItems: 2, fullInputItems: 4 }
+  ])
+  expect(f.requests.map(r => r.payloadBytes)).toEqual(f.sockets.map(body => Buffer.byteLength(JSON.stringify(body))))
+  expect(f.requests.every(r => r.prepareMs >= 0)).toBe(true)
 })
 
 test('a masked argument in the journal supersedes the unmasked response', async () => {
@@ -75,6 +85,77 @@ test('a masked argument in the journal supersedes the unmasked response', async 
   await f.request([prompt, ...output, result])
   expect(f.sockets[1]).not.toHaveProperty('previous_response_id')
   expect(f.sockets[1]!.input).toEqual([prompt, ...output, result])
+  expect(f.requests[1]).toMatchObject({ reuseReason: 'arguments-changed', socketReused: true, matchedItems: 1 })
+  expect(JSON.stringify(f.requests)).not.toMatch(/private|hidden|fixture|mcp__test|r1/)
+})
+
+test('never inherit omitted keys, rounded numbers, changed string contents or coerced arguments', async () => {
+  for (const [raw, journal] of [
+    ['{"x":"private","x":1}', '{"x":1}'],
+    ['{"x":9007199254740993}', '{"x":9007199254740992}'],
+    ['{"x":"a b"}', '{"x":"ab"}'],
+    [null, 'null']
+  ]) {
+    const f = fixture(ws => ws.send(completion('first', [{ ...call, arguments: raw }])))
+    await f.request([prompt])
+    await f.request([prompt, { ...call, arguments: journal }, result])
+    expect(f.sockets[1]).not.toHaveProperty('previous_response_id')
+    expect(f.requests[1]!.reuseReason).toBe('arguments-changed')
+  }
+})
+
+test('an empty terminal output cannot authorize inheritance of an earlier streamed call', async () => {
+  const f = fixture((ws, turn) => {
+    if (turn === 1) ws.send(JSON.stringify({ type: 'response.output_item.done', item: { ...call, arguments: '{"text":"private"}' } }))
+    ws.send(completion('r' + turn))
+  })
+  await f.request([prompt])
+  // The query uses item events as a fallback when terminal output is empty.
+  await f.request([prompt, { ...call, arguments: '{"text":"[hidden]"}' }, result])
+  expect(f.sockets[1]).not.toHaveProperty('previous_response_id')
+  expect(f.requests[1]!.reuseReason).toBe('missing-response')
+})
+
+test('diagnose unusable completions, short inputs and changed messages without disclosing content', async () => {
+  const f = fixture((ws, n) => ws.send(n === 1
+    ? JSON.stringify({ type: 'response.incomplete', response: { id: 'unused', output: [] } })
+    : completion(n === 2 ? '' : 'usable')))
+  for (let n = 0; n < 4; n++) await f.request([prompt])
+  await f.request([{ ...prompt, content: 'private' }, prompt])
+  expect(f.requests.map(r => r.reuseReason)).toEqual(['initial', 'incomplete', 'missing-response', 'no-new-input', 'message-changed'])
+  expect(f.sockets.every(body => !body.previous_response_id)).toBe(true)
+  expect(JSON.stringify(f.requests)).not.toContain('private')
+})
+
+test('idle reconnect opts in to fresh authentication and full replay before reusing the new prefix', async () => {
+  for (const reconnectIdle of [false, true]) {
+    let tokens = 0
+    const f = fixture((ws, n) => {
+      ws.send(completion('r' + n))
+      if (n === 1) ws.close()
+    })
+    const options: Partial<ClientOptions> = {
+      reconnectIdle,
+      credentials: { kind: 'chatgpt', token: async () => 'fixture-' + ++tokens }
+    }
+    await f.request([prompt], options)
+    await f.closed
+    // Bun resolves the server-side close before the client handles that frame.
+    await Bun.sleep(25)
+    await f.request([prompt, prompt], options)
+    await f.request([prompt, prompt, prompt], options)
+    expect(f.requests.map(r => r.reuseReason)).toEqual(reconnectIdle
+      ? ['initial', 'idle-reconnect', 'matched'] : ['initial', 'idle-fallback', 'http-fallback'])
+    expect(f.upgrades).toHaveLength(reconnectIdle ? 2 : 1)
+    if (reconnectIdle) {
+      expect(f.upgrades[1]!.get('authorization')).toBe('Bearer fixture-2')
+      expect(f.sockets[1]).not.toHaveProperty('previous_response_id')
+      expect(f.sockets[1]!.input).toEqual([prompt, prompt])
+      expect(f.sockets[2]).toMatchObject({ previous_response_id: 'r2', input: [prompt] })
+      expect(f.requests[1]).toMatchObject({ socketReused: false, prefixItems: 0 })
+      expect(f.http).toHaveLength(0)
+    } else expect(f.http).toHaveLength(2)
+  }
 })
 
 test('query recovers a missing continuation over HTTP without repeating an action', async () => {
@@ -87,11 +168,12 @@ test('query recovers a missing continuation over HTTP without repeating an actio
   const events: unknown[] = []
   const messages = await run('go', {
     credentials: f.options.credentials, baseURL: f.options.baseURL, websocket: true, persistSession: false,
-    mcpServers: { test: server }, onDiagnostic: e => { if (e.event === 'model.request') events.push([e.transport, e.incremental]) }
+    mcpServers: { test: server }, reconnectIdle: true,
+    onDiagnostic: e => { if (e.event === 'model.request') events.push([e.transport, e.incremental, e.reuseReason]) }
   })
   expect(actions).toBe(1)
   expect(toolResults(messages)).toHaveLength(1)
-  expect(events).toEqual([['websocket', false], ['websocket', true], ['http', false]])
+  expect(events).toEqual([['websocket', false, 'initial'], ['websocket', true, 'matched'], ['http', false, 'previous-not-found']])
   expect(f.sockets[1]!.input).toEqual([result])
   expect(f.http).toHaveLength(1)
   expect(f.http[0]!.input.map((item: any) => item.type)).toEqual(['message', 'function_call', 'function_call_output'])
@@ -111,9 +193,9 @@ test('a partial stream is surfaced to the query for continuation, never silently
     ws.send(JSON.stringify({ type: 'response.output_text.delta', delta: 'Hello' }))
     ws.close()
   })
-  await expect(f.request([prompt])).rejects.toMatchObject({ retryable: true })
+  await expect(f.request([prompt], { reconnectIdle: true })).rejects.toMatchObject({ retryable: true })
   expect(f.http).toHaveLength(0)
-  await f.request([prompt])
+  await f.request([prompt], { reconnectIdle: true })
   expect(f.http).toHaveLength(1)
 })
 

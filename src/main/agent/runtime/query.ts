@@ -600,18 +600,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
 
   // Remember how far we shortened history so subsequent calls also fit the context window.
   let fitShare = 1
-  // The host supplies only the accepted working plan, separate from masked
-  // tool history. Never promote proposed steps to instructions or evidence.
-  const context = () => {
-    const items = inputOf(chain)
-    const plan = o.steering?.workingPlan?.()
-    if (plan) items.splice(items.findLastIndex(i => i.role === 'user') + 1, 0, assistantText(plan))
-    return items
-  }
-  const fitted = () => {
-    const items = context()
-    return fitShare < 1 ? (newestTurns(items, fitShare) ?? items) : items
-  }
   const tooLong = (e: unknown) => e instanceof ApiError && (e.code === 'context_length_exceeded' || /context[ _](length|window)/i.test(e.message))
 
   interface CallResult {
@@ -625,7 +613,14 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   let onModelRequest = o.onModelRequest
-  const modelCall = async (): Promise<CallResult> => {
+  const modelCall = async (contextRefreshed: boolean): Promise<CallResult> => {
+    // Keep the accepted plan separate from masked proposals. Identify its
+    // position by object identity even when fitting drops earlier turns.
+    const context = inputOf(chain)
+    const plan = o.steering?.workingPlan?.()
+    const planItem = plan ? assistantText(plan) : undefined
+    if (planItem) context.splice(context.findLastIndex(i => i.role === 'user') + 1, 0, planItem)
+    const fitted = () => fitShare < 1 ? (newestTurns(context, fitShare) ?? context) : context
     const mainReasoning = reasoning()
     const tools = toolsNow()
     const byApiName = new Map(tools.map((t) => [apiName(t.name), t]))
@@ -679,6 +674,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           fetch: o.fetch,
           clientApp: o.clientApp,
           ...lifetime,
+          reconnectIdle: o.reconnectIdle,
+          workingPlanIndex: planItem ? (body.input as Item[]).indexOf(planItem) : undefined,
           onRetry(attempt, error, reason) {
             endRequest('failed')
             if (o.steering?.changed()) throw new Superseded()
@@ -691,13 +688,15 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
             reconnecting = false
             out.push({ type: 'system', subtype: 'api_reconnected', session_id: sessionId, uuid: randomUUID() })
           },
-          onRequest: (transport, input, previousResponseId, payloadBytes) => {
+          onRequest: (transport, input, previousResponseId, payloadBytes, reuse) => {
             requestAt = performance.now()
             firstOutputMs = null
             o.onDiagnostic?.({
               event: 'model.request', model, effort: mainReasoning.reasoning?.effort ?? null,
               transport, incremental: !!previousResponseId, inputItems: (input as Item[]).length, payloadBytes,
-              imageCallIds: (input as Item[]).filter(hasImage).map(i => String(i.call_id))
+              ...reuse, contextRefreshed,
+              // Call IDs come from the provider. Keep planned request metrics content-free.
+              ...(o.steering ? {} : { imageCallIds: (input as Item[]).filter(hasImage).map(i => String(i.call_id)) })
             })
             onModelRequest?.(model, mainReasoning.reasoning?.effort ?? null)
             onModelRequest = undefined
@@ -717,7 +716,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         // Permanent errors (especially authentication and billing) remain actionable.
         if (o.steering?.changed() && (err instanceof ApiError ? err.retryable || contextError : opened))
           throw new Superseded()
-        const shorter = !shortened && !shown && contextError && newestTurns(context(), fitShare / 2)
+        const shorter = !shortened && !shown && contextError && newestTurns(context, fitShare / 2)
         if (shorter) {
           shortened = true
           fitShare /= 2
@@ -905,8 +904,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         finish({ subtype: 'error_max_turns', is_error: true, result: '', errors: [`Reached the maximum number of turns (${o.maxTurns})`] })
         return
       }
+      let contextRefreshed = false
       if (o.steering?.changed()) {
         const content = await o.steering.refresh()
+        contextRefreshed = true
         step.signal.throwIfAborted()
         o.onDiagnostic?.({ event: 'model.refresh', version: o.steering.version?.() })
         if (o.steering.changed()) continue
@@ -920,7 +921,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       o.onDiagnostic?.({ event: 'model.start', turn: turns, version: o.steering?.version?.() })
       let call: CallResult
       try {
-        call = await modelCall()
+        call = await modelCall(contextRefreshed)
       } catch (e) {
         if (userAbort.signal.aborted) throw abortError()
         if (interrupted) return interruptedEnd()

@@ -14,6 +14,40 @@ TOMO_TRANSPORT_BENCH=1 bun test test/websocket.test.ts -t 'compare discarded'
 - In the [matched fixture](../../../test/hands-free.test.ts) a simulated Windows drawing console receives a compatible addition, a correction and a burst. Each task supersedes one pending request. Both scripts produce the same five intended edits across three tasks. Forcing separate plans takes 16 requests including three discarded replies. Forcing pairs takes 11 including three discarded replies. This checks the mechanics and scorer. The scripts choose their own responses, so these counts cannot establish a prompt effect, latency or cost savings.
 - In the [transport experiment](../../../test/websocket.test.ts), an obsolete reply is delayed by 25 ms. Waiting and discarding it sends three WebSocket requests with 1, 2 and 1 input items. The correction sends full context and the last request uses a matching prefix. Cancelling just that request sends one WebSocket request then two full HTTP requests with 1, 2 and 4 items respectively. JSON bodies total 636 versus 761 bytes. The scripted responses report 360 versus 240 tokens **plus one unknown**. Elapsed times include the injected delay. Neither result estimates real provider performance. The cancellation alternative exists only in this test.
 
+## Compare transport and prompt caching
+
+For an offline comparison run `TOMO_TRANSPORT_BENCH=1 bun test test/context-reuse.test.ts test/websocket.test.ts`. On Windows PowerShell use the following commands.
+
+```powershell
+$env:TOMO_TRANSPORT_BENCH='1'
+bun test test/context-reuse.test.ts test/websocket.test.ts
+Remove-Item Env:TOMO_TRANSPORT_BENCH
+```
+
+The [matched fixture](../../../test/context-reuse.test.ts) reconstructs every request from the actual loopback payload and the referenced response. It checks every resulting input against a full HTTP replay, including masking, the current plan, revised instructions, supersession and image eviction. The simulated desktop uses 12 KiB image payloads. The scripts choose the decisions. They cannot measure prompt effectiveness, cost or live latency.
+
+In WSL, each cell below gives incremental requests and total JSON bytes. The full HTTP arm provides the reference context.
+
+| Synthetic script | Full HTTP | Default WebSocket with fallback | Idle reconnect enabled |
+| --- | ---: | ---: | ---: |
+| Ten decisions, five strokes, missing mode on four and seven | 0 / 569,741 | 0 / 569,851 | 0 / 569,851 |
+| Fifteen decisions, guidance, idle close after seven, repeated observations | 0 / 918,436 | 1 / 900,403 | 7 / 534,278 |
+
+The drawing script forces both errors and their corrections. It reproduces zero incremental sends with one initial request, two plan changes and seven argument changes. No safe prefix reuse was available. The second script deliberately favors reconnect. It saves 366,125 serialized bytes against default fallback in this fixture. The byte counts depend on prompt, tool definitions and image sizes.
+
+For a new diagnostics-enabled run, keep the private file local and print only fixed codes and measurements.
+
+```sh
+bun scripts/desktop-bench/hands-free/pilot.ts --transport "/path/to/events.jsonl"
+```
+
+- Match `run`, `turn` and `request` across retries. `prepareMs` measures transport setup through authentication and connection opening before send. It excludes query assembly, backoff and earlier failed attempts. `durationMs` starts at the send attempt. `firstOutputMs` ends at the first text or tool argument delta. `payloadBytes` counts serialized UTF-8 JSON prepared for each send, excluding headers, framing and compression. It cannot prove delivery.
+- `socketReused` describes the connection. Only `matched` sends incremental context. Compare `inputItems` sent with `fullInputItems` available. `prefixItems` counts prior input plus output. `matchedItems` counts identical leading items, or null when no comparison ran. `contextRefreshed` marks the decision after guidance.
+- Only the first mismatch is reported. `plan-changed` includes a moved working plan, `arguments-changed` includes masked calls, and `observation-changed` includes screenshot removal. Other changes use `message-changed` or `history-changed`. `no-new-input` means the new list was no longer than the candidate prefix. `initial`, `superseded`, `incomplete` and `missing-response` lack a usable candidate. HTTP sends full context, including `http-fallback` and `previous-not-found`. The first HTTP send after detecting a closed idle socket uses `idle-fallback` under the default policy.
+- Provider `inputTokens` already includes `cachedTokens`. Either can be high on a full replay. Missing usage makes that total unknown. Older files cannot establish the reason for a full send. With `--no-diagnostics` there is no report to generate.
+
+Idle reconnect is **off by default**. For a separate matched hands-free trial, set `TOMO_WS_RECONNECT_IDLE=1` in the host environment before launch. On PowerShell use `$env:TOMO_WS_RECONNECT_IDLE='1'` and clear it with `Remove-Item Env:TOMO_WS_RECONNECT_IDLE` afterward. Hold the prompt and scenario fixed. Check `run.start.reconnectIdle` and the `idle-reconnect` reason. Only an already closed or closing socket between decisions qualifies. The new socket authenticates again and receives full current context. Later requests can use matching prefixes. Without an idle close this option has no expected benefit. Keep the option unset for the prompt comparison below.
+
 ## Measure validation recovery
 
 Run one hands-free task per launch on a disposable desktop with [private diagnostics enabled](../../../README.md#read-a-hands-free-timeline). Include any explicit Resume. After closing Tomo, score the local file with the following command, substituting its path. This prints only aggregates. Keep logs and screenshots private.

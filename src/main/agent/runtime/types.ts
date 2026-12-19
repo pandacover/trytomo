@@ -174,13 +174,31 @@ export interface McpServerStatus {
 // A single, isolated generation from the just-completed turn. Never adds a journal entry.
 export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost: number; model: string }>
 
+export const reuseReasons = [
+  'initial', 'matched', 'no-new-input', 'superseded', 'incomplete', 'missing-response',
+  'arguments-changed', 'observation-changed', 'message-changed', 'history-changed', 'plan-changed',
+  'http', 'http-fallback', 'previous-not-found', 'idle-fallback', 'idle-reconnect'
+] as const
+
+/** Content-free transport measurements. Prompt cache usage is reported separately on model.end. */
+export interface RequestReuse {
+  reuseReason: typeof reuseReasons[number]
+  prefixItems: number
+  /** Number of leading equal items, null when there was no prefix comparison. */
+  matchedItems: number | null
+  fullInputItems: number
+  /** Transport preparation through authentication and connection setup, before send. */
+  prepareMs: number
+  socketReused: boolean
+}
+
 /** Ordered at the source, before SDK messages are consumed. Tool results may contain images. */
 export type QueryDiagnostic =
   | { event: 'model.start'; turn: number; version?: number }
   | { event: 'model.refresh'; version?: number }
   | { event: 'model.discard'; reason: 'superseded-response' | 'superseded-request' }
-  | { event: 'model.request'; model: string; effort: Effort | null; transport: 'websocket' | 'http'; incremental: boolean;
-      imageCallIds: string[]; inputItems: number; payloadBytes: number }
+  | (RequestReuse & { event: 'model.request'; model: string; effort: Effort | null; transport: 'websocket' | 'http'; incremental: boolean;
+      contextRefreshed: boolean; imageCallIds?: string[]; inputItems: number; payloadBytes: number })
   | { event: 'model.end'; outcome: 'completed' | 'incomplete' | 'failed' | 'aborted'; durationMs: number | null;
       firstOutputMs: number | null; pairing: 'plan-only' | 'plan-action' | 'other' | null;
       usage: { inputTokens: number; outputTokens: number; cachedTokens: number | null; reasoningTokens: number | null } | null }
@@ -194,6 +212,8 @@ export type QueryDiagnostic =
   | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
 
 export interface Options {
+  /** Experiment: reopen a WebSocket lost between decisions, with fresh authentication and full input. */
+  reconnectIdle?: boolean
   /** Refresh the full task context between serial decisions in a transient query. */
   steering?: {
     changed(): boolean

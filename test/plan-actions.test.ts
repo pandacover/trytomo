@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { scoreValidation } from '../scripts/desktop-bench/hands-free/pilot'
+import { readdirSync } from 'node:fs'
+import { scoreTransport, scoreValidation } from '../scripts/desktop-bench/hands-free/pilot'
 import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { createComputerTask, type ComputerTaskRequest } from '../src/main/computer/run'
 import type { Action } from '../src/main/computer/desktop'
@@ -65,6 +66,49 @@ test('the worked example uses the actual tools, updates a prior plan and deliver
   expect(prompt).not.toContain('Prefer one pointer_path with several paths')
 })
 
+test('the drawing example dispatches a full stroke and planned history retains only kind and validated mode', async () => {
+  const f = fixture(calls([plan()]), ({ body }) => {
+    const example = body.instructions.match(/^\{.*"pointer_path".*\}$/m)?.[0]
+    return call(computer, JSON.parse(example ?? '{}'), 'stroke')
+  }, call(computer, { actions: [{ ...draw, mode: 'move', expect: { mode: 'observe' } }] }, 'hover'), text('Checking'))
+  const { rows } = await runLogged(f)
+  expect(f.actions.filter(a => a.kind === 'pointer_path').map(a => a.mode)).toEqual(['drag', 'move'])
+  for (const [index, [id, mode]] of [['stroke', 'drag'], ['hover', 'move']].entries()) {
+    const history = f.requests[index + 2]!.body.input.find((item: { call_id?: string }) => item.call_id === id)
+    const logged = rows.find(row => row.event === 'model.response' && row.calls[0]?.id === id)
+    const masked = { actions: [{ kind: 'pointer_path', mode }] }
+    expect(JSON.parse(history.arguments)).toEqual(masked)
+    expect(logged.calls[0].input).toEqual(masked)
+  }
+})
+
+test('transport measurements stay local and opting into reconnect never enables diagnostics', async () => {
+  const state = process.env.XDG_STATE_HOME
+  const reconnect = process.env.TOMO_WS_RECONNECT_IDLE
+  const root = tempDir()
+  try {
+    process.env.XDG_STATE_HOME = root
+    process.env.TOMO_WS_RECONNECT_IDLE = '1'
+    const silent = fixture(call(look, {}), text('Finished'))
+    await silent.task.start(silent.request)
+    expect(readdirSync(root)).toEqual([])
+    expect(readdirSync(silent.request.sessionsDir)).toEqual([])
+
+    const logged = fixture(call(look, {}, 'private-call-id'), text('Finished'))
+    const { rows } = await runLogged(logged)
+    expect(rows.find(r => r.event === 'run.start').reconnectIdle).toBe(true)
+    const report = await scoreTransport(logged.request.diagnostics!.directory + '/events.jsonl')
+    expect(report).toMatchObject({ requests: 2, incremental: 0, inputTokens: 2000, cachedTokens: 400 })
+    expect(report.details.map(r => r.payloadBytes)).toEqual(logged.requests.map(r => Buffer.byteLength(JSON.stringify(r.body))))
+    expect(JSON.stringify(report)).not.toMatch(/private-call-id|Draw one line|Finished/)
+  } finally {
+    if (state === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = state
+    if (reconnect === undefined) delete process.env.TOMO_WS_RECONNECT_IDLE
+    else process.env.TOMO_WS_RECONNECT_IDLE = reconnect
+  }
+})
+
 test('planning, a fresh observation and clarification can each stand alone', async () => {
   const result = await run(calls([plan()]), call(look, {}), call(ask, { question: 'Which line?' }))
   expect(result.actions).toEqual(['look_at_screen', 'look_at_screen'])
@@ -93,6 +137,10 @@ test('a current earlier plan cannot authorize input before a revision, clarifica
 
 const tab = { kind: 'press_keys', combo: 'Tab', expect: { focused: true } }
 for (const [error, candidate, feedback] of [
+  ['omitted path mode', input({ kind: draw.kind, paths: draw.paths, expect: { mode: 'observe' } }),
+    /Input 1 \(pointer_path\).*Missing actions\[0\]\.mode.*move or drag/i],
+  ['unknown path mode', input({ ...draw, mode: 'privateMode' }),
+    /Input 1 \(pointer_path\).*actions\[0\]\.mode.*move or drag/i],
   ['unknown batch constraint', { ...input(draw), args: { actions: [draw], privateConstraint: 'private' } }, /actions/],
   ['malformed nested argument', input({ ...draw, paths: [{ points: [['private', 8], [40, 30]] }] }),
     /Input 1 \(pointer_path\).*paths\[0\]\.points\[0\].*\[x,\s*y\]/i],

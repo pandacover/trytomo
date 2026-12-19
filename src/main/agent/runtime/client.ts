@@ -1,7 +1,7 @@
 // Retry connection failures here. Once streaming starts, query.ts handles continuation.
 import { isDeepStrictEqual } from 'node:util'
 import { exchange } from './websocket'
-import type { Credentials, FetchFn, SDKAssistantMessageError } from './types'
+import type { Credentials, FetchFn, RequestReuse, SDKAssistantMessageError } from './types'
 import { ChatGptAuthError } from './chatgpt'
 
 export const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
@@ -23,12 +23,16 @@ export interface ClientOptions {
   signal: AbortSignal
   /** Revokes unsent requests and retries only. An already sent stream can still finish. */
   superseded?: AbortSignal
+  reconnectIdle?: boolean
+  /** Host-inserted plan position in input, for mismatch classification only. */
+  workingPlanIndex?: number
   onRetry?: (attempt: number, why: string, reason: 'http' | 'refresh' | 'fallback') => void
   maxRetries?: number
   /** Called once the response's stream has opened (every retry of the request is behind it). */
   onOpen?: () => void
   /** Credentials are ready and the request is about to be sent. */
-  onRequest?: (transport: 'http' | 'websocket', input: unknown, previousResponseId: string | undefined, payloadBytes: number) => void
+  onRequest?: (transport: 'http' | 'websocket', input: unknown, previousResponseId: string | undefined,
+    payloadBytes: number, reuse: RequestReuse) => void
   headersTimeoutMs?: number
   idleTimeoutMs?: number
 }
@@ -209,7 +213,9 @@ interface Opened {
 }
 
 // Each attempt has its own timeout controller so a retry can reuse the parent signal.
-const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Opened> => {
+type HttpReason = 'http' | 'http-fallback' | 'previous-not-found' | 'idle-fallback'
+const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason: HttpReason): Promise<Opened> => {
+  let started = performance.now()
   const f = o.fetch ?? fetch
   const url = apiBaseURL(o.baseURL) + '/responses'
   const max = o.maxRetries ?? 8
@@ -217,6 +223,7 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
   const payload = JSON.stringify(body)
   let refreshed = false
   for (let attempt = 0; ; attempt++) {
+    if (attempt) started = performance.now()
     checkCurrent(o)
     let failure: ApiError
     const request = new AbortController()
@@ -230,7 +237,10 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
       token = await bearer(o.credentials)
       if (request.signal.aborted) throw abortError()
       checkCurrent(o)
-      o.onRequest?.('http', body.input, undefined, Buffer.byteLength(payload))
+      o.onRequest?.('http', body.input, undefined, Buffer.byteLength(payload), {
+        reuseReason, prefixItems: 0, matchedItems: null, fullInputItems: Array.isArray(body.input) ? body.input.length : 1,
+        prepareMs: Math.round(performance.now() - started), socketReused: false
+      })
       const res = await f(url, {
         method: 'POST',
         headers: {
@@ -290,8 +300,8 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
   }
 }
 
-export async function* streamResponse(body: Record<string, unknown>, o: ClientOptions): AsyncGenerator<ResponseEvent> {
-  const opened = await open({ ...body, stream: true, store: false }, o)
+export async function* streamResponse(body: Record<string, unknown>, o: ClientOptions, reason: HttpReason = 'http'): AsyncGenerator<ResponseEvent> {
+  const opened = await open({ ...body, stream: true, store: false }, o, reason)
   try {
     o.onOpen?.()
     yield* events(sseEvents(opened.body, o.signal, o.idleTimeoutMs ?? idleTimeoutMs()))
@@ -317,21 +327,42 @@ async function* events(source: AsyncIterable<ResponseEvent>): AsyncGenerator<Res
 
 type Item = Record<string, unknown>
 
-// The journal may reserialize or redact arguments. Only continue a matching prefix.
+// Only ignore whitespace outside JSON strings. Comparing parsed values would
+// silently discard duplicate keys and round large numbers in the server's copy.
+function unformatted(json: string) {
+  JSON.parse(json)
+  return json.replace(/"(?:[^"\\]|\\.)*"|[ \t\r\n]+/g, token => token.startsWith('"') ? token : '')
+}
+
 function sameItem(a: Item, b: Item) {
   if (a === b || isDeepStrictEqual(a, b)) return true
-  if (a.type !== 'function_call' || b.type !== 'function_call') return false
+  if (a.type !== 'function_call' || b.type !== 'function_call'
+      || typeof a.arguments !== 'string' || typeof b.arguments !== 'string') return false
   try {
-    return isDeepStrictEqual({ ...a, arguments: JSON.parse(String(a.arguments)) }, { ...b, arguments: JSON.parse(String(b.arguments)) })
+    return unformatted(a.arguments) === unformatted(b.arguments) && isDeepStrictEqual({ ...a, arguments: b.arguments }, b)
   } catch {
     return false
   }
 }
 
+type Prefix = { id: string; prefix: Item[]; workingPlanIndex?: number }
+
+// Report only the first difference, using fixed labels even for untrusted item types.
+function mismatch(a: Item, b: Item, plan: boolean): RequestReuse['reuseReason'] {
+  if (plan) return 'plan-changed'
+  if (a.type === 'function_call' && b.type === 'function_call' && a.call_id === b.call_id &&
+      a.name === b.name && a.arguments !== b.arguments) return 'arguments-changed'
+  if (a.type === 'function_call_output' && b.type === a.type && a.call_id === b.call_id &&
+      [a, b].some(i => Array.isArray(i.output) && i.output.some(part => part?.type === 'input_image'))) return 'observation-changed'
+  if (a.type === 'message' && b.type === a.type) return 'message-changed'
+  return 'history-changed'
+}
+
 /** One query owns the connection, its authentication and its last completed response. */
 export function createResponseStream() {
   let socket: WebSocket | undefined
-  let previous: { id: string; prefix: Item[] } | undefined
+  let previous: Prefix | undefined
+  let noPrefix: RequestReuse['reuseReason'] = 'initial'
   let http = false
   const close = () => {
     previous = undefined
@@ -342,14 +373,38 @@ export function createResponseStream() {
 
   const stream: typeof streamResponse = async function* (body, o) {
     checkCurrent(o)
-    if (http || o.fetch || !Array.isArray(body.input)) return yield* streamResponse(body, o)
+    if (http || o.fetch || !Array.isArray(body.input)) return yield* streamResponse(body, o, http ? 'http-fallback' : 'http')
+    const started = performance.now()
+    // Only replace a connection already known to be lost before the next
+    // decision. Never resend an in-flight request or carry a response ID across.
+    const idleClosed = socket?.readyState === WebSocket.CLOSED || socket?.readyState === WebSocket.CLOSING
+    if (o.reconnectIdle && idleClosed) {
+      socket = previous = undefined
+      noPrefix = 'idle-reconnect'
+    }
+    const socketReused = socket?.readyState === WebSocket.OPEN
     const full = body.input as Item[]
-    const prior = previous && full.length > previous.prefix.length && previous.prefix.every((item, i) => sameItem(item, full[i]!))
-      ? previous : undefined
+    const prefixItems = previous?.prefix.length ?? 0
+    let reuseReason = noPrefix
+    let matchedItems: number | null = null
+    let prior: Prefix | undefined
+    if (previous && full.length > prefixItems) {
+      const i = previous.prefix.findIndex((item, i) => !sameItem(item, full[i]!))
+      if (i < 0) {
+        prior = previous
+        matchedItems = prefixItems
+        reuseReason = 'matched'
+      } else {
+        matchedItems = i
+        reuseReason = mismatch(previous.prefix[i]!, full[i]!, i === previous.workingPlanIndex || i === o.workingPlanIndex)
+      }
+    } else if (previous) reuseReason = 'no-new-input'
     const input = prior ? full.slice(prior.prefix.length) : full
     const payload = JSON.stringify({ ...body, type: 'response.create', store: false, input, previous_response_id: prior?.id })
     let emitted = false
     let reusable = false
+    let sawOutputItem = false
+    let fallback: HttpReason = idleClosed && !o.reconnectIdle ? 'idle-fallback' : 'http-fallback'
     try {
       if (!socket) {
         const token = await bearer(o.credentials)
@@ -360,17 +415,27 @@ export function createResponseStream() {
       const frames = exchange(socket, payload, o.signal, o.headersTimeoutMs ?? 12_000, o.idleTimeoutMs ?? idleTimeoutMs(),
         () => {
           checkCurrent(o)
-          o.onRequest?.('websocket', input, prior?.id, Buffer.byteLength(payload))
+          o.onRequest?.('websocket', input, prior?.id, Buffer.byteLength(payload), {
+            reuseReason, prefixItems, matchedItems, fullInputItems: full.length,
+            prepareMs: Math.round(performance.now() - started), socketReused
+          })
         })
       for await (const e of events(frames)) {
         if (!emitted) o.onOpen?.()
         emitted = true
+        if (e.type === 'response.output_item.done') sawOutputItem = true
         if (e.type === 'response.completed' || e.type === 'response.incomplete') {
           reusable = true
           const r = e.response as { id?: string; output?: Item[] }
           // Snapshot the output before query.ts masks arguments in place for the journal.
-          previous = !o.superseded?.aborted && e.type === 'response.completed' && r?.id && Array.isArray(r.output)
-            ? { id: r.id, prefix: [...full, ...r.output.map(item => ({ ...item }))] } : undefined
+          previous = undefined
+          if (o.superseded?.aborted) noPrefix = 'superseded'
+          else if (e.type === 'response.incomplete') noPrefix = 'incomplete'
+          // An empty final list can make query.ts fall back to streamed items.
+          // In that case the final list cannot establish the provider's prefix.
+          else if (typeof r?.id !== 'string' || !r.id.trim() || !Array.isArray(r.output) ||
+              (sawOutputItem && !r.output.length)) noPrefix = 'missing-response'
+          else previous = { id: r.id, prefix: [...full, ...r.output.map(item => ({ ...item }))], workingPlanIndex: o.workingPlanIndex }
         }
         yield e
       }
@@ -392,12 +457,13 @@ export function createResponseStream() {
       if (emitted) throw error
       if (error instanceof ApiError && !error.retryable && error.code !== 'previous_response_not_found' && error.status !== 401) throw error
       if (error instanceof ApiError && error.status === 401 && o.superseded?.aborted) throw error
+      if (error instanceof ApiError && error.code === 'previous_response_not_found') fallback = 'previous-not-found'
     } finally {
       if (!reusable) close()
     }
     checkCurrent(o)
     o.onRetry?.(1, 'WebSocket unavailable. Retrying over HTTP with full context.', 'fallback')
-    yield* streamResponse(body, o)
+    yield* streamResponse(body, o, fallback)
   }
   return { stream, close }
 }

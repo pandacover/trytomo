@@ -159,9 +159,10 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const task = log && steering?.task.snapshot
   // Matched dogfooding runs vary only the worked example, never the safety checks.
   const example = !(log && process.env.TOMO_PLAN_PROMPT === 'baseline')
+  const reconnectIdle = !!steering?.task.planning && process.env.TOMO_WS_RECONNECT_IDLE === '1'
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
-    ...(task?.plan && { planPrompt: example ? 'example' : 'baseline' }),
+    ...(task?.plan && { reconnectIdle, planPrompt: example ? 'example' : 'baseline' }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
   })
   signal.addEventListener('abort', stop, { once: true })
@@ -178,7 +179,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
     let result
     try {
       signal.throwIfAborted()
-      result = await reply(request, desktop, model, signal, example, steering)
+      result = await reply(request, desktop, model, signal, example, reconnectIdle, steering)
     } finally {
       log?.record({ event: 'desktop.close' })
       closing = true
@@ -210,7 +211,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
   }
 }
 
-async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean, steering?: Steering) {
+async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean, reconnectIdle: boolean, steering?: Steering) {
   const { auth } = request
   const login = auth.kind === 'login' ? auth.account : undefined
   const prompt: PromptBlock[] = [{ type: 'text', text: request.instruction }]
@@ -294,8 +295,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
           // Allow Terra to propose plan + action together. The steering
           // query still dispatches all calls serially.
           ...options, tools: [], websocket: true, parallelToolCalls: !!planned,
-          steering: updates,
-          onDiagnostic: event => { if (!signal.aborted) request.diagnostics?.record(event) }
+          steering: updates, reconnectIdle,
+          onDiagnostic: request.diagnostics && (event => { if (!signal.aborted) request.diagnostics?.record(event) })
         }
       })
       // Wake the driver even if the provider ignores cancellation before returning headers.
