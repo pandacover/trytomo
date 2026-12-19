@@ -142,7 +142,7 @@ Paths use the latest screenshot and must come first in the action array. Tomo ch
 
 ### Diagnose a stalled run
 
-The terminal prints a new folder for each run under `~/.local/state/tomo-computer/runs/` (or `$XDG_STATE_HOME/tomo-computer/runs/`). Open `events.jsonl` for the timestamped sequence and the numbered JPEG or PNG files for the screenshots returned by the desktop tool. Logging takes no additional screenshots.
+The terminal prints a new folder for each CLI run or pill launch under `~/.local/state/tomo-computer/runs/` (or `$XDG_STATE_HOME/tomo-computer/runs/`). Open `events.jsonl` for the timestamped sequence and the numbered JPEG or PNG files for the screenshots returned by the desktop tool. Logging takes no additional screenshots.
 
 After takeover, find `run.stop`. It gives the last event and the time since that event in milliseconds.
 
@@ -185,7 +185,17 @@ bun gui/node_modules/electron/install.js
 bun run pill --look
 ```
 
-Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill uses the same ChatGPT profile as the terminal on that OS. It respects `TOMO_MODEL` and supports the explicit `--api-key` billing option. Instructions, final transcripts, screenshots and tool results go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The pill enables no run diagnostics or durable task history.
+Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill uses the same ChatGPT profile as the terminal on that OS. It respects `TOMO_MODEL` and supports the explicit `--api-key` billing option. Instructions, final transcripts, screenshots and tool results go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The task lives in memory and cannot be resumed after quitting.
+
+**Local diagnostics are on by default during dogfooding**, including in `--look` mode. The terminal prints one [diagnostics folder](#diagnose-a-stalled-run) per launch. On Windows the default location is `$HOME\.local\state\tomo-computer\runs` in PowerShell. To skip logging for one launch, use `bun run pill --look --no-diagnostics` or append `--no-diagnostics` to your usual command. If Tomo cannot save diagnostics it warns in the terminal and continues.
+
+The files contain submitted instructions, corrections, questions, answers, model replies, tool activity and the screenshots Tomo used. **These files are unencrypted and remain until you delete the folder.** Keep them private. Logging takes no extra screenshots. The pill never writes microphone audio, credential fields, draft text or partial transcripts to the event log. Screenshots and submitted text can still reveal sensitive information.
+
+To investigate a session, open `events.jsonl` in the printed folder.
+
+- Follow an `entryId` from `entry.start` to submission, cancellation or error. Voice events mark the first audio frame, first partial transcript, release, keys clearing, final recognition and optional review. Only `entry.submit` contains the accepted text. For review, `edited` tells you whether it changed.
+- Match `entry.submit` to `run.start` by `taskId`. Follow the same task across guidance, questions, takeover and resume by checking `version` and `attempt`. Use `run` to group model and desktop events. Turn and request counters restart for each run.
+- A `desktop.action` marked `dispatched` without a later result means input may have partially landed. Check `run.end` for the outcome and `desktop.observe` for the fresh screenshot on continuation. A returned reply alone cannot establish task completion.
 
 On macOS grant Screen Recording and Input Monitoring to the launcher, plus Accessibility for input, field checks or the optional global voice shortcut. Restart after changing permissions. On Windows avoid elevated targets. Keep your target on the primary display. Use a Windows-local checkout for PowerShell when possible. WSL's Linux Bun can still run `bun run computer`. For the pill from a WSL checkout, use **Windows** Bun for the host. On x64 Windows, install with Linux Bun to avoid package-copy errors on network paths, then launch from WSL. Direct script paths avoid the Windows command shell's network working-directory limitation.
 

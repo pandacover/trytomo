@@ -2,19 +2,35 @@ import { appendFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { QueryDiagnostic } from '../agent/runtime'
-import { expectation, unknownVerification, verification, type Action, type Expectation, type Verification } from './desktop'
-import type { Permissions } from './tools'
+import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type Verification } from './desktop'
+import type { DesktopOperation, Permissions } from './tools'
 
 export const diagnosticsRoot = () =>
   join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'tomo-computer', 'runs')
 
 type RunEvent = QueryDiagnostic
-  | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string }
+  | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string;
+      taskId?: string; version?: number; attempt?: number }
   | { event: 'desktop.ready' | 'desktop.close' }
+  | { event: 'desktop.action'; kind: DesktopOperation; outcome: string; evidence?: string }
+  | { event: 'desktop.observe'; frame: Frame }
   | { event: 'desktop.wait'; callId: string; actionIndex: number; kind: Action['kind']; durationMs: number; outcome: 'returned' | 'failed' }
   | { event: 'desktop.verify'; callId: string; actionIndex: number; expected: string[]; result: Verification; durationMs: number }
   | { event: 'run.stop'; reason: string }
   | { event: 'run.end'; outcome: 'returned' | 'failed' | 'stopped' | 'takeover' | 'timeout' | 'revised' | 'paused' | 'waiting'; error?: string }
+
+// Keep host events separate from the runner's turn counters and last event at Stop.
+type InteractionEvent =
+  | { event: 'session.start'; desktop: string; input: boolean; client: 'pill' }
+  | { event: 'session.ready' | 'voice.unavailable' }
+  | { event: 'session.end'; outcome: 'closed' | 'failed' }
+  | { event: 'entry.start'; entryId: number; source: 'typed' | 'voice'; review: boolean; taskId?: string }
+  | { event: 'voice.audio' | 'voice.partial' | 'voice.release' | 'voice.clear' | 'voice.final' | 'voice.review' | 'entry.cancel'; entryId: number }
+  | { event: 'entry.error'; entryId?: number; stage: 'focus' | 'timeout' | 'recognition' | 'empty' | 'target' | 'resume' }
+  | { event: 'entry.submit'; entryId: number; source: 'typed' | 'voice'; edited?: boolean; taskId: string; version: number;
+      kind: 'instruction' | 'guidance' | 'answer'; text: string }
+  | { event: 'task.pause' | 'task.stop' | 'task.takeover' | 'task.resume'; taskId: string; version: number }
+  | { event: 'task.question'; taskId: string; version: number; text: string }
 
 export const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 
@@ -32,6 +48,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   let pending = Promise.resolve()
   let warned = false
   let frame = 0
+  let run = 0
   let turn = 0
   let request = 0
   let requestedAt = 0
@@ -47,10 +64,26 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     })
   }
 
+  function screenshot(data: string, mimeType: string) {
+    const name = String(++frame).padStart(3, '0') + (mimeType === 'image/png' ? '.png' : '.jpg')
+    enqueue(() => writeFile(join(directory, name), data, { encoding: 'base64', mode: 0o600, flag: 'wx' }))
+    return name
+  }
+
   function record(event: RunEvent) {
     const elapsedMs = Math.round(performance.now() - started)
     let durationMs: number | undefined
     let entry: object = event
+    if (event.event === 'run.start') {
+      run++
+      turn = request = 0
+      requestedAt = elapsedMs
+      tools.clear()
+    }
+    if (event.event === 'desktop.observe') {
+      const { width, height, data, mimeType } = event.frame
+      entry = { event: event.event, width, height, screenshot: screenshot(data, mimeType) }
+    }
     if (event.event === 'run.stop') entry = { ...event, lastEvent, sinceLastEventMs: elapsedMs - lastAt }
     lastAt = elapsedMs
     lastEvent = event.event
@@ -72,16 +105,19 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       const content = typeof event.content === 'string' ? event.content : event.content.map(block => {
         if (block.type === 'text') return block.text
         if (block.type !== 'image') return '[document omitted]'
-        const { data, media_type } = block.source
-        const name = String(++frame).padStart(3, '0') + (media_type === 'image/png' ? '.png' : '.jpg')
-        enqueue(() => writeFile(join(directory, name), data, { encoding: 'base64', mode: 0o600, flag: 'wx' }))
-        return { screenshot: name }
+        return { screenshot: screenshot(block.source.data, block.source.media_type) }
       })
       entry = { ...event, content }
     }
-    const line = JSON.stringify({
-      at: new Date().toISOString(), elapsedMs, turn, request: event.event === 'model.start' ? undefined : request, durationMs, ...entry
-    }, (_, v) => typeof v === 'string' ? redact(v) : v)
+    append({ elapsedMs, run, turn, request: event.event === 'model.start' ? undefined : request, durationMs, ...entry })
+  }
+
+  function recordInteraction(event: InteractionEvent) {
+    append({ elapsedMs: Math.round(performance.now() - started), ...event })
+  }
+
+  function append(entry: object) {
+    const line = JSON.stringify({ at: new Date().toISOString(), ...entry }, (_, v) => typeof v === 'string' ? redact(v) : v)
     enqueue(() => appendFile(file, line + '\n', { mode: 0o600 }))
   }
 
@@ -94,7 +130,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     })
   }
 
-  return { directory, desktop, record, recordVerification, flush: () => pending }
+  return { directory, desktop, record, recordInteraction, recordVerification, flush: () => pending }
 }
 
 export type Diagnostics = Awaited<ReturnType<typeof createDiagnostics>>

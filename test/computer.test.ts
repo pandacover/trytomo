@@ -1230,6 +1230,76 @@ test('task diagnostics omit the composed prompt and clarification arguments', as
   expect(JSON.stringify(events(log))).not.toMatch(/Private|YWJj/)
 })
 
+test('task diagnostics group attempts and save the fresh continuation image in sequence with tool frames', async () => {
+  const f = fixture(look(), call('mcp__task__ask_user', { question: 'Continue?' }), look(), text('Thanks.'))
+  const log = await f.log()
+  const request = { ...f.request, checkTarget: () => true }
+  const task = createComputerTask('Private instruction')
+  const { id, question } = await task.start(request)
+  task.answer(question!, 'Yes')
+  f.frame.mimeType = 'image/jpeg'
+  f.frame.data = Buffer.from('latest frame').toString('base64')
+  await task.resume(request)
+
+  const rows = events(log)
+  const starts = rows.filter(row => row.event === 'run.start')
+  expect(starts).toHaveLength(2)
+  expect(starts[0]).toMatchObject({ run: 1, taskId: id, attempt: 1, version: 1, turn: 0, request: 0 })
+  expect(starts[1]).toMatchObject({ run: 2, taskId: id, attempt: 2, version: 4, turn: 0, request: 0 })
+  const resumed = rows.filter(row => row.run === 2)
+  expect(resumed.find(row => row.event === 'desktop.observe')).toMatchObject({
+    screenshot: '002.jpg', width: 800, height: 600, turn: 0, request: 0
+  })
+  expect(resumed.find(row => row.event === 'model.request')).toMatchObject({ turn: 1, request: 1 })
+  expect(resumed.at(-1)).toMatchObject({ event: 'run.end', outcome: 'returned' })
+  expect(f.kinds()).toEqual(['look_at_screen', 'look_at_screen', 'look_at_screen'])
+  expect(readdirSync(log.directory).sort()).toEqual(['001.png', '002.jpg', '003.jpg', 'events.jsonl'])
+  expect(readFileSync(join(log.directory, '002.jpg')).toString('base64')).toBe(f.frame.data)
+  expect(JSON.stringify(rows)).not.toContain(f.frame.data)
+})
+
+test('a target change during continuation capture keeps the rejected frame out of diagnostics', async () => {
+  const f = fixture(call('mcp__task__ask_user', { question: 'Continue?' }))
+  const log = await f.log()
+  let active = true
+  const request = { ...f.request, checkTarget: () => active }
+  const task = createComputerTask('Read the draft.')
+  const { question } = await task.start(request)
+  task.answer(question!, 'Yes')
+  f.desktop.perform = async () => { active = false; return f.frame }
+  expect((await task.resume(request)).status).toBe('paused')
+  expect(events(log).some(row => row.event === 'desktop.observe')).toBe(false)
+  expect(readdirSync(log.directory)).toEqual(['events.jsonl'])
+})
+
+test('takeover diagnostics retain an unresolved dispatch without the input payload', async () => {
+  const f = fixture(look(), type('Private input'))
+  const log = await f.log()
+  const task = createComputerTask('Write a draft.')
+  f.desktop.perform = async action => {
+    if (action.kind === 'look_at_screen') return f.frame
+    f.takeover()
+  }
+  expect((await task.start({ ...f.request, checkTarget: () => true })).status).toBe('takeover')
+  const rows = events(log)
+  expect(rows.filter(row => row.event === 'desktop.action')).toMatchObject([
+    { kind: 'type_text', outcome: 'dispatched' }
+  ])
+  expect(rows.find(row => row.event === 'run.stop').lastEvent).toBe('desktop.action')
+  expect(JSON.stringify(rows)).not.toContain('Private input')
+})
+
+test('an attempt timeout stops the task and retains its diagnostic cause', async () => {
+  const f = fixture(() => {
+    f.controller.abort(new DOMException('Expired', 'TimeoutError'))
+    return text('Too late')
+  })
+  const log = await f.log()
+  const task = createComputerTask('Wait for a reply.')
+  expect((await task.start({ ...f.request, checkTarget: () => true })).status).toBe('stopped')
+  expect(events(log).at(-1)).toMatchObject({ event: 'run.end', outcome: 'timeout' })
+})
+
 test('a replan cannot reuse a field binding from the superseded reply', async () => {
   const task = createComputerTask('Edit one field.')
   let oldToken = ''

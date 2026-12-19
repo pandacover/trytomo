@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
 import { Pill, type PillState } from '../src/main/pill/controller'
 import { fakeApi, call, text, hanging, textEvents, type Responder } from './fakeResponses'
 import { useTempDirs } from './kit'
@@ -13,6 +15,10 @@ async function until(condition: () => boolean) {
 }
 
 function fixture(...replies: Responder[]) {
+  return setup(undefined, ...replies)
+}
+
+function setup(diagnostics: Diagnostics | undefined, ...replies: Responder[]) {
   const api = fakeApi(...replies)
   const events: string[] = []
   let state!: PillState
@@ -21,6 +27,7 @@ function fixture(...replies: Responder[]) {
   let views = 0
   const gates = { check: async () => true, review: async () => true, restore: true, confirm: true }
   const pill = new Pill({
+    diagnostics,
     request: () => ({
       auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir: tempDir(),
       signal: new AbortController().signal, permissions: { input: true, screenshots: true },
@@ -77,6 +84,90 @@ function fixture(...replies: Responder[]) {
     async settled() { await until(() => !state.busy && state.phase !== 'finishing') }
   }
 }
+
+async function readEvents(log: Diagnostics) {
+  await log.flush()
+  const lines = await Bun.file(join(log.directory, 'events.jsonl')).text()
+  return lines.trim().split('\n').map(line => JSON.parse(line))
+}
+
+test('pill diagnostics link reviewed speech, clarification and paused guidance across attempts', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  const f = setup(log, question(), waiting(), text('Updated'))
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '9')
+  const entryId = f.token
+  for (const amplitude of [.2, .5]) {
+    f.pill.level(entryId, amplitude)
+    f.pill.speech(entryId, 'partial', 'draft')
+  }
+  f.pill.release()
+  f.pill.keysClear()
+  f.pill.speech(entryId, 'final', 'Unedited recognition')
+  await until(() => f.state.editing)
+  f.pill.submit('Change it.')
+  await f.settled()
+  const taskId = f.pill.snapshot!.id
+  await f.type('Keep it.')
+  await until(() => f.requests.length === 2)
+  f.pill.pause()
+  await f.settled()
+  f.pill.reviewVoice(false)
+  f.pill.begin(true, '12')
+  f.say('Shorter')
+  await f.settled()
+  expect(f.requests).toHaveLength(2)
+  await f.pill.resume()
+  await f.settled()
+  expect(f.state.reply).toBe('Updated')
+
+  const rows = await readEvents(log)
+  const events = (name: string) => rows.filter(row => row.event === name)
+  expect(events('entry.start')[0]).toMatchObject({ entryId, source: 'voice', review: true })
+  for (const event of ['voice.audio', 'voice.partial', 'voice.release', 'voice.clear', 'voice.final'])
+    expect(events(event).map(r => r.entryId)).toEqual([entryId, f.token])
+  expect(events('voice.review').map(r => r.entryId)).toEqual([entryId])
+  expect(events('task.question')[0]).toMatchObject({ taskId, text: 'Keep the original?' })
+  expect(events('task.pause').map(r => r.taskId)).toEqual([taskId])
+  expect(events('task.resume').map(r => r.taskId)).toEqual([taskId, taskId])
+  const submitted = events('entry.submit')
+  expect(submitted).toHaveLength(3)
+  expect(submitted[0]).toMatchObject({ taskId, entryId, kind: 'instruction', source: 'voice', edited: true, text: 'Change it.' })
+  expect(submitted[1]).toMatchObject({ taskId, kind: 'answer', source: 'typed', text: 'Keep it.' })
+  expect(submitted[2]).toMatchObject({ taskId, entryId: f.token, kind: 'guidance', source: 'voice', text: 'Shorter' })
+  const runs = events('run.start')
+  expect(runs).toHaveLength(3)
+  runs.forEach((run, i) => {
+    expect(run).toMatchObject({ taskId, attempt: i + 1, instruction: '[task hidden]' })
+    expect(run.version).toBeGreaterThan(submitted[i].version)
+  })
+  expect(events('run.end').map(r => r.outcome)).toEqual(['waiting', 'paused', 'returned'])
+  expect(events('desktop.observe')).toHaveLength(2)
+  expect(JSON.stringify(rows)).not.toMatch(/Unedited recognition|draft|duplicate/)
+})
+
+test('pill diagnostics omit cancelled drafts, rejected submissions, stale speech and raw errors', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  const f = setup(log)
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '4')
+  const entryId = f.token
+  f.say('private recognition')
+  await until(() => f.state.editing)
+  f.pill.draft('private edit')
+  f.pill.cancel()
+  f.pill.begin(true, '5')
+  f.pill.speech(entryId, 'final', 'private stale result')
+  f.pill.speech(f.token, 'error', 'private provider error')
+  f.gates.restore = false
+  await f.type('private rejected submission')
+  await f.settled()
+  const rows = await readEvents(log)
+  expect(rows.find(r => r.event === 'entry.cancel')).toMatchObject({ entryId })
+  expect(rows.filter(r => r.event === 'entry.error').map(r => r.stage)).toEqual(['recognition', 'target'])
+  expect(rows.some(r => r.event === 'entry.submit' || r.event === 'run.start')).toBe(false)
+  expect(JSON.stringify(rows)).not.toMatch(/private|draft|duplicate/)
+})
 
 test('tap, cancel, restore focus, type and answer a versioned question', async () => {
   const f = fixture(question(), text('Saved.'))

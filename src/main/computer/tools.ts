@@ -117,7 +117,7 @@ export const computerTools = (
   desktop: Desktop,
   permissions: Permissions,
   report: (kind: DesktopOperation) => void,
-  diagnostics?: Diagnostics,
+  diagnostics?: Pick<Diagnostics, 'record' | 'recordVerification'>,
   checks?: ExecutionChecks
 ): ToolModuleFactory => ({ signal }) => {
   let frame = checks?.initialFrame

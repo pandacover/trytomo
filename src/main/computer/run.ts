@@ -47,9 +47,9 @@ export function createComputerTask(instruction: string) {
     task.pause()
     current?.abort()
   }
-  const stop = () => {
+  const stop = (reason?: DOMException) => {
     task.stop()
-    current?.abort()
+    current?.abort(reason)
   }
 
   async function attempt(request: ComputerTaskRequest, resume: boolean) {
@@ -57,7 +57,11 @@ export function createComputerTask(instruction: string) {
     if (!resume && task.status !== 'ready') throw new Error('Task already started.')
     if (resume && task.status === 'ready') throw new Error('Start the task first.')
     task.begin()
-    const cancel = () => { if (task.status === 'running') stop() }
+    const cancel = () => {
+      if (task.status !== 'running') return
+      // Preserve the timeout classification without recording arbitrary host abort messages.
+      stop(request.signal.reason?.name === 'TimeoutError' ? new DOMException('Attempt timed out.', 'TimeoutError') : undefined)
+    }
     request.signal.addEventListener('abort', cancel, { once: true })
     if (request.signal.aborted) cancel()
     try {
@@ -104,7 +108,7 @@ export function createComputerTask(instruction: string) {
       task.guide(text)
       current?.abort()
     },
-    pause, stop,
+    pause, stop: () => stop(),
     answer: (ref: QuestionRef, text: string) => task.answer(ref, text)
   }
 }
@@ -119,7 +123,11 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const signal = AbortSignal.any([request.signal, takeover.signal])
   const stop = () => log?.record({ event: 'run.stop', reason: message(signal.reason) })
   let closing = false
-  log?.record({ event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop })
+  const task = log && steering?.task.snapshot
+  log?.record({
+    event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
+    ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
+  })
   signal.addEventListener('abort', stop, { once: true })
   try {
     signal.throwIfAborted()
@@ -183,6 +191,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     const frame = await desktop.perform({ kind: 'look_at_screen' }, signal)
     check()
     if (!frame) throw new Error('No screenshot returned.')
+    request.diagnostics?.record({ event: 'desktop.observe', frame })
     initialFrame = { width: frame.width, height: frame.height }
     prompt.push({ type: 'text', text: `Current screenshot (${frame.width} × ${frame.height} pixels).` },
       { type: 'image', source: { type: 'base64', media_type: frame.mimeType, data: frame.data } })
@@ -190,7 +199,10 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {
       initialFrame, checkAccess: check,
-      record: (kind, outcome, evidence) => steering.task.record(kind, outcome, evidence)
+      record(kind, outcome, evidence) {
+        steering.task.record(kind, outcome, evidence)
+        request.diagnostics?.record({ event: 'desktop.action', kind, outcome, evidence })
+      }
     })
   const agent = makeAgent({
     query: ({ prompt, options }) => {

@@ -28,6 +28,14 @@ Reuse the terminal’s protected profile and [ChatGPT browser authorization](htt
 
 Opting in to voice enables the native keyboard and mouse hooks only when both accounts are configured. Disabling it removes them without restarting the foreground helper. Failure to install a hook leaves typing available. Both the physical edge and the host’s acceptance of a hold are still required before microphone access. Account setup grants no desktop access. Keep the explicit desktop permission flag at launch.
 
+## Dogfooding diagnostics · 2026-12-19
+
+Earlier Windows pill sessions left no trace to investigate. During dogfooding, enable the [local diagnostic log](../../README.md#try-the-optional-floating-pill) by default with a per-launch `--no-diagnostics` option. Keep one ordered timeline per launch so a failed voice submission can be investigated even if no model request started. Link accepted text, user-facing questions and steering to the task and attempt. Record voice milestones and whether the user edited a reviewed transcript. Exclude audio, unsubmitted text and account messages. Reuse existing on-demand screenshots, including the fresh observation on continuation.
+
+The files can reveal private desktop contents and conversation text. Print the directory and retention warning at startup. They remain unencrypted until manually removed. Keep them independent of the temporary Electron profile and in-memory task. Revisit the default and retention policy before wider distribution.
+
+[Controller tests](../../test/pill.test.ts) trace synthetic voice review, clarification, pause and resume. [Runner tests](../../test/computer.test.ts) cover interrupted dispatch, timeout and continuation screenshots. Windows Bun 1.4.0 with a simulated GUI exercised launch, opt-out, cancellation, shutdown and an unavailable log directory. No live account, voice service or desktop was required.
+
 ## Consequences and checks
 
 This adds local dependencies only for the GUI. A global shortcut needs OS monitoring access and may conflict with assistive technology. Transcription can be wrong and the final words submit automatically unless review is enabled. The hook watchdog, self-target checks and capture exclusion reduce risks. They cannot undo a dispatched input, guarantee a foreground target between checks or prevent every capture of the pill. No installer, autostart, always-on microphone, spoken reply or persistent task recovery is included.

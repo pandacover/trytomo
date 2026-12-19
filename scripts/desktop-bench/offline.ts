@@ -14,7 +14,7 @@ export function offlineSession(
   let proof: Verification | undefined
   // Read the executor's normalized verification without persisting diagnostics.
   const tools = computerTools(desktop, permissions, () => {}, {
-    desktop: desktop.platform, directory: '', record() {}, async flush() {},
+    record() {},
     recordVerification(_id, _index, _check, result) { proof = result }
   })({ signal, sessionId, messageId, async step() {}, async attach() {} })
   const server = inProcess(tools)

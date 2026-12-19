@@ -1,4 +1,5 @@
 import { createComputerTask, type ComputerTaskRequest } from '../computer/run'
+import type { Diagnostics } from '../computer/diagnostics'
 import type { DesktopOperation } from '../computer/tools'
 
 const activities: Record<DesktopOperation, string> = {
@@ -9,6 +10,7 @@ const activities: Record<DesktopOperation, string> = {
 }
 
 export interface PillPorts {
+  diagnostics?: Diagnostics
   request(): Omit<ComputerTaskRequest, 'open'> & {
     open(takeover: (shortcut?: string) => void): ReturnType<ComputerTaskRequest['open']>
   }
@@ -42,6 +44,8 @@ interface Entry {
   shortcut?: string
   released: boolean
   clear: boolean
+  heardAudio?: boolean
+  heardPartial?: boolean
   final?: string
   submitting?: boolean
 }
@@ -61,7 +65,9 @@ export class Pill {
   private watchdog?: ReturnType<typeof setTimeout>
   private activityTimer?: ReturnType<typeof setTimeout>
   private readonly view: PillState
+  private readonly record?: Diagnostics['recordInteraction']
   constructor(private readonly ports: PillPorts) {
+    this.record = ports.diagnostics?.recordInteraction
     this.view = {
       phase: 'idle', active: false, busy: false, editing: false, resumeOnSubmit: false, shortcut: ports.shortcut,
       activity: '', question: '', transcript: '', levels: [], reply: '', error: ''
@@ -92,12 +98,13 @@ export class Pill {
     }
   }
 
-  private clearEntry() {
+  private clearEntry(outcome: 'cancel' | 'submit' | 'error' = 'cancel') {
     clearTimeout(this.watchdog)
     this.serial++
     this.physical = undefined
     const entry = this.entry
     this.entry = undefined
+    if (entry && outcome === 'cancel') this.record?.({ event: 'entry.cancel', entryId: entry.id })
     if (entry?.voice) {
       this.ports.audio('cancel', entry.id)
       void this.ports.window('done')
@@ -107,21 +114,36 @@ export class Pill {
     this.view.levels = []
   }
 
-  private fail(message: string) {
-    this.clearEntry()
+  private fail(stage: 'focus' | 'target' | 'timeout' | 'empty' | 'recognition' | 'resume', message: string) {
+    this.record?.({ event: 'entry.error', entryId: this.entry?.id, stage })
+    this.clearEntry('error')
     this.notice(message)
     this.render()
   }
 
+  private taskEvent(event: 'task.pause' | 'task.stop' | 'task.takeover' | 'task.resume') {
+    if (!this.record || !this.task) return
+    const { id, version } = this.task.snapshot
+    this.record({ event, taskId: id, version })
+  }
+
+  private pauseTask() {
+    this.task!.pause()
+    this.taskEvent('task.pause')
+  }
+
   pause() {
     this.clearEntry()
-    if (this.snapshot?.status === 'running' || this.snapshot?.status === 'waiting') this.task!.pause()
+    if (this.snapshot?.status === 'running' || this.snapshot?.status === 'waiting') this.pauseTask()
     this.notice()
     this.render()
   }
 
   stop(error = '') {
-    this.task?.stop()
+    if (this.task && this.snapshot?.status !== 'stopped') {
+      this.task.stop()
+      this.taskEvent('task.stop')
+    }
     this.clearEntry()
     this.notice(error)
     this.render()
@@ -164,7 +186,7 @@ export class Pill {
   private async edit(entry: Entry) {
     const ok = await this.ports.window(entry.review ? 'review' : 'focus')
     if (entry !== this.entry) return
-    if (!ok) return this.fail('Focus the app you want Tomo to use, then try again.')
+    if (!ok) return this.fail('focus', 'Focus the app you want Tomo to use, then try again.')
     this.view.editing = true
     this.render()
   }
@@ -175,18 +197,23 @@ export class Pill {
       return
     }
     const interrupted = this.snapshot?.status === 'running'
-    if (interrupted) this.task!.pause()
+    if (interrupted) this.pauseTask()
     this.notice()
+    const task = this.snapshot
     const entry: Entry = {
-      id: ++this.serial, version: this.snapshot?.version, voice, review: voice && this.reviewEnabled,
+      id: ++this.serial, version: task?.version, voice, review: voice && this.reviewEnabled,
       interrupted, shortcut, released: false, clear: false
     }
     this.entry = entry
+    this.record?.({
+      event: 'entry.start', entryId: entry.id, source: voice ? 'voice' : 'typed', review: entry.review,
+      taskId: task?.status === 'stopped' ? undefined : task?.id
+    })
     this.render()
     if (voice) {
       // A lost key-up (e.g. a removed Windows hook) must not leave the mic open.
       this.watchdog = setTimeout(() => {
-        if (this.entry === entry) this.fail('Voice shortcut timed out. Release the keys and try again.')
+        if (this.entry === entry) this.fail('timeout', 'Voice shortcut timed out. Release the keys and try again.')
       }, 120_000)
       this.watchdog.unref()
       this.ports.audio('start', entry.id)
@@ -207,19 +234,25 @@ export class Pill {
     const e = this.entry
     if (!e?.voice || e.released) return
     e.released = true
+    this.record?.({ event: 'voice.release', entryId: e.id })
     this.ports.audio('end', e.id)
     this.render()
   }
 
   keysClear() {
     const e = this.entry
-    if (!e?.voice || !e.released) return
+    if (!e?.voice || !e.released || e.clear) return
     e.clear = true
+    this.record?.({ event: 'voice.clear', entryId: e.id })
     if (e.final) void this.commit(e, e.final)
   }
 
   level(id: number, level: number) {
-    if (!this.entry?.voice || this.entry.id !== id || this.entry.released) return
+    const e = this.entry
+    if (!e?.voice || e.id !== id) return
+    if (!e.heardAudio) this.record?.({ event: 'voice.audio', entryId: id })
+    e.heardAudio = true
+    if (e.released) return
     this.view.levels = [...this.view.levels.slice(-31), level]
     this.render()
   }
@@ -227,13 +260,16 @@ export class Pill {
   speech(id: number, kind: 'partial' | 'final' | 'error', value: string) {
     const e = this.entry
     if (!e?.voice || id !== e.id || e.final !== undefined) return
-    if (kind === 'error') return this.fail(value)
+    if (kind === 'error') return this.fail('recognition', value)
     if (kind === 'partial') {
+      if (!e.heardPartial) this.record?.({ event: 'voice.partial', entryId: id })
+      e.heardPartial = true
       this.view.transcript = value
       this.render()
     } else if (e.released) {
       e.final = value.trim()
-      if (!e.final) return this.fail('No speech detected. Hold the shortcut while speaking or click to type.')
+      this.record?.({ event: 'voice.final', entryId: id })
+      if (!e.final) return this.fail('empty', 'No speech detected. Hold the shortcut while speaking or click to type.')
       if (e.clear) void this.commit(e, e.final)
     }
   }
@@ -244,7 +280,7 @@ export class Pill {
     const id = ++this.serial
     const ok = await this.ports.window('check')
     if (this.serial !== id || this.snapshot?.version !== s.version) return
-    if (!ok) return this.fail('Release held keys and focus the target app before resuming.')
+    if (!ok) return this.fail('resume', 'Release held keys and focus the target app before resuming.')
     this.notice()
     this.run(true)
   }
@@ -266,32 +302,47 @@ export class Pill {
     const safe = restored && await this.ports.window(e.review && !e.voice ? 'confirm' : 'check')
     if (this.entry !== e) return
     if (!safe || this.snapshot?.version !== e.version)
-      return this.fail('The target or task changed. Focus the intended app and try again.')
+      return this.fail('target', 'The target or task changed. Focus the intended app and try again.')
     if (e.voice && e.review) {
       clearTimeout(this.watchdog)
       this.ports.audio('cancel', e.id)
       // From this point cancellation must restore focus, even while focus is pending.
+      this.record?.({ event: 'voice.review', entryId: e.id })
       e.voice = false
       e.submitting = false
       this.view.levels = []
-      this.view.transcript = value.replace(/\r\n?|\n/g, ' ')
+      this.view.transcript = e.final = value.replace(/\r\n?|\n/g, ' ')
       return this.edit(e)
     }
     const redirect = this.redirects(e)
-    this.clearEntry()
+    this.clearEntry('submit')
     const question = this.snapshot?.question
     if (question) {
       this.task!.answer(question, value)
+      this.recordSubmission(e)
       this.run(true)
     } else if (this.task && this.snapshot?.status !== 'stopped') {
       this.task.guide(value)
+      this.recordSubmission(e)
       if (redirect) return this.run(true)
       this.notice('', 'Correction saved. Choose Resume to continue.')
       this.render()
     } else {
       this.task = createComputerTask(value)
+      this.recordSubmission(e)
       this.run(false)
     }
+  }
+
+  // Only record text accepted by the task. Never serialize the editor or recognizer state.
+  private recordSubmission(entry: Entry) {
+    if (!this.record) return
+    const { id, instructions } = this.task!.snapshot
+    const { version, kind, text } = instructions.at(-1)!
+    this.record({
+      event: 'entry.submit', entryId: entry.id, source: entry.voice || entry.review ? 'voice' : 'typed',
+      edited: entry.review ? text !== entry.final : undefined, taskId: id, version, kind, text
+    })
   }
 
   private run(resume: boolean) {
@@ -300,14 +351,17 @@ export class Pill {
     const access = this.ports.request()
     const request: ComputerTaskRequest = {
       ...access,
+      diagnostics: this.ports.diagnostics ?? access.diagnostics,
       open: async takeover => {
         const desktop = await access.open(shortcut => {
           this.physical ??= { shortcut }
           takeover()
+          if (task.snapshot.status === 'takeover') this.taskEvent('task.takeover')
         })
         // Compiling a native helper can take seconds. Recheck focus after startup.
         if (task.snapshot.status === 'running' && !await this.ports.window('confirm') && task.snapshot.status === 'running') {
-          task.pause()
+          this.pauseTask()
+          this.record?.({ event: 'entry.error', stage: 'target' })
           this.notice('Focus changed while opening the desktop. Check the target before resuming.')
         }
         return desktop
@@ -321,8 +375,12 @@ export class Pill {
       this.render()
       this.activityTimer = setTimeout(() => { this.view.activity = ''; this.render() }, 1500)
     }
+    if (resume) this.taskEvent('task.resume')
     this.attempt = (resume ? task.resume(request) : task.start(request))
       .then(result => {
+        if (result.question) this.record?.({
+          event: 'task.question', taskId: result.id, version: result.version, text: result.question.question
+        })
         if (result.status === 'returned') {
           this.task = undefined
           this.notice('', reply.trim() || 'Reply ended. Check the result in the app.')

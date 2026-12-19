@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { Accounts, type AccountOptions } from './accounts'
+import { createDiagnostics, type Diagnostics } from '../computer/diagnostics'
 import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
 import { Pill, type PillPorts } from './controller'
@@ -12,10 +13,12 @@ import { parseKeyterms, Scribe } from './scribe'
 import { Voice, type Recognize } from './voice'
 
 const gui = resolve(import.meta.dir, '../../../gui')
-const help = `Usage: bun run pill (--look | --allow) [--voice] [--shortcut chord|f8] [--api-key]
+const help = `Usage: bun run pill (--look | --allow) [--voice] [--shortcut chord|f8] [--api-key] [--no-diagnostics]
 Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
 in ANY focused app. Instructions, final transcripts, screenshots and results go to OpenAI.
+Local diagnostics save submitted text, replies and screenshots unencrypted until deleted.
+Pass --no-diagnostics to disable logging for this launch.
 Right-click the logo for Accounts to sign in with ChatGPT or set up ElevenLabs.
 Enable voice there or use --voice with a saved key or ELEVENLABS_API_KEY.
 Push-to-talk streams audio to ElevenLabs (usage may be billed). TOMO_VOICE_KEYTERMS
@@ -50,7 +53,7 @@ const response = z.union([
 ])
 
 async function launch(options: AccountOptions, dir: string, input: boolean,
-  electron: string, keyterms: string[], mode: string) {
+  electron: string, keyterms: string[], mode: string, diagnostics?: Diagnostics) {
   const { signal } = options
   let accounts: Accounts
   // Read the current key on the first frame of each accepted hold.
@@ -66,12 +69,12 @@ async function launch(options: AccountOptions, dir: string, input: boolean,
     permissions: { screenshots: true, input },
     checkTarget: () => !signal.aborted,
     open: mac ? take => openMac(take, input) : openWindows
-  }), changed => accounts = new Accounts(options, changed), keyterms.length)
+  }), changed => accounts = new Accounts(options, changed), keyterms.length, diagnostics)
 }
 
 export async function connect(window: ChildProcess, recognize: Recognize | undefined,
   signal: AbortSignal, shortcut: string, request: PillPorts['request'],
-  setup?: (changed: () => void) => Accounts, keyterms = 0) {
+  setup?: (changed: () => void) => Accounts, keyterms = 0, diagnostics?: Diagnostics) {
   let count = 0
   let ready = false
   let closed = false
@@ -106,6 +109,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
   }
   const pill: Pill = new Pill({
     shortcut: accounts ? '' : shortcut,
+    diagnostics,
     request,
     audio(command, id) { voice?.command(command, id) },
     display(state) { if (ready) write({ state }) },
@@ -147,6 +151,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     if ('action' in message && message.action === 'ready') {
       if (ready) return quit('Unexpected second ready message from the pill.')
       ready = true
+      diagnostics?.recordInteraction({ event: 'session.ready' })
       pill.render()
       console.log('Tomo ready. Click to type or right-click for Accounts, voice review and Quit.')
       publish()
@@ -169,6 +174,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
       return
     }
     if (message.action === 'shortcut-error') {
+      diagnostics?.recordInteraction({ event: 'voice.unavailable' })
       if (!settings) console.warn('Voice shortcut unavailable. Check permissions in Accounts.')
       return void accounts?.action('shortcut-error')
     }
@@ -210,7 +216,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
 
 async function main() {
   const { values } = parseArgs({ args: process.argv.slice(2), options: {
-    help: { type: 'boolean' }, 'api-key': { type: 'boolean' }, look: { type: 'boolean' },
+    'no-diagnostics': { type: 'boolean' }, help: { type: 'boolean' }, 'api-key': { type: 'boolean' }, look: { type: 'boolean' },
     allow: { type: 'boolean' }, voice: { type: 'boolean' }, shortcut: { type: 'string', default: 'chord' }
   } })
   if (values.help) return console.log(help)
@@ -237,11 +243,25 @@ async function main() {
   process.on('SIGINT', abort)
   process.on('SIGTERM', abort)
   const dir = await mkdtemp(join(tmpdir(), 'tomo-pill-'))
+  const desktop = process.platform === 'darwin' ? 'macos' : 'windows'
+  const log = values['no-diagnostics'] ? undefined : await createDiagnostics(desktop).catch(() => {
+    console.warn('Cannot create the diagnostics directory. The pill will continue without logging.')
+    return undefined
+  })
+  let outcome: 'closed' | 'failed' = 'failed'
   try {
+    if (values['no-diagnostics']) console.log('Local diagnostics disabled for this launch.')
+    if (log) {
+      console.log(`Diagnostics saved in ${log.directory}`)
+      log.recordInteraction({ event: 'session.start', client: 'pill', desktop, input: !!values.allow })
+    }
     await launch({ apiKey, speechKey, voiceError, voice: !!values.voice, signal: stop.signal },
-      dir, !!values.allow, electron, keyterms, values.shortcut)
+      dir, !!values.allow, electron, keyterms, values.shortcut, log)
+    outcome = 'closed'
   } finally {
     abort()
+    log?.recordInteraction({ event: 'session.end', outcome })
+    await log?.flush()
     await rm(dir, { recursive: true, force: true, maxRetries: 3 })
   }
 }

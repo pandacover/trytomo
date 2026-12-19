@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { Accounts } from '../src/main/pill/accounts'
 import { connect, spawnPill } from '../src/main/pill/cli'
 import type { Recognize } from '../src/main/pill/voice'
@@ -78,6 +80,7 @@ for (const review of [false, true]) test.skipIf(!Bun.which('powershell.exe'))(
   'Ctrl+Alt release in look mode completes the Windows desktop handshake ' + (review ? 'after editing' : 'automatically'), async () => {
   const api = fakeApi(call('mcp__computer__look_at_screen', {}), text('Finished'))
   const samples: number[] = []
+  const log = await createDiagnostics('windows', tempDir())
   const child = spawnPill(process.execPath, ['--no-env-file', '-e', `
     process.on('disconnect', () => process.exit(0))
     const commands = ${review} ? ['check', 'review', 'restore', 'confirm', 'confirm'] : ['check', 'done', 'confirm']
@@ -120,7 +123,12 @@ for (const review of [false, true]) test.skipIf(!Bun.which('powershell.exe'))(
     checkTarget: () => true,
     open: take => openNative('windows', 'powershell.exe',
       ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], 'A'.repeat(90_000), take)
-  }))
+  }), undefined, 0, log)
+  await log.flush()
+  const saved = await Bun.file(join(log.directory, 'events.jsonl')).text()
+  expect(saved).toContain('Draw a cat on Excalidraw')
+  expect(saved).toContain('001.png')
+  expect(saved).not.toMatch(/X Kill a draw|AQD\/\/w==|AgA=|YWJj|fixture/)
   expect(child.exitCode).toBe(0)
   expect(samples).toEqual([1, 0, 255, 255, 2, 0])
   expect(api.requests).toHaveLength(2)
@@ -185,6 +193,7 @@ test('Accounts IPC gates key changes and capture and never sends secrets back', 
     act('ready')
   `])
   const writes: string[] = []
+  const log = await createDiagnostics('windows', tempDir())
   await connect(child, () => { throw Error('Unexpected stream') }, signal, 'F8',
     () => { throw Error('Unexpected request') },
     changed => new Accounts({ signal, voice: false, apiKey: 'private-api' }, changed, {
@@ -194,7 +203,11 @@ test('Accounts IPC gates key changes and capture and never sends secrets back', 
         async set({ value }) { writes.push(value); saved = value },
         async delete() { saved = ''; return true }
       }
-    }))
+    }), 0, log)
+  await log.flush()
+  const savedLog = await Bun.file(join(log.directory, 'events.jsonl')).text()
+  expect(savedLog).toContain('entry.cancel')
+  expect(savedLog).not.toContain('private')
   expect(child.exitCode).toBe(0)
   expect(writes).toEqual(['private-stored'])
   expect(saved).toBe('')
