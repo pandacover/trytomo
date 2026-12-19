@@ -64,7 +64,10 @@ test('native stroke protocol requires explicit preflight and sends only one drag
     const strokes = [1, 2, 3].map(y => planPath({
       kind: 'pointer_path', mode: 'drag', paths: [{ points: [[1, y], [5, y]] }]
     }, { width: 10, height: 10 }))
-    await expect(desktop.preflightStrokes!(strokes, signal)).rejects.toThrow('drawing target')
+    // Await the pipe directly so Windows Bun can deliver the negative acknowledgement.
+    const failure = await desktop.preflightStrokes!(strokes, signal).catch(error => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect(failure.message).toBe('Could not confirm the drawing target.')
     await desktop.preflightStrokes!(strokes, signal)
     expect(releases).toHaveLength(0)
     for (const [i, position] of (['first', 'next', 'last'] as const).entries()) {
