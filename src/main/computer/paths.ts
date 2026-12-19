@@ -27,9 +27,14 @@ function cornerSpeed(a: Point, b: Point, c?: Point) {
   return slow + (cruise - slow) * Math.max(0, Math.min(1, cosine))
 }
 
+export class PixelError extends Error {
+  constructor(readonly category: 'coordinates' | 'distinct_points' | 'missing_frame', readonly field: string, message: string) {
+    super(message)
+  }
+}
+
 function sample(points: Point[], duration?: number) {
   const total = points.slice(1).reduce((sum, p, i) => sum + distance(points[i]!, p), 0)
-  if (!total) throw new Error('Each path needs at least two distinct points.')
   const samples = [{ ...points[0]!, ms: 0 }]
   const speeds = [slow]
   let travelled = 0
@@ -72,14 +77,19 @@ function sample(points: Point[], duration?: number) {
 
 export function planPath(input: z.infer<typeof pointerPathSchema>, frame: { width: number; height: number }) {
   const { kind, mode, paths } = pointerPathSchema.parse(input)
-  const planned = paths.map(path => {
+  const planned = paths.map((path, i) => {
     const points: Point[] = []
-    for (const p of path.points) {
+    for (const [j, p] of path.points.entries()) {
       const point = Array.isArray(p) ? { x: p[0]!, y: p[1]! } : p
-      if (point.x >= frame.width || point.y >= frame.height) throw new Error('Coordinates outside the screenshot.')
+      if (point.x >= frame.width || point.y >= frame.height) {
+        const x = point.x >= frame.width
+        const axis = Array.isArray(p) ? (x ? '[0]' : '[1]') : (x ? '.x' : '.y')
+        throw new PixelError('coordinates', `paths[${i}].points[${j}]${axis}`, 'Coordinates outside the screenshot. Choose pixels inside the latest image.')
+      }
       const last = points.at(-1)
       if (last?.x !== point.x || last.y !== point.y) points.push(point)
     }
+    if (points.length < 2) throw new PixelError('distinct_points', `paths[${i}].points`, 'Each path needs at least two distinct points.')
     return sample(points, path.duration_ms)
   })
   return { kind, mode, paths: planned }

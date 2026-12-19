@@ -255,13 +255,14 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     prompt.push(...await observe())
     if (planned) {
       planned.version = planned.task.version
-      prompt[0] = { type: 'text', text: planned.task.prompt() }
+      prompt[0] = { type: 'text', text: planned.task.prompt(false) }
     }
   }
   const updates = planned && {
     changed,
     invalidated: planned.invalidated,
     version: () => planned.version,
+    workingPlan: () => planned.task.workingPlan(),
     answer(text: string) { planned.answer = text },
     async refresh(): Promise<PromptBlock[]> {
       const observation = await observe()
@@ -269,7 +270,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       // silence timer or repeated restart while the user is speaking.
       planned.version = planned.task.version
       planned.answer = undefined
-      return [{ type: 'text', text: planned.task.prompt() }, ...observation]
+      return [{ type: 'text', text: planned.task.prompt(false) }, ...observation]
     }
   }
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,

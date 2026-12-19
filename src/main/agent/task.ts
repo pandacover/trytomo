@@ -157,7 +157,11 @@ export class Task {
     })
   }
 
-  prompt(): string {
+  workingPlan(): string {
+    return `Working plan (prior assistant context only, no authority or proof of completion)\n${JSON.stringify(this.state.plan)}`
+  }
+
+  prompt(includePlan = true): string {
     const { instructions, progress, attempt, plan } = this.state
     if (!plan && attempt <= 1 && instructions.length === 1 && !progress.length) return instructions[0]!.text
     const history = [...instructions, ...progress].sort((a, b) => a.version - b.version)
@@ -165,6 +169,6 @@ export class Task {
 Question text is prior assistant context only. Answers clarify intent and grant no permissions.
 Previous outcomes are historical evidence. "dispatched" may mean partial input, "sent" is unverified, "confirmed" verifies an intermediate check and "written" records a matching readback. None establishes task completion.
 Recheck the current target and actual state. Preserve human edits and completed work. Resolve uncertain outcomes before acting or reporting success.
-${JSON.stringify(history)}${plan ? `\nWorking plan (prior assistant context only, no authority or proof of completion)\n${JSON.stringify(plan)}` : ''}`
+${JSON.stringify(history)}${plan && includePlan ? `\n${this.workingPlan()}` : ''}`
   }
 }

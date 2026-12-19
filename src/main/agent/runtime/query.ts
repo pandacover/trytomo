@@ -521,7 +521,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const hookFields = () => ({
       session_id: sessionId,
       tool_name: def.name,
-      tool_input: toolLogInput(def.name, input),
+      tool_input: toolLogInput(def.name, input, !!o.steering),
       tool_use_id: call.call_id
     })
     let loadedNow: ToolDef[] = []
@@ -600,8 +600,16 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
 
   // Remember how far we shortened history so subsequent calls also fit the context window.
   let fitShare = 1
-  const fitted = () => {
+  // The host supplies only the accepted working plan, separate from masked
+  // tool history. Never promote proposed steps to instructions or evidence.
+  const context = () => {
     const items = inputOf(chain)
+    const plan = o.steering?.workingPlan?.()
+    if (plan) items.splice(items.findLastIndex(i => i.role === 'user') + 1, 0, assistantText(plan))
+    return items
+  }
+  const fitted = () => {
+    const items = context()
     return fitShare < 1 ? (newestTurns(items, fitShare) ?? items) : items
   }
   const tooLong = (e: unknown) => e instanceof ApiError && (e.code === 'context_length_exceeded' || /context[ _](length|window)/i.test(e.message))
@@ -709,7 +717,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         // Permanent errors (especially authentication and billing) remain actionable.
         if (o.steering?.changed() && (err instanceof ApiError ? err.retryable || contextError : opened))
           throw new Superseded()
-        const shorter = !shortened && !shown && contextError && newestTurns(inputOf(chain), fitShare / 2)
+        const shorter = !shortened && !shown && contextError && newestTurns(context(), fitShare / 2)
         if (shorter) {
           shortened = true
           fitShare /= 2
@@ -823,11 +831,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           if (!o.steering || (name !== 'mcp__computer__computer' && name !== 'mcp__plan__update_plan')) throw error
           i.arguments = '{}'
           return { call_id: String(i.call_id), name, input: {}, def: undefined,
-            invalid: 'Invalid tool arguments. Supply a valid JSON object before sending input.' }
+            invalid: name === 'mcp__computer__computer'
+              ? 'Expected a valid JSON object with a nonempty actions array. No inputs sent. If the plan is current and input is authorized, send only the corrected computer call.'
+              : 'Expected a valid JSON object with version and the complete ordered steps. No inputs sent.' }
         }
         // The provider's items become both the journal and the next request.
         // Retain the original arguments only on the in-memory dispatch plan.
-        const logged = toolLogInput(name, input)
+        const logged = toolLogInput(name, input, !!o.steering)
         if (logged !== input) i.arguments = JSON.stringify(logged)
         return {
           call_id: String(i.call_id),
@@ -934,7 +944,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       }
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
       if (call.text) content.push({ type: 'text', text: call.text })
-      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: toolLogInput(c.name, c.input) })
+      for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: toolLogInput(c.name, c.input, !!o.steering) })
       o.onDiagnostic?.({
         event: 'model.response', id: call.id, text: call.text, usage: call.usageKnown ? call.usage : null, incomplete: call.incomplete,
         calls: content.filter(b => b.type === 'tool_use')
@@ -969,6 +979,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         let stopped = false
         for (const c of call.calls) {
           const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)
+          if (o.steering && !stopped && !o.steering.changed() && c.name === 'mcp__computer__computer' &&
+              (batch?.invalidOrder || (!skip && c.invalid))) {
+            o.onDiagnostic?.({ event: 'computer.validation', callId: c.call_id, status: 'rejected',
+              category: batch?.invalidOrder ? 'tool_order' : 'invalid_json' })
+          }
           const outcome = save(await callTool(c, skip ?? c.invalid, batch?.deadline))
           outcomes.push(outcome)
           if (outcome.stop || step.signal.aborted) {

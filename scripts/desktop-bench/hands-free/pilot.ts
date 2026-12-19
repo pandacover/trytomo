@@ -39,16 +39,112 @@ export function schedule(): Trial[] {
 
 const row = z.object({
   event: z.string(), run: count.optional(), request: count.optional(), desktop: z.string().optional(), planPrompt: z.string().optional(),
+  turn: count.optional(), version: count.optional(), elapsedMs: count.nullish(), durationMs: count.nullish(),
+  calls: z.array(z.object({ id: z.string(), name: z.string() })).optional(), callId: z.string().optional(), status: z.string().optional(),
   permissions: z.object({ input: z.boolean(), screenshots: z.boolean() }).optional(),
   taskId: z.string().optional(), model: z.string().optional(), effort: z.string().nullish(),
   usage: z.unknown().optional(), outcome: z.string().optional(), pairing: z.string().nullish(),
   detectedToCommitMs: count.nullish(), nativeStopToReleaseMs: count.nullish()
 })
+type Row = z.infer<typeof row>
+async function readLog(path: string) {
+  return (await Bun.file(path).text()).trim().split('\n').map(line => row.parse(JSON.parse(line)))
+}
 const usage = z.object({ inputTokens: count, outputTokens: count })
 function median(values: number[]) {
   const sorted = values.toSorted((a, b) => a - b)
   const i = Math.floor(sorted.length / 2)
   return !i ? sorted[0] ?? null : sorted.length % 2 ? sorted[i]! : (sorted[i - 1]! + sorted[i]!) / 2
+}
+
+// The executor is serial. A retained decision can reject several calls on order
+// alone, but it consumes just one request and permits just one next decision.
+function validationSummary(logs: Row[][]) {
+  let retained = 0, evaluated = 0, rejected = 0, rejectedDecisions = 0
+  let knownGenerationMs = 0, missingGenerationTimes = 0, knownGenerationTokens = 0, missingGenerationUsage = 0
+  let acceptedNextDecision = 0, repeated = 0, superseded = 0, interrupted = 0, unresolved = 0
+  let recovered = 0
+  const recoveryTimes: number[] = []
+  for (const events of logs) {
+    let start: Row | undefined, end: Row | undefined, response: Row | undefined
+    let pending: { firstMs: Row['elapsedMs']; lastTurn: number } | undefined
+    const calls = new Set<string>()
+    let rejectedHere = false
+    for (const e of events) {
+      if (e.event === 'run.start' || e.event === 'run.end' || e.event === 'run.stop' ||
+          e.event === 'decision.invalidate' || e.event === 'model.discard') {
+        if (pending) {
+          if (e.event === 'decision.invalidate' || e.event === 'model.discard') superseded++
+          else if (e.event === 'run.stop') interrupted++
+          else unresolved++
+        }
+        pending = undefined
+        start = undefined
+      }
+      if (e.event === 'model.start') {
+        // A missing turn or an unevaluated computer call makes attribution
+        // uncertain. Never bridge the gap to a later accepted proposal.
+        if (pending && (calls.size || !response?.calls || start?.run !== e.run || start?.turn === undefined ||
+            start.turn + 1 !== e.turn || e.version === undefined || start.version !== e.version)) {
+          unresolved++
+          pending = undefined
+        }
+        start = e
+        response = end = undefined
+        calls.clear()
+        rejectedHere = false
+      }
+      if (e.event === 'model.end') end = e
+      if (e.event === 'model.response') {
+        response = e
+        for (const call of e.calls ?? []) if (call.name === 'mcp__computer__computer') {
+          retained++
+          calls.add(call.id)
+        }
+      }
+      if (e.event !== 'computer.validation' || !e.callId || !start || !response ||
+          e.run === undefined || e.turn === undefined || e.request === undefined ||
+          e.run !== start.run || e.turn !== start.turn || e.run !== response.run || e.turn !== response.turn ||
+          e.request !== response.request || (e.version !== undefined && e.version !== start.version) ||
+          (e.status !== 'rejected' && e.status !== 'accepted') || !calls.delete(e.callId)) continue
+      evaluated++
+      if (e.status === 'rejected') {
+        rejected++
+        if (rejectedHere) continue
+        rejectedHere = true
+        rejectedDecisions++
+        const generation = end?.run === e.run && end.turn === e.turn && end.request === e.request &&
+          end.outcome === 'completed' ? end : undefined
+        if (generation?.durationMs != null) knownGenerationMs += generation.durationMs
+        else missingGenerationTimes++
+        const tokens = usage.safeParse(generation?.usage)
+        if (tokens.success) knownGenerationTokens += tokens.data.inputTokens + tokens.data.outputTokens
+        else missingGenerationUsage++
+        if (pending) {
+          repeated++
+          pending.lastTurn = e.turn
+        } else pending = { firstMs: e.elapsedMs, lastTurn: e.turn }
+      } else if (pending && e.turn > pending.lastTurn) {
+        if (pending.lastTurn + 1 === e.turn) acceptedNextDecision++
+        recovered++
+        if (e.elapsedMs != null && pending.firstMs != null && e.elapsedMs >= pending.firstMs)
+          recoveryTimes.push(e.elapsedMs - pending.firstMs)
+        pending = undefined
+      }
+    }
+    if (pending) unresolved++
+  }
+  return {
+    retained, evaluated, unevaluated: retained - evaluated, rejected, rejectionRate: evaluated ? rejected / evaluated : null,
+    rejectedDecisions, knownGenerationMs, missingGenerationTimes, knownGenerationTokens, missingGenerationUsage,
+    acceptedNextDecision, acceptedNextProposal: recovered, repeated, superseded, interrupted, unresolved,
+    bursts: rejectedDecisions - repeated, recovered, knownRecoveryMs: recoveryTimes.reduce((n, ms) => n + ms, 0),
+    medianRecoveryMs: median(recoveryTimes), missingRecoveryTimes: recovered - recoveryTimes.length
+  }
+}
+
+export async function scoreValidation(path: string) {
+  return validationSummary([await readLog(path)])
 }
 
 export async function score(input: unknown) {
@@ -63,8 +159,7 @@ export async function score(input: unknown) {
     // A launch can fail before recognition or even before creating the log.
     // Retain explicitly scored failures in the denominator without inventing usage.
     if (!t.log && t.verified !== false) continue
-    const lines = t.log ? (await Bun.file(t.log).text()).trim().split('\n') : []
-    const events = lines.map(line => row.parse(JSON.parse(line)))
+    const events = t.log ? await readLog(t.log) : []
     const starts = events.filter(e => e.event === 'run.start')
     const requests = events.filter(e => e.event === 'model.request')
     const ends = events.filter(e => e.event === 'model.end')
@@ -92,7 +187,7 @@ export async function score(input: unknown) {
       }
     }
     results.push({
-      ...t, tokens, unknown, unknownAborted, requests: requests.length,
+      ...t, events, tokens, unknown, unknownAborted, requests: requests.length,
       discarded: events.filter(e => e.event === 'model.discard').length,
       paired: proposals.filter(e => e.pairing === 'plan-action').length,
       standalone: proposals.filter(e => e.pairing === 'plan-only').length,
@@ -123,6 +218,7 @@ export async function score(input: unknown) {
         stale: group.filter(t => t.stale).length, replay: group.filter(t => t.replay).length,
         overwrite: group.filter(t => t.overwrite).length, falsePause: group.filter(t => t.falsePause).length,
         requests: sum('requests'), discarded: sum('discarded'), paired: sum('paired'), standalone: sum('standalone'),
+        validation: validationSummary(group.map(t => t.events)),
         knownTokens: sum('tokens'), unknownUsage: sum('unknown'), unknownAborted: sum('unknownAborted'),
         tokensPerVerified: verified && !missingLogs && !sum('unknown') && group.every(t => t.verified !== null) ? sum('tokens') / verified : null,
         medianDetectedToCommitMs: median(group.flatMap(t => t.detection)),
@@ -137,9 +233,12 @@ export async function score(input: unknown) {
 if (import.meta.main) {
   const path = process.argv[2]
   try {
-    console.log(JSON.stringify(path ? await score(await Bun.file(path).json()) : schedule(), null, 2))
+    const report = path === '--validation' ? await scoreValidation(process.argv[3]!)
+      : path ? await score(await Bun.file(path).json()) : schedule()
+    console.log(JSON.stringify(report, null, 2))
   } catch {
-    console.error('Check the score sheet and logs locally. Use one complete, distinct hands-free task per trial with the matching platform, prompt and default Terra settings.')
+    console.error(path === '--validation' ? 'Use --validation with a local events.jsonl file.'
+      : 'Check the score sheet and logs locally. Use one complete, distinct hands-free task per trial with the matching platform, prompt and default Terra settings.')
     process.exitCode = 1
   }
 }

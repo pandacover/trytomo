@@ -4,12 +4,15 @@ import { join } from 'node:path'
 import type { HandsFreeDiagnostic, PauseOrigin } from '../pill/controller'
 import type { QueryDiagnostic } from '../agent/runtime'
 import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type Verification } from './desktop'
+import type { ValidationFeedback } from './validation'
 import type { DesktopOperation, Permissions } from './tools'
 
 export const diagnosticsRoot = () =>
   join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'tomo-computer', 'runs')
 
 type RunEvent = QueryDiagnostic
+  | { event: 'computer.validation'; callId: string; status: 'accepted' }
+  | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)
   | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string;
       taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example' }
   | { event: 'decision.invalidate'; previous: number; version: number }
@@ -55,6 +58,8 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   let warned = false
   let frame = 0
   let run = 0
+  let attempt: number | undefined
+  let version: number | undefined
   let turn = 0
   let request = 0
   let requestedAt = 0
@@ -85,6 +90,8 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     let entry: object = event
     if (event.event === 'run.start') {
       run++
+      attempt = event.attempt
+      version = event.version
       turn = request = 0
       inFlight = false
       requestedAt = elapsedMs
@@ -100,8 +107,10 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     lastEvent = event.event
     if (event.event === 'model.start') {
       turn = event.turn
+      version = event.version
       requestedAt = elapsedMs
     }
+    if (event.event === 'computer.validation') entry = { ...event, attempt, version }
     if (event.event === 'model.response' && event.calls.some(call => call.name === 'mcp__plan__update_plan')) {
       entry = { ...event, calls: event.calls.map(call => {
         if (call.name !== 'mcp__plan__update_plan') return call

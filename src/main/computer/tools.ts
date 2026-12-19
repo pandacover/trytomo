@@ -12,7 +12,8 @@ import { canResolveField, fieldResult, fillField, inspectField, inspectFieldAt, 
 import type { Diagnostics } from './diagnostics'
 import { inputSchema, type Input } from './inputs'
 import { parseShortcut } from './keys'
-import { planPath } from './paths'
+import { PixelError, planPath } from './paths'
+import { schemaFeedback, type ValidationFeedback } from './validation'
 
 export type DesktopOperation = Action['kind'] | FieldRequest['kind']
 
@@ -69,16 +70,11 @@ For a visible, named text field in the foreground window, inspect_field compares
 To replace the whole value intentionally, call write_field with the ready token as your very next tool call. Or use fill_field as the last computer action to inspect and replace a known field locally in one step. Give application, window, name, expected_value, text and any known section. For example, open Find with a shortcut and expect {mode:"same",application:"Editor",focus:"Find"}, then {kind:"fill_field",application:"Editor",window:"Project A",name:"Find",expected_value:"",text:"alpine"}. Omit the shortcut if already open.
 Use this sequence only if the named edit makes sense even when the previous transition is unknown. The field is checked independently. A contradiction or observe stops it. Direct replacement needs no focus. If unavailable, the helper may type into a verified focused empty field. Written confirms current text only. Check the requested effect. An uncertain write may have taken effect even if readback was unchanged. Never blindly retry or fall back to typing.` : ''}`
 
-function decode(input: Input, index: number, platform: DesktopPlatform) {
+function decode(input: Input, platform: DesktopPlatform) {
   if (input.kind === 'fill_field') return { action: input, expect: undefined }
   const { expect, ...value } = input
   if (value.kind !== 'press_keys') return { action: value, expect }
-  try {
-    return { action: { kind: value.kind, keys: parseShortcut(value.combo, platform) }, expect }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : 'Invalid shortcut.'
-    throw new Error(`Input ${index + 1} (press_keys). ${reason} No inputs sent.`)
-  }
+  return { action: { kind: value.kind, keys: parseShortcut(value.combo, platform) }, expect }
 }
 
 async function verify(desktop: Desktop, check: Expectation | undefined, signal: AbortSignal) {
@@ -178,14 +174,28 @@ export const computerTools = (
     return result
   }
 
+  function rejection(callId: string | undefined, feedback: ValidationFeedback) {
+    const { message, category, actionIndex, kind, path } = feedback
+    if (planning && callId) diagnostics?.record({
+      event: 'computer.validation', callId, status: 'rejected', category, actionIndex, kind, path
+    })
+    return message + ' No inputs sent.' +
+      (planning ? ' If the plan is current and input is authorized, send only the corrected computer call.' : '')
+  }
+
   function prepare(action: Exclude<ReturnType<typeof decode>['action'], { kind: 'fill_field' }>, index: number): Action {
     if (action.kind !== 'pointer_path' && !('x' in action)) return action
     if (index) throw new Error('The screen may have changed. Choose the next target from a fresh image.')
-    if (!frame) throw new Error('Look at the screen first to get pixel coordinates.')
+    if (!frame) throw new PixelError('missing_frame', '', 'Look at the screen first to get pixel coordinates.')
     if (action.kind === 'pointer_path') return planPath(action, frame)
-    if (action.x >= frame.width || action.y >= frame.height ||
-      (action.kind === 'drag' && (action.from_x >= frame.width || action.from_y >= frame.height)))
-      throw new Error('Coordinates outside the screenshot.')
+    const outside = (field: string) => new PixelError('coordinates', field,
+      'Coordinates outside the screenshot. Choose pixels inside the latest image.')
+    if (action.x >= frame.width) throw outside('x')
+    if (action.y >= frame.height) throw outside('y')
+    if (action.kind === 'drag') {
+      if (action.from_x >= frame.width) throw outside('from_x')
+      if (action.from_y >= frame.height) throw outside('from_y')
+    }
     return action
   }
 
@@ -226,8 +236,16 @@ export const computerTools = (
     if (!permissions.input) throw new Error('Desktop permission unavailable.')
     if (!permissions.screenshots && actions.some(a => a.kind !== 'fill_field' && a.expect?.mode === 'observe'))
       throw new Error('Observe requires screenshot permission. No inputs sent.')
-    if (actions.some((a, i) => a.kind === 'fill_field' && i !== actions.length - 1))
-      throw new Error('Use fill_field as the final action. No inputs sent.')
+    const invalid = (index: number, category: ValidationFeedback['category'], field: string, reason: string) => {
+      const kind = actions[index]!.kind
+      const path = `actions[${index}]` + (field ? '.' + field : '')
+      return new Error(rejection(callId, {
+        category, actionIndex: index + 1, kind, path,
+        message: `Input ${index + 1} (${kind}) at ${path}. ${reason}`
+      }))
+    }
+    const earlyFill = actions.findIndex((a, i) => a.kind === 'fill_field' && i !== actions.length - 1)
+    if (earlyFill >= 0) throw invalid(earlyFill, 'field_order', 'kind', 'Use fill_field as the final action.')
     if (actions.at(-1)?.kind === 'fill_field' && (!desktop.field || !permissions.screenshots))
       throw new Error('Field replacement requires field support and screenshot permission. No inputs sent.')
     // Reject a malformed proposal before sending even its valid prefix.
@@ -236,19 +254,47 @@ export const computerTools = (
       for (const [index, action] of actions.entries()) {
         if (action.kind === 'fill_field') continue
         if (index && ('x' in action || action.kind === 'pointer_path'))
-          throw new Error('Only the first action can target pixels. Choose later targets from a fresh screenshot. No inputs sent.')
+          throw invalid(index, 'pixel_order', action.kind === 'pointer_path' ? 'paths' : 'x',
+            'Only the first action can target pixels. Choose later targets from a fresh screenshot.')
         if (action.kind === 'pointer_path' && action.mode === 'drag' && action.paths.length !== 1)
-          throw new Error('Draw one path at a time. Inspect the result before drawing another stroke. No inputs sent.')
+          throw invalid(index, 'grouped_strokes', 'paths',
+            'Draw one path at a time so each stroke can be interrupted independently. Inspect the result before the next stroke.')
         if (index < actions.length - 1 && !action.expect)
-          throw new Error('Provide an expect check on each intermediate action or send one input. No inputs sent.')
+          throw invalid(index, 'missing_check', 'expect',
+            'Provide an expect check on each intermediate action for the state it should leave, or end the batch here.')
       }
     }
-    const plan = actions.map((action, index) => decode(action, index, desktop.platform))
+    const plan = actions.map((action, index) => {
+      try {
+        return decode(action, desktop.platform)
+      } catch (error) {
+        // parseShortcut only emits fixed, platform-specific guidance.
+        throw invalid(index, 'shortcut', 'combo', error instanceof Error ? error.message : 'Invalid shortcut.')
+      }
+    })
+    // Only the first planned action can need pixel preparation. Do it once,
+    // before recording acceptance. Authority is rechecked at each dispatch.
+    let first: Action | undefined
+    if (checks?.checkPlan) {
+      checkAccess('computer')
+      checks.checkPlan()
+      const action = plan[0]!.action
+      try {
+        if (action.kind !== 'fill_field') first = prepare(action, 0)
+      } catch (error) {
+        if (error instanceof PixelError) throw invalid(0, error.category, error.field, error.message)
+        throw error
+      }
+      if (callId) diagnostics?.record({ event: 'computer.validation', callId, status: 'accepted' })
+    }
     const content: CallToolResult['content'] = []
     const note = (text: string) => content.push({ type: 'text', text })
     let attempted = 0
     let failed = false
     for (const [index, { action, expect }] of plan.entries()) {
+      // A helper exception can quote input. Report only what is known about
+      // delivery, keeping subsequent verification receipts separate.
+      let deliveryFailure: string | undefined
       signal.throwIfAborted()
       try {
         if (!permissions.input) throw new Error('Desktop permission unavailable.')
@@ -259,15 +305,19 @@ export const computerTools = (
           note(`${index + 1}. fill_field ${JSON.stringify(result)}.`)
           break
         }
-        const prepared = prepare(action, index)
+        const prepared = index === 0 && first ? first : prepare(action, index)
         report(action.kind)
         beforeInput(action.kind)
         // Even a failed attempt may have changed the screen.
         frame = undefined
         attempted++
+        if (planning) deliveryFailure = action.kind === 'drag' || (action.kind === 'pointer_path' && action.mode === 'drag')
+          ? 'Delivery is uncertain. Check for a partial stroke and confirm mouse release before continuing.'
+          : 'Delivery is uncertain. Check for partial input before continuing.'
         await desktop.perform(prepared, signal, baselineFor(expect))
         signal.throwIfAborted()
         if (desktop.waitForUpdate) {
+          if (planning) deliveryFailure = 'Input sent. The update wait failed. Check the screen before continuing.'
           const started = performance.now()
           let returned = false
           try {
@@ -281,6 +331,7 @@ export const computerTools = (
           }
         }
         signal.throwIfAborted()
+        deliveryFailure = undefined
         const label = action.kind === 'pointer_path' ? `pointer_path (${action.mode}, count ${action.paths.length})` : action.kind
         if (expect?.mode === 'observe') {
           checks?.record(action.kind, 'sent')
@@ -309,7 +360,7 @@ export const computerTools = (
       } catch (error) {
         signal.throwIfAborted()
         failed = true
-        const reason = error instanceof Error ? error.message : 'Input failed.'
+        const reason = deliveryFailure ?? (error instanceof Error ? error.message : 'Input failed.')
         const skipped = plan.length - attempted
         note(`${index + 1}. ${action.kind} stopped. ${reason} Skipped ${skipped} input(s).`)
         break
@@ -380,9 +431,7 @@ export const computerTools = (
         binding = undefined
         const parsed = batch.safeParse(input)
         if (!parsed.success) {
-          const index = parsed.error.issues[0]?.path[1]
-          const where = typeof index === 'number' ? ' at input ' + (index + 1) : ''
-          return { behavior: 'deny', message: 'Invalid computer arguments' + where + '. Supply only actions matching the tool schema. No inputs sent.' }
+          return { behavior: 'deny', message: rejection(toolUseID, schemaFeedback(input, parsed.error)) }
         }
       }
       const schema = fieldSchemas.get(toolName)

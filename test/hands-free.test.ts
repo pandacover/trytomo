@@ -350,7 +350,9 @@ test('hands-free diagnostics omit speech drafts, direct transcripts and plan arg
   const events = await Bun.file(log.directory + '/events.jsonl').text()
   expect(events).toContain('mcp__plan__update_plan')
   expect(events).not.toContain('private')
-  expect(JSON.stringify(f.requests[1]!.body.input)).toContain('private goal')
+  const history = f.requests[1]!.body.input
+  expect(JSON.stringify(history.filter((item: { type: string }) => item.type !== 'message'))).not.toContain('private')
+  expect(JSON.stringify(history.filter((item: { role?: string }) => item.role === 'assistant'))).toContain('private goal')
 })
 
 const stroke = (x: number) => ({ kind: 'pointer_path', mode: 'drag', paths: [{ points: [[x, 20], [x, 50]] }] })

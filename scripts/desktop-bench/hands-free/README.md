@@ -7,12 +7,31 @@ Measure the time from speaking to the first **correct visible change**. The [dec
 From the project root, run the following with Bun. Tests use isolated temporary directories, simulated input, scripted providers and loopback networking.
 
 ```sh
-bun test test/hands-free.test.ts test/plan-actions.test.ts test/runtimeSteering.test.ts
+bun test test/hands-free.test.ts test/plan-actions.test.ts test/computer-validation.test.ts test/runtimeSteering.test.ts test/validation-pilot.test.ts
 TOMO_TRANSPORT_BENCH=1 bun test test/websocket.test.ts -t 'compare discarded'
 ```
 
 - In the [matched fixture](../../../test/hands-free.test.ts) a simulated Windows drawing console receives a compatible addition, a correction and a burst. Each task supersedes one pending request. Both scripts produce the same five intended edits across three tasks. Forcing separate plans takes 16 requests including three discarded replies. Forcing pairs takes 11 including three discarded replies. This checks the mechanics and scorer. The scripts choose their own responses, so these counts cannot establish a prompt effect, latency or cost savings.
 - In the [transport experiment](../../../test/websocket.test.ts), an obsolete reply is delayed by 25 ms. Waiting and discarding it sends three WebSocket requests with 1, 2 and 1 input items. The correction sends full context and the last request uses a matching prefix. Cancelling just that request sends one WebSocket request then two full HTTP requests with 1, 2 and 4 items respectively. JSON bodies total 636 versus 761 bytes. The scripted responses report 360 versus 240 tokens **plus one unknown**. Elapsed times include the injected delay. Neither result estimates real provider performance. The cancellation alternative exists only in this test.
+
+## Measure validation recovery
+
+Run one hands-free task per launch on a disposable desktop with [private diagnostics enabled](../../../README.md#read-a-hands-free-timeline). Include any explicit Resume. After closing Tomo, score the local file with the following command, substituting its path. This prints only aggregates. Keep logs and screenshots private.
+
+```sh
+bun scripts/desktop-bench/hands-free/pilot.ts --validation "/path/to/events.jsonl"
+```
+
+The matched pilot below reports the same numbers under `validation`. To evaluate feedback itself, hold the prompt, model, task and desktop conditions fixed across versions. The two prompt settings on this build both include the feedback. Masked arguments and the separate working plan can require sending full context over WebSocket. Compare `model.request.incremental` and `payloadBytes` across versions. Older logs without `computer.validation` cannot establish rejection rates, causes or corrections with this scorer.
+
+| Question | How to read the numbers |
+| --- | --- |
+| How often was input invalid? | `rejectionRate` is `rejected / evaluated` computer calls, null without evaluations. `retained` counts calls in kept responses. `unevaluated` includes permission denials, skipped calls and missing or unmatched validation records. Invalid tool order can reject several calls in one decision. An accepted call can still fail during execution. |
+| What did those proposals cost? | `knownGenerationMs` and `knownGenerationTokens` sum the completed request behind each rejected decision once, including any paired plan and cached input. This excludes earlier transport retries. Check `missingGenerationTimes` and `missingGenerationUsage` before treating sums as totals. |
+| Did the next decision pass? | Divide `acceptedNextDecision` by `rejectedDecisions` for the fraction followed immediately by successful validation. For the next observable computer proposal, including after look or plan turns, use `acceptedNextProposal / (acceptedNextProposal + repeated)`. The remaining rejected decisions were `superseded`, `interrupted` or `unresolved` at a gap or end. Report these counts too. A zero denominator leaves the fraction unknown. |
+| How long until validation passed? | A burst starts at the first rejection. Repeat rejections extend it. The next acceptance in the same run and instruction version closes it as `recovered`. This is also one next-proposal acceptance. `knownRecoveryMs` and `medianRecoveryMs` use only completed bursts with both timestamps. Check `missingRecoveryTimes` and compare `recovered` with all `bursts`. A correction, interruption, unevaluated call, missing turn or run boundary ends attribution. |
+
+Recovery delay includes intervening work and generation of repeat failures. Adding generation time to recovery delay would double count part of that interval. Passing validation only establishes that a later proposal passed local checks. It may be a different action. Verify the actual result independently.
 
 ## Matched desktop trials
 

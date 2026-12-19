@@ -28,7 +28,9 @@ function maskExpectation(logged: Record<string, unknown>) {
 }
 
 /** The original arguments go to permission checks and dispatch only. */
-export const toolLogInput = (name: string, input: Record<string, unknown>): Record<string, unknown> => {
+export const toolLogInput = (name: string, input: Record<string, unknown>, planning = false): Record<string, unknown> => {
+  if (name === 'mcp__plan__update_plan') return { steps: '[hidden]' }
+  if (planning && name === 'mcp__computer__look_at_screen') return {}
   if (name === 'mcp__task__ask_user') return { question: '[hidden]' }
   if (name === 'mcp__approval__ask_approval' || name === 'mcp__computer__ask_approval') {
     return { action: '[hidden]', detail: '[hidden]' }
@@ -43,6 +45,7 @@ export const toolLogInput = (name: string, input: Record<string, unknown>): Reco
     if (!Array.isArray(input.actions)) return { actions: [] }
     const actions = input.actions.map(action => {
       if (!actionSchema.safeParse(action).success) return '[invalid action]'
+      if (planning) return { kind: action.kind }
       if (action.kind === 'fill_field') return { kind: 'fill_field', text: '[text hidden]' }
       const logged = { ...action }
       if ('text' in logged) logged.text = '[text hidden]'

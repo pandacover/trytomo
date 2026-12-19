@@ -189,6 +189,7 @@ export type QueryDiagnostic =
   | { event: 'model.error'; kind: SDKAssistantMessageError; status: number | null }
   | { event: 'model.retry'; attempt: number; reason: string }
   | { event: 'model.response'; id: string; text: string; calls: ToolUseBlock[]; usage: CallUsage | null; incomplete: string | null }
+  | { event: 'computer.validation'; callId: string; status: 'rejected'; category: 'invalid_json' | 'tool_order' }
   | { event: 'tool.start'; callId: string; name: string }
   | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
 
@@ -198,6 +199,7 @@ export interface Options {
     changed(): boolean
     invalidated?(): AbortSignal
     version?(): number
+    workingPlan?(): string
     refresh(): Promise<ContentBlock[]>
     answer(text: string): void
   }

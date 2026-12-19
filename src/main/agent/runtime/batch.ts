@@ -39,10 +39,10 @@ export const desktopBatch = (calls: PlannedCall[], planning = false) => {
   let needsCheck = false
   let skipped: string | undefined
   return {
-    deadline,
+    deadline, invalidOrder,
     before(call: PlannedCall): string | undefined {
       if (invalidOrder && call !== plan)
-        return 'Use one tool at a time or put update_plan first followed by one computer call. Ask for clarification separately.'
+        return 'No inputs sent. Send one computer call alone if the plan is current and input is authorized, or put update_plan first followed by one computer call. Ask for clarification separately.'
       if (independentRead(call)) return undefined
       const { name, input, def } = call
       if (skipped) return skipped
