@@ -136,6 +136,9 @@ function animateMark(svg, reduced, describe) {
     rate = phase === 'working' ? 6 : phase === 'thinking' ? 5.4 : 5.7
     levels = phase === 'listening' ? state.levels : []
     describe(next, state)
+    // Announce opening immediately, but don't cue speech until capture delivers
+    // the first frame. A pending question keeps its quiet waveform.
+    if (phase === 'listening' && !levels.length) return
     if (next !== morph || next === 'waveform') change(next)
   }
 }

@@ -218,7 +218,7 @@ Right-click the three-shape logo at the top center of your primary display and c
 
 The ChatGPT profile retains its existing Windows DPAPI or macOS Keychain-backed encryption. Tomo uses [Bun’s credential store](https://bun.com/docs/runtime/secrets) for the ElevenLabs key, with local Windows Credential Manager storage or macOS Keychain. If it cannot store a new key, **Session only** means it will be forgotten on quit. A failed replacement keeps the previous saved key. An environment key takes precedence. Choose **Forget for now** to reveal and manage any saved key without changing the launching shell.
 
-Opening Accounts cancels a draft or recording and waits for desktop work to pause. Pending questions remain available. Close Accounts and check the target before choosing **Resume**. If your ChatGPT authorization expires, Tomo ends the task to keep its history separate from a new sign-in.
+Opening Accounts cancels a draft or recording and waits for desktop work to pause. While Accounts is open, typing and push-to-talk are blocked. If you minimized it, click the mark or select **Accounts…** again to bring it back. Choose **Done** before speaking. Pending questions remain available. Close Accounts and check the target before choosing **Resume**. If your ChatGPT authorization expires, Tomo ends the task to keep its history separate from a new sign-in.
 
 ### Talk or type
 
@@ -276,7 +276,7 @@ bash -c 'read -rsp "ElevenLabs key: " ELEVENLABS_API_KEY && echo && export ELEVE
 
 If the key is already in the native Windows or Mac environment, simply run `bun run pill --look --voice`. Replace `--look` with `--allow` only when you want to permit desktop input.
 
-Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. The six bars react as microphone audio arrives. The live transcript appears in the center of the screen. Press Esc to cancel. Release either key to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
+Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. When starting from idle, wait for the logo to split into six bars before speaking. The bars appear when the first microphone audio arrives. The live transcript appears in the center of the screen. Press Esc to cancel. Release either key to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
 
 By default, releasing submits the final transcript once all keys are up. To correct names before submission, right-click the pill and turn on **Review voice before sending**. The next hold opens the transcript in the existing editor after release. Edit and press Enter to send, or Esc to discard. The setting lasts until you turn it off or quit. Review still streams audio to ElevenLabs. Only the submitted text goes to the task.
 
@@ -290,6 +290,8 @@ bun run pill --look --voice
 Separate multiple words or phrases with commas, up to 100 terms and 1,000 characters total. Tomo sends the list as WebSocket query parameters to ElevenLabs for each utterance. URLs and shell history may retain these terms. Use only names you are comfortable sharing. No terms are included by default. Tomo never builds the list from screen contents or prior speech. Hints do not guarantee the spelling. To disable them, quit, run `Remove-Item Env:TOMO_VOICE_KEYTERMS` and restart.
 
 Grant microphone access separately for Electron in OS privacy settings. On Windows allow desktop apps to access the microphone. If the first permission prompt interrupts capture, try again. For missing captions check the default microphone, shortcut permissions, network, ElevenLabs speech-to-text access and quota. A short phrase can finish before interim text arrives. On an error Tomo discards the pending utterance. Click to type or try another hold.
+
+**Voice troubleshooting.** If the mark stays idle, check the right-click menu. **Hold … to speak** means the shortcut is enabled. **Click to type** means you need to check sign-in and voice setup in Accounts. If the bars appear but stay still, check mute and the default input device in system sound settings. When a hold ends, the `voice.final` diagnostic distinguishes no samples (`none`), all-zero samples (`silent`) and some nonzero audio (`signal`). A signal can be background noise. An empty transcript alone does not imply an invalid key.
 
 **Windows diagnostics.** The pill shortcut helper starts at launch. The desktop helper starts after a typed or spoken submission, including in `--look`. If an error persists, note which helper, whether the pill stayed open, the startup stage or exit code, and `bun --version`. Run `bun test test/pill-ipc.test.ts test/pill-windows.test.ts` for an offline check with simulated input and PowerShell. Share only the failing test name and helper status. Keep transcripts, keys, request URLs, screenshots and raw logs private.
 

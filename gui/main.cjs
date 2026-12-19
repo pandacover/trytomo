@@ -121,8 +121,18 @@ async function windowCommand(command) {
 }
 
 let accounts, settings
+function revealAccounts() {
+  // An open settings window blocks capture even when it is minimized.
+  // focus() alone can leave it invisible.
+  if (settings.isMinimized()) settings.restore()
+  settings.show()
+  if (mac) app.focus({ steal: true })
+  settings.moveTop()
+  settings.focus()
+}
+
 function requestAccounts() {
-  if (settings) return settings.focus()
+  if (settings) return revealAccounts()
   audio.edge('cancel')
   send({ action: 'accounts-open' })
 }
@@ -155,9 +165,7 @@ async function showAccounts() {
   await win.loadFile(join(__dirname, 'accounts.html'))
   if (quitting || win !== settings) return
   win.webContents.send('accounts', accounts)
-  win.show()
-  if (mac) app.focus({ steal: true })
-  win.focus()
+  revealAccounts()
 }
 
 let hideOverlay
@@ -224,7 +232,7 @@ async function start() {
   pill.on('blur', () => { if (editing) act('cancel') })
   ipcMain.on('action', (event, action, text) => {
     if (!from(event, pill, 'index.html')) return
-    if (settings && action !== 'stop') return settings.focus()
+    if (settings && action !== 'stop') return revealAccounts()
     if (action === 'quit') return shutdown()
     if (action === 'draft' || action === 'submit') {
       if (typeof text === 'string') act(action, text)
@@ -233,10 +241,12 @@ async function start() {
   pill.webContents.on('context-menu', () => {
     const shown = state
     const canResume = !settings && !shown?.editing && !shown?.busy && ['paused', 'takeover'].includes(shown?.phase)
+    const hint = settings ? 'Close Accounts to use Tomo'
+      : shown?.shortcut ? 'Hold ' + shown.shortcut + ' to speak' : 'Click to type'
     Menu.buildFromTemplate([
       { label: 'Accounts…', click: requestAccounts },
       { type: 'separator' },
-      { label: shown?.shortcut ? 'Hold ' + shown.shortcut + ' to speak' : 'Click to type', enabled: false },
+      { label: hint, enabled: false },
       { label: 'Review voice before sending', type: 'checkbox', visible: !!shown?.shortcut, checked: reviewVoice,
         click(item) {
           reviewVoice = item.checked

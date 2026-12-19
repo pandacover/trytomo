@@ -44,7 +44,7 @@ interface Entry {
   shortcut?: string
   released: boolean
   clear: boolean
-  heardAudio?: boolean
+  audio?: 'silent' | 'signal'
   heardPartial?: boolean
   final?: string
   submitting?: boolean
@@ -250,8 +250,10 @@ export class Pill {
   level(id: number, level: number) {
     const e = this.entry
     if (!e?.voice || e.id !== id) return
-    if (!e.heardAudio) this.record?.({ event: 'voice.audio', entryId: id })
-    e.heardAudio = true
+    if (!e.audio) this.record?.({ event: 'voice.audio', entryId: id })
+    // Include the release tail. Only an all-zero recording proves silence.
+    if (level > 0) e.audio = 'signal'
+    else e.audio ??= 'silent'
     if (e.released) return
     this.view.levels = [...this.view.levels.slice(-31), level]
     this.render()
@@ -268,8 +270,12 @@ export class Pill {
       this.render()
     } else if (e.released) {
       e.final = value.trim()
-      this.record?.({ event: 'voice.final', entryId: id })
-      if (!e.final) return this.fail('empty', 'No speech detected. Hold the shortcut while speaking or click to type.')
+      this.record?.({ event: 'voice.final', entryId: id, input: e.audio ?? 'none' })
+      if (!e.final) {
+        if (!e.audio) return this.fail('empty', 'No speech captured. Hold the shortcut until the microphone opens, then speak.')
+        if (e.audio === 'silent') return this.fail('empty', 'The microphone was silent. Check mute and the default input in sound settings.')
+        return this.fail('empty', 'ElevenLabs returned no words. Check the default microphone and hold the shortcut through the end of your sentence.')
+      }
       if (e.clear) void this.commit(e, e.final)
     }
   }

@@ -42,6 +42,15 @@ function renderer() {
   }
 }
 
+test('the waveform does not signal a ready microphone while the device is opening', () => {
+  const { show, step } = renderer()
+  show('idle')
+  show('listening')
+  expect(step(870).path).toBe(original)
+  show('listening', { levels: [0] })
+  expect(step(600).path.match(/M/g)).toHaveLength(6)
+})
+
 test('waiting is a quiet waveform even with stale audio, and only a hold drives the six bars', () => {
   const { show, step } = renderer()
   show('idle')

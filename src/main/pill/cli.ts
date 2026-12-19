@@ -32,8 +32,10 @@ export function spawnPill(command: string, args: string[]) {
   delete env.OPENAI_API_KEY
   delete env.ELEVENLABS_API_KEY
   delete env.TOMO_VOICE_KEYTERMS
+  // Hiding the GUI process sets SW_HIDE on Windows. The nonactivating mark
+  // can still appear while the first Accounts window opens invisibly.
   return spawn(command, args, {
-    env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'json', windowsHide: true
+    env, stdio: ['ignore', 'ignore', 'ignore', 'ipc'], serialization: 'json', windowsHide: false
   })
 }
 

@@ -25,7 +25,8 @@ type InteractionEvent =
   | { event: 'session.ready' | 'voice.unavailable' }
   | { event: 'session.end'; outcome: 'closed' | 'failed' }
   | { event: 'entry.start'; entryId: number; source: 'typed' | 'voice'; review: boolean; taskId?: string }
-  | { event: 'voice.audio' | 'voice.partial' | 'voice.release' | 'voice.clear' | 'voice.final' | 'voice.review' | 'entry.cancel'; entryId: number }
+  | { event: 'voice.final'; entryId: number; input: 'none' | 'silent' | 'signal' }
+  | { event: 'voice.audio' | 'voice.partial' | 'voice.release' | 'voice.clear' | 'voice.review' | 'entry.cancel'; entryId: number }
   | { event: 'entry.error'; entryId?: number; stage: 'focus' | 'timeout' | 'recognition' | 'empty' | 'target' | 'resume' }
   | { event: 'entry.submit'; entryId: number; source: 'typed' | 'voice'; edited?: boolean; taskId: string; version: number;
       kind: 'instruction' | 'guidance' | 'answer'; text: string }

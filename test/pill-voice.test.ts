@@ -51,6 +51,21 @@ test('no connection before capture, on denied microphone, or after release witho
   expect(f.streams).toHaveLength(0)
 })
 
+test('empty results distinguish digital silence from sound and include the release tail', () => {
+  const f = setup()
+  for (const tail of [undefined, frame]) {
+    f.pill.begin(true, '8')
+    f.voice.receive('pcm', f.token, Buffer.alloc(3200).toString('base64'))
+    f.pill.release()
+    f.pill.keysClear()
+    if (tail) f.voice.receive('pcm', f.token, tail)
+    f.voice.receive('drained', f.token)
+    f.streams.at(-1)!('final', '')
+    expect(f.state.error).toContain(tail ? 'ElevenLabs' : 'silent')
+    expect(f.requests).toHaveLength(0)
+  }
+})
+
 test('meter follows PCM before partials and the final short frame precedes the only commit', async () => {
   const f = setup()
   f.pill.begin(true, '11')

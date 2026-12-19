@@ -42,7 +42,15 @@ Keep the host phases for steering and project them onto one transparent 70 × 46
 
 Each transition starts at the shape already on screen. A brief empty idle update can interrupt a sequence of actions, so the renderer waits up to 140 ms before folding the wave back into the logo. A reply, error, question, new hold or takeover bypasses that wait. This changes presentation only. The host handles input and cancellation immediately. Reduced motion skips interpolation and freezes the processing wave.
 
-On a virtual Linux display with Electron 44.7.2, a simulated sequence of 12 phase and activity updates triggered 11 calls to resize each window before this change and zero afterward. Repeated empty updates used to postpone hiding the caption window. The fade now runs once and a new question cancels the pending hide. [Renderer tests](../../test/pill-mark.test.ts) cover interruptions, quiet waiting and continuous motion. [Host tests](../../test/pill-ipc.test.ts) cover window bounds, caption timers and stale Resume clicks. Native Windows and macOS window behavior still needs verification.
+On a virtual Linux display with Electron 44.7.2, a simulated sequence of 12 phase and activity updates triggered 11 calls to resize each window before this change and zero afterward. Repeated empty updates used to postpone hiding the caption window. The fade now runs once and a new question cancels the pending hide. [Renderer tests](../../test/pill-mark.test.ts) cover interruptions, quiet waiting and continuous motion. [Host tests](../../test/pill-ipc.test.ts) cover window bounds, caption timers and stale Resume clicks. Live activation and foreground restoration on Windows and macOS still need verification.
+
+## Windows Accounts visibility and voice readiness · 2026-12-19
+
+Launch Electron without the [Windows startup flag that hides the first window](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-showwindow). The mark can be visible while Accounts is hidden. An open Accounts window blocks typing and capture, so both the menu and the mark must restore and show it before requesting focus. Keep the background PowerShell helpers hidden.
+
+On a private Windows desktop with Bun 1.4.0 and Electron 44.7.2, the first Accounts window reported focus but no visibility on three baseline launches. Changing only the launch flag made it visible on both comparison launches. The updated application also reopened hidden and minimized windows and accepted synthetic audio after closing Accounts. This harness used a simulated shortcut helper, fake credentials, a synthetic microphone and a mock recognizer. Chromium sandboxing was disabled only for that isolated test. Linux Electron with a virtual window manager also exercised native menu selection by pointer and keyboard.
+
+Two Windows holds reached the first audio frame about 870 ms and 250 ms after the shortcut. Both produced empty transcripts. The original diagnostics could not establish signal quality. Cue speech from idle when the first audio arrives. Record only whether the final input contained no samples, all zeros or some nonzero samples. This does not establish that the microphone picked up speech.
 
 ## Consequences and checks
 

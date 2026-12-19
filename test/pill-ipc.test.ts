@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { pathToFileURL } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { Accounts } from '../src/main/pill/accounts'
@@ -14,27 +15,35 @@ import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-pill-ipc-')
 
-test('Electron keeps passive bounds, hides empty captions once and rejects stale Resume clicks', async () => {
+async function electronHost() {
   // Exercise the shipping main process with synthetic windows and helper pipes.
   const main = new URL('../gui/main.cjs', import.meta.url)
   const load = createRequire(main)
   const windows: BrowserWindow[] = []
   class BrowserWindow extends EventEmitter {
     visible = false
+    minimized = false
+    focused = false
     sizes: number[][] = []
     webContents = Object.assign(new EventEmitter(), {
+      mainFrame: { url: '' },
       setWindowOpenHandler() {}, send() {},
       session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }
     })
     constructor() { super(); windows.push(this) }
     setBounds({ width, height }: { width: number, height: number }) { this.sizes.push([width, height]) }
     isVisible() { return this.visible }
+    isMinimized() { return this.minimized }
+    restore() { this.minimized = false }
+    show() { this.visible = true }
+    moveTop() {}
+    focus() { this.focused = this.visible && !this.minimized }
     showInactive() { this.visible = true }
     hide() { this.visible = false }
     setAlwaysOnTop() {}
     setIgnoreMouseEvents() {}
     setContentProtection() {}
-    loadFile() {}
+    loadFile(file: string) { this.webContents.mainFrame.url = pathToFileURL(file).href }
   }
   const bounds = { x: 0, y: 0, width: 1200, height: 800 }
   type Item = { label: string, enabled?: boolean, click(): void }
@@ -65,6 +74,11 @@ test('Electron keeps passive bounds, hides empty captions once and rejects stale
     pill.webContents.emit('context-menu')
     return menu.find(x => x.label === label)!
   }
+  return { pill, overlay, show, item, actions, host, timers, windows, ipcMain: electron.ipcMain }
+}
+
+test('Electron keeps passive bounds, hides empty captions once and rejects stale Resume clicks', async () => {
+  const { pill, overlay, show, item, actions, timers } = await electronHost()
   show('listening', { transcript: 'Hello' })
   show('finishing')
   const hide = [...timers][0]!
@@ -94,6 +108,33 @@ test('Electron keeps passive bounds, hides empty captions once and rejects stale
   expect(pill.sizes).toEqual([[70, 46], [518, 58], [70, 46]])
 })
 
+test('Accounts reopens a hidden or minimized window from the menu and the mark', async () => {
+  const { pill, host, item, ipcMain, windows, actions } = await electronHost()
+  item('Accounts…').click()
+  expect(actions).toEqual(['accounts-open'])
+  host.emit('message', { showAccounts: true })
+  await Bun.sleep(0)
+  const accounts = windows[2]!
+  expect(accounts.focused).toBe(true)
+  expect(item('Close Accounts to use Tomo').enabled).toBe(false)
+  const sender = pill.webContents
+  for (const reopen of [
+    () => item('Accounts…').click(),
+    () => ipcMain.emit('action', { sender, senderFrame: sender.mainFrame }, 'edit')
+  ]) {
+    accounts.focused = accounts.visible = false
+    accounts.minimized = true
+    reopen()
+    expect(accounts.focused).toBe(true)
+    expect(windows).toHaveLength(3)
+  }
+  expect(actions).toEqual(['accounts-open'])
+  accounts.emit('closed')
+  expect(item('Click to type').enabled).toBe(false)
+  ipcMain.emit('action', { sender, senderFrame: sender.mainFrame }, 'edit')
+  expect(actions).toEqual(['accounts-open', 'accounts-close', 'edit'])
+})
+
 // Exercise the production channel in both directions without a desktop or account.
 async function fixture(script: string, recognize?: Recognize) {
   const child = spawnPill(process.execPath, ['--no-env-file', '-e', `
@@ -105,6 +146,23 @@ async function fixture(script: string, recognize?: Recognize) {
     () => { throw new Error('Unexpected task') })
   expect(child.exitCode).toBe(0)
 }
+
+test.skipIf(process.platform !== 'win32')('Windows launches the GUI without a hidden first window', async () => {
+  // Inspect the actual 64-bit STARTUPINFOW received by the child. No GUI,
+  // microphone or desktop access is needed to catch a launch with SW_HIDE.
+  await fixture(`
+    const { dlopen, ptr } = require('bun:ffi')
+    const kernel = dlopen('kernel32.dll', { GetStartupInfoW: { args: ['ptr'], returns: 'void' } })
+    const info = new Uint8Array(104)
+    kernel.symbols.GetStartupInfoW(ptr(info))
+    const data = new DataView(info.buffer)
+    const useShowWindow = data.getUint32(60, true) & 1
+    const showWindow = data.getUint16(64, true)
+    if (useShowWindow && showWindow === 0) process.exit(2)
+    process.send({ action: 'ready' })
+    process.send({ action: 'quit' })
+  `)
+})
 
 test('Windows startup CRLF and closed stdin do not interfere with typing or shutdown', async () => {
   await fixture(`
