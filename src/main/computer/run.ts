@@ -35,6 +35,7 @@ interface Steering {
   task: Task
   readonly planAction: boolean
   readonly planReply: boolean
+  readonly strokeBatch: boolean
   continuing: boolean
   version: number
   invalidated(): AbortSignal
@@ -50,6 +51,7 @@ export interface ComputerTaskOptions {
   /** Planned tasks only. Explicit values override launch flags for the lifetime of the task. */
   planAction?: boolean
   planReply?: boolean
+  strokeBatch?: boolean
 }
 
 /** One in-memory commitment. Every attempt gets fresh authority and owns its desktop until closed. */
@@ -57,6 +59,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
   const task = new Task(instruction, options.planning)
   const planAction = task.planning && (options.planAction ?? process.env.TOMO_PLAN_ACTION === '1')
   const planReply = task.planning && (options.planReply ?? process.env.TOMO_PLAN_REPLY === '1')
+  const strokeBatch = task.planning && (options.strokeBatch ?? process.env.TOMO_STROKE_BATCH === '1')
   let current: AbortController | undefined
   let revision = new AbortController()
   let diagnostics: Diagnostics | undefined
@@ -90,7 +93,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
         current = reply
         try {
           const steering: Steering = {
-            task, planAction, planReply, continuing, version: task.version, checkTarget: request.checkTarget, pause,
+            task, planAction, planReply, strokeBatch, continuing, version: task.version, checkTarget: request.checkTarget, pause,
             invalidated: () => revision.signal,
             ask(question) {
               reply.signal.throwIfAborted()
@@ -174,7 +177,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
     ...(task?.plan && { reconnectIdle, planPrompt: example ? 'example' : 'baseline',
-      planAction: steering?.planAction, planReply: steering?.planReply }),
+      planAction: steering?.planAction, planReply: steering?.planReply, strokeBatch: steering?.strokeBatch }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
   })
   signal.addEventListener('abort', stop, { once: true })
@@ -290,7 +293,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   }
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {
-      initialFrame, checkAccess: checkDecision,
+      initialFrame, checkAccess: checkDecision, strokeBatch: planned?.strokeBatch,
       onRefresh(replace) { replaceFrame = replace },
       checkPlan: planned ? () => {
         if (!planned.task.planReady) throw new Error('Call update_plan with a current pending step before sending input.')
@@ -334,7 +337,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
         steering.ask(question)
       }),
       ...(planned ? [planTool(planned.task, checkDecision, example, {
-        platform: desktop.platform, planAction: planned.planAction, planReply: planned.planReply
+        platform: desktop.platform, planAction: planned.planAction, planReply: planned.planReply, strokeBatch: planned.strokeBatch
       })] : []), computer
     ] : [computer]
   }, {

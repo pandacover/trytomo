@@ -4,6 +4,7 @@ import { runSwift, section, syntheticAX } from './mac-field-provider'
 import { fileURLToPath } from 'node:url'
 import { verification } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
+import { planPath } from '../src/main/computer/paths'
 
 test.skipIf(process.platform !== 'darwin')('native macOS helper self-test requires no desktop permissions', () => {
   const script = fileURLToPath(new URL('../src/main/computer/macos.swift', import.meta.url))
@@ -32,6 +33,44 @@ test('the Mac helper protocol carries frames and verification and interrupts on 
     const result = await desktop.perform({ kind: 'press_keys', keys: ['cmd', 'space'] }, controller.signal).catch(error => error)
     expect(result).toBe(controller.signal.reason)
     expect(controller.signal.aborted).toBe(true)
+  } finally {
+    await desktop.close()
+  }
+}, 15_000)
+
+test('native stroke protocol requires explicit preflight and sends only one drag per input command', async () => {
+  const helper = `
+    import { createInterface } from 'node:readline'
+    let checked = false, delivered = 0
+    createInterface({ input: process.stdin }).on('line', line => {
+      const a = JSON.parse(line)
+      if (a.input) return console.log('{"ready":true}')
+      if (a.kind === 'preflight_strokes' && a.paths.length === 3 && !a.reportRelease) {
+        console.log(JSON.stringify({preflighted:checked}))
+        checked = true
+      } else if (a.kind === 'pointer_path' && a.mode === 'drag' && a.paths.length === 1 &&
+                 a.reportRelease && a.stroke === ['first','next','last'][delivered] &&
+                 a.baseline === (delivered < 2 ? 'same' : undefined) &&
+                 a.paths[0].points[0].y === ++delivered) {
+        console.log('{"released":true}')
+        console.log('{}')
+      } else console.log('{"error":"Unexpected command"}')
+    })`
+  const signal = new AbortController().signal
+  const desktop = await openNative('macos', process.execPath, ['-e', helper], '{"input":true}', () => {})
+  try {
+    const releases: string[] = []
+    desktop.onDragRelease!(outcome => releases.push(outcome))
+    const strokes = [1, 2, 3].map(y => planPath({
+      kind: 'pointer_path', mode: 'drag', paths: [{ points: [[1, y], [5, y]] }]
+    }, { width: 10, height: 10 }))
+    await expect(desktop.preflightStrokes!(strokes, signal)).rejects.toThrow('drawing target')
+    await desktop.preflightStrokes!(strokes, signal)
+    expect(releases).toHaveLength(0)
+    for (const [i, position] of (['first', 'next', 'last'] as const).entries()) {
+      await desktop.perform(strokes[i]!, signal, position === 'last' ? undefined : 'same', position)
+      expect(releases).toHaveLength(i + 1)
+    }
   } finally {
     await desktop.close()
   }
@@ -110,6 +149,17 @@ func check(_ json: String, _ reason: String, _ outcome: String = "contradicted",
 }
 let overlay = #"{"mode":"transition","application":"Private search","role":"text_field","editable":true,"focused":true}"#
 let exact = #"{"focus":"Private name","value":"Private text"}"#
+do {
+    _ = try verifier.beforeInput(baseline: "same", stroke: "first", frameWindow: 21)
+    preconditionFailure("Baseline did not match the screenshot")
+} catch is Failure {}
+_ = try verifier.beforeInput(baseline: "same", stroke: "first", frameWindow: 20)
+try check(#"{"mode":"same","focused":true}"#, "matched", "confirmed")
+_ = try verifier.beforeInput(baseline: nil, stroke: "last", frameWindow: 20)
+do {
+    _ = try verifier.beforeInput(baseline: nil, stroke: "last", frameWindow: 20)
+    preconditionFailure("Reused a consumed drawing verification")
+} catch is Failure {}
 try check(overlay, "unavailable", "unknown")
 window = nil
 _ = try verifier.beforeInput(baseline: "same")

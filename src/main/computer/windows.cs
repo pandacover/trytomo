@@ -23,7 +23,7 @@ public static class TomoDesktop
         public string[] keys;
         public int x, y, from_x, from_y, amount, count;
         public Expectation expect;
-        public string baseline;
+        public string baseline, stroke;
         public PointerPath[] paths;
         public bool reportRelease;
     }
@@ -256,6 +256,11 @@ public static class TomoDesktop
             return new { field = report.Response(status) };
         }
         if (action.kind == "verify") return new { verification = Verify(action.expect) };
+        if (action.kind == "preflight_strokes") {
+            // No hooks or input. Do not retain or enqueue any proposed paths.
+            ValidatePaths(action.paths, true, true);
+            return new { preflighted = true };
+        }
         try {
             if (action.kind != "look_at_screen") Arm();
             return new { frame = Perform(action) };
@@ -1178,6 +1183,20 @@ public static class TomoDesktop
         if (!released) throw new Exception("Windows could not release the mouse.");
     }
 
+    static void ValidatePaths(PointerPath[] paths, bool drag, bool checkWindow)
+    {
+        foreach (var path in paths) {
+            foreach (var sample in path.points) {
+                var move = Move(sample.x, sample.y);
+                var p = NativePoint(move);
+                if (drag && (p.X < frameBounds.left || p.X >= frameBounds.right ||
+                             p.Y < frameBounds.top || p.Y >= frameBounds.bottom))
+                    throw new Exception("Drag path outside the foreground window.");
+                if (checkWindow) CheckPathWindow(move, drag);
+            }
+        }
+    }
+
     static void FollowPaths(Action action)
     {
         bool drag = action.mode == "drag";
@@ -1186,14 +1205,7 @@ public static class TomoDesktop
         try {
             // Validate the whole group before sending any input. Hover paths
             // can reach a submenu outside the original window.
-            foreach (var path in action.paths) {
-                foreach (var sample in path.points) {
-                    var p = NativePoint(Move(sample.x, sample.y));
-                    if (drag && (p.X < frameBounds.left || p.X >= frameBounds.right ||
-                                 p.Y < frameBounds.top || p.Y >= frameBounds.bottom))
-                        throw new Exception("Drag path outside the foreground window.");
-                }
-            }
+            ValidatePaths(action.paths, drag, false);
             foreach (var path in action.paths) {
                 var start = Move(path.points[0].x, path.points[0].y);
                 CheckPathWindow(start, drag);
@@ -1266,7 +1278,18 @@ public static class TomoDesktop
             case "press_keys": Shortcut(a.keys); break;
             case "type_text": TypeText(a.text, previous, inputForeground); break;
             case "move_mouse": Send(Move(a.x, a.y)); break;
-            case "pointer_path": FollowPaths(a); break;
+            case "pointer_path":
+                if (a.stroke != null) {
+                    // Same focused window is only useful for drawing if it is
+                    // also the window that owned the original screenshot.
+                    var target = a.stroke == "first" ? baseline : previous;
+                    if (a.mode != "drag" || a.paths.Length != 1 || target == null ||
+                        target.window != frameWindow || target.foreground != frameWindow ||
+                        (a.stroke != "first" && target.expected.mode != "same"))
+                        throw new Exception("Cannot confirm the drawing target.");
+                }
+                FollowPaths(a);
+                break;
             case "click":
                 Send(Move(a.x, a.y));
                 uint down = a.button == "right" ? 8u : a.button == "middle" ? 32u : 2u;

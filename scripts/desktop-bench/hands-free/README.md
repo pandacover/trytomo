@@ -50,9 +50,25 @@ bun scripts/desktop-bench/hands-free/pilot.ts --plans "$pathToEvents"
 bun scripts/desktop-bench/hands-free/pilot.ts --transport "$pathToEvents"
 ```
 
-- `--plans` requires one planned task with consistent flags. Missing flags in older logs are null. Check `runsEnded` against `runs` and record cap hits separately. The original two-prompt score sheet below excludes either combined experiment.
+- `--plans` requires one planned task with consistent flags. Missing flags in older logs are null. Check `runsEnded` against `runs` and record cap hits separately. The original two-prompt score sheet below excludes both combined options and interruptible strokes.
 - `standalone`, `paired` (two tool calls), `nested` (one call with a computer proposal) and `withReply` count retained proposals and their generation times. `repliesAccepted` and `repliesRejected` measure the host check. An accepted proposal may still be interrupted. Compare the actual reply and exact canvas separately, including capped trials. Record time to the first correct visible change and final exact result independently of `dispatches`.
 - The [validation report](#measure-validation-recovery) includes nested actions under the plan call ID. For `invalid_type` on a pointer action’s `paths` field, it distinguishes `missingPaths`, `wrongTypePaths` and `unknownPathsReason` (including older records without a reason). The scorer never needs the submitted values.
+
+## Compare interruptible strokes
+
+Run `bun test test/stroke-batch.test.ts test/hands-free.test.ts test/plan-pilot.test.ts test/windows.test.ts test/macos.test.ts`. Set `TOMO_PLAN_BENCH=1` as above to print request counts and serialized sizes. The tests set the experiment flags themselves.
+
+The [matched comparison](../../../test/plan-pilot.test.ts) uses the same addition and pixel oracle as above. Both sides put the final two bars in **one pending step**. This isolates the model request between strokes from any savings due to changing the plan. All six scripts in WSL matched every pixel, issued three separate drag commands, discarded one obsolete response and returned once. Approximate HTTP body sizes include synthetic images.
+
+| Script | Requests off → on | JSON kB off → on |
+| --- | ---: | ---: |
+| Separate actions and final reply | 8 → 7 | 177 → 160 |
+| Existing pair of calls | 6 → 5 | 135 → 115 |
+| Both combined options | 5 → 4 | 152 → 125 |
+
+For a matched Windows comparison keep the same isolated 640 × 400 synthetic bars, instructions, addition after bar one, Terra Medium, request cap and pixel oracle. Create each arm with `{ planning: true, planAction, planReply, strokeBatch }`. Alternate off/on within each pair, first with both combined flags false, then with both true. The [pill switch](../../../README.md#try-interruptible-strokes) is `TOMO_STROKE_BATCH=1`. Clear it for control runs. Record the three flags, exact pixels, wrong or stale input, standalone plans, time to first correct stroke, exact result and return, requests, tokens and cap hits. The scripts force adoption. A live model can choose separate decisions.
+
+A synthetic [Desktop](../../../src/main/computer/desktop.ts) must implement `preflightStrokes(strokes, signal)` as a read-only check. Validate every path against the observed canvas and reject on abort, changed identity or geometry. Resolve without returning a value only on success. On each `perform(action, signal, baseline, stroke)` recheck the target, accept only one drag path and consume the previous verified binding before a `next` or `last` stroke. The first and intermediate strokes require baseline `same`. Implement `verify` from the actual synthetic state, including same window, focus, enabled, password and any requested comparisons. Test a failed check as well. Never derive verification from a send receipt. Confirm final pixels independently. Use `--plans` above to compare `strokeBatch` and `strokeBatches.proposed` (explicit true reaching the permission gate) against `strokeBatches.accepted` (passed preflight). Neither count implies delivery. The report excludes coordinates and window contents.
 
 ## Compare transport and prompt caching
 

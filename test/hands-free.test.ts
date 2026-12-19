@@ -27,7 +27,9 @@ function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
   let emit!: Parameters<Recognize>[0]
   let state!: PillState
   const control = {
-    stroke: (_x: number, _signal: AbortSignal) => {},
+    stroke: (_x: number, _signal: AbortSignal): void | Promise<void> => {},
+    wait: undefined as Desktop['waitForUpdate'],
+    verify: async (_signal: AbortSignal) => {},
     target: true,
     check: async () => true,
     afterInput: () => {},
@@ -62,12 +64,14 @@ function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
         return {
           platform: 'windows',
           onDragRelease(report) { released = report },
-          async perform(action, signal) {
+          async preflightStrokes(strokes) { events.push('preflight:' + strokes.length) },
+          async perform(action, signal, baseline, position) {
+            if (position) events.push(`stroke:${position}:${baseline}`)
             events.push(action.kind)
             if (action.kind === 'look_at_screen') return { width: 100, height: 100, mimeType: 'image/png', data: image() }
             if (action.kind === 'pointer_path') {
               for (const path of action.paths) {
-                try { control.stroke(path.points[0]!.x, signal) }
+                try { await control.stroke(path.points[0]!.x, signal) }
                 finally { released?.('posted', signal.aborted ? 3 : null) }
                 signal.throwIfAborted()
               }
@@ -77,8 +81,11 @@ function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
             input.push(action.text)
             control.afterInput()
           },
-          async verify() {
+          waitForUpdate: control.wait,
+          async verify(check, signal) {
+            await control.verify(signal)
             return { verified: true, outcome: 'confirmed', reason: 'matched', sameWindow: true, enabled: true,
+              application: check.application === 'Paint' ? 'match' : undefined,
               hasKeyboardFocus: true, password: false }
           },
           async close() { events.push('close'); await control.close() }
@@ -455,6 +462,141 @@ for (const interrupt of ['correction', 'takeover', 'spoken pause', 'terminal sto
       expect(history.find(e => e.event === 'model.refresh')).toMatchObject({ version: 2 })
       expect(history.filter(e => e.event === 'desktop.action').map(e => e.version)).toEqual([1, 2, 2])
     }
+    expect(JSON.stringify(history)).not.toContain('private')
+    f.pill.stop()
+    await log.flush()
+  })
+}
+
+async function startStrokeBatch(f: ReturnType<typeof setup>) {
+  const previous = process.env.TOMO_STROKE_BATCH
+  try {
+    process.env.TOMO_STROKE_BATCH = '1'
+    f.pill.listen()
+    f.say('private request')
+    await until(() => f.requests.length > 0)
+  } finally {
+    if (previous === undefined) delete process.env.TOMO_STROKE_BATCH
+    else process.env.TOMO_STROKE_BATCH = previous
+  }
+}
+
+const checkedStroke = (x: number) => ({ ...stroke(x), expect: { mode: 'same', application: 'Paint' } })
+const strokeDecision = () => calls([
+  { id: 'initial', name: planName, args: { version: 0, steps: [step('bars', 'private marks')] } },
+  { id: 'draw', name: computer, args: { independent_strokes: true, actions: [checkedStroke(10), checkedStroke(20), stroke(30)] } }
+])
+
+test('losing scope during stroke verification pauses despite a successful same-window check', async () => {
+  const f = fixture(strokeDecision(), text('Unconfirmed'))
+  f.control.stroke = x => { f.input.push(String(x)) }
+  f.control.verify = async () => { f.control.target = false }
+  await startStrokeBatch(f)
+  await f.settled()
+  expect(f.pill.snapshot).toMatchObject({ status: 'paused', progress: [{ outcome: 'dispatched' }] })
+  expect(f.state.handsFree).toBeFalse()
+  await f.pill.resume()
+  await f.settled()
+  expect(f.pill.snapshot?.status).toBe('paused')
+  expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(1)
+  expect(f.input).toEqual(['10'])
+  expect(f.requests).toHaveLength(1)
+  f.pill.stop()
+})
+
+for (const [interrupt, stage] of [
+  ['correction', 'dispatch'], ['correction', 'wait'], ['correction', 'verify'],
+  ['pause', 'dispatch'], ['spoken stop', 'dispatch'], ['takeover', 'dispatch'], ['terminal stop', 'dispatch']
+] as const) {
+  test(`independent strokes yield to ${interrupt} during second stroke ${stage}`, async () => {
+    const log = await createDiagnostics('windows', tempDir())
+    const f = setup(log, strokeDecision(),
+      decision(1, [step('bars', 'private revision')], stroke(60)),
+      text('Checked.'))
+    const correction = interrupt === 'correction'
+    const terminal = interrupt === 'terminal stop'
+    const gate = Promise.withResolvers<void>()
+    let pending: AbortSignal | undefined
+    const second: string[] = []
+    let activeStroke = 0
+    const hold = async (at: string, signal: AbortSignal) => {
+      if (activeStroke !== 20) return
+      second.push(at)
+      if (at === stage && !pending) {
+        pending = signal
+        await gate.promise
+      }
+    }
+    f.control.wait = signal => hold('wait', signal)
+    f.control.verify = signal => hold('verify', signal)
+    f.control.stroke = async (x, signal) => {
+      activeStroke = x
+      if (x !== 20) return void f.input.push(String(x))
+      f.input.push('prefix')
+      await hold('dispatch', signal)
+      if (!signal.aborted) f.input.push('suffix')
+    }
+
+    try {
+      await startStrokeBatch(f)
+      await until(() => !!pending)
+      expect(f.events.filter(e => e.startsWith('preflight:') || e.startsWith('stroke:'))).toEqual([
+        'preflight:3', 'stroke:first:same', 'stroke:next:same'
+      ])
+      expect(f.pill.snapshot!.progress).toMatchObject([
+        { version: 1, stepId: 'bars', outcome: 'confirmed' },
+        { version: 1, stepId: 'bars', outcome: 'dispatched' }
+      ])
+      if (correction) f.say('private correction')
+      else if (terminal) f.pill.stop()
+      else if (interrupt === 'takeover') f.take()
+      else if (interrupt === 'pause') f.pill.pause()
+      else f.emit('partial', 'Stop!')
+      expect(pending!.aborted).toBe(!correction)
+      expect(f.pill.snapshot!.version).toBe(2)
+      expect(f.requests).toHaveLength(1)
+    } finally {
+      gate.resolve()
+    }
+    await f.settled()
+    const stages = ['dispatch', 'wait', 'verify']
+    expect(second).toEqual(stages.slice(0, stages.indexOf(stage) + 1))
+    if (!correction) {
+      expect(f.input).toEqual(['10', 'prefix'])
+      expect(f.state.handsFree).toBeFalse()
+      expect(f.pill.snapshot!.status).toBe(terminal ? 'stopped' : interrupt === 'takeover' ? 'takeover' : 'paused')
+      f.input.push('manual repair')
+      if (!terminal) {
+        f.pill.listen()
+        f.say('private correction')
+        f.control.check = async () => false
+        await f.pill.resume()
+        f.control.check = async () => true
+      }
+      expect(f.requests).toHaveLength(1)
+      expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(1)
+      await f.pill.resume()
+      await f.settled()
+    }
+    const observed = ['10', 'prefix', correction ? 'suffix' : 'manual repair']
+    expect(f.input).toEqual(terminal ? observed : [...observed, '60'])
+    expect(f.requests).toHaveLength(terminal ? 1 : 3)
+    if (!terminal) {
+      const input = JSON.stringify(f.requests[1]!.body.input)
+      expect(input).toContain(Buffer.from(JSON.stringify(observed)).toString('base64'))
+      expect(input).toContain('dispatched')
+      expect(input).toContain('private correction')
+    }
+    const history = await rows(log)
+    expect(history.find(e => e.event === 'run.start')).toMatchObject({ strokeBatch: true })
+    expect(history.filter(e => e.event === 'computer.strokes')).toMatchObject([
+      { status: 'proposed', count: 3 }, { status: 'accepted', count: 3 }
+    ])
+    expect(history.filter(e => e.event === 'desktop.release')[1]).toMatchObject({
+      outcome: 'posted', nativeStopToReleaseMs: correction ? null : 3
+    })
+    expect(history.filter(e => e.event === 'desktop.action' && e.version === 1).map(e => e.outcome))
+      .toEqual(['dispatched', 'confirmed', 'dispatched'])
     expect(JSON.stringify(history)).not.toContain('private')
     f.pill.stop()
     await log.flush()

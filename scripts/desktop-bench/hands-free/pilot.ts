@@ -40,7 +40,7 @@ export function schedule(): Trial[] {
 
 const row = z.object({
   event: z.string(), run: count.optional(), request: count.optional(), desktop: z.string().optional(), planPrompt: z.string().optional(),
-  planAction: z.boolean().optional(), planReply: z.boolean().optional(),
+  planAction: z.boolean().optional(), planReply: z.boolean().optional(), strokeBatch: z.boolean().optional(),
   turn: count.optional(), version: count.optional(), elapsedMs: count.nullish(), durationMs: count.nullish(),
   calls: z.array(z.object({
     id: z.string(), name: z.string(), computer: z.boolean().optional()
@@ -170,7 +170,7 @@ export async function scorePlans(path: string) {
   const starts = events.filter(e => e.event === 'run.start')
   const first = starts[0]
   if (!first?.taskId || !first.planPrompt || starts.some(e => e.taskId !== first.taskId ||
-      e.planAction !== first.planAction || e.planReply !== first.planReply || e.planPrompt !== first.planPrompt))
+      e.strokeBatch !== first.strokeBatch || e.planAction !== first.planAction || e.planReply !== first.planReply || e.planPrompt !== first.planPrompt))
     throw new Error('Expected one planned task with consistent experiment settings.')
   const key = (e: Row) => [e.run, e.turn, e.request].join('/')
   const responses = new Map(events.filter(e => e.event === 'model.response').map(e => [key(e), e]))
@@ -185,7 +185,8 @@ export async function scorePlans(path: string) {
   const countEvent = (event: string, status?: string) =>
     events.filter(e => e.event === event && (!status || e.status === status)).length
   return {
-    planAction: first.planAction ?? null, planReply: first.planReply ?? null,
+    planAction: first.planAction ?? null, planReply: first.planReply ?? null, strokeBatch: first.strokeBatch ?? null,
+    strokeBatches: { proposed: countEvent('computer.strokes', 'proposed'), accepted: countEvent('computer.strokes', 'accepted') },
     runs: starts.length, runsEnded: countEvent('run.end'), requests: countEvent('model.request'),
     discarded: countEvent('model.discard'), standalone: group('plan-only'), paired: group('plan-action'),
     nested: group('plan-action', true), withReply: group('plan-reply'),
@@ -259,7 +260,7 @@ export async function score(input: unknown) {
     const id = starts[0]?.taskId
     if (!t.log && t.editMs !== null) throw new Error('Unlogged trial with an edit time')
     if (t.log && (!id || tasks.has(id) || starts.some(e => e.taskId !== id || e.desktop !== t.platform ||
-        e.planAction || e.planReply ||
+        e.planAction || e.planReply || e.strokeBatch ||
         !e.permissions?.input || !e.permissions.screenshots ||
         e.planPrompt !== t.prompt || e.model !== COMPUTER_MODEL) ||
         requests.some(e => e.effort !== COMPUTER_EFFORT) ||

@@ -215,6 +215,61 @@ function windowsProvider() {
         }
         throw new Exception("Expected " + action.kind + " to fail with " + reason);
     }
+    static void TestStrokes() {
+        captured = new List<Input>();
+        var look = new Action { kind = "look_at_screen" };
+        var settle = new Action { kind = "waitForUpdate" };
+        var field = AutomationElement.FocusedElement = new AutomationElement();
+        var same = new Expectation { mode = "same", focused = true };
+        var paths = new[] {
+            new PointerPath { points = new[] { new Sample { x = 1 }, new Sample { x = 2 } } },
+            new PointerPath { points = new[] { new Sample { x = 3 }, new Sample { x = 4 } } },
+            new PointerPath { points = new[] { new Sample { x = 5 }, new Sample { x = 800 } } }
+        };
+        var preflight = new Action { kind = "preflight_strokes", paths = paths };
+        var first = new Action { kind = "pointer_path", mode = "drag", stroke = "first", paths = new[] { paths[0] }, baseline = "same" };
+        var next = new Action { kind = "pointer_path", mode = "drag", stroke = "next", paths = new[] { paths[1] }, baseline = "same" };
+        var last = new Action { kind = "pointer_path", mode = "drag", stroke = "last", paths = new[] { paths[2] } };
+        Dispatch(look);
+        ExpectFailure(preflight, "outside");
+        paths[2].points[1].x = 6;
+        covered = true;
+        ExpectFailure(preflight, "covers");
+        covered = false;
+        Dispatch(preflight);
+        if (armed) throw new Exception("Preflight armed input");
+        ExpectFailure(last, "drawing target");
+        field.NativeWindowHandle = 2;
+        ExpectFailure(first, "drawing target");
+        field.NativeWindowHandle = 1;
+        ExpectEvents();
+        foreach (var stroke in new[] { first, next, last }) {
+            Dispatch(stroke);
+            ExpectEvents(0x8001, 2, 0xa001, 4);
+            Dispatch(settle);
+            if (stroke != last && Check(same, "matched").sameWindow != true)
+                throw new Exception("Missing same-window proof");
+        }
+        // A verified target can change while the next command is in transit.
+        foreach (var change in new[] { "focus", "bounds" }) {
+            Dispatch(look);
+            Dispatch(preflight);
+            Dispatch(first);
+            ExpectEvents(0x8001, 2, 0xa001, 4);
+            Dispatch(settle);
+            Check(same, "matched");
+            if (change == "focus") {
+                field.runtimeId = new[] { 102 };
+                ExpectFailure(last, "after verification");
+            } else {
+                bounds.top--;
+                ExpectFailure(last, "bounds changed");
+                bounds.top++;
+            }
+            ExpectEvents();
+        }
+        captured = null;
+    }
     static void TestPaths() {
         captured = new List<Input>();
         var look = new Action { kind = "look_at_screen" };
@@ -904,6 +959,7 @@ function windowsProvider() {
         if (armed || busyChecks != -1) throw new Exception("Missing readiness check");
         TestTransitions();
         TestRecipient();
+        TestStrokes();
         TestPaths();
         TestFields();
         try {

@@ -38,7 +38,7 @@ struct Action: Decodable {
     let keys: [String]?
     let paths: [Path]?
     let expect: Expectation?
-    let baseline: String?
+    let baseline, stroke: String?
     let application, window, name, section, expected_value, token: String?
     let for_field, reportRelease: Bool?
 }
@@ -836,14 +836,31 @@ func mouse(_ type: CGEventType, _ point: CGPoint, _ button: CGMouseButton = .lef
     return event
 }
 
-func follow(_ paths: [Path], drag: Bool, frame: Frame, reportRelease: Bool) throws {
-    let routes = try paths.map { path in
+func routesFor(_ paths: [Path], drag: Bool, frame: Frame) throws -> [[(point: CGPoint, time: Double)]] {
+    try paths.map { path in
         try path.points.map { sample -> (point: CGPoint, time: Double) in
             let pos = try frame.point(sample.x, sample.y)
             if drag && frame.rect?.contains(pos) != true { throw Failure("Drag leaves the focused window.") }
             return (pos, Double(sample.ms) / 1000)
         }
     }
+}
+
+// An overlay can cover the starting point without changing the front window.
+func checkStrokeStart(_ point: CGPoint, frame: Frame) throws {
+    try checkStop()
+    var hit: AXUIElement?
+    guard let window = frame.window,
+          AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+          let node = hit
+    else { throw Failure("Cannot confirm the drawing target.") }
+    if !CFEqual(node, window) {
+        guard try CFEqual(element(node, "AXWindow"), window) else { throw Failure("Another window covers the stroke.") }
+    }
+}
+
+func follow(_ paths: [Path], drag: Bool, frame: Frame, reportRelease: Bool, stroke: Bool = false) throws {
+    let routes = try routesFor(paths, drag: drag, frame: frame)
     var completed = 0
     do {
         for route in routes {
@@ -853,6 +870,7 @@ func follow(_ paths: [Path], drag: Bool, frame: Frame, reportRelease: Bool) thro
             post(try mouse(.mouseMoved, first.point))
             let up = try mouse(.leftMouseUp, first.point)
             if drag {
+                if stroke { try checkStrokeStart(first.point, frame: frame) }
                 try frame.checkWindow()
                 try checkStop()
                 post(try mouse(.leftMouseDown, first.point))
@@ -1052,7 +1070,7 @@ final class Verifier {
 
     // Consume the binding exactly once. Recheck the predicates too, since
     // the same control can become disabled or protected without losing focus.
-    func beforeInput(baseline: String?) throws -> FocusTarget? {
+    func beforeInput(baseline: String?, stroke: String? = nil, frameWindow: AXUIElement? = nil) throws -> FocusTarget? {
         let previous = verified
         if let previous = previous {
             _ = verify(previous.expected, bound: previous.target)
@@ -1079,6 +1097,13 @@ final class Verifier {
             catch {
                 inputWindow = nil
                 inputWindowIssue = (error as? Failure)?.detail ?? "exception"
+            }
+        }
+        if let stroke = stroke {
+            let target = stroke == "first" ? inputTarget : previous?.target
+            guard let original = frameWindow, let focused = target?.window, CFEqual(original, focused),
+                  stroke == "first" || previous?.expected.mode == "same" else {
+                throw Failure("Cannot confirm the drawing target.")
             }
         }
         return previous?.target
@@ -1232,11 +1257,15 @@ final class Verifier {
 final class Desktop {
     let input: Bool
     var frame: Frame?
+    // Keep the original geometry only for the next verified stroke.
+    private var strokeFrame: Frame?
     let verifier = Verifier()
     let fields = FieldResolver()
     init(input: Bool) { self.input = input }
 
     func perform(_ a: Action) throws -> Object {
+        let previousFrame = strokeFrame
+        if a.kind != "waitForUpdate" && a.kind != "verify" { strokeFrame = nil }
         if a.kind == "inspect_field" || a.kind == "inspect_field_at" || a.kind == "write_field" {
             updates.disarm()
             verifier.reset()
@@ -1265,9 +1294,24 @@ final class Desktop {
         }
         guard input else { throw Failure("Input permission unavailable.") }
         if a.kind == "verify", let expected = a.expect { return verifier.verify(expected) }
+        if a.kind == "preflight_strokes" {
+            guard let f = frame, let paths = a.paths else { throw Failure("Missing drawing target.") }
+            try f.checkWindow()
+            for route in try routesFor(paths, drag: true, frame: f) {
+                guard let first = route.first else { throw Failure("Empty path.") }
+                try checkStrokeStart(first.point, frame: f)
+                try checkPill(first.point)
+            }
+            return ["preflighted": true]
+        }
+        let actionFrame: Frame?
+        if let stroke = a.stroke {
+            guard a.kind == "pointer_path", a.mode == "drag", a.paths?.count == 1 else { throw Failure("Invalid stroke.") }
+            actionFrame = stroke == "first" ? frame : previousFrame
+        } else { actionFrame = frame }
         try updates.arm()
         try checkStop()
-        let verified = try verifier.beforeInput(baseline: a.baseline)
+        let verified = try verifier.beforeInput(baseline: a.baseline, stroke: a.stroke, frameWindow: actionFrame?.window)
         try checkStop()
         switch a.kind {
         case "type_text":
@@ -1277,11 +1321,12 @@ final class Desktop {
             guard let keys = a.keys else { throw Failure("Missing keys.") }
             try shortcut(keys)
         default:
-            guard let f = frame else { throw Failure("Take a screenshot first.") }
+            guard let f = actionFrame else { throw Failure("Take a screenshot first.") }
             frame = nil
             if a.kind == "pointer_path" {
                 guard let paths = a.paths, a.mode == "move" || a.mode == "drag" else { throw Failure("Invalid path.") }
-                try follow(paths, drag: a.mode == "drag", frame: f, reportRelease: a.reportRelease == true)
+                try follow(paths, drag: a.mode == "drag", frame: f, reportRelease: a.reportRelease == true, stroke: a.stroke != nil)
+                if a.stroke == "first" || a.stroke == "next" { strokeFrame = f }
                 return [:]
             }
             guard let x = a.x, let y = a.y else { throw Failure("Missing target.") }

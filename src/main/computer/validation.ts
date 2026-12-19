@@ -5,7 +5,7 @@ import { strokeExample } from './paths'
 
 const actions = new Map(inputSchema().options.map(({ shape }) => [shape.kind.value, Object.keys(shape)]))
 const checks = Object.keys(expectation.shape)
-const fields = new Set(['actions', ...[...actions.values()].flat(), ...checks, 'points', 'duration_ms'])
+const fields = new Set(['actions', 'independent_strokes', ...[...actions.values()].flat(), ...checks, 'points', 'duration_ms'])
 const waypoint = 'Use [x,y] or {x,y} with nonnegative integer pixel coordinates.'
 const batch = 'Supply a JSON object with only an actions array containing at least one action object.'
 const fallback = 'Check the computer action against the tool schema.'
@@ -23,6 +23,7 @@ const reasons = {
 
 function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.core.$ZodIssue, value: unknown) {
   const field = path.at(-1)
+  if (field === 'independent_strokes') return 'Set true only for independent strokes. Otherwise omit this field.'
   if (path.length < 2) return batch
   if (path.length === 2) return kind && issue.code === 'unrecognized_keys'
     ? `Supported fields are ${actions.get(kind)!.join(', ')}. Keep all required constraints.`
@@ -80,7 +81,7 @@ function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.c
 
 export interface ValidationFeedback {
   category: keyof typeof reasons | 'schema' | 'field_order' | 'pixel_order' | 'grouped_strokes' |
-    'missing_check' | 'shortcut' | 'coordinates' | 'distinct_points' | 'missing_frame'
+    'stroke_batch' | 'stroke_target' | 'missing_check' | 'shortcut' | 'coordinates' | 'distinct_points' | 'missing_frame'
   reason?: 'missing' | 'wrong_type'
   actionIndex?: number
   kind?: Input['kind']

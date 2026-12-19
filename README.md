@@ -141,11 +141,11 @@ Every `pointer_path` requires its own `mode` and at least two distinct waypoints
 {"actions":[{"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120],[180,140]]}]}]}
 ```
 
-A missing or invalid action mode rejects the whole batch even if `expect.mode` is present. Tomo also accepts `{"x":100,"y":120}` points. The terminal runner places no cap on the number of strokes or waypoints in a `pointer_path` action. Hands-free plans require one drag path per decision so later strokes can be revised independently.
+A missing or invalid action mode rejects the whole batch even if `expect.mode` is present. Tomo also accepts `{"x":100,"y":120}` points. The terminal runner places no cap on the number of strokes or waypoints in a `pointer_path` action. Hands-free plans default to one drag path per decision. The [independent stroke experiment](#try-interruptible-strokes) keeps one drag path per native dispatch.
 
 Tomo calculates timing locally from distance and changes of direction. It speeds up on straight sections and slows down near sharp corners. To specify a path’s duration, set `duration_ms` to a positive whole number of milliseconds. The time is then divided in proportion to segment length. There is no per-path or group duration cap. The overall five-minute attempt limit still applies.
 
-Paths use the latest screenshot and must come first in the action array. Tomo checks the focused window and its geometry during motion. A change interrupts the group and releases any held button. The model checks the selected tool visually. A tool change inside the same window can still affect later strokes, so group strokes only when the tool stays selected. After a partial result, inspect the new screenshot before retrying.
+Paths use the latest screenshot and normally come first in the action array. Tomo checks the focused window and its geometry during motion. A change interrupts the group and releases any held button. The model checks the selected tool visually. A tool change inside the same window can still affect later strokes, so group strokes only when the tool stays selected. After a partial result, inspect the new screenshot before retrying.
 
 ### Diagnose a stalled run
 
@@ -260,7 +260,7 @@ New instructions invalidate pending decisions and interrupt obsolete retry waits
 
 When a planned batch fails validation, Tomo sends none of its inputs. Terra receives local guidance on the first problem and can submit the corrected computer call alone if the plan is still current and input is authorized. Tomo never automatically resends the batch. Planned computer history keeps only the kind of each schema-valid action and the explicit `drag` or `move` mode for a valid pointer path. Invalid actions use a placeholder. Coordinates, typed text and plan arguments stay masked. Terra receives the accepted working plan separately.
 
-Planned drawing allows one drag path per decision, so the current stroke can finish before a correction takes effect. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Rapid additions are grouped. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
+Planned drawing defaults to one drag path per decision. A committed correction discards unsent work immediately. The current stroke can still finish. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Rapid additions are grouped. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
 
 #### Try combined decisions
 
@@ -276,6 +276,23 @@ For example, in PowerShell use `$env:TOMO_PLAN_ACTION='1'` before `bun run pill 
 A host can use `createComputerTask(instruction, { planning: true, planAction: true, planReply: false })`. Explicit booleans override the corresponding environment settings for the life of that task, including Resume. With diagnostics enabled, check `run.start.planAction` and `run.start.planReply` for the active settings.
 
 The two optional fields are mutually exclusive in a single call. Terra can still update the plan alone, act on a current plan, observe again or ask a question. A plan marked done never triggers an automatic reply. Verify the result independently.
+
+#### Try interruptible strokes
+
+This planned-task experiment is **off by default** and independent of both combined decisions. In PowerShell set `$env:TOMO_STROKE_BATCH='1'` before `bun run pill --allow`. On macOS use `TOMO_STROKE_BATCH=1 bun run pill --allow`. The existing hands-free opt-in and desktop permissions apply. To roll back, quit, clear the setting (`Remove-Item Env:TOMO_STROKE_BATCH` in PowerShell) and relaunch. A host can use `createComputerTask(instruction, { planning: true, strokeBatch: true })` or explicitly set `strokeBatch: false` to override the environment for that task.
+
+For two to four independent strokes in one pending step, Terra can send these `computer` arguments alone, after a plan, or inside an enabled plan action.
+
+```json
+{"independent_strokes":true,"actions":[
+  {"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120]]}],"expect":{"mode":"same","focused":true}},
+  {"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,150],[160,150]]}]}
+]}
+```
+
+Only use this on one stable foreground canvas with a persistent drawing tool. Each stroke must make sense even if an earlier one leaves no mark. The host checks every path and the original window before input. Each drag has its own release and dispatch. Every intermediate action requires an explicit `same` check. Omit the last check or use `same` again. Missing evidence, contradictions or lost authority block further strokes. A fresh image lets Terra inspect the marks when observation remains authorized. A window check cannot establish the tool, document or pixels. Use separate decisions for dependencies or uncertainty.
+
+Check `run.start.strokeBatch` and `computer.strokes` in a private timeline. Proposed and accepted counts describe validation. Compare execution evidence and the visible result separately. See the [offline tests and host contract](scripts/desktop-bench/hands-free/README.md#compare-interruptible-strokes).
 
 #### Read a hands-free timeline
 

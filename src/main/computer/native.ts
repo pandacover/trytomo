@@ -3,7 +3,7 @@ import { createInterface } from 'node:readline'
 import { TimedOut, within } from '../bounded'
 import {
   unknownVerification, type Action, type Baseline, type Desktop, type DesktopPlatform,
-  type Expectation, type Frame, type Verification
+  type Expectation, type Frame, type StrokePosition, type Verification
 } from './desktop'
 import type { FieldRequest, FieldResult } from './fields'
 import type { PointerPath } from './paths'
@@ -17,6 +17,7 @@ interface Response {
   shortcut?: string
   error?: string
   frame?: Frame | null
+  preflighted?: boolean
   verification?: Verification
   field?: FieldResult
 }
@@ -102,7 +103,9 @@ export async function openNative(
     await close()
     throw error
   }
-  type Request = FieldRequest | (Action & { baseline?: Baseline }) | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }
+  type Request = FieldRequest | (Action & { baseline?: Baseline; stroke?: StrokePosition })
+    | { kind: 'preflight_strokes'; paths: PointerPath['paths'] }
+    | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }
   async function send(action: Request, signal: AbortSignal) {
     signal.throwIfAborted()
     const cancel = () => fail(new Error(`${label} desktop stopped.`))
@@ -117,10 +120,15 @@ export async function openNative(
   return {
     platform,
     onDragRelease(report) { release = report },
-    async perform(action, signal, baseline) {
+    async preflightStrokes(strokes, signal) {
+      const paths = strokes.flatMap(stroke => stroke.paths)
+      const result = await send({ kind: 'preflight_strokes', paths }, signal)
+      if (result.preflighted !== true) throw new Error('Could not confirm the drawing target.')
+    },
+    async perform(action, signal, baseline, stroke) {
       const drag = action.kind === 'drag' || (action.kind === 'pointer_path' && action.mode === 'drag')
       const command = drag && release ? { ...action, reportRelease: true } : action
-      return (await send(baseline ? { ...command, baseline } : command, signal)).frame ?? undefined
+      return (await send({ ...command, baseline, stroke }, signal)).frame ?? undefined
     },
     async waitForUpdate(signal) {
       await send({ kind: 'waitForUpdate' }, signal)

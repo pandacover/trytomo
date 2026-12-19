@@ -11,11 +11,12 @@ export const diagnosticsRoot = () =>
   join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'tomo-computer', 'runs')
 
 type RunEvent = QueryDiagnostic
+  | { event: 'computer.strokes'; status: 'proposed' | 'accepted'; count: number }
   | { event: 'computer.validation'; callId: string; status: 'accepted' }
   | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)
   | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string;
       taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example'; reconnectIdle?: boolean
-      planAction?: boolean; planReply?: boolean }
+      planAction?: boolean; planReply?: boolean; strokeBatch?: boolean }
   | { event: 'decision.invalidate'; previous: number; version: number }
   | { event: 'desktop.access_lost' }
   | { event: 'desktop.release'; outcome: 'posted' | 'failed'; nativeStopToReleaseMs: number | null }

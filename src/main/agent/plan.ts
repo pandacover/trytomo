@@ -37,6 +37,7 @@ interface Experiments {
   platform: DesktopPlatform
   planAction: boolean
   planReply: boolean
+  strokeBatch?: boolean
 }
 
 function example(combined: boolean) {
@@ -78,7 +79,7 @@ Work on the first pending step only. Take a small useful action as soon as safe.
         ...revision.shape,
         // The query separates these before the strict plan check so an
         // invalid action cannot prevent a valid plan from being accepted.
-        ...(options?.planAction && { computer: computerBatch(options.platform).optional() }),
+        ...(options?.planAction && { computer: computerBatch(options.platform, options.strokeBatch).optional() }),
         ...(options?.planReply && { reply: z.string().trim().min(1).optional() })
       }, async ({ version, steps }) => {
         signal.throwIfAborted()

@@ -89,6 +89,7 @@ export const verification = z.object({
 export type Verification = z.infer<typeof verification>
 
 export type Baseline = 'same' | 'transition'
+export type StrokePosition = 'first' | 'next' | 'last'
 
 // Only a legacy exact title can authorize a different window without explicit
 // transition intent. A new predicate without a mode defaults to the same window.
@@ -145,8 +146,10 @@ export function desktopPlatform(host = process.platform, wsl = process.env.WSL_D
 
 export interface Desktop {
   readonly platform: DesktopPlatform
+  /** Validate every sampled point against native window geometry without posting input. */
+  preflightStrokes?(strokes: PointerPath[], signal: AbortSignal): Promise<void>
   /** Capture focus before input only when the check needs a comparison. */
-  perform(action: Action, signal: AbortSignal, baseline?: Baseline): Promise<Frame | void>
+  perform(action: Action, signal: AbortSignal, baseline?: Baseline, stroke?: StrokePosition): Promise<Frame | void>
   /** Wait for the app to process the last input before verifying or capturing. */
   waitForUpdate?(signal: AbortSignal): Promise<void>
   verify?(expect: Expectation, signal: AbortSignal): Promise<Verification>

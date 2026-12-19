@@ -27,5 +27,11 @@ export const inputSchema = (platform?: DesktopPlatform) => z.discriminatedUnion(
 
 export type Input = z.infer<ReturnType<typeof inputSchema>>
 
-export const computerBatch = (platform?: DesktopPlatform) =>
-  z.strictObject({ actions: z.array(inputSchema(platform)).min(1) })
+export const computerBatch = (platform?: DesktopPlatform, strokeBatch = false) =>
+  z.strictObject({
+    actions: z.array(inputSchema(platform)).min(1),
+    ...(strokeBatch && {
+      independent_strokes: z.literal(true).optional().describe(
+        'Only for 2–4 independent single-path drags on one stable canvas in the current step. Require expect.mode "same" between strokes.')
+    })
+  })
