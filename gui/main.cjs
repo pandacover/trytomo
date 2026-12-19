@@ -120,7 +120,16 @@ async function windowCommand(command) {
   return command === 'done' && native('done')
 }
 
-let accounts, settings
+let accounts, settings, nextResumeId = 0
+
+// Bind both Resume controls to the exact state shown. A mouse press or
+// an open menu can outlive a pause, even through another takeover.
+function resume(resumeId) {
+  if (!resumeId || resumeId !== state?.resumeId || settings) return
+  delete state.resumeId
+  act('resume')
+}
+
 function revealAccounts() {
   // An open settings window blocks capture even when it is minimized.
   // focus() alone can leave it invisible.
@@ -154,6 +163,10 @@ async function showAccounts() {
       devTools: false, spellcheck: false
     }
   })
+  if (state?.resumeId) {
+    delete state.resumeId
+    pill.webContents.send('state', state)
+  }
   protect(win)
   win.webContents.on('context-menu', (_, params) => {
     if (params.isEditable) Menu.buildFromTemplate([{ role: 'paste' }]).popup({ window: win })
@@ -195,6 +208,9 @@ process.on('message', message => {
     }
     const wasEditing = !!state?.editing
     state = message.state
+    if (!settings && !state.editing && !state.busy && ['paused', 'takeover'].includes(state.phase)) {
+      state.resumeId = ++nextResumeId
+    }
     if (wasEditing !== state.editing) layout()
     pill.webContents.send('state', state)
     if (!settings && (state.question || state.transcript || state.error || state.reply)) {
@@ -233,6 +249,7 @@ async function start() {
   ipcMain.on('action', (event, action, text) => {
     if (!from(event, pill, 'index.html')) return
     if (settings && action !== 'stop') return revealAccounts()
+    if (action === 'resume') return resume(text)
     if (action === 'quit') return shutdown()
     if (action === 'draft' || action === 'submit') {
       if (typeof text === 'string') act(action, text)
@@ -240,7 +257,6 @@ async function start() {
   })
   pill.webContents.on('context-menu', () => {
     const shown = state
-    const canResume = !settings && !shown?.editing && !shown?.busy && ['paused', 'takeover'].includes(shown?.phase)
     const hint = settings ? 'Close Accounts to use Tomo'
       : shown?.shortcut ? 'Hold ' + shown.shortcut + ' to speak' : 'Click to type'
     Menu.buildFromTemplate([
@@ -253,9 +269,7 @@ async function start() {
           act(reviewVoice ? 'review-on' : 'review-off')
         } },
       { label: 'Pause', enabled: ['thinking', 'working', 'waiting'].includes(shown?.phase), click: () => act('pause') },
-      { label: 'Resume', enabled: canResume, click: () => {
-        if (canResume && shown === state && !settings) act('resume')
-      } },
+      { label: 'Resume', enabled: !!shown?.resumeId, click: () => resume(shown?.resumeId) },
       { label: 'Stop', click: () => act('stop') }, { type: 'separator' },
       { label: 'Quit Tomo', click: () => shutdown() }
     ]).popup({ window: pill })

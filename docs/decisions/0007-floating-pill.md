@@ -38,7 +38,11 @@ The files can reveal private desktop contents and conversation text. Print the d
 
 ## Four visual states · 2026-12-19
 
-Keep the host phases for steering and project them onto one transparent 70 × 46 window. The original logo means idle. A quiet waveform invites an answer to the center question and responds to audio only during an accepted hold. Transcription, thinking and desktop actions share a travelling wave. Pause and takeover share two still bars. The native context menu keeps Pause, Resume and Stop available without moving the click target. Only the editor expands the window.
+Keep the host phases for steering and project them onto one transparent 70 × 46 window. The original logo means idle. A quiet waveform invites an answer to the center question and responds to audio only during an accepted hold. Transcription, thinking and desktop actions share a travelling wave. Pause and takeover share two still bars on the left for typing a correction and a play triangle on the right for explicit Resume. The native context menu retains Pause, Resume and Stop. Only the editor expands the window.
+
+Moving the pointer toward the mark can itself interrupt work. Require a fresh activation of the triangle and bind it and the menu to the same displayed pause. A press from an earlier state cannot authorize a later attempt. Both controls use the existing foreground checks and fresh observation.
+
+In isolated Linux Electron a simulated takeover resumed from the triangle and a subsequent pause resumed from the menu, each with a fresh simulated observation. On a private Windows desktop, synthetic clicks on the triangle and bars sent Resume and Edit respectively. The window stayed at 70 × 46 without taking focus. A press across two pauses and the second click of a double-click across Resume and work sent no additional action.
 
 Each transition starts at the shape already on screen. A brief empty idle update can interrupt a sequence of actions, so the renderer waits up to 140 ms before folding the wave back into the logo. A reply, error, question, new hold or takeover bypasses that wait. This changes presentation only. The host handles input and cancellation immediately. Reduced motion skips interpolation and freezes the processing wave.
 

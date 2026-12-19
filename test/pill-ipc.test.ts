@@ -27,7 +27,11 @@ async function electronHost() {
     sizes: number[][] = []
     webContents = Object.assign(new EventEmitter(), {
       mainFrame: { url: '' },
-      setWindowOpenHandler() {}, send() {},
+      resumeId: undefined as number | undefined,
+      setWindowOpenHandler() {},
+      send(channel: string, value: { resumeId?: number }) {
+        if (channel === 'state') this.resumeId = value.resumeId
+      },
       session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }
     })
     constructor() { super(); windows.push(this) }
@@ -106,6 +110,46 @@ test('Electron keeps passive bounds, hides empty captions once and rejects stale
   show('paused', { editing: true, transcript: 'Change it' })
   show('paused')
   expect(pill.sizes).toEqual([[70, 46], [518, 58], [70, 46]])
+})
+
+test('the play button and menu share one Resume for the displayed pause only', async () => {
+  const { pill, overlay, show, item, ipcMain, actions, host } = await electronHost()
+  const sender = pill.webContents
+  const click = (id?: number, source = sender) =>
+    ipcMain.emit('action', { sender: source, senderFrame: source.mainFrame }, 'resume', id)
+  show('paused')
+  const old = sender.resumeId
+  expect(old).toBeGreaterThan(0)
+  for (const phase of ['idle', 'waiting', 'working', 'listening', 'thinking', 'finishing']) {
+    show(phase)
+    expect(sender.resumeId).toBeUndefined()
+    click(old)
+  }
+  for (const phase of ['paused', 'takeover']) {
+    for (const blocked of [{ editing: true }, { busy: true }]) {
+      show(phase, blocked)
+      expect(sender.resumeId).toBeUndefined()
+      click()
+    }
+    show(phase)
+    const current = sender.resumeId
+    const menu = item('Resume')
+    click(old)
+    click(current, overlay.webContents)
+    expect(item('Resume').enabled).toBe(true)
+    click(current)
+    click(current)
+    menu.click()
+    expect(item('Resume').enabled).toBe(false)
+  }
+  expect(actions).toEqual(['resume', 'resume'])
+  show('paused')
+  const beforeSettings = sender.resumeId
+  host.emit('message', { showAccounts: true })
+  await Bun.sleep(0)
+  expect(sender.resumeId).toBeUndefined()
+  click(beforeSettings)
+  expect(actions).toEqual(['resume', 'resume'])
 })
 
 test('Accounts reopens a hidden or minimized window from the menu and the mark', async () => {

@@ -43,7 +43,7 @@ button:focus-visible { outline: 2px solid var(--peach); outline-offset: -2px; }
 button:active:enabled { opacity: .7; }
 button:disabled { opacity: .5; cursor: default; }
 button svg { width: 16px; height: 16px; flex: none; }
-button :where(svg:not(#mark)) path {
+button :where(svg:not(#mark, #play)) path {
   fill: none;
   stroke: currentColor;
   stroke-width: 1.65;
@@ -61,8 +61,8 @@ button :where(svg:not(#mark)) path {
 #stop { color: #ffaea5; background: #ff797920; }
 #stop:hover { background: #ffb3ab; color: #5d1919; }
 
-/* A single transparent button covers the entire compact window. */
-#edit {
+/* Keep the drawing anchored as the two paused controls split the hit area. */
+#edit, #resume {
   width: 100%;
   height: 100vh;
   border-radius: 0;
@@ -71,14 +71,46 @@ button :where(svg:not(#mark)) path {
 }
 #edit:disabled, #edit:active { opacity: 1; }
 #mark {
+  position: absolute;
+  left: 0;
   width: 70px;
   height: 46px;
+  pointer-events: none;
+}
+#mark, #play {
   stroke: #1a1815;
   stroke-width: 2;
   stroke-linejoin: round;
   paint-order: stroke fill;
   filter: drop-shadow(0 1px 1px #0006);
 }
+#resume {
+  position: absolute;
+  right: 0;
+  width: 50%;
+  justify-content: flex-start;
+  padding-left: 2px;
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 160ms, visibility 160ms;
+}
+#pill[data-paused="true"] #edit { width: 50%; }
+#pill[data-paused="true"] #resume {
+  visibility: visible;
+  pointer-events: auto;
+  opacity: 1;
+  /* A takeover can happen while the pointer is already over the mark. */
+  transition: opacity 300ms ease-out, pointer-events 140ms step-end allow-discrete;
+}
+#play {
+  transform: translateX(16px);
+  transition: transform 490ms ease-in-out;
+}
+#pill[data-paused="true"] #play { transform: none; }
+#resume:disabled #play { opacity: .45; }
+#resume:enabled:hover #play { fill: var(--peach); }
+#resume:enabled:active #play { opacity: .7; }
 #label {
   position: absolute;
   width: 1px;
@@ -152,5 +184,5 @@ button :where(svg:not(#mark)) path {
 #reply, #error { font-size: .9em; }
 #error { color: #ffb5ad; }
 @media (prefers-reduced-motion: reduce) {
-  *, #caption { transition: none; }
+  * { transition: none !important; }
 }

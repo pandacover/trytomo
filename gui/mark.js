@@ -72,7 +72,8 @@ function animateMark(svg, reduced, describe) {
     }
     current = logo.map((face, i) => {
       let target = face
-      if (morph === 'paused') target = bar(i < 3 ? -10 : 10, 12, 43)
+      // Leave the right half of the compact window for the Resume button.
+      if (morph === 'paused') target = bar(i < 3 ? -37 : -14, 11, 35)
       if (morph === 'processing') {
         const wave = (1 + Math.cos(angle - i * .92)) / 2
         target = bar((i - 2.5) * 14, 9, 11 + 30 * wave * wave, .46 + .54 * wave)

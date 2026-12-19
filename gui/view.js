@@ -10,6 +10,7 @@ else showOverlay()
 function showPill() {
   const pill = element('pill')
   const edit = element('edit')
+  const resume = element('resume')
   const draft = element('draft')
   const editor = element('editor')
   const submit = element('submit')
@@ -20,19 +21,40 @@ function showPill() {
       : morph === 'paused' ? 'Paused'
       : phase === 'waiting' ? 'Answer & resume' : levels.length ? 'Listening' : 'Opening mic'
     if (status.textContent !== label) status.textContent = label
+    const type = question ? 'Click to answer' : morph === 'paused' ? 'Type a correction' : 'Click to type'
     const hint = phase === 'listening' || phase === 'finishing' ? 'Esc to cancel'
-      : (question ? 'Click to answer' : 'Click to type') + (shortcut ? ' or hold ' + shortcut + ' to speak' : '')
+      : type + (shortcut ? ' or hold ' + shortcut + ' to speak' : '')
     const name = label + '. ' + hint + '. Right-click for task controls and Accounts'
     if (edit.getAttribute('aria-label') !== name) edit.setAttribute('aria-label', name)
   })
 
-  // A press during capture can release after the editor becomes available.
-  // Keyboard and assistive activations have no preceding pointer event.
-  let pressed = false
-  edit.onpointerdown = () => { pressed = !edit.disabled }
-  edit.onclick = event => {
-    if (!edit.hidden && !edit.disabled && (!event.detail || pressed)) ui.send('edit')
-    pressed = false
+  // A press can outlive its control. A double-click on Resume can also
+  // land on Edit as work starts. Assistive clicks have detail zero.
+  let resumeId, pressed, resumed = false
+  pill.onmousedown = event => {
+    // A new click sequence can start in the gap while the triangle appears.
+    if (event.detail === 1) resumed = false
+  }
+  for (const button of [edit, resume]) {
+    button.onpointerdown = () => { pressed = button.disabled ? undefined : button }
+    button.onpointercancel = () => { pressed = undefined }
+    button.onclick = event => {
+      const valid = !event.detail || pressed === button
+      pressed = undefined
+      if (!valid || button.hidden || button.disabled) return
+      if (event.detail > 1 && resumed) return
+      resumed = button === resume && event.detail > 0
+      if (button === edit) ui.send('edit')
+      else ui.send('resume', resumeId)
+    }
+  }
+  // Space activates a native button on release, possibly on a later pause.
+  resume.onkeydown = event => {
+    if (event.repeat) event.preventDefault()
+    else if (event.key === ' ') pressed = resume
+  }
+  resume.onkeyup = event => {
+    if (event.key === ' ' && pressed !== resume) event.preventDefault()
   }
   for (const action of ['cancel', 'stop']) {
     element(action).onclick = () => ui.send(action)
@@ -72,9 +94,13 @@ function showPill() {
 
     updateMark(state)
     pill.dataset.editing = String(editing)
+    pill.dataset.paused = String(paused && !editing)
     edit.hidden = editing
     edit.disabled = phase === 'listening' || phase === 'finishing'
-    if (editing || edit.disabled) pressed = false
+    if (editing || edit.disabled || pressed === resume && resumeId !== state.resumeId) pressed = undefined
+    resumeId = state.resumeId
+    resume.disabled = !resumeId
+    resume.hidden = editing
     element('stop').hidden = !editing || !(active || busy)
     element('cancel').hidden = !editing
     editor.hidden = !editing

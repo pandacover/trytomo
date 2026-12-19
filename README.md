@@ -229,12 +229,12 @@ The mark stays in one spot. Right-click it for **Pause**, **Resume**, **Stop**, 
 | Three angled shapes | Tomo is idle. Click to type. |
 | Waveform | A question in the center means Tomo is waiting for your answer. Click to type or hold the voice shortcut to speak. Waiting alone never opens the microphone. The bars respond to your voice during a hold. |
 | Flowing bars | Tomo is transcribing, thinking or working. The wave continues as the activity changes. |
-| Two still bars | You paused Tomo or took over. Check the app before choosing **Resume**. |
+| Two bars and a play triangle | You paused Tomo or took over. Click the bars to type a correction. Check the target app, then click the triangle to **Resume**. |
 
 In the editor, Enter submits and Esc cancels. Tomo tries to restore the previous window on Windows or app on macOS. If the target changed or focus could not be confirmed, check the foreground and retry. The center overlay passes clicks through. It shows the current question with your draft beneath it. Submit an answer to record it against that question and continue with a fresh observation. An ordinary model reply ends this interaction. The next instruction starts a new task.
 
 - **During work**, hold the voice shortcut to interrupt. Release to submit the correction and continue after the previous helper closes and the desktop is observed again. Keep the pointer still and release all keys. Esc cancels the pending utterance. An interrupted task stays paused after cancellation.
-- **Pause** keeps the task. **Physical takeover** by mouse movement or a key also yields immediately. Moving toward the pill to type can itself cause takeover. Type or speak a correction in either state, then choose **Resume**. If the shortcut cannot be matched to the interruption, Tomo also waits for Resume. Review any partial edits first.
+- **Pause** keeps the task. **Physical takeover** by mouse movement or a key also yields immediately. Moving toward the pill to type can itself cause takeover. Type or speak a correction in either state, then choose **Resume**. The triangle is dim while the previous attempt finishes closing or Accounts is open. If the shortcut cannot be matched to the interruption, Tomo also waits for Resume. Review any partial edits first.
 - **Stop** ends the task locally, even while transcription or a model response is pending. Already dispatched input may still arrive. To quit, right-click the mark and choose **Quit Tomo** or press Ctrl+C in the launching terminal. There is no auto-start. Quitting discards the task and releases helpers. Each attempt has a five-minute timeout.
 
 ### Enable ElevenLabs push-to-talk

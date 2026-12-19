@@ -149,3 +149,54 @@ test('changing reduced motion stops flow, keeps current voice feedback and skips
   show('idle', { reply: 'Done.' })
   expect(step(600)).toMatchObject({ path: original, pending: 0 })
 })
+
+test('the triangle needs a fresh activation and the pause bars still open corrections', () => {
+  const actions: unknown[][] = []
+  let update!: (state: object) => void
+  const tomo = {
+    surface: 'pill',
+    onState(callback: typeof update) { update = callback },
+    send(...args: unknown[]) { actions.push(args) }
+  }
+  const button = () => ({
+    disabled: false, onpointerdown() {}, onclick(_: { detail: number }) {},
+    onkeydown(_: { key: string }) {}, onkeyup(_: { key: string, preventDefault(): void }) {}
+  })
+  const pill = { dataset: {}, onmousedown(_: { detail: number }) {} }
+  const edit = button(), resume = button()
+  const elements = new Map<string, object>([['pill', pill], ['edit', edit], ['resume', resume]])
+  runInNewContext(readFileSync(new URL('../gui/view.js', import.meta.url), 'utf8'), {
+    window: { tomo, addEventListener() {} }, matchMedia() {}, animateMark: () => () => {},
+    document: { getElementById: (id: string) => elements.get(id) ?? {} }
+  })
+  update({ phase: 'working' })
+  expect(resume.disabled).toBe(true)
+  edit.onpointerdown()
+  update({ phase: 'takeover', resumeId: 1 })
+  resume.onclick({ detail: 1 })
+  resume.onpointerdown()
+  update({ phase: 'paused', resumeId: 2 })
+  resume.onclick({ detail: 1 })
+  resume.onkeydown({ key: ' ' })
+  update({ phase: 'paused', resumeId: 3 })
+  let prevented = false
+  resume.onkeyup({ key: ' ', preventDefault() { prevented = true } })
+  expect(prevented).toBe(true)
+  expect(actions).toEqual([])
+  edit.onpointerdown()
+  edit.onclick({ detail: 1 })
+  resume.onpointerdown()
+  resume.onclick({ detail: 1 })
+  update({ phase: 'thinking' })
+  edit.onpointerdown()
+  edit.onclick({ detail: 2 })
+  update({ phase: 'takeover', resumeId: 4 })
+  // An early click on the gap starts a new sequence. Its retry can be
+  // the first valid click on the triangle despite a click count of two.
+  pill.onmousedown({ detail: 1 })
+  resume.onpointerdown()
+  resume.onclick({ detail: 2 })
+  update({ phase: 'paused', resumeId: 5 })
+  resume.onclick({ detail: 0 })
+  expect(actions).toEqual([['edit'], ['resume', 3], ['resume', 4], ['resume', 5]])
+})
