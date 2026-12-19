@@ -115,3 +115,20 @@ The two controls used 98,411 total tokens, omitted paths twice and issued nine s
 - Log only counts and fixed proposal stages in `computer.strokes`. Existing private diagnostics can still include screenshots and model replies. Use [matched scoring](../../scripts/desktop-bench/hands-free/README.md#compare-interruptible-strokes) to distinguish proposals, acceptance, actual dispatches and exact pixels.
 
 **WSL evidence.** Six scripted runs matched all pixels with three separate dispatches each. Batching the last two bars in one unchanged step saved one request in each pair, from eight to seven with separate calls, six to five with paired calls and five to four with both combined options. [Pill tests](../../test/hands-free.test.ts) cover interrupted dispatch, wait and verification, manual repair and explicit Resume. [Failure tests](../../test/stroke-batch.test.ts) cover invalid tails, lost scope, contradictory or incomplete evidence and partial input. PowerShell compiled the [Windows helper](../../test/windows.test.ts) against simulated input and exercised late geometry and focus changes and distinct releases. The [protocol test](../../test/macos.test.ts) uses a simulated helper. Swift and the macOS SDK were unavailable. These scripts establish neither live adoption nor native latency. Same-window content changes and races after the last check remain possible. Measure interruptions, visible outcomes and cost before reconsidering defaults.
+
+### Windows interruptible strokes pilot
+
+On `d38a2d7`, native Windows Bun ran four sequential trials with live Terra Medium through Tomo’s existing sign-in. Each trial used a 640 × 400 in-memory synthetic canvas. The initial request specified all three independent bars. The [Phase 2 pilot](#windows-combined-decisions-pilot) introduced guidance after the first stroke, so compare timings only within this pilot.
+
+A enabled both Phase 2 options (`TOMO_PLAN_ACTION=1` and `TOMO_PLAN_REPLY=1`). B added `TOMO_STROKE_BATCH=1`. The table shows run order and elapsed seconds from each trial’s start.
+
+| Trial | Settings | Model requests | Exact pixels (s) | Final reply (s) |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | A | 7 | 12.226 | 18.579 |
+| 2 | B | 2 | 5.606 | 8.718 |
+| 3 | B | 2 | 4.275 | 6.866 |
+| 4 | A | 4 | 8.467 | 11.915 |
+
+All four trials matched every target pixel and returned a final reply. In both B trials, Terra proposed all three strokes in one batch and the synthetic desktop confirmed both intermediate same-window checks.
+
+All 21 synthetic controls passed. One deliberately shifted a stroke by one pixel and reproduced a false success claim, showing why the harness checks pixels independently of the reply. Two trials per setting on this canvas cannot establish general performance or support a change to defaults. The pilot measured neither native desktop interruption latency nor live microphone latency.
