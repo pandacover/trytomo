@@ -14,8 +14,11 @@ function showPill() {
   const draft = element('draft')
   const editor = element('editor')
   const submit = element('submit')
-  const wave = element('wave')
-  for (let i = 0; i < 16; i++) wave.append(document.createElement('i'))
+  // Fold back in place on release. Never defer another state (e.g. a
+  // reviewed transcript that needs immediate keyboard focus).
+  const updateMark = animateMark(element('mark').firstElementChild, reduced, () => {
+    if (pill.dataset.phase === 'finishing') pill.dataset.bare = 'false'
+  })
 
   // Measure the contents independently of the clipping mask. Reserve the larger
   // window during a morph, then release the transparent area for desktop clicks.
@@ -89,24 +92,20 @@ function showPill() {
     const detail = phase === 'working' ? activity : ''
     const prompt = question ? 'Your answer' : active ? 'Add a correction' : 'Ask Tomo'
 
+    const split = updateMark(recording && levels.length ? levels : null)
+    const idle = phase === 'idle' && !editing && !busy && !active
+    pill.dataset.bare = String(idle || recording || phase === 'finishing' && split > 0)
     pill.dataset.phase = phase
     pill.dataset.editing = String(editing)
     if (element('label').textContent !== label) element('label').textContent = label
     element('activity').textContent = detail
     element('activity').hidden = !detail
-    wave.hidden = !recording
-    if (recording) {
-      // Preserve peaks when reducing the microphone history to 16 bars.
-      for (let i = 0; i < wave.children.length; i++) {
-        const from = levels.length - (wave.children.length - i) * 2
-        const level = Math.max(levels[from] || 0, levels[from + 1] || 0)
-        wave.children[i].style.transform = 'scaleY(' + (.12 + .88 * level) + ')'
-      }
-    }
     edit.hidden = editing
     edit.disabled = voice
-    edit.title = voice ? 'Esc to cancel' : 'Click to type' + (shortcut ? ' or hold ' + shortcut + ' to speak' : '')
-    edit.setAttribute('aria-label', [label, detail, edit.title].filter(Boolean).join('. '))
+    const hint = voice ? 'Esc to cancel'
+      : 'Click to type' + (shortcut ? ' or hold ' + shortcut + ' to speak' : '') + '. Right-click for Accounts'
+    const name = [label, detail, hint].filter(Boolean).join('. ')
+    if (edit.getAttribute('aria-label') !== name) edit.setAttribute('aria-label', name)
     element('pause').hidden = editing || !active || !['thinking', 'working'].includes(phase)
     element('resume').hidden = editing || !paused
     element('resume').disabled = busy

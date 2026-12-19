@@ -1,7 +1,7 @@
 const endpoint = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime' +
   '?model_id=scribe_v3_live&audio_format=pcm_16000&commit_strategy=manual&enable_logging=false'
 const bytesPerSecond = 16000 * 2
-const connectionError = 'Could not connect to ElevenLabs. Check your network and ELEVENLABS_API_KEY, or type instead.'
+const connectionError = 'Could not connect to ElevenLabs. Check your network and the key in Accounts, or type instead.'
 
 type Socket = Pick<WebSocket, 'onmessage' | 'onerror' | 'onclose' | 'send' | 'close' | 'bufferedAmount'> &
   Partial<Pick<WebSocket, 'terminate'>>
@@ -25,7 +25,7 @@ export function parseKeyterms(raw: string | undefined): string[] {
 // Never forward server messages, transport diagnostics or close reasons to the UI.
 function failure(type: string) {
   switch (type) {
-    case 'auth_error': return 'Check ELEVENLABS_API_KEY and its speech-to-text access, then restart Tomo.'
+    case 'auth_error': return 'Check the ElevenLabs key in Accounts and its speech-to-text access.'
     case 'unaccepted_terms': return 'Review the Scribe terms in the ElevenLabs dashboard before using voice.'
     case 'quota_exceeded': return 'Check your ElevenLabs quota or click to type.'
     case 'rate_limited': case 'commit_throttled': case 'resource_exhausted': case 'queue_overflow':

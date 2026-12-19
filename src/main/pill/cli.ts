@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
-import { computerAccount, ensureLogin, type ComputerAuth } from '../computer/auth'
+import { Accounts, type AccountOptions } from './accounts'
 import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
 import { Pill, type PillPorts } from './controller'
@@ -16,9 +16,10 @@ const help = `Usage: bun run pill (--look | --allow) [--voice] [--shortcut chord
 Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
 in ANY focused app. Instructions, final transcripts, screenshots and results go to OpenAI.
---voice streams push-to-talk audio to ElevenLabs (usage may be billed). Set ELEVENLABS_API_KEY
-in the host environment. Without both, only typing is enabled. Optional TOMO_VOICE_KEYTERMS
-sends comma-separated vocabulary hints to ElevenLabs at additional cost.
+Right-click the logo for Accounts to sign in with ChatGPT or set up ElevenLabs.
+Enable voice there or use --voice with a saved key or ELEVENLABS_API_KEY.
+Push-to-talk streams audio to ElevenLabs (usage may be billed). TOMO_VOICE_KEYTERMS
+sends comma-separated vocabulary hints at additional cost.
 Right-click for voice review or Quit, or press Ctrl+C here. See README for setup.`
 
 // Windows Electron can print a blank line before main runs and expose stdin
@@ -40,30 +41,37 @@ const response = z.union([
     'review-on', 'review-off', 'pause', 'resume', 'stop']) }),
   z.strictObject({ action: z.enum(['down', 'quit']), text: z.string().optional() }),
   z.strictObject({ action: z.enum(['draft', 'submit']), text: z.string() }),
+  z.strictObject({ action: z.enum(['accounts-open', 'accounts-close', 'shortcut-error']) }),
+  z.strictObject({ account: z.enum(['sign-in', 'cancel-login', 'remove-key', 'voice-on', 'voice-off']) }),
+  z.strictObject({ account: z.literal('save-key'), value: z.string() }),
   z.strictObject({ action: z.literal('pcm'), token, data: z.string() }),
   z.strictObject({ action: z.literal('drained'), token }),
   z.strictObject({ action: z.literal('mic-error'), token, text: z.string() })
 ])
 
-async function launch(auth: ComputerAuth, signal: AbortSignal, dir: string, input: boolean,
-  electron: string, speechKey: string | undefined, keyterms: string[], mode: string) {
-  const recognize: Recognize | undefined = speechKey ? emit => new Scribe(speechKey, emit, { keyterms }) : undefined
+async function launch(options: AccountOptions, dir: string, input: boolean,
+  electron: string, keyterms: string[], mode: string) {
+  const { signal } = options
+  let accounts: Accounts
+  // Read the current key on the first frame of each accepted hold.
+  const recognize: Recognize = emit => new Scribe(accounts.speechKey!, emit, { keyterms })
   signal.throwIfAborted()
   const mac = process.platform === 'darwin'
-  const shortcut = !recognize ? '' : mode === 'f8' ? 'F8' : mac ? 'Control + Option' : 'Ctrl + Alt'
-  const window = spawnPill(electron, ['--user-data-dir=' + dir, gui, recognize ? mode : 'off'])
+  const shortcut = mode === 'f8' ? 'F8' : mac ? 'Control + Option' : 'Ctrl + Alt'
+  const window = spawnPill(electron, ['--user-data-dir=' + dir, gui, mode])
   process.env.TOMO_PILL_PID = String(window.pid)
   return connect(window, recognize, signal, shortcut, () => ({
-    auth, model: process.env.TOMO_MODEL?.trim() || undefined, sessionsDir: dir,
+    auth: accounts.auth!, model: process.env.TOMO_MODEL?.trim() || undefined, sessionsDir: dir,
     signal: AbortSignal.any([signal, AbortSignal.timeout(300_000)]),
     permissions: { screenshots: true, input },
     checkTarget: () => !signal.aborted,
     open: mac ? take => openMac(take, input) : openWindows
-  }))
+  }), changed => accounts = new Accounts(options, changed), keyterms.length)
 }
 
 export async function connect(window: ChildProcess, recognize: Recognize | undefined,
-  signal: AbortSignal, shortcut: string, request: PillPorts['request']) {
+  signal: AbortSignal, shortcut: string, request: PillPorts['request'],
+  setup?: (changed: () => void) => Accounts, keyterms = 0) {
   let count = 0
   let ready = false
   let closed = false
@@ -76,27 +84,49 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     (capture, token) => write({ capture, token }),
     (token, kind, text) => pill.speech(token, kind, text),
     (token, level) => pill.level(token, level))
+  let settings = false
+  const accounts = setup?.(publish)
+  let authorized = false
+  function publish() {
+    if (!accounts || !ready) return
+    // An expired sign-in invalidates pending entries as well as task history.
+    if (authorized && !accounts.auth) pill.stop(accounts.status.error)
+    authorized = !!accounts.auth
+    write({ accounts: { ...accounts.status, shortcut, keyterms } })
+    pill.setShortcut(accounts.auth && accounts.speechKey ? shortcut : '')
+  }
+  async function openAccounts() {
+    if (settings || !accounts) return
+    settings = true
+    // Wait for desktop teardown before exposing any credential entry.
+    await pill.suspendForSettings()
+    if (!ready) return
+    publish()
+    write({ showAccounts: true })
+  }
   const pill: Pill = new Pill({
-    shortcut,
+    shortcut: accounts ? '' : shortcut,
     request,
     audio(command, id) { voice?.command(command, id) },
     display(state) { if (ready) write({ state }) },
-    window(command) {
-      if (!ready) return Promise.resolve(false)
-      const id = ++count
-      return new Promise<boolean>(resolve => {
-        const timeout = setTimeout(() => { pending.delete(id); resolve(false) }, 5000)
-        pending.set(id, ok => { clearTimeout(timeout); pending.delete(id); resolve(ok) })
-        write({ id, command })
-      })
-    }
+    window: commandWindow
   })
+  function commandWindow(command: Parameters<PillPorts['window']>[0]) {
+    if (!ready) return Promise.resolve(false)
+    const id = ++count
+    return new Promise<boolean>(resolve => {
+      const timeout = setTimeout(() => { pending.delete(id); resolve(false) }, 5000)
+      pending.set(id, ok => { clearTimeout(timeout); pending.delete(id); resolve(ok) })
+      write({ id, command })
+    })
+  }
   function quit(message?: string) {
     if (closed) return
     closed = true
     if (message) done.reject(new Error(message))
     else done.resolve()
     ready = false
+    accounts?.cancel()
     pill.stop()
     for (const complete of pending.values()) complete(false)
   }
@@ -118,11 +148,36 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
       if (ready) return quit('Unexpected second ready message from the pill.')
       ready = true
       pill.render()
-      console.log('Tomo ready. Click to type.' + (shortcut ? ' Hold ' + shortcut + ' to speak.' : '') + ' Right-click to quit.')
+      console.log('Tomo ready. Click to type or right-click for Accounts, voice review and Quit.')
+      publish()
+      if (accounts) void accounts.init().then(() => {
+        if (accounts.status.error) console.warn(accounts.status.error)
+      }).catch(() => quit('Could not initialize Accounts.'))
       return
     }
     if (!ready) return quit('Unexpected message before the pill was ready. Check the GUI installation.')
     if ('id' in message) return pending.get(message.id)?.(message.ok)
+    if ('account' in message) {
+      if (!settings || !accounts) return
+      return void accounts.action(message.account, 'value' in message ? message.value : undefined)
+    }
+    if (message.action === 'accounts-open') return void openAccounts()
+    if (message.action === 'accounts-close') {
+      settings = false
+      accounts?.cancel()
+      pill.render()
+      return
+    }
+    if (message.action === 'shortcut-error') {
+      if (!settings) console.warn('Voice shortcut unavailable. Check permissions in Accounts.')
+      return void accounts?.action('shortcut-error')
+    }
+    if (settings && message.action !== 'stop' && message.action !== 'pause') {
+      // A physical edge can race the settings window being shown.
+      if (message.action === 'down') void commandWindow('done')
+      return
+    }
+    if (accounts && !accounts.auth && ['edit', 'resume'].includes(message.action)) return void openAccounts()
     switch (message.action) {
       case 'pcm': return voice?.receive(message.action, message.token, message.data)
       case 'drained': return voice?.receive(message.action, message.token)
@@ -161,14 +216,18 @@ async function main() {
   if (values.help) return console.log(help)
   if (values.look === values.allow || !['chord', 'f8'].includes(values.shortcut)) throw new Error(help)
   if (!['win32', 'darwin'].includes(process.platform)) throw new Error('Run the pill from native Windows or macOS. The terminal runner also supports WSL.')
-  // Only the Bun host holds this credential. Remove it before auth or any
-  // helper (including Electron's installer) can inherit the environment.
-  const speechKey = values.voice ? process.env.ELEVENLABS_API_KEY?.trim() : undefined
+  // Strip host secrets before spawning any helper, including the installer.
+  const apiKey = values['api-key'] ? process.env.OPENAI_API_KEY?.trim() : undefined
+  const speechKey = process.env.ELEVENLABS_API_KEY?.trim()
+  delete process.env.OPENAI_API_KEY
   delete process.env.ELEVENLABS_API_KEY
-  const keyterms = parseKeyterms(speechKey ? process.env.TOMO_VOICE_KEYTERMS : undefined)
+  if (values['api-key'] && !apiKey) throw new Error('Set OPENAI_API_KEY or omit --api-key to use ChatGPT.')
+  let keyterms: string[] = []
+  let voiceError: string | undefined
+  try { keyterms = parseKeyterms(process.env.TOMO_VOICE_KEYTERMS) }
+  catch (error) { voiceError = (error as Error).message }
   delete process.env.TOMO_VOICE_KEYTERMS
   if (keyterms.length) console.warn('Voice vocabulary enabled. ElevenLabs charges extra for keyterms.')
-  if (values.voice && !speechKey) console.warn('ELEVENLABS_API_KEY is missing. Voice is off. Click the pill to type.')
   let electron: string
   try { electron = require(join(gui, 'node_modules/electron')) }
   catch { throw new Error('Install the pill first with bun install --cwd gui --frozen-lockfile.') }
@@ -179,17 +238,8 @@ async function main() {
   process.on('SIGTERM', abort)
   const dir = await mkdtemp(join(tmpdir(), 'tomo-pill-'))
   try {
-    let auth: ComputerAuth
-    if (values['api-key']) {
-      const key = process.env.OPENAI_API_KEY?.trim()
-      if (!key) throw new Error('Set OPENAI_API_KEY or omit --api-key to use ChatGPT.')
-      auth = { kind: 'apiKey', key }
-    } else {
-      const account = await computerAccount()
-      await ensureLogin(account, stop.signal)
-      auth = { kind: 'login', account }
-    }
-    await launch(auth, stop.signal, dir, !!values.allow, electron, speechKey, keyterms, values.shortcut)
+    await launch({ apiKey, speechKey, voiceError, voice: !!values.voice, signal: stop.signal },
+      dir, !!values.allow, electron, keyterms, values.shortcut)
   } finally {
     abort()
     await rm(dir, { recursive: true, force: true, maxRetries: 3 })

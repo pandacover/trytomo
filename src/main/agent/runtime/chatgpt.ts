@@ -411,6 +411,7 @@ export const signIn = async (
   callback.catch(() => {})
 
   try {
+    if (o.signal?.aborted) throw err('aborted', 'Sign-in was cancelled.')
     // A browser launch that never returns can't hold sign-in past its timeout or a cancel.
     const cb = await Promise.race([Promise.resolve(deps.openExternal(url)).then(() => callback), callback])
     cleanup()

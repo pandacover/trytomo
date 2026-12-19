@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Effect } from 'effect'
 import { makeChatGpt } from '../src/main/services/ChatGpt'
+import { Accounts } from '../src/main/pill/accounts'
 import { desktopPlatform } from '../src/main/computer/desktop'
 import { ensureLogin, profileCipher, windowsCipher } from '../src/main/computer/auth'
 import { useTempDirs } from './kit'
@@ -189,6 +190,86 @@ test('cancelling computer sign-in leaves the profile signed out', async () => {
   expect(tokenRequests).toHaveLength(0)
 })
 
+function pillAccount(deps: AuthDeps) {
+  const file = join(tempDir(), 'chatgpt.json')
+  const cipher = profileCipher(randomBytes(32))
+  const load = () => makeChatGpt(file, cipher, deps)
+  const signal = new AbortController().signal
+  const history: string[] = []
+  const open = () => {
+    const accounts = new Accounts({ signal, voice: false }, () => history.push(JSON.stringify(accounts.status)), {
+      account: async () => load(),
+      secrets: { get: async () => null, set: async () => {}, delete: async () => false }
+    })
+    return accounts
+  }
+  return { open, history, load }
+}
+
+test('pill sign-in is explicit, persists the protected account and supports text without voice', async () => {
+  const b = browser()
+  const { open, history } = pillAccount(deps(b.openExternal))
+  const accounts = open()
+  await accounts.init()
+  expect(accounts.status.chat).toBe('out')
+  expect(accounts.auth).toBeUndefined()
+  expect(b.seen).toHaveLength(0)
+  const pending = accounts.action('sign-in')
+  expect(accounts.status.chat).toBe('pending')
+  await pending
+  expect(accounts.status).toMatchObject({ chat: 'signed-in', key: 'none', voice: false })
+  const restored = open()
+  await restored.init()
+  expect(restored.status.chat).toBe('signed-in')
+  await restored.action('sign-in')
+  expect(b.seen).toHaveLength(1)
+  expect(tokenRequests).toHaveLength(1)
+  const auth = restored.auth
+  if (auth?.kind !== 'login') throw Error('expected login')
+  expect(await auth.account.token()).toBe('at-1')
+  tokenHandler = () => ({ status: 401, body: { error: 'invalid_grant' } })
+  await expect(auth.account.refresh()).rejects.toThrow('Sign in again')
+  expect(restored.status.chat).toBe('out')
+  expect(b.seen).toHaveLength(1)
+  expect(history.join()).not.toMatch(/at-1|rt-1|example.com|oaiapp_new/)
+})
+
+test('closing Accounts during token verification discards a late sign-in', async () => {
+  const b = browser()
+  const { open, load } = pillAccount({
+    ...deps(b.openExternal),
+    fetch(url, init) {
+      if (url.endsWith('/.well-known/jwks.json')) accounts.cancel()
+      return fetch(url, init)
+    }
+  })
+  const accounts = open()
+  await accounts.init()
+  await accounts.action('sign-in')
+  expect(jwksFetches).toBe(1)
+  expect(accounts.status).toMatchObject({ chat: 'out', error: '' })
+  expect(load().account()).toBeNull()
+})
+
+test('the pill can cancel a browser wait and retry without echoing callback errors', async () => {
+  const launched = Promise.withResolvers<void>()
+  const b = browser(q => [{ error: 'private-error', error_description: 'private-detail', state: q.get('state')! }])
+  let cancel = true
+  const { open, history } = pillAccount(deps(url => cancel ? launched.resolve() : b.openExternal(url)))
+  const accounts = open()
+  await accounts.init()
+  const pending = accounts.action('sign-in')
+  await launched.promise
+  await accounts.action('cancel-login')
+  expect(accounts.status.chat).toBe('out')
+  await pending
+  cancel = false
+  await accounts.action('sign-in')
+  expect(accounts.status.error).toContain('ChatGPT')
+  expect(history.join()).not.toContain('private')
+  expect(accounts.auth).toBeUndefined()
+})
+
 describe('signIn', () => {
   test('first sign-in registers and returns the issued oaiapp_ id', async () => {
     const b = browser()
@@ -291,10 +372,12 @@ describe('signIn', () => {
   test('a cancel while the callback server starts ends sign-in at once', async () => {
     const ac = new AbortController()
     const t0 = Date.now()
-    const p = signIn(deps(() => {}), { hostId: 'h', port: 0, signal: ac.signal, timeoutMs: 3000 })
+    let opened = false
+    const p = signIn(deps(() => { opened = true }), { hostId: 'h', port: 0, signal: ac.signal, timeoutMs: 3000 })
     // signIn is past its first check and awaiting the server: the abort lands before its listener.
     ac.abort()
     expect(await codeOf(p)).toBe('aborted')
+    expect(opened).toBeFalse()
     expect(Date.now() - t0).toBeLessThan(1000)
   })
 

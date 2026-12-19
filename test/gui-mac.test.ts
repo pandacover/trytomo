@@ -48,6 +48,9 @@ var messages: [[String:String]] = []
 func send(_ message: [String:String]) { messages.append(message) }
 ${source.slice(source.indexOf('func emit('), source.indexOf('// Sample physical'))}
 ${section('func shortcutEdge(', 'func monitor()')}
+typealias CFMachPort = Int
+var invalidated = false
+func CFMachPortInvalidate(_ port: CFMachPort) { invalidated = true }
 ${source.slice(source.indexOf('var gesture ='), source.indexOf('func installTap()'))}
 let ctrl = CGEvent(timestamp: 1001, flags: .maskControl, key: 59)
 let option = CGEvent(timestamp: 1200, flags: [.maskControl, .maskAlternate], key: 58)
@@ -79,6 +82,9 @@ precondition(handle(.keyDown, f8) && messages.last?["shortcut"] == shortcutEdge(
 held = []
 precondition(handle(.keyUp, f8) && messages.last?["event"] == "up")
 precondition(handle(.keyDown, CGEvent(timestamp: 1600, key: 53)) && messages.last?["event"] == "cancel")
+tap = 1
+disableVoice()
+precondition(invalidated && tap == nil && !gesture.pending && consumed.isEmpty)
 print("verified")
 `)
   expect(result).toBe('verified')

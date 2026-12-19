@@ -185,7 +185,7 @@ bun gui/node_modules/electron/install.js
 bun run pill --look
 ```
 
-Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill reuses the terminal sign-in on that OS, including first-use browser login, `TOMO_MODEL` and optional `--api-key`. Instructions, final transcripts, screenshots and tool results go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The pill enables no run diagnostics or durable task history.
+Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill uses the same ChatGPT profile as the terminal on that OS. It respects `TOMO_MODEL` and supports the explicit `--api-key` billing option. Instructions, final transcripts, screenshots and tool results go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The pill enables no run diagnostics or durable task history.
 
 On macOS grant Screen Recording and Input Monitoring to the launcher, plus Accessibility for input, field checks or the optional global voice shortcut. Restart after changing permissions. On Windows avoid elevated targets. Keep your target on the primary display. Use a Windows-local checkout for PowerShell when possible. WSL's Linux Bun can still run `bun run computer`. For the pill from a WSL checkout, use **Windows** Bun for the host. On x64 Windows, install with Linux Bun to avoid package-copy errors on network paths, then launch from WSL. Direct script paths avoid the Windows command shell's network working-directory limitation.
 
@@ -198,9 +198,21 @@ bun.exe "$(wslpath -w "$PWD/src/main/pill/cli.ts")" --look
 
 The Windows account profile is separate from Linux's. Install the Electron binary on the OS that runs it. If switching platforms, remove only `gui/node_modules` and repeat the UI installation.
 
+### Accounts and voice
+
+Right-click the three-shape logo at the top center of your primary display and choose **Accounts…**. Clicking the logo while signed out also opens Accounts. Tomo checks local credentials at launch. It opens a browser only when you choose **Continue with ChatGPT**.
+
+1. Finish the ChatGPT authorization in your browser and return to Accounts. You can cancel in the window or close it to abandon sign-in. A saved sign-in is checked with OpenAI when used. If it expires, sign in again. For typing, this is all you need.
+2. For speech, paste an [ElevenLabs API key](https://elevenlabs.io/docs/api-reference/authentication) with Speech to Text access into the masked field and choose **Save**. Tomo checks the key on first use. **Replace key** and **Remove** manage your local copy. Removal disables voice. Revoke a compromised key separately at ElevenLabs.
+3. Turn on **Push to talk this session** each launch you want voice. Saving the key alone leaves the microphone off. Choose **Done** and bring the target app forward.
+
+The ChatGPT profile retains its existing Windows DPAPI or macOS Keychain-backed encryption. Tomo uses [Bun’s credential store](https://bun.com/docs/runtime/secrets) for the ElevenLabs key, with local Windows Credential Manager storage or macOS Keychain. If it cannot store a new key, **Session only** means it will be forgotten on quit. A failed replacement keeps the previous saved key. An environment key takes precedence. Choose **Forget for now** to reveal and manage any saved key without changing the launching shell.
+
+Opening Accounts cancels a draft or recording and waits for desktop work to pause. Pending questions remain available. Close Accounts and check the target before choosing **Resume**. If your ChatGPT authorization expires, Tomo ends the task to keep its history separate from a new sign-in.
+
 ### Talk or type
 
-Wait for “Tomo ready” and bring the target app forward. Click the pill to type. Enter submits, Esc cancels. Tomo tries to restore the previous window on Windows or app on macOS. If the target changed or focus could not be confirmed, check the foreground and retry. The center overlay passes clicks through. It shows the current question with your draft beneath it. Submit an answer to record it against that question and continue with a fresh observation. An ordinary model reply ends this interaction. The next instruction starts a new task.
+Click the logo to type. Enter submits, Esc cancels. Tomo tries to restore the previous window on Windows or app on macOS. If the target changed or focus could not be confirmed, check the foreground and retry. The center overlay passes clicks through. It shows the current question with your draft beneath it. Submit an answer to record it against that question and continue with a fresh observation. An ordinary model reply ends this interaction. The next instruction starts a new task.
 
 - **During work**, hold the voice shortcut to interrupt. Release to submit the correction and continue after the previous helper closes and the desktop is observed again. Keep the pointer still and release all keys. Esc cancels the pending utterance. An interrupted task stays paused after cancellation.
 - **Pause** keeps the task. **Physical takeover** by mouse movement or a key also yields immediately. Moving toward the pill to type can itself cause takeover. Type or speak a correction in either state, then choose **Resume**. If the shortcut cannot be matched to the interruption, Tomo also waits for Resume. Review any partial edits first.
@@ -208,11 +220,11 @@ Wait for “Tomo ready” and bring the target app forward. Click the pill to ty
 
 ### Enable ElevenLabs push-to-talk
 
-Pass `--voice` and supply `ELEVENLABS_API_KEY` to the launching Bun process. Omit the flag for typing only. If the key is missing, Tomo warns in the terminal and leaves voice off. The ElevenLabs key is separate from the ChatGPT sign-in and OpenAI `--api-key` option.
+Use [Accounts](#accounts-and-voice) or launch with `--voice` to opt in using a saved key or `ELEVENLABS_API_KEY`. If the key is missing, voice stays off and you can add it in Accounts. The ElevenLabs key is separate from the ChatGPT sign-in and OpenAI `--api-key` option.
 
 **Audio goes to ElevenLabs and usage may be billed.** A deliberate hold opens the microphone. Tomo streams only that utterance, including the last buffered audio on release, to [Scribe v3 Live](https://elevenlabs.io/docs/overview/models#scribe-v3-live). The final text goes to the task host and may be sent to OpenAI. The client saves no audio files. It requests disabled logging, but [ElevenLabs may still log the session](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) depending on the account. Cancel or Stop prevents submission of a pending transcript. Audio already transmitted cannot be recalled.
 
-Use your secret manager to inject the key into the process environment. Alternatively, these commands prompt locally with hidden input. Run after installing the pill above, in a fresh shell without command tracing. Never put the key in a command argument, tracked file, screenshot or chat.
+For shell setup, use your secret manager to inject the key into the process environment. Alternatively, these commands prompt locally with hidden input. Run after installing the pill above, in a fresh shell without command tracing. Never put the key in a command argument, tracked file, screenshot or chat.
 
 **WSL with Windows Bun**. The Windows host needs the environment variable forwarded across the WSL boundary. If already exported, skip the `read` line.
 
@@ -245,7 +257,7 @@ bash -c 'read -rsp "ElevenLabs key: " ELEVENLABS_API_KEY && echo && export ELEVE
 
 If the key is already in the native Windows or Mac environment, simply run `bun run pill --look --voice`. Replace `--look` with `--allow` only when you want to permit desktop input.
 
-Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. Wait for **Opening mic** to change to **Listening** before speaking. Release either key to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
+Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. When audio starts, the three shapes split into six bars that respond to your voice. Speak when you see them move. The live transcript appears in the center of the screen. Press Esc to cancel. Release either key to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
 
 By default, releasing submits the final transcript once all keys are up. To correct names before submission, right-click the pill and turn on **Review voice before sending**. The next hold opens the transcript in the existing editor after release. Edit and press Enter to send, or Esc to discard. The setting lasts until you turn it off or quit. Review still streams audio to ElevenLabs. Only the submitted text goes to the task.
 
@@ -262,7 +274,7 @@ Grant microphone access separately for Electron in OS privacy settings. On Windo
 
 **Windows diagnostics.** The pill shortcut helper starts at launch. The desktop helper starts after a typed or spoken submission, including in `--look`. If an error persists, note which helper, whether the pill stayed open, the startup stage or exit code, and `bun --version`. Run `bun test test/pill-ipc.test.ts test/pill-windows.test.ts` for an offline check with simulated input and PowerShell. Share only the failing test name and helper status. Keep transcripts, keys, request URLs, screenshots and raw logs private.
 
-**Remove the optional components** after quitting by deleting only `gui/node_modules`. Clear the shell variable if you exported it separately. There is no local speech runtime or model to uninstall. The shared ChatGPT sign-in remains until you run `bun run computer --logout`. See [ADR 0007](docs/decisions/0007-floating-pill.md) for test coverage and native limitations.
+**Remove the optional components** by removing any saved ElevenLabs key in Accounts, quitting and deleting only `gui/node_modules`. Clear the shell variable if you exported it separately. There is no local speech runtime or model to uninstall. The shared ChatGPT sign-in remains until you run `bun run computer --logout`. See [ADR 0007](docs/decisions/0007-floating-pill.md) for test coverage and native limitations.
 
 ## Verify the baseline
 

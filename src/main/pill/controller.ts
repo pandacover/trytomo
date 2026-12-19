@@ -120,11 +120,26 @@ export class Pill {
     this.render()
   }
 
-  stop() {
+  stop(error = '') {
     this.task?.stop()
     this.clearEntry()
-    this.notice()
+    this.notice(error)
     this.render()
+  }
+
+  setShortcut(shortcut: string) {
+    if (shortcut === this.view.shortcut) return
+    this.view.shortcut = shortcut
+    if (!shortcut && this.entry?.voice) this.clearEntry()
+    this.render()
+  }
+
+  async suspendForSettings() {
+    // Invalidate pending checks and release the editor/mic. A pending question
+    // remains answerable, while running work requires an explicit Resume.
+    if (this.snapshot?.status === 'running') this.pause()
+    else this.cancel()
+    await this.attempt
   }
 
   async close() {

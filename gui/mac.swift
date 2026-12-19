@@ -188,7 +188,20 @@ func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
     return false
 }
 
-func installTap() -> CFMachPort {
+var tap: CFMachPort?
+var releaseTimer: Timer?
+func disableVoice() {
+    releaseTimer?.invalidate()
+    releaseTimer = nil
+    if let tap = tap { CFMachPortInvalidate(tap) }
+    tap = nil
+    gesture = Shortcut(f8: CommandLine.arguments.last == "f8")
+    firstEdge.reset()
+    consumed.removeAll()
+    missedRelease = false
+}
+
+func installTap() -> CFMachPort? {
     let events: [CGEventType] = [.keyDown, .keyUp, .flagsChanged, .leftMouseDown, .rightMouseDown,
                                  .otherMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp,
                                  .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
@@ -198,13 +211,13 @@ func installTap() -> CFMachPort {
             options: .defaultTap, eventsOfInterest: mask, callback: { _, type, event, _ in
                 handle(type, event) ? nil : Unmanaged.passUnretained(event)
             }, userInfo: nil) else {
-        fail("Enable Accessibility and Input Monitoring for Tomo's launcher in Privacy & Security, restart, or disable voice.")
+        return nil
     }
     let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
     CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
     CGEvent.tapEnable(tap: tap, enable: true)
     // Fail closed if a release was missed, e.g. Secure Keyboard Entry started.
-    _ = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
+    releaseTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { _ in
         guard gesture.awaitRelease else { return }
         let held = heldKeys()
         // HID state can change just before the release reaches the tap.
@@ -227,6 +240,12 @@ func command(_ request: Request, pill: pid_t) {
     let app = NSWorkspace.shared.frontmostApplication
     let external = app.map { !$0.isTerminated && $0.processIdentifier != pill } ?? false
     switch request.command {
+    case "voice-on":
+        if tap == nil && CommandLine.arguments.last != "off" { tap = installTap() }
+        reply(tap != nil)
+    case "voice-off":
+        disableVoice()
+        reply(true)
     case "review":
         let ok = gesture.pending && gesture.canSubmit && external && app == authorized &&
             heldKeys().isEmpty && !mouseDown()
@@ -281,7 +300,6 @@ func run() {
           ["off", "f8", "chord"].contains(args[2]) else { fail("Invalid macOS shortcut configuration.") }
     let application = NSApplication.shared
     application.setActivationPolicy(.prohibited)
-    let tap = args[2] == "off" ? nil : installTap()
     _ = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                               object: nil, queue: .main) { _ in
         send(["event": "inset", "inset": inset()])
@@ -300,11 +318,11 @@ func run() {
             DispatchQueue.main.async { command(request, pill: pid) }
         }
         DispatchQueue.main.async {
-            if let tap = tap { CFMachPortInvalidate(tap) }
+            disableVoice()
             exit(0)
         }
     }
-    withExtendedLifetime(tap) { application.run() }
+    application.run()
 }
 if CommandLine.arguments.contains("--self-test") { selfTest() } else { run() }
 #else

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { Accounts } from '../src/main/pill/accounts'
 import { connect, spawnPill } from '../src/main/pill/cli'
 import type { Recognize } from '../src/main/pill/voice'
 import { openNative } from '../src/main/computer/native'
@@ -132,4 +133,69 @@ test('early Windows helper exit reports the stage and code without echoing stder
   const script = "console.error('private startup details'); process.exit(7)"
   await expect(openNative('windows', process.execPath, ['--no-env-file', '-e', script], 'fixture', () => {}))
     .rejects.toThrow(/^Windows desktop helper exited before ready \(exit 7\)\. Check Windows PowerShell 5\.1 and Add-Type access\.$/)
+})
+
+test('Accounts IPC gates key changes and capture and never sends secrets back', async () => {
+  let saved = ''
+  const signal = AbortSignal.timeout(4500)
+  const child = spawnPill(process.execPath, ['--no-env-file', '-e', `
+    process.on('disconnect', () => process.exit(0))
+    setTimeout(() => process.exit(1), 3000)
+    const act = action => process.send({ action })
+    const key = value => process.send({ account: 'save-key', value })
+    let step = 0
+    process.on('message', m => {
+      if (JSON.stringify(m).includes('private')) process.exit(2)
+      const { accounts, showAccounts, state, capture, command, id } = m
+      if (command) process.send({ id, ok: true })
+      if (step === 0 && accounts && !accounts.loading) {
+        step++
+        key('private-ignored')
+        act('accounts-open')
+      } else if (step === 1 && showAccounts) {
+        step++
+        key('private-stored')
+      } else if (step === 2 && accounts?.key === 'stored' && !accounts.saving) {
+        if (accounts.voice) process.exit(3)
+        step++
+        process.send({ account: 'voice-on' })
+      } else if (step === 3 && state?.shortcut) {
+        step++
+        act('down')
+        act('edit')
+        act('resume')
+        act('accounts-close')
+        act('down')
+      } else if (step === 4 && capture === 'start') {
+        step++
+        act('accounts-open')
+      } else if (step === 5 && capture === 'cancel') {
+        step++
+      } else if (step === 6 && showAccounts) {
+        step++
+        process.send({ account: 'remove-key' })
+      } else if (step === 7 && accounts?.key === 'none' && !accounts.saving && !accounts.voice) {
+        step++
+        act('accounts-close')
+        act('down')
+        act('edit')
+      } else if (step === 8 && state?.editing && !state.shortcut) act('quit')
+      else if (capture === 'start' || command === 'focus' && step !== 8) process.exit(4)
+    })
+    act('ready')
+  `])
+  const writes: string[] = []
+  await connect(child, () => { throw Error('Unexpected stream') }, signal, 'F8',
+    () => { throw Error('Unexpected request') },
+    changed => new Accounts({ signal, voice: false, apiKey: 'private-api' }, changed, {
+      account: async () => { throw Error('Unexpected login') },
+      secrets: {
+        get: async () => null,
+        async set({ value }) { writes.push(value); saved = value },
+        async delete() { saved = ''; return true }
+      }
+    }))
+  expect(child.exitCode).toBe(0)
+  expect(writes).toEqual(['private-stored'])
+  expect(saved).toBe('')
 })

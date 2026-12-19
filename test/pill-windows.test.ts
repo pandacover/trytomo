@@ -57,6 +57,13 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows pill hold, cancel and focus h
         key.Reconcile(false, false); key.Released();
         Check(events == "down cancel clear ");
         events = "";
+        // Disabling mid-chord must forget both edges before re-enabling.
+        key.Key(Ctrl, 0, 20);
+        key.Reset();
+        key.Key(Alt, 0, 21);
+        Check(!key.Pending && events == "");
+        key.Reset();
+        Check(!key.HasModifier && !key.Releasing);
         var f = new Shortcut("f8", emit, () => true);
         Check(f.Key(F8, 0, 20) && f.Key(F8, 0, 22) && f.Key(F8, up));
         Check(stamp == "20");

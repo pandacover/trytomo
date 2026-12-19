@@ -44,6 +44,20 @@ function layout() {
   overlay.setBounds(rects.overlay)
 }
 
+function protect(win) {
+  win.setContentProtection(true)
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', e => e.preventDefault())
+  win.webContents.session.setPermissionRequestHandler((_, __, callback) => callback(false))
+  win.webContents.session.setPermissionCheckHandler(() => false)
+  win.on('unresponsive', failed)
+}
+
+function from(event, win, file) {
+  return win && event.sender === win.webContents && event.senderFrame === win.webContents.mainFrame &&
+    event.senderFrame?.url === pathToFileURL(join(__dirname, file)).href
+}
+
 function surface(name) {
   const win = new BrowserWindow({
     show: false, frame: false, transparent: true, hasShadow: false, resizable: false,
@@ -57,11 +71,7 @@ function surface(name) {
   win.setAlwaysOnTop(true, 'floating')
   if (mac) win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true, skipTransformProcessType: true })
   if (name === 'overlay') win.setIgnoreMouseEvents(true)
-  win.setContentProtection(true)
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  win.webContents.on('will-navigate', e => e.preventDefault())
-  win.webContents.session.setPermissionRequestHandler((_, __, callback) => callback(false))
-  win.on('unresponsive', failed)
+  protect(win)
   win.on('closed', () => shutdown())
   return win
 }
@@ -109,19 +119,71 @@ async function windowCommand(command) {
   return command === 'done' && native('done')
 }
 
+let accounts, settings
+function requestAccounts() {
+  if (settings) return settings.focus()
+  audio.edge('cancel')
+  send({ action: 'accounts-open' })
+}
+
+// The host grants this only once the desktop attempt has closed. Use a
+// separate in-memory session with no microphone or task capability.
+async function showAccounts() {
+  if (quitting || settings) return
+  overlay.hide()
+  const win = settings = new BrowserWindow({
+    show: false, title: 'Accounts', useContentSize: true, width: 460, height: 560,
+    resizable: false, fullscreenable: false, backgroundColor: '#f7f6f2',
+    webPreferences: {
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      preload: join(__dirname, 'accounts-preload.cjs'), partition: 'tomo-accounts',
+      devTools: false, spellcheck: false
+    }
+  })
+  protect(win)
+  win.webContents.on('context-menu', (_, params) => {
+    if (params.isEditable) Menu.buildFromTemplate([{ role: 'paste' }]).popup({ window: win })
+  })
+  win.on('closed', () => {
+    settings = undefined
+    send({ action: 'accounts-close' })
+  })
+  await win.loadFile(join(__dirname, 'accounts.html'))
+  if (quitting || win !== settings) return
+  win.webContents.send('accounts', accounts)
+  win.show()
+  if (mac) app.focus({ steal: true })
+  win.focus()
+}
+
 let hideOverlay
 let queue = Promise.resolve()
 process.on('message', message => {
   if (quitting) return
-  if (message.capture) {
+  if (message.accounts) {
+    accounts = message.accounts
+    settings?.webContents.send('accounts', accounts)
+  } else if (message.showAccounts) {
+    queue = queue.then(showAccounts)
+  } else if (message.capture) {
     audio.command(message.capture, message.token)
   } else if (message.command) {
     if (message.command === 'done') audio?.edge('done')
     queue = queue.then(async () => send({ id: message.id, ok: await windowCommand(message.command) }))
   } else {
+    if (!!state?.shortcut !== !!message.state.shortcut) {
+      const enable = !!message.state.shortcut
+      if (!enable) audio.edge('cancel')
+      queue = queue.then(async () => {
+        if (!await native(enable ? 'voice-on' : 'voice-off')) {
+          if (enable) send({ action: 'shortcut-error' })
+          else failed()
+        }
+      })
+    }
     state = message.state
     clearTimeout(hideOverlay)
-    if (state.question || state.transcript || state.error || state.reply) {
+    if (!settings && (state.question || state.transcript || state.error || state.reply)) {
       if (!overlay.isVisible()) overlay.showInactive()
     } else if (overlay.isVisible()) hideOverlay = setTimeout(() => overlay.hide(), 230)
     for (const win of [pill, overlay]) win.webContents.send('state', state)
@@ -129,30 +191,38 @@ process.on('message', message => {
 })
 
 async function start() {
-  Menu.setApplicationMenu(null)
+  // macOS routes standard text editing shortcuts through the application menu.
+  Menu.setApplicationMenu(mac ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }]) : null)
   pill = surface('pill')
   overlay = surface('overlay')
-  if (shortcut === 'chord' || shortcut === 'f8') {
-    audio = microphone(pill.webContents, send, pathToFileURL(join(__dirname, 'index.html')).href)
-    ipcMain.on('audio', audio.receive)
-  }
+  audio = microphone(pill.webContents, send, pathToFileURL(join(__dirname, 'index.html')).href)
+  ipcMain.on('audio', audio.receive)
+  ipcMain.on('account', (event, account, value) => {
+    if (!from(event, settings, 'accounts.html')) return
+    if (account === 'close') return settings.close()
+    if (account === 'save-key' && typeof value === 'string') send({ account, value })
+    else if (['sign-in', 'cancel-login', 'remove-key', 'voice-on', 'voice-off'].includes(account)) send({ account })
+  })
   layout()
   for (const name of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(name, layout)
   for (const name of ['suspend', 'lock-screen']) powerMonitor.on(name, () => act('pause'))
   pill.on('blur', () => { if (editing) act('cancel') })
   ipcMain.on('action', (event, action, text) => {
-    if (event.sender !== pill.webContents) return
+    if (!from(event, pill, 'index.html')) return
+    if (settings && action !== 'stop' && action !== 'pause') return settings.focus()
     if (action === 'quit') return shutdown()
     if (action === 'draft' || action === 'submit') {
       if (typeof text === 'string') act(action, text)
     } else if (['edit', 'cancel', 'stop', 'pause', 'resume'].includes(action)) act(action)
   })
   ipcMain.on('size', (event, width, height) => {
-    if (event.sender !== pill.webContents || !Number.isFinite(width) || !Number.isFinite(height)) return
+    if (!from(event, pill, 'index.html') || !Number.isFinite(width) || !Number.isFinite(height)) return
     size = { width: Math.min(600, Math.max(1, Math.ceil(width))), height: Math.min(180, Math.max(1, Math.ceil(height))) }
     layout()
   })
   pill.webContents.on('context-menu', () => Menu.buildFromTemplate([
+    { label: 'Accounts…', click: requestAccounts },
+    { type: 'separator' },
     { label: state?.shortcut ? 'Hold ' + state.shortcut + ' to speak' : 'Click to type', enabled: false },
     { label: 'Review voice before sending', type: 'checkbox', visible: !!state?.shortcut, checked: reviewVoice,
       click(item) {
@@ -185,6 +255,8 @@ async function start() {
         pill.showInactive()
         act('ready')
       }
+    } else if (message.event === 'down' && (settings || !state?.shortcut)) {
+      void native('done')
     } else if (message.event === 'cancel') {
       // A late cancellation of a rejected shortcut must not discard typed text.
       audio?.edge('cancel')

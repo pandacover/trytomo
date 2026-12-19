@@ -22,7 +22,7 @@ const childOptions = () => {
 
 // Keep URLs and credentials out of PowerShell source and diagnostics.
 function openExternal(url: string) {
-  console.log('Finish signing in to ChatGPT in your browser, then return to this terminal.')
+  console.log('Finish signing in to ChatGPT in your browser, then return to Tomo.')
   return new Promise<void>((resolve, reject) => {
     const windows = desktopPlatform() === 'windows'
     const command = windows ? 'powershell.exe' : '/usr/bin/open'

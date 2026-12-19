@@ -87,6 +87,8 @@ export const makeChatGpt = (file: string, cipher: SecretCipher, deps: AuthDeps):
             ...(hints?.email ? { loginHint: hints.email } : {}),
             signal: abort.signal
           })
+          // Verification can still be awaiting shared signing keys after cancellation.
+          if (abort.signal.aborted) throw new ChatGptAuthError('aborted', 'Sign-in was cancelled.')
           session.replace(c)
           return account()!
         } finally {

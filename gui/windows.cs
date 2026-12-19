@@ -25,6 +25,11 @@ public static class TomoPill
             this.available = available;
         }
 
+        public void Reset() {
+            Done();
+            first = null;
+            ctrl = alt = escape = f8 = releasing = false;
+        }
         public void Done() { canceled = pending = recording = false; }
         public void Cancel()
         {
@@ -216,32 +221,43 @@ public static class TomoPill
                 return CallNextHookEx(IntPtr.Zero, code, message, data);
             };
             IntPtr keys = IntPtr.Zero, clicks = IntPtr.Zero;
-            try {
-                if (mode != "off") {
-                    var module = GetModuleHandle(null);
-                    keys = SetWindowsHookEx(13, keyboard, module, 0);
-                    clicks = SetWindowsHookEx(14, mouse, module, 0);
-                    if (keys == IntPtr.Zero || clicks == IntPtr.Zero) {
-                        Reply(new { @event = "error", message = "Shortcut unavailable. Restart with voice disabled." });
-                        return;
-                    }
-                    timer.Tick += (sender, args) => {
-                        if (shortcut.Pending) {
-                            var window = GetForegroundWindow();
-                            CheckVoiceTarget(shortcut, window, Owner(window));
-                        }
-                        if (shortcut.HasModifier) shortcut.Reconcile(GetAsyncKeyState(Ctrl) < 0, GetAsyncKeyState(Alt) < 0);
-                        if (shortcut.Releasing && KeysUp(false)) shortcut.Released();
-                    };
-                    timer.Start();
+            timer.Tick += (sender, args) => {
+                if (shortcut.Pending) {
+                    var window = GetForegroundWindow();
+                    CheckVoiceTarget(shortcut, window, Owner(window));
                 }
+                if (shortcut.HasModifier) shortcut.Reconcile(GetAsyncKeyState(Ctrl) < 0, GetAsyncKeyState(Alt) < 0);
+                if (shortcut.Releasing && KeysUp(false)) shortcut.Released();
+            };
+            // Install only after opt-in. Both hooks and their timer live on
+            // this dispatcher, so no event can race a partial installation.
+            Action disable = () => {
+                timer.Stop();
+                if (keys != IntPtr.Zero) UnhookWindowsHookEx(keys);
+                if (clicks != IntPtr.Zero) UnhookWindowsHookEx(clicks);
+                keys = clicks = IntPtr.Zero;
+                shortcut.Reset();
+            };
+            Func<string, bool> dispatch = command => {
+                if (command == "voice-off") { disable(); return true; }
+                if (command != "voice-on") return Command(command, pill, shortcut);
+                if (mode == "off") return false;
+                if (keys != IntPtr.Zero) return true;
+                var module = GetModuleHandle(null);
+                keys = SetWindowsHookEx(13, keyboard, module, 0);
+                clicks = SetWindowsHookEx(14, mouse, module, 0);
+                if (keys == IntPtr.Zero || clicks == IntPtr.Zero) { disable(); return false; }
+                timer.Start();
+                return true;
+            };
+            try {
                 var reader = new Thread(() => {
                     try {
                         string line;
                         while ((line = Console.ReadLine()) != null) {
                             var request = new JavaScriptSerializer().Deserialize<Request>(line);
                             dispatcher.BeginInvoke(new Action(() => Reply(new {
-                                request.id, ok = Command(request.command, pill, shortcut)
+                                request.id, ok = dispatch(request.command)
                             })));
                         }
                     } catch (IOException) {
@@ -251,8 +267,7 @@ public static class TomoPill
                 Reply(new { @event = "ready", inset = 0 });
                 Application.Run();
             } finally {
-                if (keys != IntPtr.Zero) UnhookWindowsHookEx(keys);
-                if (clicks != IntPtr.Zero) UnhookWindowsHookEx(clicks);
+                disable();
                 GC.KeepAlive(keyboard);
                 GC.KeepAlive(mouse);
             }
