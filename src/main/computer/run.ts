@@ -35,6 +35,7 @@ interface Steering {
   task: Task
   continuing: boolean
   version: number
+  invalidated(): AbortSignal
   answer?: string
   checkTarget: ComputerTaskRequest['checkTarget']
   ask(question: string): void
@@ -46,6 +47,8 @@ interface Steering {
 export function createComputerTask(instruction: string, options: { planning?: boolean } = {}) {
   const task = new Task(instruction, options.planning)
   let current: AbortController | undefined
+  let revision = new AbortController()
+  let diagnostics: Diagnostics | undefined
   const pause = () => {
     task.pause()
     current?.abort()
@@ -60,6 +63,7 @@ export function createComputerTask(instruction: string, options: { planning?: bo
     if (!resume && task.status !== 'ready') throw new Error('Task already started.')
     if (resume && task.status === 'ready') throw new Error('Start the task first.')
     task.begin()
+    diagnostics = request.diagnostics
     const cancel = () => {
       if (task.status !== 'running') return
       // Preserve the timeout classification without recording arbitrary host abort messages.
@@ -76,6 +80,7 @@ export function createComputerTask(instruction: string, options: { planning?: bo
         try {
           const steering: Steering = {
             task, continuing, version: task.version, checkTarget: request.checkTarget, pause,
+            invalidated: () => revision.signal,
             ask(question) {
               reply.signal.throwIfAborted()
               task.ask(question)
@@ -104,6 +109,7 @@ export function createComputerTask(instruction: string, options: { planning?: bo
       return task.snapshot
     } finally {
       current = undefined
+      diagnostics = undefined
       request.signal.removeEventListener('abort', cancel)
     }
   }
@@ -116,7 +122,13 @@ export function createComputerTask(instruction: string, options: { planning?: bo
     // decision boundaries and the executor rejects obsolete dispatches.
     enqueue(text: string) {
       if (!task.planning || task.status !== 'running') throw new Error('No active plan.')
+      const previous = task.version
       task.guide(text)
+      diagnostics?.record({ event: 'decision.invalidate', previous, version: task.version })
+      // Wake a waiting retry without aborting the desktop or the current transport.
+      const old = revision
+      revision = new AbortController()
+      old.abort()
     },
     guide(text: string) {
       task.guide(text)
@@ -135,11 +147,21 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const { diagnostics: log, instruction, model = COMPUTER_MODEL, permissions } = request
   const takeover = new AbortController()
   const signal = AbortSignal.any([request.signal, takeover.signal])
-  const stop = () => log?.record({ event: 'run.stop', reason: message(signal.reason) })
+  let stoppedAt: number | undefined
+  const stop = () => {
+    stoppedAt = performance.now()
+    log?.record({ event: 'run.stop', reason: message(signal.reason),
+      source: steering?.task.status === 'takeover' || signal.reason === takeover.signal.reason ? 'physical'
+        : steering?.task.status === 'paused' ? 'pause' : steering?.task.status === 'waiting' ? 'question'
+        : steering?.task.status === 'running' ? 'revision' : signal.reason?.name === 'TimeoutError' ? 'timeout' : 'stop' })
+  }
   let closing = false
   const task = log && steering?.task.snapshot
+  // Matched dogfooding runs vary only the worked example, never the safety checks.
+  const example = !(log && process.env.TOMO_PLAN_PROMPT === 'baseline')
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
+    ...(task?.plan && { planPrompt: example ? 'example' : 'baseline' }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
   })
   signal.addEventListener('abort', stop, { once: true })
@@ -150,15 +172,23 @@ async function run(request: ComputerRequest, steering?: Steering) {
       takeover.abort(new Error('You took over the desktop.'))
     })
     log?.record({ event: 'desktop.ready' })
+    if (log) desktop.onDragRelease?.((outcome, nativeStopToReleaseMs) => {
+      log.record({ event: 'desktop.release', outcome, nativeStopToReleaseMs })
+    })
     let result
     try {
       signal.throwIfAborted()
-      result = await reply(request, desktop, model, signal, steering)
+      result = await reply(request, desktop, model, signal, example, steering)
     } finally {
       log?.record({ event: 'desktop.close' })
       closing = true
-      await desktop.close()
-      closing = false
+      try {
+        await desktop.close()
+        closing = false
+      } finally {
+        log?.record({ event: 'desktop.closed', outcome: closing ? 'failed' : 'closed',
+          stopToCloseMs: stoppedAt === undefined ? null : Math.round(performance.now() - stoppedAt) })
+      }
     }
     signal.throwIfAborted()
     log?.record({ event: 'run.end', outcome: 'returned' })
@@ -180,7 +210,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
   }
 }
 
-async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, steering?: Steering) {
+async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean, steering?: Steering) {
   const { auth } = request
   const login = auth.kind === 'login' ? auth.account : undefined
   const prompt: PromptBlock[] = [{ type: 'text', text: request.instruction }]
@@ -194,7 +224,10 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       // An unavailable target check cannot establish access.
     }
     signal.throwIfAborted()
-    if (!allowed || !request.permissions.screenshots) steering.pause()
+    if (!allowed || !request.permissions.screenshots) {
+      request.diagnostics?.record({ event: 'desktop.access_lost' })
+      steering.pause()
+    }
     signal.throwIfAborted()
   }
   const planned = steering?.task.planning ? steering : undefined
@@ -227,6 +260,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   }
   const updates = planned && {
     changed,
+    invalidated: planned.invalidated,
+    version: () => planned.version,
     answer(text: string) { planned.answer = text },
     async refresh(): Promise<PromptBlock[]> {
       const observation = await observe()
@@ -241,14 +276,14 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     steering && {
       initialFrame, checkAccess: checkDecision,
       onRefresh(replace) { replaceFrame = replace },
-      checkPlan() {
-        if (planned && !planned.task.planReady) throw new Error('Call update_plan with a current pending step before sending input.')
-      },
+      checkPlan: planned ? () => {
+        if (!planned.task.planReady) throw new Error('Call update_plan with a current pending step before sending input.')
+      } : undefined,
       record(kind, outcome, evidence) {
         // A revision during native delivery leaves the old dispatch uncertain.
         if (changed()) return
         steering.task.record(kind, outcome, evidence)
-        request.diagnostics?.record({ event: 'desktop.action', kind, outcome, evidence })
+        request.diagnostics?.record({ event: 'desktop.action', kind, outcome, evidence, version: steering.version })
       }
     })
   const agent = makeAgent({
@@ -282,7 +317,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
         if (planned) checkDecision()
         steering.ask(question)
       }),
-      ...(planned ? [planTool(planned.task, checkDecision)] : []), computer
+      ...(planned ? [planTool(planned.task, checkDecision, example)] : []), computer
     ] : [computer]
   }, {
     text: delta => { if (!planned) request.onText?.(delta) },

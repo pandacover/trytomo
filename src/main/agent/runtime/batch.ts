@@ -27,11 +27,12 @@ const liveStep = ({ name, input }: PlannedCall) =>
  * semantic step, but cannot reinterpret preplanned pixels on a new screen.
  */
 export const desktopBatch = (calls: PlannedCall[], planning = false) => {
-  if (!calls.some(({ name }) => name.startsWith(desktop) || name.startsWith(browser) || approvalRequest(name))) return null
-  // A leading update of the host's in-memory plan leaves the desktop untouched.
-  // Only pair it with one ordered computer call, never an approval or field token.
-  const plan = planning && calls.length === 2 && calls[0]!.name === 'mcp__plan__update_plan' &&
-    calls[1]!.name === desktop + 'computer' ? calls[0] : undefined
+  if (!planning && !calls.some(({ name }) => name.startsWith(desktop) || name.startsWith(browser) || approvalRequest(name))) return null
+  // Check the order before the first dispatch. A previously accepted plan
+  // might still authorize input even if this response tries to revise it.
+  const plan = planning && calls[0]?.name === 'mcp__plan__update_plan' ? calls[0] : undefined
+  const invalidOrder = planning && calls.length > 1 &&
+    !(plan && calls.length === 2 && [desktop + 'computer', desktop + 'look_at_screen'].includes(calls[1]!.name))
   const deadline = calls.some(liveStep) ? performance.now() + 12_000 : undefined
   let steps = 0
   let changed = false
@@ -40,6 +41,8 @@ export const desktopBatch = (calls: PlannedCall[], planning = false) => {
   return {
     deadline,
     before(call: PlannedCall): string | undefined {
+      if (invalidOrder && call !== plan)
+        return 'Use one tool at a time or put update_plan first followed by one computer call. Ask for clarification separately.'
       if (independentRead(call)) return undefined
       const { name, input, def } = call
       if (skipped) return skipped

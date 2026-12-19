@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
-import { createResponseStream, type ClientOptions } from '../src/main/agent/runtime/client'
+import { createResponseStream, Superseded, type ClientOptions } from '../src/main/agent/runtime/client'
 import { createSdkMcpServer, tool } from '../src/main/agent/runtime'
-import { run, text, toolResults } from './fakeResponses'
+import { run, sse, text, toolResults } from './fakeResponses'
 
 const cleanup: (() => void)[] = []
 afterEach(() => { for (const f of cleanup.splice(0)) f() })
 
-function fixture(reply: (ws: Bun.ServerWebSocket<unknown>, turn: number) => void, allowUpgrade = true) {
+function fixture(reply: (ws: Bun.ServerWebSocket<unknown>, turn: number) => void, allowUpgrade = true, httpReply = (_turn: number) => text('done')) {
   const sockets: Record<string, any>[] = []
   const http: Record<string, any>[] = []
   const upgrades: Headers[] = []
@@ -21,7 +21,7 @@ function fixture(reply: (ws: Bun.ServerWebSocket<unknown>, turn: number) => void
         return new Response(null, { status: 403 })
       }
       http.push(await req.json() as Record<string, any>)
-      return text('done')
+      return httpReply(http.length)
     },
     websocket: {
       message(ws, data) {
@@ -140,5 +140,82 @@ test('a disconnected ChatGPT account is invalidated without a fallback request',
     credentials: { kind: 'chatgpt', token: async () => 'fixture', invalidate: () => { invalidated = true } }
   })).rejects.toMatchObject({ kind: 'authentication_failed', retryable: false })
   expect(invalidated).toBe(true)
+  expect(f.http).toHaveLength(0)
+})
+
+test('a superseded socket failure skips fallback for the obsolete decision only', async () => {
+  const revoked = new AbortController()
+  const f = fixture(ws => { revoked.abort(); ws.close() })
+  const retries: number[] = []
+  await expect(f.request([prompt], { superseded: revoked.signal, onRetry: n => retries.push(n) })).rejects.toBeInstanceOf(Superseded)
+  expect(retries).toHaveLength(0)
+  expect(f.http).toHaveLength(0)
+  await f.request([prompt, prompt])
+  expect(f.http.map(req => req.input)).toEqual([[prompt, prompt]])
+})
+
+// Matched transport-only experiment. The advisory signal is the shipping policy.
+// A request signal models the alternative without enabling it in the decision loop.
+test('compare discarded completion and request cancellation over three matched exchanges', async () => {
+  const revised = { ...prompt, content: 'revised' }
+  const reply = (id: string, output: unknown[]) => ({
+    type: 'response.completed', response: { id, output, usage: { input_tokens: 100, output_tokens: 20 } }
+  })
+  const corrected = reply('corrected', [call])
+  const verified = reply('verified', [{ type: 'message', role: 'assistant', content: 'done' }])
+  const trial = async (cancel: boolean) => {
+    const stale = new AbortController()
+    const f = fixture((ws, turn) => {
+      if (turn === 1) {
+        stale.abort()
+        if (!cancel) setTimeout(() => ws.send(JSON.stringify(reply('old', [{ ...call, call_id: 'obsolete' }]))), 25)
+      } else ws.send(JSON.stringify(turn === 2 ? corrected : verified))
+    }, true, turn => sse([turn === 1 ? corrected : verified]))
+    const exchanges: string[] = []
+    let bytes = 0
+    const onRequest: NonNullable<ClientOptions['onRequest']> = (transport, input, previous, size) => {
+      exchanges.push([transport, previous ? 'incremental' : 'full', (input as unknown[]).length].join('/'))
+      bytes += size
+    }
+    const start = performance.now()
+    const pending = f.request([prompt], { onRequest, ...(cancel ? { signal: stale.signal } : { superseded: stale.signal }) })
+    const responses = []
+    if (cancel) await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    else responses.push(...await pending)
+    const current = await f.request([prompt, revised], { onRequest })
+    expect(current[0]).toEqual(corrected)
+    const final = await f.request([prompt, revised, call, result], { onRequest })
+    expect(final[0]).toEqual(verified)
+    responses.push(...current, ...final)
+    const knownTokens = responses.reduce((sum, e) => {
+      const { usage } = e.response as typeof corrected.response
+      return sum + usage.input_tokens + usage.output_tokens
+    }, 0)
+    return {
+      policy: cancel ? 'cancel' : 'discard', exchanges: exchanges.join(', '), bytes, knownTokens,
+      unknownRequests: exchanges.length - responses.length, elapsedMs: Math.round(performance.now() - start)
+    }
+  }
+  const discard = await trial(false)
+  const cancel = await trial(true)
+  expect(discard).toMatchObject({
+    exchanges: 'websocket/full/1, websocket/full/2, websocket/incremental/1', knownTokens: 360, unknownRequests: 0
+  })
+  expect(cancel).toMatchObject({
+    exchanges: 'websocket/full/1, http/full/2, http/full/4', knownTokens: 240, unknownRequests: 1
+  })
+  if (process.env.TOMO_TRANSPORT_BENCH === '1') console.table([discard, cancel])
+})
+
+test('a revision while authenticating sends nothing and leaves the next request eligible for WebSocket', async () => {
+  const revoked = new AbortController()
+  const f = fixture(ws => ws.send(completion('new')))
+  await expect(f.request([prompt], {
+    superseded: revoked.signal,
+    credentials: { kind: 'chatgpt', token: async () => { revoked.abort(); return 'fixture' } }
+  })).rejects.toBeInstanceOf(Superseded)
+  expect(f.upgrades).toHaveLength(0)
+  await f.request([prompt, prompt])
+  expect(f.sockets.map(req => req.input)).toEqual([[prompt, prompt]])
   expect(f.http).toHaveLength(0)
 })

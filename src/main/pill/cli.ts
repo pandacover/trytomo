@@ -44,7 +44,8 @@ const token = z.int().positive()
 const response = z.union([
   z.strictObject({ id: token, ok: z.boolean() }),
   z.strictObject({ action: z.enum(['ready', 'up', 'clear', 'edit', 'cancel', 'cancel-voice',
-    'review-on', 'review-off', 'listen', 'end-listening', 'pause', 'resume', 'stop']) }),
+    'review-on', 'review-off', 'listen', 'end-listening', 'resume', 'stop']) }),
+  z.strictObject({ action: z.literal('pause'), origin: z.enum(['mouse', 'monitor', 'suspend', 'lock-screen']).optional() }),
   z.strictObject({ action: z.enum(['down', 'quit']), text: z.string().optional() }),
   z.strictObject({ action: z.enum(['draft', 'submit']), text: z.string() }),
   z.strictObject({ action: z.enum(['accounts-open', 'accounts-close', 'shortcut-error']) }),
@@ -60,7 +61,7 @@ async function launch(options: AccountOptions, dir: string, input: boolean,
   const { signal } = options
   let accounts: Accounts
   // Read the current key on the first frame of each accepted capture.
-  const recognize: Recognize = (emit, continuous) => new Scribe(accounts.speechKey!, emit, { keyterms, continuous })
+  const recognize: Recognize = (emit, continuous, onReady) => new Scribe(accounts.speechKey!, emit, { keyterms, continuous, onReady })
   signal.throwIfAborted()
   const mac = process.platform === 'darwin'
   const shortcut = mode === 'f8' ? 'F8' : mac ? 'Control + Option' : 'Ctrl + Alt'
@@ -88,15 +89,16 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
   const done = Promise.withResolvers<void>()
   const voice = recognize && new Voice(recognize,
     (capture, token) => write({ capture, token }),
-    (token, kind, text) => pill.speech(token, kind, text),
-    (token, level) => pill.level(token, level))
+    (token, kind, text, origin) => pill.speech(token, kind, text, origin),
+    (token, level) => pill.level(token, level),
+    token => pill.recognitionReady(token))
   let settings = false
   const accounts = setup?.(publish)
   let authorized = false
   function publish() {
     if (!accounts || !ready) return
     // An expired sign-in invalidates pending entries as well as task history.
-    if (authorized && !accounts.auth) pill.stop(accounts.status.error)
+    if (authorized && !accounts.auth) pill.stop(accounts.status.error, 'account')
     authorized = !!accounts.auth
     write({ accounts: { ...accounts.status, shortcut, keyterms } })
     pill.setShortcut(accounts.auth && accounts.speechKey ? shortcut : '')
@@ -134,7 +136,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     else done.resolve()
     ready = false
     accounts?.cancel()
-    pill.stop()
+    pill.stop('', 'shutdown')
     for (const complete of pending.values()) complete(false)
   }
   if (signal.aborted) quit()
@@ -202,7 +204,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
       case 'cancel': return pill.cancel()
       case 'cancel-voice': return pill.cancelVoice()
       case 'review-on': case 'review-off': return pill.reviewVoice(message.action === 'review-on')
-      case 'pause': return pill.pause()
+      case 'pause': return pill.pause(message.origin)
       case 'resume': return void pill.resume()
       case 'stop': return pill.stop()
     }

@@ -1,4 +1,9 @@
 import { expectation } from '../../computer/desktop'
+import { inputSchema } from '../../computer/inputs'
+
+// The platform affects shortcut documentation only. Keep malformed values
+// and unrecognized keys out of the journal before any permission callbacks.
+const actionSchema = inputSchema()
 
 // Individual printable keys can reconstruct a password or a split verification code.
 const shortcut = /^(?:(?:alt|option|control|ctrl|meta|cmd|command|win|super|shift)\+)*(?:enter|return|tab|escape|esc|backspace|delete|del|insert|ins|(?:arrow)?(?:up|down|left|right)|home|end|pageup|pgup|pagedown|pgdn|space|spacebar|f(?:[1-9]|1[0-2]))$|^(?:ctrl|control|cmd|command|meta|alt)\+[a-z]$/i
@@ -37,10 +42,8 @@ export const toolLogInput = (name: string, input: Record<string, unknown>): Reco
     // Validation happens after journaling, so also mask malformed actions.
     if (!Array.isArray(input.actions)) return { actions: [] }
     const actions = input.actions.map(action => {
-      if (!action || typeof action !== 'object' || Array.isArray(action)) return '[invalid action]'
+      if (!actionSchema.safeParse(action).success) return '[invalid action]'
       if (action.kind === 'fill_field') return { kind: 'fill_field', text: '[text hidden]' }
-      if (['application', 'window', 'name', 'section', 'expected_value', 'token'].some(key => Object.hasOwn(action, key)))
-        return '[invalid action]'
       const logged = { ...action }
       if ('text' in logged) logged.text = '[text hidden]'
       if ('combo' in logged) logged.combo = pressedLabel(String(action.combo))

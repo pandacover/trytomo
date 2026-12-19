@@ -1,0 +1,54 @@
+# Hands-free pilot
+
+Measure the time from speaking to the first **correct visible change**. The [decision](../../../docs/decisions/0008-hands-free-steering.md) keeps one sequential Terra loop. A tool proposal, a dispatch, a mouse-up notification and a successful reply each answer different questions. None verifies a visible edit.
+
+## Offline checks
+
+From the project root, run the following with Bun. Tests use isolated temporary directories, simulated input, scripted providers and loopback networking.
+
+```sh
+bun test test/hands-free.test.ts test/plan-actions.test.ts test/runtimeSteering.test.ts
+TOMO_TRANSPORT_BENCH=1 bun test test/websocket.test.ts -t 'compare discarded'
+```
+
+- In the [matched fixture](../../../test/hands-free.test.ts) a simulated Windows drawing console receives a compatible addition, a correction and a burst. Each task supersedes one pending request. Both scripts produce the same five intended edits across three tasks. Forcing separate plans takes 16 requests including three discarded replies. Forcing pairs takes 11 including three discarded replies. This checks the mechanics and scorer. The scripts choose their own responses, so these counts cannot establish a prompt effect, latency or cost savings.
+- In the [transport experiment](../../../test/websocket.test.ts), an obsolete reply is delayed by 25 ms. Waiting and discarding it sends three WebSocket requests with 1, 2 and 1 input items. The correction sends full context and the last request uses a matching prefix. Cancelling just that request sends one WebSocket request then two full HTTP requests with 1, 2 and 4 items respectively. JSON bodies total 636 versus 761 bytes. The scripted responses report 360 versus 240 tokens **plus one unknown**. Elapsed times include the injected delay. Neither result estimates real provider performance. The cancellation alternative exists only in this test.
+
+## Matched desktop trials
+
+The person running Tomo performs these trials. Use disposable canvases and default Terra Medium with desktop input enabled. Keep the foreground window, app version, zoom, selected tool, color, viewport, language, microphone, network and timing as consistent as possible. Use a new launch and blank canvas per trial. Log one task per file, including any continuation. Leave diagnostics enabled. Follow the [voice consent and privacy instructions](../../../README.md#hands-free-steering). Local logs can include private screenshots and replies. Never upload logs, transcripts, credentials or images.
+
+Generate a private UTF-8 score sheet outside the repository. The 36 slots cover three scenarios × three repeats × two prompts × two platforms. Within each platform the order alternates by pair, and the second platform starts in the opposite order. Run only the appropriate platform's slots on each machine. Score locally.
+
+```sh
+bun scripts/desktop-bench/hands-free/pilot.ts > ~/tomo-pilot.json
+bun scripts/desktop-bench/hands-free/pilot.ts ~/tomo-pilot.json
+```
+
+The first command creates a fresh sheet and overwrites any existing file at that path. On Windows PowerShell use `bun scripts/desktop-bench/hands-free/pilot.ts | Set-Content -Encoding utf8 "$HOME/tomo-pilot.json"` for generation. The second command prints aggregates only.
+
+Set `TOMO_PLAN_PROMPT` to the slot's `baseline` or `example` for the launch. Baseline omits the worked example while retaining the same safety checks, drawing rules and scheduler. Only diagnostics-enabled runs honor the baseline override. The improved example is the default. Check `run.start.planPrompt`.
+
+- On macOS use `TOMO_PLAN_PROMPT=baseline bun run pill --allow`.
+- In native Windows PowerShell use `$env:TOMO_PLAN_PROMPT='baseline'` then `bun run pill --allow`. Clear the override with `Remove-Item Env:TOMO_PLAN_PROMPT` after testing.
+- From a [prepared WSL checkout](../../../README.md#try-the-optional-floating-pill) with Windows Electron use `TOMO_PLAN_PROMPT=baseline WSLENV="TOMO_PLAN_PROMPT${WSLENV:+:$WSLENV}" bun.exe "$(wslpath -w "$PWD/src/main/pill/cli.ts")" --allow`. This runs the WSL source using Windows Bun. A separate Windows checkout has its own source.
+
+Start listening, wait for Mic on, then say “Draw a blue rectangle on the left.” Start the next turn three seconds after finishing the first. Use the same pauses in both arms. Keep recognition splits, merged turns and false stops in the results.
+
+| Scenario | Further turns | First useful edit to time | Verify at the end |
+| --- | --- | --- | --- |
+| Addition | “Put a circle beside it.” | From beginning the addition to a circle beside the rectangle | One blue rectangle and one adjacent circle |
+| Correction | “Actually make the rectangle red.” | From beginning the correction to a red rectangle | One red rectangle, no blue duplicate |
+| Burst | “Put a circle beside it.” “Make the rectangle red.” “Replace the circle with a square.” “Connect them with an arrow.” Leave one second between turns. | From beginning the replacement to a square in place of the circle | Red rectangle and adjacent square joined by an arrow, no obsolete circle |
+
+Use an independent stopwatch or observer for `editMs` and `longestStallMs` (longest gap without useful progress while work was pending). Do not interact with the test computer to time it. Leave missing or unobserved times null. Never substitute first recognition, first dispatch or first screenshot for physical onset or visible change. Compare the first nonempty partial to commit separately. A final without a partial has unknown detection latency.
+
+Enter the local path to `events.jsonl` in `log` (forward slashes work on Windows). Mark `verified`, `stale` (obsolete dispatch after commit), `replay` (duplicate work), `overwrite` (lost manual edit) and `falsePause` as true or false where observable. Use null for unknown. Inspect the view available **at the decision** before judging whether a standalone plan could safely have included an action. An ambiguous target, loading screen or uncertain earlier edit can justify another observation or question.
+
+If a trial fails before a complete log exists, leave `log` empty and set `verified` to false. It counts as a failure with unknown cost. The scorer excludes untouched slots, rejects duplicate tasks and mismatched settings, and computes edit medians only on pairs with both timings. Compare failures and missing measurements alongside medians. Tokens include cached input once, output and discarded requests across all attempts, divided by verified completions. Any missing request usage leaves the ratio unknown. Review unknown aborted requests separately. Paired and standalone counts refer to retained proposals, including ones that failed validation.
+
+## Separate interruption checks and proposed criteria
+
+On each platform try a correction during a long stroke, then separate runs with physical takeover, spoken “pause” and the terminal Stop control. Check that an ordinary correction can finish the current stroke and prevents any stale next stroke. For pause and takeover, confirm release, make a manual edit, wait, then explicitly Resume. Check the fresh observation, preserved manual edit and absence of replay. Stop must prevent resumption. Compare recognition delay, pause requests, native stop-to-release and shutdown separately. Review release failures and missing evidence. Also try a compatible addition while speaking and an ambiguous “make that one red” with two plausible targets.
+
+Suggested pilot criteria are at least 20% lower matched median edit time, no loss in verified completion or interruption behavior, no stale dispatches, duplicate replay or lost manual edits, and at most 10% more tokens per verified completion. Missing usage or safety observations leave the corresponding criterion open. Review outliers and worst stalls. Repeat at larger scale before making performance claims. Only consider a combined tool if safe pairing opportunities are still being missed. Compare any future cancellation experiment separately against the better prompt.

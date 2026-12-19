@@ -1,6 +1,7 @@
 // A hold commits after the release tail drains. Hands-free sessions deliver
 // multiple committed turns while the microphone stays open.
-export type Recognize = (emit: (event: 'partial' | 'final' | 'error', text: string) => void, continuous?: boolean) => {
+export type Recognize = (emit: (event: 'partial' | 'final' | 'error', text: string) => void,
+  continuous?: boolean, onReady?: () => void) => {
   audio(data: Uint8Array): void
   end(): void
   cancel(): void
@@ -21,8 +22,9 @@ export class Voice {
   constructor(
     private readonly recognize: Recognize,
     private readonly capture: (command: 'start' | 'listen' | 'end' | 'cancel', token: number) => void,
-    private readonly result: (token: number, kind: 'partial' | 'final' | 'error', text: string) => void,
-    private readonly level: (token: number, amplitude: number) => void
+    private readonly result: (token: number, kind: 'partial' | 'final' | 'error', text: string, origin?: 'capture' | 'recognition') => void,
+    private readonly level: (token: number, amplitude: number) => void,
+    private readonly ready?: (token: number) => void
   ) {}
 
   command(command: 'start' | 'listen' | 'end' | 'cancel', token: number) {
@@ -48,9 +50,9 @@ export class Voice {
     }
   }
 
-  private fail(token: number, message: string) {
+  private fail(token: number, message: string, origin: 'capture' | 'recognition' = 'capture') {
     this.command('cancel', token)
-    this.result(token, 'error', message)
+    this.result(token, 'error', message, origin)
   }
 
   receive(action: 'pcm' | 'drained' | 'mic-error', token: number, payload?: string) {
@@ -77,9 +79,11 @@ export class Voice {
     if (session !== this.current) return
     session.stream ??= this.recognize((kind, text) => {
       if (session !== this.current) return
-      if (kind === 'error') return this.fail(token, text)
+      if (kind === 'error') return this.fail(token, text, 'recognition')
       if (kind !== 'final' || session.continuous || session.drained) this.result(token, kind, text)
-    }, session.continuous)
+    }, session.continuous, () => {
+      if (session === this.current) this.ready?.(token)
+    })
     if (session !== this.current) return session.stream.cancel()
     session.stream.audio(pcm)
   }

@@ -66,8 +66,12 @@ async function electronHost() {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough()
   })
   const actions: string[] = []
+  const pauses: (string | undefined)[] = []
   const host = Object.assign(new EventEmitter(), {
-    connected: true, argv: ['off'], send({ action }: { action: string }) { actions.push(action) }
+    connected: true, argv: ['off'], send({ action, origin }: { action: string; origin?: string }) {
+      actions.push(action)
+      if (action === 'pause') pauses.push(origin)
+    }
   })
   const timers = new Set<() => void>()
   await runInNewContext(await Bun.file(main).text(), {
@@ -82,7 +86,7 @@ async function electronHost() {
     pill.webContents.emit('context-menu')
     return menu.find(x => x.label === label)!
   }
-  return { pill, overlay, show, item, actions, host, timers, windows, ipcMain: electron.ipcMain, helper }
+  return { pill, overlay, show, item, actions, pauses, host, timers, windows, ipcMain: electron.ipcMain, helper }
 }
 
 test('only fresh native consent and host acceptance open hands-free, and End mic cancels locally', async () => {
@@ -124,7 +128,7 @@ test('only fresh native consent and host acceptance open hands-free, and End mic
 })
 
 test('hands-free has stable Resume controls and pauses on physical mouse input during startup', async () => {
-  const { pill, show, item, actions, host, helper } = await electronHost()
+  const { pill, show, item, actions, pauses, host, helper } = await electronHost()
   const commands: string[] = []
   helper.stdin.on('data', chunk => {
     const { id, command } = JSON.parse(chunk)
@@ -147,13 +151,14 @@ test('hands-free has stable Resume controls and pauses on physical mouse input d
   show('paused', { shortcut: 'F8' })
   await Bun.sleep(0)
   expect(actions).toEqual(['listen', 'resume', 'pause'])
+  expect(pauses).toEqual(['mouse'])
   expect(commands.filter(command => command.endsWith('mouse'))).toEqual(['watch-mouse', 'unwatch-mouse'])
   expect(pill.sizes).toEqual([[70, 46], [280, 46], [70, 46]])
   expect(pill.webContents.capture).toEqual([['start', 4], ['cancel', 4]])
 })
 
 test('unavailable mouse monitoring pauses hands-free before the target check', async () => {
-  const { show, item, actions, host, helper } = await electronHost()
+  const { show, item, actions, pauses, host, helper } = await electronHost()
   const order: string[] = []
   helper.stdin.on('data', chunk => {
     const { id, command } = JSON.parse(chunk)
@@ -167,6 +172,7 @@ test('unavailable mouse monitoring pauses hands-free before the target check', a
   host.emit('message', { command: 'check', id: 2 })
   await Bun.sleep(0)
   expect(order).toEqual(['listen', 'pause', 'check'])
+  expect(pauses).toEqual(['monitor'])
 })
 
 test('Electron keeps passive bounds, hides empty captions once and rejects stale Resume clicks', async () => {
@@ -268,14 +274,14 @@ test('Accounts reopens a hidden or minimized window from the menu and the mark',
 })
 
 // Exercise the production channel in both directions without a desktop or account.
-async function fixture(script: string, recognize?: Recognize) {
+async function fixture(script: string, recognize?: Recognize, diagnostics?: Awaited<ReturnType<typeof createDiagnostics>>) {
   const child = spawnPill(process.execPath, ['--no-env-file', '-e', `
     process.on('disconnect', () => process.exit(0))
     setTimeout(() => process.exit(1), 3000)
     ${script}
   `])
   await connect(child, recognize, new AbortController().signal, recognize ? 'F8' : '',
-    () => { throw new Error('Unexpected task') })
+    () => { throw new Error('Unexpected task') }, undefined, 0, diagnostics)
   expect(child.exitCode).toBe(0)
 }
 
@@ -315,6 +321,35 @@ test('malformed IPC fails closed even if ready follows, without echoing the payl
     process.send({ action: 'ready', text: 'private' })
     process.send({ action: 'ready' })
   `)).rejects.toThrow(new Error('Invalid response from the pill. Check that the GUI and host versions match.'))
+})
+
+test('hands-free IPC accepts only known pause origins and ignores a late recognition signal', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  await fixture(`
+    process.send({ action: 'ready' })
+    process.send({ action: 'listen' })
+    process.on('message', ({ capture, token }) => {
+      if (capture === 'listen') {
+        process.send({ action: 'pcm', token, data: 'AQA=' })
+        process.send({ action: 'pause', origin: 'mouse' })
+      }
+      if (capture === 'cancel') process.send({ action: 'quit' })
+    })
+  `, (emit, _, onReady) => ({
+    audio() { onReady?.(); emit('partial', 'private draft') },
+    end() {},
+    cancel() { onReady?.(); emit('final', 'private late') }
+  }), log)
+  await expect(fixture(`
+    process.send({ action: 'ready' })
+    process.send({ action: 'pause', origin: 'private reason' })
+  `, undefined, log)).rejects.toThrow('Invalid response from the pill')
+  await log.flush()
+  const saved = await Bun.file(join(log.directory, 'events.jsonl')).text()
+  expect(saved).not.toMatch(/private|AQA=/)
+  const rows = saved.trim().split('\n').map(line => JSON.parse(line)).filter(r => r.event.startsWith('listen.'))
+  expect(rows.map(r => r.event)).toEqual(['listen.start', 'listen.audio', 'listen.ready', 'listen.detected', 'listen.pause', 'listen.end'])
+  expect(rows[4]).toMatchObject({ origin: 'mouse' })
 })
 
 test('an early quit cannot be mistaken for a successful launch', async () => {

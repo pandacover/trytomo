@@ -1,6 +1,7 @@
 import { appendFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { HandsFreeDiagnostic, PauseOrigin } from '../pill/controller'
 import type { QueryDiagnostic } from '../agent/runtime'
 import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type Verification } from './desktop'
 import type { DesktopOperation, Permissions } from './tools'
@@ -10,17 +11,21 @@ export const diagnosticsRoot = () =>
 
 type RunEvent = QueryDiagnostic
   | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string;
-      taskId?: string; version?: number; attempt?: number }
+      taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example' }
+  | { event: 'decision.invalidate'; previous: number; version: number }
+  | { event: 'desktop.access_lost' }
+  | { event: 'desktop.release'; outcome: 'posted' | 'failed'; nativeStopToReleaseMs: number | null }
+  | { event: 'desktop.closed'; outcome: 'closed' | 'failed'; stopToCloseMs: number | null }
   | { event: 'desktop.ready' | 'desktop.close' }
-  | { event: 'desktop.action'; kind: DesktopOperation; outcome: string; evidence?: string }
+  | { event: 'desktop.action'; kind: DesktopOperation; version: number; outcome: string; evidence?: string }
   | { event: 'desktop.observe'; frame: Frame }
   | { event: 'desktop.wait'; callId: string; actionIndex: number; kind: Action['kind']; durationMs: number; outcome: 'returned' | 'failed' }
   | { event: 'desktop.verify'; callId: string; actionIndex: number; expected: string[]; result: Verification; durationMs: number }
-  | { event: 'run.stop'; reason: string }
+  | { event: 'run.stop'; reason: string; source: 'physical' | 'pause' | 'stop' | 'question' | 'revision' | 'timeout' }
   | { event: 'run.end'; outcome: 'returned' | 'failed' | 'stopped' | 'takeover' | 'timeout' | 'revised' | 'paused' | 'waiting'; error?: string }
 
 // Keep host events separate from the runner's turn counters and last event at Stop.
-type InteractionEvent =
+type InteractionEvent = HandsFreeDiagnostic
   | { event: 'session.start'; desktop: string; input: boolean; client: 'pill' }
   | { event: 'session.ready' | 'voice.unavailable' }
   | { event: 'session.end'; outcome: 'closed' | 'failed' }
@@ -30,7 +35,7 @@ type InteractionEvent =
   | { event: 'entry.error'; entryId?: number; stage: 'focus' | 'timeout' | 'recognition' | 'empty' | 'target' | 'resume' }
   | { event: 'entry.submit'; entryId: number; source: 'typed' | 'voice'; edited?: boolean; taskId: string; version: number;
       kind: 'instruction' | 'guidance' | 'answer'; text: string }
-  | { event: 'task.pause' | 'task.stop' | 'task.takeover' | 'task.resume'; taskId: string; version: number }
+  | { event: 'task.pause' | 'task.stop' | 'task.takeover' | 'task.resume'; taskId: string; version: number; attempt?: number; origin?: PauseOrigin }
   | { event: 'task.question'; taskId: string; version: number; text: string }
 
 export const message = (error: unknown) => error instanceof Error ? error.message : String(error)
@@ -53,6 +58,8 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   let turn = 0
   let request = 0
   let requestedAt = 0
+  let inFlight = false
+  let firstOutputMs: number | null = null
   let lastEvent: RunEvent['event'] | undefined
   let lastAt = 0
   const tools = new Map<string, number>()
@@ -79,6 +86,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     if (event.event === 'run.start') {
       run++
       turn = request = 0
+      inFlight = false
       requestedAt = elapsedMs
       tools.clear()
       plans.clear()
@@ -102,9 +110,13 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       }) }
     }
     if (event.event === 'model.request') {
+      inFlight = true
+      firstOutputMs = null
       request++
       requestedAt = elapsedMs
     }
+    if (event.event === 'model.first_output') firstOutputMs = event.firstOutputMs
+    if (event.event === 'model.end') inFlight = false
     if (event.event === 'model.stream' || event.event === 'model.response' || event.event === 'model.retry' || event.event === 'model.error')
       durationMs = elapsedMs - requestedAt
     if (event.event === 'tool.start') tools.set(event.callId, elapsedMs)
@@ -121,6 +133,12 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       entry = { ...event, content }
     }
     append({ elapsedMs, run, turn, request: event.event === 'model.start' ? undefined : request, durationMs, ...entry })
+    // The driver stops forwarding model events immediately on local abort.
+    // Elapsed host time is known even when provider completion and usage are not.
+    if (event.event === 'run.stop' && inFlight) {
+      record({ event: 'model.end', outcome: 'aborted', durationMs: elapsedMs - requestedAt,
+        firstOutputMs, usage: null, pairing: null })
+    }
   }
 
   function recordInteraction(event: InteractionEvent) {

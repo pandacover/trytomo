@@ -82,14 +82,17 @@ function fixture(options: ConstructorParameters<typeof Scribe>[2] = {}) {
 }
 
 test('hands-free streams every frame and only independent committed turns become final', () => {
-  const f = fixture({ keyterms: ['Excalidraw'], continuous: true })
+  let ready = 0
+  const f = fixture({ keyterms: ['Excalidraw'], continuous: true, onReady: () => ready++ })
   expect(Object.fromEntries(new URL(f.endpoint).searchParams)).toEqual({
     model_id: 'scribe_v3_live', commit_strategy: 'turn_prediction', audio_format: 'pcm_16000',
     enable_logging: 'false', filter_background_audio: 'true', keepalive_interval_ms: '2000', keyterms: 'Excalidraw'
   })
   f.client.audio(frame)
   expect(f.sent).toHaveLength(0)
+  expect(ready).toBe(0)
   f.deliver('session_started')
+  expect(ready).toBe(1)
   expect(f.sent).toHaveLength(1)
   f.deliver('partial_transcript', 'Open X')
   f.deliver('eager_end_of_turn', 'Open X')

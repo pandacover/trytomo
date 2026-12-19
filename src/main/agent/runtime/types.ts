@@ -176,12 +176,19 @@ export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost
 
 /** Ordered at the source, before SDK messages are consumed. Tool results may contain images. */
 export type QueryDiagnostic =
-  | { event: 'model.start'; turn: number }
-  | { event: 'model.request'; model: string; effort: Effort | null; transport: 'websocket' | 'http'; incremental: boolean; imageCallIds: string[] }
+  | { event: 'model.start'; turn: number; version?: number }
+  | { event: 'model.refresh'; version?: number }
+  | { event: 'model.discard'; reason: 'superseded-response' | 'superseded-request' }
+  | { event: 'model.request'; model: string; effort: Effort | null; transport: 'websocket' | 'http'; incremental: boolean;
+      imageCallIds: string[]; inputItems: number; payloadBytes: number }
+  | { event: 'model.end'; outcome: 'completed' | 'incomplete' | 'failed' | 'aborted'; durationMs: number | null;
+      firstOutputMs: number | null; pairing: 'plan-only' | 'plan-action' | 'other' | null;
+      usage: { inputTokens: number; outputTokens: number; cachedTokens: number | null; reasoningTokens: number | null } | null }
   | { event: 'model.stream' }
+  | { event: 'model.first_output'; firstOutputMs: number }
   | { event: 'model.error'; kind: SDKAssistantMessageError; status: number | null }
   | { event: 'model.retry'; attempt: number; reason: string }
-  | { event: 'model.response'; id: string; text: string; calls: ToolUseBlock[]; usage: CallUsage; incomplete: string | null }
+  | { event: 'model.response'; id: string; text: string; calls: ToolUseBlock[]; usage: CallUsage | null; incomplete: string | null }
   | { event: 'tool.start'; callId: string; name: string }
   | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
 
@@ -189,6 +196,8 @@ export interface Options {
   /** Refresh the full task context between serial decisions in a transient query. */
   steering?: {
     changed(): boolean
+    invalidated?(): AbortSignal
+    version?(): number
     refresh(): Promise<ContentBlock[]>
     answer(text: string): void
   }

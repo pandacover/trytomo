@@ -40,7 +40,7 @@ struct Action: Decodable {
     let expect: Expectation?
     let baseline: String?
     let application, window, name, section, expected_value, token: String?
-    let for_field: Bool?
+    let for_field, reportRelease: Bool?
 }
 
 typealias Object = [String: Any]
@@ -60,9 +60,11 @@ let marker = Int64.random(in: 1...Int64.max)
 let stopped = DispatchSemaphore(value: 0)
 let stopLock = NSCondition()
 var stopping = false
+var stoppedAt: TimeInterval?
 func stop(takeover: Bool, shortcut: String? = nil) {
     stopLock.lock()
     if stopping { stopLock.unlock(); return }
+    stoppedAt = ProcessInfo.processInfo.systemUptime
     stopping = true
     stopped.signal()
     stopLock.broadcast()
@@ -834,7 +836,7 @@ func mouse(_ type: CGEventType, _ point: CGPoint, _ button: CGMouseButton = .lef
     return event
 }
 
-func follow(_ paths: [Path], drag: Bool, frame: Frame) throws {
+func follow(_ paths: [Path], drag: Bool, frame: Frame, reportRelease: Bool) throws {
     let routes = try paths.map { path in
         try path.points.map { sample -> (point: CGPoint, time: Double) in
             let pos = try frame.point(sample.x, sample.y)
@@ -860,6 +862,15 @@ func follow(_ paths: [Path], drag: Bool, frame: Frame) throws {
                     // Release where the user took over, without returning to the planned path.
                     if (try? checkStop()) == nil, let cursor = CGEvent(source: nil) { up.location = cursor.location }
                     post(up)
+                    if reportRelease {
+                        let now = ProcessInfo.processInfo.systemUptime
+                        stopLock.lock()
+                        let start = stoppedAt
+                        stopLock.unlock()
+                        var message: Object = ["released": true]
+                        if let start = start, start <= now { message["stopToReleaseMs"] = Int((now - start) * 1000) }
+                        reply(message)
+                    }
                 }
             }
             let start = ProcessInfo.processInfo.systemUptime
@@ -1270,7 +1281,7 @@ final class Desktop {
             frame = nil
             if a.kind == "pointer_path" {
                 guard let paths = a.paths, a.mode == "move" || a.mode == "drag" else { throw Failure("Invalid path.") }
-                try follow(paths, drag: a.mode == "drag", frame: f)
+                try follow(paths, drag: a.mode == "drag", frame: f, reportRelease: a.reportRelease == true)
                 return [:]
             }
             guard let x = a.x, let y = a.y else { throw Failure("Missing target.") }
@@ -1285,7 +1296,7 @@ final class Desktop {
                     let y = startY + dy * i / 24
                     points.append(Sample(x: x, y: y, ms: Int64(i * 12)))
                 }
-                try follow([Path(points: points)], drag: true, frame: f)
+                try follow([Path(points: points)], drag: true, frame: f, reportRelease: a.reportRelease == true)
                 return [:]
             }
             if a.kind == "click" {

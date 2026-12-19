@@ -37,9 +37,29 @@ export interface PillState {
   error: string
 }
 
+export type PauseOrigin = 'control' | 'voice-partial' | 'voice-final' | 'capture' | 'recognition' | 'watchdog'
+  | 'mouse' | 'monitor' | 'desktop' | 'shortcut' | 'settings' | 'target' | 'suspend' | 'lock-screen'
+  | 'edit' | 'hold' | 'shutdown' | 'account'
+
+type ListenEnd = 'end-mic' | 'pause' | 'takeover' | 'stop' | 'review' | 'cancel' | 'error'
+
+// IDs are local to this launch. Keep voice events independent of the transcript,
+// captions, signal levels, provider messages and any plan supplied to the task.
+export type HandsFreeDiagnostic = { listenId: number } & (
+  | { event: 'listen.start' | 'listen.audio' | 'listen.ready' }
+  | { event: 'listen.detected' | 'listen.ack'; voiceTurn: number }
+  | { event: 'listen.commit'; voiceTurn: number; detectedToCommitMs: number | null; acousticOnsetMs: null; control: boolean }
+  | { event: 'listen.submit'; voiceTurn: number; kind: 'instruction' | 'guidance' | 'answer'
+      taskId: string; version: number; attempt: number | null }
+  | { event: 'listen.pause'; origin: PauseOrigin; voiceTurn?: number }
+  | { event: 'listen.end'; reason: ListenEnd; pending: number }
+)
+
 interface Listening {
   id: number
-  pending: string[]
+  voiceTurn: number
+  detectedAt?: number
+  pending: { text: string; voiceTurn: number }[]
   checking: boolean
   caption?: ReturnType<typeof setTimeout>
 }
@@ -113,8 +133,8 @@ export class Pill {
     }
   }
 
-  private clearEntry(outcome: 'cancel' | 'submit' | 'error' = 'cancel') {
-    this.closeMic()
+  private clearEntry(outcome: 'cancel' | 'submit' | 'error' = 'cancel', reason?: ListenEnd) {
+    this.closeMic(reason ?? (outcome === 'error' ? 'error' : 'cancel'))
     clearTimeout(this.watchdog)
     this.serial++
     this.physical = undefined
@@ -131,40 +151,45 @@ export class Pill {
   }
 
   private fail(stage: 'focus' | 'target' | 'timeout' | 'empty' | 'recognition' | 'resume', message: string) {
-    this.record?.({ event: 'entry.error', entryId: this.entry?.id, stage })
+    this.record?.({ event: 'entry.error', entryId: this.entry?.id ?? this.listening?.id, stage })
     this.clearEntry('error')
     this.notice(message)
     this.render()
   }
 
-  private taskEvent(event: 'task.pause' | 'task.stop' | 'task.takeover' | 'task.resume') {
+  private taskEvent(event: 'task.pause' | 'task.stop' | 'task.takeover' | 'task.resume', origin?: PauseOrigin) {
     if (!this.record || !this.task) return
-    const { id, version } = this.task.snapshot
-    this.record({ event, taskId: id, version })
+    const { id, version, attempt } = this.task.snapshot
+    this.record({ event, taskId: id, version, attempt: event === 'task.resume' ? attempt + 1 : attempt, origin })
   }
 
-  private pauseTask() {
+  private pauseTask(origin: PauseOrigin) {
     this.task!.pause()
-    this.taskEvent('task.pause')
+    this.taskEvent('task.pause', origin)
   }
 
-  pause() {
+  pause(origin: PauseOrigin = 'control') {
+    const session = this.listening
+    if (session) this.record?.({
+      event: 'listen.pause', listenId: session.id, origin,
+      voiceTurn: origin === 'voice-partial' || origin === 'voice-final' ? session.voiceTurn : undefined
+    })
     // Keep committed speech even if takeover beat the foreground check.
     // No permissions carry over from the interrupted check.
     if (this.listening?.pending.length) this.admit(this.listening)
     const status = this.snapshot?.status
-    if (status === 'ready' || status === 'running' || status === 'waiting' || status === 'returned') this.pauseTask()
-    this.clearEntry()
+    if (status === 'ready' || status === 'running' || status === 'waiting' || status === 'returned') this.pauseTask(origin)
+    this.clearEntry('cancel', 'pause')
     this.notice()
     this.render()
   }
 
-  stop(error = '') {
+  stop(error = '', origin: PauseOrigin = 'control') {
     if (this.task && this.snapshot?.status !== 'stopped') {
       this.task.stop()
-      this.taskEvent('task.stop')
+      this.taskEvent('task.stop', origin)
     }
-    this.clearEntry()
+    this.clearEntry('cancel', 'stop')
     this.notice(error)
     this.render()
   }
@@ -172,7 +197,7 @@ export class Pill {
   setShortcut(shortcut: string) {
     if (shortcut === this.view.shortcut) return
     this.view.shortcut = shortcut
-    if (!shortcut && this.listening) return this.pause()
+    if (!shortcut && this.listening) return this.pause('shortcut')
     if (!shortcut && this.entry?.voice) this.clearEntry()
     this.render()
   }
@@ -180,13 +205,13 @@ export class Pill {
   async suspendForSettings() {
     // Invalidate pending checks and release the editor/mic. A pending question
     // remains answerable, while running work requires an explicit Resume.
-    if (this.snapshot?.status === 'running') this.pause()
+    if (this.snapshot?.status === 'running') this.pause('settings')
     else this.cancel()
     await this.attempt
   }
 
   async close() {
-    this.stop()
+    this.stop('', 'shutdown')
     await this.attempt
   }
 
@@ -202,7 +227,7 @@ export class Pill {
 
   reviewVoice(enabled: boolean) {
     this.reviewEnabled = enabled
-    if (enabled) this.closeMic()
+    if (enabled) this.closeMic('review')
     this.render()
   }
 
@@ -217,20 +242,22 @@ export class Pill {
       return
     }
     this.notice()
-    const session: Listening = { id: ++this.serial, pending: [], checking: false }
+    const session: Listening = { id: ++this.serial, pending: [], checking: false, voiceTurn: 1 }
     this.listening = session
+    this.record?.({ event: 'listen.start', listenId: session.id })
     this.watchdog = setTimeout(() => {
-      if (this.listening === session) this.micError('Microphone stopped responding. Check access and try again.')
+      if (this.listening === session) this.micError('Microphone stopped responding. Check access and try again.', 'watchdog')
     }, 30_000)
     this.watchdog.unref()
     this.render()
     this.ports.audio('listen', session.id)
   }
 
-  private closeMic() {
+  private closeMic(reason: ListenEnd) {
     const session = this.listening
     if (!session) return
     this.listening = undefined
+    this.record?.({ event: 'listen.end', listenId: session.id, reason, pending: session.pending.length })
     session.pending.length = 0
     clearTimeout(session.caption)
     clearTimeout(this.watchdog)
@@ -241,20 +268,20 @@ export class Pill {
   }
 
   endListening() {
-    this.closeMic()
+    this.closeMic('end-mic')
     this.render()
   }
 
-  private micError(message: string) {
+  private micError(message: string, origin: 'recognition' | 'capture' | 'watchdog') {
     this.record?.({ event: 'entry.error', entryId: this.listening?.id, stage: 'recognition' })
-    this.pause()
+    this.pause(origin)
     this.notice(message)
     this.render()
   }
 
   // Screenshots can coincide with speech. Never put hands-free drafts
   // on the desktop, even when the OS supports capture exclusion.
-  private caption(session: Listening, text: string) {
+  private acknowledge(session: Listening, voiceTurn: number, text: string) {
     clearTimeout(session.caption)
     this.view.transcript = text
     session.caption = setTimeout(() => {
@@ -263,22 +290,38 @@ export class Pill {
       this.render()
     }, 2400)
     session.caption.unref()
+    this.render()
+    this.record?.({ event: 'listen.ack', listenId: session.id, voiceTurn })
+  }
+
+  private submitted(session: Listening, voiceTurn: number) {
+    if (!this.record) return
+    const { id, instructions, status, attempt } = this.task!.snapshot
+    const { version, kind } = instructions.at(-1)!
+    this.record({
+      event: 'listen.submit', listenId: session.id, voiceTurn, taskId: id, version, kind,
+      attempt: status === 'running' ? attempt : null
+    })
   }
 
   private admit(session: Listening) {
     const first = session.pending.shift()!
     const s = this.snapshot
     const resume = !!s && s.status !== 'stopped'
-    if (!resume) this.task = createComputerTask(first, { planning: true })
-    else if (s.question) this.task!.answer(s.question, first)
-    else this.task!.guide(first)
-    for (const addition of session.pending.splice(0)) this.task!.guide(addition)
+    if (!resume) this.task = createComputerTask(first.text, { planning: true })
+    else if (s.question) this.task!.answer(s.question, first.text)
+    else this.task!.guide(first.text)
+    this.submitted(session, first.voiceTurn)
+    for (const addition of session.pending.splice(0)) {
+      this.task!.guide(addition.text)
+      this.submitted(session, addition.voiceTurn)
+    }
     return resume
   }
 
   // During execution the executor owns target checks. Between attempts,
   // serialize confirmation of the foreground without losing arriving turns.
-  private async accept(session: Listening, text: string) {
+  private async accept(session: Listening, voiceTurn: number, text: string) {
     this.notice()
     const status = this.snapshot?.status
     if (status === 'running') {
@@ -287,10 +330,12 @@ export class Pill {
       this.task!.guide(text)
       this.notice('', 'Correction saved. Choose Resume to continue.')
     } else {
-      session.pending.push(text)
-      if (session.checking) return
+      session.pending.push({ text, voiceTurn })
+      // Acknowledge receipt even while checking focus. This does not submit
+      // the instruction or authorize execution before that check completes.
+      if (session.checking) return this.acknowledge(session, voiceTurn, text)
       session.checking = true
-      this.render()
+      this.acknowledge(session, voiceTurn, text)
       await this.attempt
       if (this.listening !== session) return
       const ok = await this.ports.window('check')
@@ -299,11 +344,10 @@ export class Pill {
       if (!ok) return this.fail('target', 'Focus the app you want Tomo to use, then start listening again.')
       this.notice()
       const resume = this.admit(session)
-      this.caption(session, this.snapshot!.instructions.at(-1)!.text)
       return this.run(resume)
     }
-    this.caption(session, text)
-    this.render()
+    this.submitted(session, voiceTurn)
+    this.acknowledge(session, voiceTurn, text)
   }
 
   private async edit(entry: Entry) {
@@ -320,7 +364,7 @@ export class Pill {
       return
     }
     const interrupted = this.snapshot?.status === 'running'
-    if (interrupted) this.pauseTask()
+    if (interrupted) this.pauseTask(voice ? 'hold' : 'edit')
     this.notice()
     const task = this.snapshot
     const entry: Entry = {
@@ -372,6 +416,7 @@ export class Pill {
 
   level(id: number, level: number) {
     if (this.listening?.id === id) {
+      if (!this.view.levels.length) this.record?.({ event: 'listen.audio', listenId: id })
       this.watchdog?.refresh()
       this.view.levels = [...this.view.levels.slice(-31), level]
       return this.render()
@@ -387,14 +432,36 @@ export class Pill {
     this.render()
   }
 
-  speech(id: number, kind: 'partial' | 'final' | 'error', value: string) {
+  recognitionReady(id: number) {
+    if (this.listening?.id === id) this.record?.({ event: 'listen.ready', listenId: id })
+  }
+
+  speech(id: number, kind: 'partial' | 'final' | 'error', value: string, origin: 'capture' | 'recognition' = 'recognition') {
     const e = this.entry
     const session = this.listening
     if (session?.id === id) {
-      if (kind === 'error') return this.micError(value)
+      if (kind === 'error') return this.micError(value, origin)
+      const text = value.trim()
+      if (!text) return
+      const { voiceTurn } = session
+      // Only the recognizer's first nonempty partial is observable here.
+      // Never infer an acoustic onset from PCM energy, silence or final text.
+      if (kind === 'partial' && session.detectedAt === undefined) {
+        session.detectedAt = performance.now()
+        this.record?.({ event: 'listen.detected', listenId: id, voiceTurn })
+      }
+      const control = voicePause(text)
+      if (kind === 'final') this.record?.({
+        event: 'listen.commit', listenId: id, voiceTurn, control, acousticOnsetMs: null,
+        detectedToCommitMs: session.detectedAt === undefined ? null : Math.round(performance.now() - session.detectedAt)
+      })
       // A standalone stop can only remove authority, even on a partial.
-      if (voicePause(value)) return this.pause()
-      if (kind === 'final' && value.trim()) void this.accept(session, value.trim())
+      if (control) return this.pause(kind === 'partial' ? 'voice-partial' : 'voice-final')
+      if (kind === 'final') {
+        session.detectedAt = undefined
+        session.voiceTurn++
+        void this.accept(session, voiceTurn, text)
+      }
       return
     }
     if (!e?.voice || id !== e.id || e.final !== undefined) return
@@ -439,7 +506,7 @@ export class Pill {
     if (e.submitting) return
     // Review still gets the first chance to correct a misheard command.
     const reviewing = e.review && !e.voice
-    if ((reviewing || e.voice && !e.review) && voicePause(value)) return this.pause()
+    if ((reviewing || e.voice && !e.review) && voicePause(value)) return this.pause('voice-final')
     e.submitting = true
     this.view.editing = false
     this.render()
@@ -507,15 +574,15 @@ export class Pill {
           this.physical ??= { shortcut: this.listening ? undefined : shortcut }
           takeover()
           if (task.snapshot.status === 'takeover') {
-            this.taskEvent('task.takeover')
-            this.closeMic()
+            this.taskEvent('task.takeover', 'desktop')
+            this.closeMic('takeover')
             this.render()
           }
         })
         // Compiling a native helper can take seconds. Recheck focus after startup.
         if (task.snapshot.status === 'running' && !await this.ports.window('confirm') && task.snapshot.status === 'running') {
-          this.pauseTask()
-          this.closeMic()
+          this.pauseTask('target')
+          this.closeMic('pause')
           this.record?.({ event: 'entry.error', stage: 'target' })
           this.notice('Focus changed while opening the desktop. Check the target before resuming.')
         }
@@ -534,9 +601,11 @@ export class Pill {
     this.attempt = (resume ? task.resume(request) : task.start(request))
       .then(result => {
         if (result.question) this.record?.({
-          event: 'task.question', taskId: result.id, version: result.version, text: result.question.question
+          event: 'task.question', taskId: result.id, version: result.version, text: result.plan ? '[hidden]' : result.question.question
         })
-        if (result.status === 'paused' || result.status === 'takeover' || result.status === 'stopped') this.closeMic()
+        if (result.status === 'paused') this.closeMic('pause')
+        if (result.status === 'takeover') this.closeMic('takeover')
+        if (result.status === 'stopped') this.closeMic('stop')
         if (result.status === 'returned' && task.snapshot.status === 'returned') {
           if (!this.listening) this.task = undefined
           this.notice('', reply.trim() || 'Reply ended. Check the result in the app.')
@@ -544,7 +613,7 @@ export class Pill {
       }).catch(error => {
         const stopped = task.snapshot.status === 'stopped'
         task.stop()
-        this.clearEntry()
+        this.clearEntry('error')
         if (!stopped) this.notice(error instanceof Error ? error.message : 'Task failed. Check permissions and sign-in.')
       }).finally(() => {
         clearTimeout(this.activityTimer)

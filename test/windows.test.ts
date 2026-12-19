@@ -267,7 +267,8 @@ function windowsProvider() {
         ExpectFailure(gesture, "bounds changed");
         ExpectEvents(start, 2, 4);
         Dispatch(look);
-        onInput = e => { if (e.u.mouse.flags == 2) stop.Cancel(); };
+        gesture.reportRelease = true;
+        onInput = e => { if (e.u.mouse.flags == 2) CancelInput(); };
         try {
             Dispatch(gesture);
             throw new Exception("Ignored takeover");
@@ -962,6 +963,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, fiel
       sameWindow: null, transitioned: null, application: null, role: null, editable: null, selected: null
     } },
     'key 0 55357 4', 'key 0 55357 6', 'key 0 56382 4', 'key 0 56382 6',
+    { released: true, stopToReleaseMs: expect.any(Number) },
     'mouse 32769 32802 32828', 'mouse 2 0 0', 'mouse 4 0 0', 'stopped'
   ])
 }, 20_000)

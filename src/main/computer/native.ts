@@ -11,6 +11,8 @@ import { armPathTimeout } from './pathTimeout'
 
 interface Response {
   ready?: boolean
+  released?: boolean
+  stopToReleaseMs?: number
   takeover?: boolean
   shortcut?: string
   error?: string
@@ -36,6 +38,7 @@ export async function openNative(
   const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
   let startupError: string | undefined = ''
   let failure: Error | undefined
+  let release: Parameters<NonNullable<Desktop['onDragRelease']>>[0] | undefined
   let pending: ReturnType<typeof Promise.withResolvers<Response>> | undefined
   const stop = () => { if (!child.stdin.writableEnded) child.stdin.end() }
   const fail = (error: Error) => {
@@ -61,7 +64,12 @@ export async function openNative(
     let message: Response
     try { message = JSON.parse(line) }
     catch { return fail(new Error(`Unexpected response from ${label} desktop helper.`)) }
-    if (message.takeover) {
+    // A release can arrive after local abort or before the actual response.
+    // Never use it to settle a request or authorize further input.
+    if (typeof message.released === 'boolean') {
+      const ms = message.stopToReleaseMs
+      release?.(message.released ? 'posted' : 'failed', ms !== undefined && Number.isSafeInteger(ms) && ms >= 0 ? ms : null)
+    } else if (message.takeover) {
       takeover(message.shortcut)
       fail(new Error('User took over.'))
     } else if (message.error) pending?.reject(new Error(message.error))
@@ -108,8 +116,11 @@ export async function openNative(
   }
   return {
     platform,
+    onDragRelease(report) { release = report },
     async perform(action, signal, baseline) {
-      return (await send(baseline ? { ...action, baseline } : action, signal)).frame ?? undefined
+      const drag = action.kind === 'drag' || (action.kind === 'pointer_path' && action.mode === 'drag')
+      const command = drag && release ? { ...action, reportRelease: true } : action
+      return (await send(baseline ? { ...command, baseline } : command, signal)).frame ?? undefined
     },
     async waitForUpdate(signal) {
       await send({ kind: 'waitForUpdate' }, signal)

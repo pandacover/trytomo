@@ -152,5 +152,7 @@ export interface Desktop {
   verify?(expect: Expectation, signal: AbortSignal): Promise<Verification>
   /** On-demand comparison or single-use replacement, independent of keyboard focus. */
   field?(request: FieldRequest, signal: AbortSignal): Promise<FieldResult>
+  /** Native mouse-up submission. A closed helper alone gives no delivery evidence. */
+  onDragRelease?(report: (outcome: 'posted' | 'failed', nativeStopToReleaseMs: number | null) => void): void
   close(): Promise<void>
 }

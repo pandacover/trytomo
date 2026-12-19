@@ -16,6 +16,11 @@ function act(action, text) {
   audio?.edge(action)
 }
 
+function pause(origin) {
+  send({ action: 'pause', origin })
+  audio?.edge('pause')
+}
+
 function shutdown(message) {
   if (quitting) return
   quitting = true
@@ -244,7 +249,7 @@ process.on('message', message => {
       // monitor pauses the host before the check can authorize work.
       queue = queue.then(async () => {
         const ok = await native(watch ? 'watch-mouse' : 'unwatch-mouse')
-        if (watch && !ok && state.handsFree && state.busy) act('pause')
+        if (watch && !ok && state.handsFree && state.busy) pause('monitor')
       })
     }
     if (!settings && !state.editing && !state.busy && ['paused', 'takeover'].includes(state.phase)) {
@@ -285,7 +290,7 @@ async function start() {
   })
   layout()
   for (const name of ['display-metrics-changed', 'display-added', 'display-removed']) screen.on(name, layout)
-  for (const name of ['suspend', 'lock-screen']) powerMonitor.on(name, () => act('pause'))
+  for (const name of ['suspend', 'lock-screen']) powerMonitor.on(name, () => pause(name))
   pill.on('blur', () => { if (editing) act('cancel') })
   ipcMain.on('action', (event, action, text) => {
     if (!from(event, pill, 'index.html')) return
@@ -342,7 +347,7 @@ async function start() {
         act('ready')
       }
     } else if (message.event === 'mouse') {
-      if (state?.handsFree && state.busy) act('pause')
+      if (state?.handsFree && state.busy) pause('mouse')
     } else if (audio.handsFree && ['down', 'up', 'clear', 'cancel'].includes(message.event)) {
       // A stray hold must not release or replace an open hands-free mic.
       if (message.event === 'down') void native('done')

@@ -25,6 +25,7 @@ public static class TomoDesktop
         public Expectation expect;
         public string baseline;
         public PointerPath[] paths;
+        public bool reportRelease;
     }
 
     public class PointerPath { public Sample[] points; }
@@ -99,7 +100,7 @@ public static class TomoDesktop
             if (!takeover && code >= 0 && (Marshal.ReadInt32(data, flagsOffset) & injected) == 0) {
                 if (pillPid > 0 && flagsOffset == 8) shortcutTime = ShortcutTime(data);
                 takeover = true;
-                stop.Cancel();
+                CancelInput();
             }
             return CallNextHookEx(IntPtr.Zero, code, message, data);
         };
@@ -170,7 +171,7 @@ public static class TomoDesktop
             string line;
             while ((line = Console.ReadLine()) != null) requests.Add(line);
         } catch (IOException) {
-        } finally { stop.Cancel(); }
+        } finally { CancelInput(); }
     }
 
     public static void Run()
@@ -1159,6 +1160,24 @@ public static class TomoDesktop
             throw new Exception("Another window covers the drag path.");
     }
 
+    static long stoppedAt;
+    static void CancelInput()
+    {
+        Interlocked.CompareExchange(ref stoppedAt, Stopwatch.GetTimestamp(), 0);
+        stop.Cancel();
+    }
+
+    static void ReleaseDrag(Action action)
+    {
+        bool released = Inject(new[] { Mouse(4) }) == 1;
+        if (action.reportRelease) {
+            long now = Stopwatch.GetTimestamp(), start = Interlocked.Read(ref stoppedAt);
+            long? ms = start > 0 && start <= now ? (long?)((now - start) * 1000 / Stopwatch.Frequency) : null;
+            Console.WriteLine(new JavaScriptSerializer().Serialize(new { released = released, stopToReleaseMs = ms }));
+        }
+        if (!released) throw new Exception("Windows could not release the mouse.");
+    }
+
     static void FollowPaths(Action action)
     {
         bool drag = action.mode == "drag";
@@ -1205,8 +1224,7 @@ public static class TomoDesktop
                         Send(move);
                     }
                 } finally {
-                    if (drag && Inject(new[] { Mouse(4) }) != 1)
-                        throw new Exception("Windows could not release the mouse.");
+                    if (drag) ReleaseDrag(action);
                 }
                 completed++;
             }
@@ -1270,7 +1288,7 @@ public static class TomoDesktop
                         Send(Move(a.from_x + (a.x - a.from_x) * i / 24, a.from_y + (a.y - a.from_y) * i / 24));
                     }
                 } finally {
-                    if (Inject(new[] { Mouse(4) }) != 1) throw new Exception("Windows could not release the mouse.");
+                    ReleaseDrag(a);
                 }
                 break;
             default: throw new Exception("Unknown action.");

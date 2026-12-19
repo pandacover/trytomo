@@ -21,12 +21,14 @@ export interface ClientOptions {
   fetch?: FetchFn
   clientApp?: string
   signal: AbortSignal
-  onRetry?: (attempt: number, why: string) => void
+  /** Revokes unsent requests and retries only. An already sent stream can still finish. */
+  superseded?: AbortSignal
+  onRetry?: (attempt: number, why: string, reason: 'http' | 'refresh' | 'fallback') => void
   maxRetries?: number
   /** Called once the response's stream has opened (every retry of the request is behind it). */
   onOpen?: () => void
   /** Credentials are ready and the request is about to be sent. */
-  onRequest?: (transport: 'http' | 'websocket', input: unknown, previousResponseId?: string) => void
+  onRequest?: (transport: 'http' | 'websocket', input: unknown, previousResponseId: string | undefined, payloadBytes: number) => void
   headersTimeoutMs?: number
   idleTimeoutMs?: number
 }
@@ -53,6 +55,22 @@ export class ApiError extends Error {
 }
 
 export const abortError = () => Object.assign(new Error('The reply was stopped'), { name: 'AbortError' })
+
+export class Superseded extends Error {}
+type Lifetime = Pick<ClientOptions, 'signal' | 'superseded'>
+function checkCurrent(o: Lifetime) {
+  if (o.signal.aborted) throw abortError()
+  if (o.superseded?.aborted) throw new Superseded()
+}
+
+export async function waitForRetry(ms: number, o: Lifetime) {
+  try {
+    await sleep(ms, o.superseded ? AbortSignal.any([o.signal, o.superseded]) : o.signal)
+  } catch (error) {
+    checkCurrent(o)
+    throw error
+  }
+}
 
 // Only transient sign-in failures should retry.
 const signInFailure = (e: unknown): ApiError | null =>
@@ -199,7 +217,7 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
   const payload = JSON.stringify(body)
   let refreshed = false
   for (let attempt = 0; ; attempt++) {
-    if (o.signal.aborted) throw abortError()
+    checkCurrent(o)
     let failure: ApiError
     const request = new AbortController()
     const onAbort = () => request.abort()
@@ -211,7 +229,8 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
     try {
       token = await bearer(o.credentials)
       if (request.signal.aborted) throw abortError()
-      o.onRequest?.('http', body.input)
+      checkCurrent(o)
+      o.onRequest?.('http', body.input, undefined, Buffer.byteLength(payload))
       const res = await f(url, {
         method: 'POST',
         headers: {
@@ -242,7 +261,8 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
           refreshFailed = e
         }
         if (!refreshFailed) {
-          o.onRetry?.(attempt + 1, 'The sign-in was refreshed.')
+          checkCurrent(o)
+          o.onRetry?.(attempt + 1, 'The sign-in was refreshed.', 'refresh')
           continue
         }
         const signIn = signInFailure(refreshFailed)
@@ -255,7 +275,7 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
       clearTimeout(timer)
       close()
       if (o.signal.aborted) throw abortError()
-      if (e instanceof ApiError) throw e
+      if (e instanceof ApiError || e instanceof Superseded) throw e
       // A sign-in that can't produce a token is not worth retrying.
       const signIn = signInFailure(e)
       if (signIn) throw signIn
@@ -264,8 +284,9 @@ const open = async (body: Record<string, unknown>, o: ClientOptions): Promise<Op
         : new ApiError('server_error', `Connection error: ${(e as Error).message}`, null, null, true)
     }
     if (!failure.retryable || attempt >= max) throw failure
-    o.onRetry?.(attempt + 1, failure.message)
-    await sleep(backoff(attempt + 1, failure.retryAfter), o.signal)
+    checkCurrent(o)
+    o.onRetry?.(attempt + 1, failure.message, 'http')
+    await waitForRetry(backoff(attempt + 1, failure.retryAfter), o)
   }
 }
 
@@ -320,7 +341,7 @@ export function createResponseStream() {
   }
 
   const stream: typeof streamResponse = async function* (body, o) {
-    if (o.signal.aborted) throw abortError()
+    checkCurrent(o)
     if (http || o.fetch || !Array.isArray(body.input)) return yield* streamResponse(body, o)
     const full = body.input as Item[]
     const prior = previous && full.length > previous.prefix.length && previous.prefix.every((item, i) => sameItem(item, full[i]!))
@@ -328,24 +349,27 @@ export function createResponseStream() {
     const input = prior ? full.slice(prior.prefix.length) : full
     const payload = JSON.stringify({ ...body, type: 'response.create', store: false, input, previous_response_id: prior?.id })
     let emitted = false
-    let finished = false
+    let reusable = false
     try {
       if (!socket) {
         const token = await bearer(o.credentials)
-        if (o.signal.aborted) throw abortError()
+        checkCurrent(o)
         const url = apiBaseURL(o.baseURL).replace(/^http/, 'ws')
         socket = new WebSocket(url + '/responses', { headers: authHeaders(token, o.clientApp) })
       }
       const frames = exchange(socket, payload, o.signal, o.headersTimeoutMs ?? 12_000, o.idleTimeoutMs ?? idleTimeoutMs(),
-        () => o.onRequest?.('websocket', input, prior?.id))
+        () => {
+          checkCurrent(o)
+          o.onRequest?.('websocket', input, prior?.id, Buffer.byteLength(payload))
+        })
       for await (const e of events(frames)) {
         if (!emitted) o.onOpen?.()
         emitted = true
         if (e.type === 'response.completed' || e.type === 'response.incomplete') {
-          finished = true
+          reusable = true
           const r = e.response as { id?: string; output?: Item[] }
           // Snapshot the output before query.ts masks arguments in place for the journal.
-          previous = e.type === 'response.completed' && r?.id && Array.isArray(r.output)
+          previous = !o.superseded?.aborted && e.type === 'response.completed' && r?.id && Array.isArray(r.output)
             ? { id: r.id, prefix: [...full, ...r.output.map(item => ({ ...item }))] } : undefined
         }
         yield e
@@ -353,6 +377,13 @@ export function createResponseStream() {
       return
     } catch (error) {
       if (o.signal.aborted) throw abortError()
+      if (error instanceof Superseded) {
+        // A revision before send leaves no in-flight response to drain.
+        reusable = true
+        throw error
+      }
+      const signIn = signInFailure(error)
+      if (signIn) throw signIn
       if (error instanceof ApiError && error.code === 'subscription_sharing_invalid_user') {
         if (o.credentials.kind === 'chatgpt') o.credentials.invalidate?.()
         throw error
@@ -360,10 +391,12 @@ export function createResponseStream() {
       // Never replay an exposed stream here. The query handles partial text and discards partial tool calls.
       if (emitted) throw error
       if (error instanceof ApiError && !error.retryable && error.code !== 'previous_response_not_found' && error.status !== 401) throw error
+      if (error instanceof ApiError && error.status === 401 && o.superseded?.aborted) throw error
     } finally {
-      if (!finished) close()
+      if (!reusable) close()
     }
-    o.onRetry?.(1, 'WebSocket unavailable. Retrying over HTTP with full context.')
+    checkCurrent(o)
+    o.onRetry?.(1, 'WebSocket unavailable. Retrying over HTTP with full context.', 'fallback')
     yield* streamResponse(body, o)
   }
   return { stream, close }

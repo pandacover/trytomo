@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
+import { schedule, score } from '../scripts/desktop-bench/hands-free/pilot'
 import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
+import type { Desktop } from '../src/main/computer/desktop'
+import { openNative } from '../src/main/computer/native'
 import { Pill, type PillState } from '../src/main/pill/controller'
 import { Voice, type Recognize } from '../src/main/pill/voice'
 import { fakeApi, call, calls, text, type Responder } from './fakeResponses'
@@ -12,6 +15,10 @@ async function until(predicate: () => boolean) {
 }
 
 function fixture(...responses: Responder[]) {
+  return setup(undefined, ...responses)
+}
+
+function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
   const api = fakeApi(...responses)
   const sessionsDir = tempDir()
   const input: string[] = []
@@ -20,7 +27,7 @@ function fixture(...responses: Responder[]) {
   let emit!: Parameters<Recognize>[0]
   let state!: PillState
   const control = {
-    diagnostics: undefined as Diagnostics | undefined,
+    stroke: (_x: number, _signal: AbortSignal) => {},
     target: true,
     check: async () => true,
     afterInput: () => {},
@@ -36,6 +43,7 @@ function fixture(...responses: Responder[]) {
     if (command === 'listen') voice.receive('pcm', token, Buffer.alloc(3200, 1).toString('base64'))
   }, (token, kind, value) => pill.speech(token, kind, value), (token, level) => pill.level(token, level))
   const pill: Pill = new Pill({
+    diagnostics: log,
     shortcut: 'F8',
     display(value) { state = value },
     audio: (command, token) => voice.command(command, token),
@@ -44,18 +52,27 @@ function fixture(...responses: Responder[]) {
       return command !== 'check' || control.check()
     },
     request: () => ({
-      diagnostics: control.diagnostics,
       auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir,
       permissions: { screenshots: true, input: true }, signal: new AbortController().signal,
       checkTarget: () => control.target,
       open: async take => {
         events.push('open')
         takeover = take
+        let released: Parameters<NonNullable<Desktop['onDragRelease']>>[0] | undefined
         return {
           platform: 'windows',
-          async perform(action) {
+          onDragRelease(report) { released = report },
+          async perform(action, signal) {
             events.push(action.kind)
             if (action.kind === 'look_at_screen') return { width: 100, height: 100, mimeType: 'image/png', data: image() }
+            if (action.kind === 'pointer_path') {
+              for (const path of action.paths) {
+                try { control.stroke(path.points[0]!.x, signal) }
+                finally { released?.('posted', signal.aborted ? 3 : null) }
+                signal.throwIfAborted()
+              }
+              return
+            }
             if (action.kind !== 'type_text') throw new Error('Unexpected action')
             input.push(action.text)
             control.afterInput()
@@ -323,8 +340,7 @@ test('terminal Stop invalidates a pending decision and all future input for its 
 
 test('hands-free diagnostics omit speech drafts, direct transcripts and plan arguments', async () => {
   const log = await createDiagnostics('windows', tempDir())
-  const f = fixture(call(planName, { version: 0, steps: [step('a', 'private goal')] }), text('Done'))
-  f.control.diagnostics = log
+  const f = setup(log, call(planName, { version: 0, steps: [step('a', 'private goal')] }), text('Done'))
   f.pill.listen()
   f.emit('partial', 'private draft')
   f.say('private instruction')
@@ -335,4 +351,178 @@ test('hands-free diagnostics omit speech drafts, direct transcripts and plan arg
   expect(events).toContain('mcp__plan__update_plan')
   expect(events).not.toContain('private')
   expect(JSON.stringify(f.requests[1]!.body.input)).toContain('private goal')
+})
+
+const stroke = (x: number) => ({ kind: 'pointer_path', mode: 'drag', paths: [{ points: [[x, 20], [x, 50]] }] })
+const rows = async (log: Diagnostics) => {
+  await log.flush()
+  return (await Bun.file(log.directory + '/events.jsonl').text()).trim().split('\n').map(line => JSON.parse(line))
+}
+
+for (const interrupt of ['correction', 'takeover', 'spoken pause', 'terminal stop']) {
+  test(interrupt + ' mid-stroke keeps uncertain input and never replays a partial path', async () => {
+    const log = await createDiagnostics('windows', tempDir())
+    const first = step('a', 'first mark')
+    const next = step('b', 'second mark')
+    const f = setup(log,
+      decision(0, [first, next], stroke(10)),
+      decision(1, [{ ...first, status: 'done' }, { ...next, goal: 'shift second mark' }], stroke(60)),
+      text('Checked.'))
+    const terminal = interrupt === 'terminal stop'
+    const correction = interrupt === 'correction'
+    f.control.stroke = (x, signal) => {
+      if (x === 60) return void f.input.push('shifted')
+      f.input.push('prefix')
+      if (correction) f.say('private correction')
+      else if (terminal) f.pill.stop()
+      else if (interrupt === 'takeover') f.take()
+      else f.emit('partial', 'pause')
+      if (!signal.aborted) f.input.push('suffix')
+    }
+    f.pill.listen()
+    f.say('private request')
+    await f.settled()
+    if (!correction) {
+      expect(f.input).toEqual(['prefix'])
+      expect(f.state.handsFree).toBeFalse()
+      expect(f.requests).toHaveLength(1)
+      expect(f.pill.snapshot!.status).toBe(terminal ? 'stopped' : interrupt === 'takeover' ? 'takeover' : 'paused')
+      f.input.push('manual repair')
+      const repaired = f.image()
+      if (!terminal) {
+        f.pill.listen()
+        f.say('private correction')
+        expect(f.requests).toHaveLength(1)
+      }
+      await f.pill.resume()
+      await f.settled()
+      if (!terminal) expect(JSON.stringify(f.requests[1]!.body.input)).toContain(repaired)
+    }
+    expect(f.input).toEqual(terminal ? ['prefix', 'manual repair'] :
+      ['prefix', correction ? 'suffix' : 'manual repair', 'shifted'])
+    expect(f.pill.snapshot!.progress[0]).toMatchObject({ stepId: 'a', outcome: 'dispatched' })
+    expect(f.requests).toHaveLength(terminal ? 1 : 3)
+    const history = await rows(log)
+    expect(history.filter(e => e.event === 'desktop.release')[0]).toMatchObject({
+      outcome: 'posted', nativeStopToReleaseMs: correction ? null : 3
+    })
+    expect(history.filter(e => e.event === 'desktop.closed')[0]).toMatchObject({
+      outcome: 'closed', stopToCloseMs: correction ? null : expect.any(Number)
+    })
+    expect(history.filter(e => e.event === 'model.end')[0]).toMatchObject({ pairing: 'plan-action' })
+    if (correction) {
+      expect(history.find(e => e.event === 'decision.invalidate')).toMatchObject({ previous: 1, version: 2 })
+      expect(history.find(e => e.event === 'model.refresh')).toMatchObject({ version: 2 })
+      expect(history.filter(e => e.event === 'desktop.action').map(e => e.version)).toEqual([1, 2, 2])
+    }
+    expect(JSON.stringify(history)).not.toContain('private')
+    f.pill.stop()
+    await log.flush()
+  })
+}
+
+test('aborting a pending request records unknown usage once even if a response arrives later', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  const late = Promise.withResolvers<Response>()
+  const f = setup(log, () => late.promise)
+  f.pill.listen()
+  f.say('Start')
+  await until(() => f.requests.length === 1)
+  f.take()
+  await f.settled()
+  late.resolve(text('Obsolete'))
+  const history = await rows(log)
+  expect(history.find(e => e.event === 'run.stop')).toMatchObject({ source: 'physical', request: 1 })
+  expect(history.filter(e => e.event === 'model.end')).toMatchObject([
+    { run: 1, request: 1, outcome: 'aborted', usage: null, firstOutputMs: null }
+  ])
+})
+
+test('native release telemetry never completes a drag or authorizes another input', async () => {
+  const helper = ['--no-env-file', '-e', `
+    import { createInterface } from 'node:readline'
+    createInterface({ input: process.stdin }).on('line', line => {
+      const action = JSON.parse(line)
+      if (action.start) console.log('{"ready":true}')
+      else {
+        if (action.reportRelease) console.log('{"released":true,"stopToReleaseMs":4}')
+        console.log('{"error":"Partial path"}')
+      }
+    })`]
+  const desktop = await openNative('macos', process.execPath, helper, '{"start":true}', () => {})
+  const releases: unknown[] = []
+  desktop.onDragRelease!((...args) => releases.push(args))
+  try {
+    const result = await desktop.perform({ kind: 'drag', from_x: 1, from_y: 1, x: 2, y: 2 },
+      new AbortController().signal).catch(error => error)
+    expect(result.message).toBe('Partial path')
+    expect(releases).toEqual([['posted', 4]])
+  } finally { await desktop.close() }
+})
+
+test('matched pilot alternates both orders and scores correct visible edits apart from scripted dispatches', async () => {
+  const trials = schedule()
+  expect(trials).toHaveLength(36)
+  expect(trials.slice(0, 4).map(t => t.prompt)).toEqual(['baseline', 'example', 'example', 'baseline'])
+  const original = process.env.TOMO_PLAN_PROMPT
+  try {
+    // Deliberately give the scripted provider separate and paired responses.
+    // This tests achievable call counts, not a prediction about model behavior.
+    for (const trial of trials.slice(0, 6)) {
+      process.env.TOMO_PLAN_PROMPT = trial.prompt
+      const log = await createDiagnostics(trial.platform, tempDir())
+      const old = Promise.withResolvers<Response>()
+      const correction = trial.scenario !== 'addition'
+      const addition = trial.scenario !== 'correction'
+      const first = step('first', correction ? 'red box' : 'blue box')
+      const steps = addition ? [first, step('second', 'square')] : [first]
+      const changes = [correction ? 'red box' : 'blue box', ...(addition ? ['square'] : [])]
+      const responses: Responder[] = [() => old.promise]
+      for (const [version, mark] of changes.entries()) {
+        const plan = steps.map((s, i) => i < version ? { ...s, status: 'done' } : s)
+        if (trial.prompt === 'example') responses.push(decision(version, plan, type(mark)))
+        else responses.push(call(planName, { version, steps: plan }), call(computer, { actions: [type(mark)] }))
+      }
+      responses.push(text('Done'))
+      const f = setup(log, ...responses)
+      f.pill.listen()
+      f.say('blue box')
+      await until(() => f.requests.length === 1)
+      if (addition) f.say('add a square')
+      if (correction) f.say('make the box red')
+      old.resolve(decision(0, [first], type('obsolete')))
+      await f.settled()
+      expect(f.input).toEqual(changes)
+      expect(f.requests[0]!.body.instructions.includes('Example only.')).toBe(trial.prompt === 'example')
+      expect(f.requests[0]!.body.instructions).toContain('Draw one stroke per decision')
+      expect(JSON.stringify(f.requests.at(-1)!.body.input)).toContain(f.image())
+      f.pill.endListening()
+      await log.flush()
+      trial.log = log.directory + '/events.jsonl'
+      trial.verified = true
+      // No stopwatch measurement for synthetic speech or visible changes.
+    }
+    expect(await score(trials)).toMatchObject([
+      { prompt: 'baseline', trials: 3, verified: 3, requests: 16, discarded: 3, paired: 0, standalone: 5,
+        matchedEdits: 0, medianEditMs: null, tokensPerVerified: 5600 },
+      { prompt: 'example', trials: 3, verified: 3, requests: 11, discarded: 3, paired: 5, standalone: 0,
+        matchedEdits: 0, medianEditMs: null, tokensPerVerified: 3850 }
+    ])
+    const [a, b, c] = trials
+    a!.editMs = 1000
+    b!.editMs = 900
+    c!.editMs = 100
+    expect(await score(trials)).toMatchObject([
+      { matchedEdits: 1, medianEditMs: 1000 }, { matchedEdits: 1, medianEditMs: 900 }
+    ])
+    trials[6]!.verified = false
+    expect((await score(trials)).find(row => row.prompt === trials[6]!.prompt)).toMatchObject({
+      trials: 4, failed: 1, missingLogs: 1, tokensPerVerified: null
+    })
+    a!.log = b!.log
+    await expect(score(trials)).rejects.toThrow('Mismatched')
+  } finally {
+    if (original === undefined) delete process.env.TOMO_PLAN_PROMPT
+    else process.env.TOMO_PLAN_PROMPT = original
+  }
 })

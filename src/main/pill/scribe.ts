@@ -9,6 +9,7 @@ type Connect = (url: string, options: { headers: Record<string, string> }) => So
 type Emit = (kind: 'partial' | 'final' | 'error', value: string) => void
 interface ScribeOptions {
   continuous?: boolean
+  onReady?: () => void
   keyterms?: readonly string[]
   connect?: Connect
   timeoutMs?: number
@@ -40,6 +41,7 @@ function failure(type: string) {
 export class Scribe {
   private readonly timeoutMs: number
   private readonly continuous: boolean
+  private readonly onReady?: () => void
   private socket?: Socket
   private timer?: ReturnType<typeof setTimeout>
   private ready = false
@@ -54,6 +56,7 @@ export class Scribe {
   constructor(key: string, private readonly emit: Emit, options: ScribeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 10_000
     this.continuous = !!options.continuous
+    this.onReady = options.onReady
     try {
       const url = new URL(endpoint)
       if (this.continuous) {
@@ -159,6 +162,7 @@ export class Scribe {
       clearTimeout(this.timer)
       if (this.continuous) this.deadline()
       this.ready = true
+      this.onReady?.()
       this.drain()
       return
     }
