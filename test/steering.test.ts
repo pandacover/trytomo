@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import { readdirSync } from 'node:fs'
 import type { Desktop } from '../src/main/computer/desktop'
-import { createComputerTask } from '../src/main/computer/run'
+import { createComputerTask, type ComputerTaskOptions } from '../src/main/computer/run'
 import { call, calls, fakeApi, text, type Responder } from './fakeResponses'
 import { useTempDirs } from './kit'
 
@@ -15,7 +15,11 @@ const instruction = 'Finish the three entries in the open draft.'
 const image = (value: string) => Buffer.from('Draft: ' + value).toString('base64')
 
 function draft(...responses: Responder[]) {
-  const task = createComputerTask(instruction)
+  return setup({}, ...responses)
+}
+
+function setup(options: ComputerTaskOptions, ...responses: Responder[]) {
+  const task = createComputerTask(instruction, options)
   const api = fakeApi(...responses)
   const edits: string[] = []
   const views: string[] = []
@@ -176,4 +180,78 @@ test('clarification blocks queued input and only the current answer reaches the 
   expect(prompt).toContain(question)
   expect(prompt).toContain('Keep all three.')
   expect(prompt).not.toContain('Overwrite everything.')
+})
+
+test('minimal binds both initial and refreshed decisions to a view taken under that revision', async () => {
+  const f = setup({ desktopMode: 'minimal', planning: true, planAction: true, planReply: true, strokeBatch: false },
+    () => {
+      f.task.enqueue('Replace the last edit')
+      return batch(type('obsolete'))
+    }, batch(type('current')), text('obsolete answer'), text('current answer'))
+  f.editor.onCapture = () => {
+    if (f.views.length === 1 || f.views.length === 3) {
+      f.editor.value += 'x'
+      f.task.enqueue('Saw ' + f.editor.value)
+    }
+  }
+  const replies: string[] = []
+  const state = await f.task.start({
+    ...f.request, onText: delta => replies.push(delta),
+    open: async () => {
+      const desktop = await f.request.open()
+      return { ...desktop, async close() {
+        await desktop.close()
+        if (f.editor.closed === 1) f.task.enqueue('Just confirm')
+      } }
+    },
+    checkTarget: () => f.editor.active
+  })
+  expect(state).toMatchObject({ status: 'returned', attempt: 1 })
+  expect(state).not.toHaveProperty('plan')
+  expect(state.instructions.map(i => i.text)).toEqual([instruction, 'Saw x', 'Replace the last edit', 'Saw xx', 'Just confirm'])
+  expect(replies).toEqual(['current answer'])
+  expect(f.edits).toEqual(['current'])
+  expect(f.views).toEqual(['', 'x', 'x', 'xx', 'xxcurrent', 'xxcurrent'])
+  expect(f.requests).toHaveLength(4)
+  expect(JSON.stringify(f.requests[0]!.body.input)).toContain(image('x'))
+  expect(JSON.stringify(f.requests[0]!.body.input)).not.toContain(image('') + '"')
+  const revised = JSON.stringify(f.requests[1]!.body.input)
+  expect(revised).toContain(image('xx'))
+  expect(revised).toContain('Saw xx')
+  expect(JSON.stringify(f.requests.map(r => r.body))).not.toMatch(/update_plan|obsolete|independent_strokes/)
+  expect(readdirSync(f.request.sessionsDir)).toEqual([])
+})
+
+test('minimal resume rechecks authority, refuses stale answers and never grants input through clarification', async () => {
+  const f = setup({ desktopMode: 'minimal' }, call(ask, { question: 'Keep the draft?' }),
+    batch(type('unauthorized')), text('Cannot edit'))
+  const first = await f.task.start(f.request)
+  expect(first.status).toBe('waiting')
+  f.task.answer(first.question!, 'Yes')
+  expect(() => f.task.answer(first.question!, 'No')).toThrow('Stale')
+  f.editor.active = false
+  expect((await f.task.resume(f.request)).status).toBe('paused')
+  f.editor.active = true
+  f.request.permissions.screenshots = false
+  expect((await f.task.resume(f.request)).status).toBe('paused')
+  expect(f.views).toEqual([''])
+  expect(f.requests).toHaveLength(1)
+  f.request.permissions = { screenshots: true, input: false }
+  expect((await f.task.resume(f.request)).status).toBe('returned')
+  expect(f.edits).toEqual([])
+  expect(JSON.stringify(f.requests.at(-1)!.body.input)).toMatch(/Keep the draft.*Yes.*Tool denied/)
+})
+
+test('minimal rechecks the host scope just before sharing a captured image', async () => {
+  const f = setup({ desktopMode: 'minimal' }, text('No access'))
+  const state = await f.task.start({
+    ...f.request,
+    diagnostics: {
+      directory: '', desktop: 'synthetic', async flush() {}, recordVerification() {}, recordInteraction() {},
+      record(event) { if (event.event === 'model.request') f.editor.active = false }
+    }
+  })
+  expect(state.status).toBe('paused')
+  expect(f.requests).toHaveLength(0)
+  expect(f.edits).toEqual([])
 })

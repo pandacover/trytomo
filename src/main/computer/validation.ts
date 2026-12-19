@@ -5,7 +5,7 @@ import { strokeExample } from './paths'
 
 const actions = new Map(inputSchema().options.map(({ shape }) => [shape.kind.value, Object.keys(shape)]))
 const checks = Object.keys(expectation.shape)
-const fields = new Set(['actions', 'independent_strokes', ...[...actions.values()].flat(), ...checks, 'points', 'duration_ms'])
+const fields = new Set(['actions', 'strokes', 'independent_strokes', ...[...actions.values()].flat(), ...checks, 'points', 'duration_ms'])
 const waypoint = 'Use [x,y] or {x,y} with nonnegative integer pixel coordinates.'
 const batch = 'Supply a JSON object with only an actions array containing at least one action object.'
 const fallback = 'Check the computer action against the tool schema.'
@@ -21,8 +21,10 @@ const reasons = {
   custom: 'Invalid'
 } as const
 
-function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.core.$ZodIssue, value: unknown) {
+function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.core.$ZodIssue, value: unknown, minimal: boolean) {
   const field = path.at(-1)
+  if (minimal && (path.length < 2 || path[0] === 'strokes'))
+    return 'Supply only actions or strokes. For strokes use one to four independent lists of at least two integer [x,y] points each.'
   if (field === 'independent_strokes') return 'Set true only for independent strokes. Otherwise omit this field.'
   if (path.length < 2) return batch
   if (path.length === 2) return kind && issue.code === 'unrecognized_keys'
@@ -59,7 +61,7 @@ function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.c
     }
   }
   switch (field) {
-    case 'kind': return `Choose one of ${[...actions.keys()].join(', ')}.`
+    case 'kind': return `Choose one of ${[...actions.keys()].filter(k => !minimal || k !== 'pointer_path').join(', ')}.`
     case 'x': case 'y': case 'from_x': case 'from_y': return kind === 'drag'
       ? 'Supply both start (from_x, from_y) and end (x, y) coordinates as nonnegative integer pixels.'
       : 'Supply x and y as nonnegative integer pixels.'
@@ -91,7 +93,7 @@ export interface ValidationFeedback {
 
 // Error messages, unknown keys and received values may contain private data.
 // Return only schema names, array indices and fixed guidance for the first issue.
-export function schemaFeedback(input: unknown, error: z.ZodError): ValidationFeedback {
+export function schemaFeedback(input: unknown, error: z.ZodError, minimal = false): ValidationFeedback {
   const issue = error.issues[0]
   if (!issue || !Object.hasOwn(reasons, issue.code)) return { category: 'schema', message: fallback }
   const category = issue.code as keyof typeof reasons
@@ -126,6 +128,6 @@ export function schemaFeedback(input: unknown, error: z.ZodError): ValidationFee
   const label = actionIndex ? `Input ${actionIndex}${kind ? ' (' + kind + ')' : ''}. ` : ''
   const missing = value === undefined
   const reason = category === 'invalid_type' ? (missing ? 'missing' : 'wrong_type') : undefined
-  const message = `${label}${missing ? 'Missing' : explanation} ${name || 'computer arguments'}. ${advice(path, kind, issue, value)}`
+  const message = `${label}${missing ? 'Missing' : explanation} ${name || 'computer arguments'}. ${advice(path, kind, issue, value, minimal)}`
   return { category, reason, actionIndex, kind, path: name || undefined, message }
 }

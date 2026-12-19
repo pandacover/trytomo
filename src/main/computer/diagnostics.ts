@@ -2,6 +2,7 @@ import { appendFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { HandsFreeDiagnostic, PauseOrigin } from '../pill/controller'
+import type { SteeringMode } from '../agent/task'
 import type { QueryDiagnostic } from '../agent/runtime'
 import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type Verification } from './desktop'
 import type { ValidationFeedback } from './validation'
@@ -15,7 +16,7 @@ type RunEvent = QueryDiagnostic
   | { event: 'computer.validation'; callId: string; status: 'accepted' }
   | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)
   | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string;
-      taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example'; reconnectIdle?: boolean
+      taskId?: string; version?: number; attempt?: number; desktopMode?: SteeringMode; planPrompt?: 'baseline' | 'example'; reconnectIdle?: boolean
       planAction?: boolean; planReply?: boolean; strokeBatch?: boolean }
   | { event: 'decision.invalidate'; previous: number; version: number }
   | { event: 'desktop.access_lost' }

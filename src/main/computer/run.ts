@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { clarification } from '../agent/clarification'
 import { finalRevision, planTool } from '../agent/plan'
-import { Task, type QuestionRef } from '../agent/task'
+import { Task, type QuestionRef, type SteeringMode } from '../agent/task'
 import { makeAgent, type PromptBlock } from '../agent/driver'
 import { DEFAULT_BASE_URL, query, type FetchFn } from '../agent/runtime'
 import type { ComputerAuth } from './auth'
@@ -9,7 +9,7 @@ import type { Desktop, Frame } from './desktop'
 import { message, type Diagnostics } from './diagnostics'
 import { computerTools, type DesktopOperation, type Permissions } from './tools'
 
-export const COMPUTER_MODEL = 'gpt-6.1-terra'
+export const COMPUTER_MODEL = 'gpt-6-luna'
 export const COMPUTER_EFFORT = 'medium'
 
 export interface ComputerRequest {
@@ -47,6 +47,8 @@ interface Steering {
 }
 
 export interface ComputerTaskOptions {
+  /** Enable live steering for this task. Takes precedence over the legacy planning switch. */
+  desktopMode?: SteeringMode
   planning?: boolean
   /** Planned tasks only. Explicit values override launch flags for the lifetime of the task. */
   planAction?: boolean
@@ -56,10 +58,12 @@ export interface ComputerTaskOptions {
 
 /** One in-memory commitment. Every attempt gets fresh authority and owns its desktop until closed. */
 export function createComputerTask(instruction: string, options: ComputerTaskOptions = {}) {
-  const task = new Task(instruction, options.planning)
+  if (options.desktopMode !== undefined && options.desktopMode !== 'minimal' && options.desktopMode !== 'planned')
+    throw new Error('Unknown desktop steering mode.')
+  const task = new Task(instruction, options.desktopMode ?? options.planning)
   const planAction = task.planning && (options.planAction ?? process.env.TOMO_PLAN_ACTION === '1')
   const planReply = task.planning && (options.planReply ?? process.env.TOMO_PLAN_REPLY === '1')
-  const strokeBatch = task.planning && (options.strokeBatch ?? process.env.TOMO_STROKE_BATCH === '1')
+  const strokeBatch = task.steeringMode === 'minimal' || task.planning && (options.strokeBatch ?? process.env.TOMO_STROKE_BATCH === '1')
   let current: AbortController | undefined
   let revision = new AbortController()
   let diagnostics: Diagnostics | undefined
@@ -129,13 +133,14 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
   }
 
   return {
+    get desktopMode() { return task.steeringMode },
     get snapshot() { return task.snapshot },
     start: (request: ComputerTaskRequest) => attempt(request, false),
     resume: (request: ComputerTaskRequest) => attempt(request, true),
     // No second model or desktop. The running query drains revisions at
     // decision boundaries and the executor rejects obsolete dispatches.
     enqueue(text: string) {
-      if (!task.planning || task.status !== 'running') throw new Error('No active plan.')
+      if (!task.steeringMode || task.status !== 'running') throw new Error('No active steering session.')
       const previous = task.version
       task.guide(text)
       diagnostics?.record({ event: 'decision.invalidate', previous, version: task.version })
@@ -159,12 +164,13 @@ export function runComputer(request: ComputerRequest) {
 
 async function run(request: ComputerRequest, steering?: Steering) {
   const { diagnostics: log, instruction, model = COMPUTER_MODEL, permissions } = request
+  const minimal = steering?.task.steeringMode === 'minimal'
   const takeover = new AbortController()
   const signal = AbortSignal.any([request.signal, takeover.signal])
   let stoppedAt: number | undefined
   const stop = () => {
     stoppedAt = performance.now()
-    log?.record({ event: 'run.stop', reason: message(signal.reason),
+    log?.record({ event: 'run.stop', reason: minimal ? '[hidden]' : message(signal.reason),
       source: steering?.task.status === 'takeover' || signal.reason === takeover.signal.reason ? 'physical'
         : steering?.task.status === 'paused' ? 'pause' : steering?.task.status === 'waiting' ? 'question'
         : steering?.task.status === 'running' ? 'revision' : signal.reason?.name === 'TimeoutError' ? 'timeout' : 'stop' })
@@ -173,11 +179,12 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const task = log && steering?.task.snapshot
   // Matched dogfooding runs vary only the worked example, never the safety checks.
   const example = !(log && process.env.TOMO_PLAN_PROMPT === 'baseline')
-  const reconnectIdle = !!steering?.task.planning && process.env.TOMO_WS_RECONNECT_IDLE === '1'
+  const reconnectIdle = !!steering?.task.steeringMode && process.env.TOMO_WS_RECONNECT_IDLE === '1'
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
-    ...(task?.plan && { reconnectIdle, planPrompt: example ? 'example' : 'baseline',
-      planAction: steering?.planAction, planReply: steering?.planReply, strokeBatch: steering?.strokeBatch }),
+    ...(steering?.task.steeringMode && { desktopMode: steering.task.steeringMode, reconnectIdle, strokeBatch: steering.strokeBatch }),
+    ...(task?.plan && { planPrompt: example ? 'example' : 'baseline',
+      planAction: steering?.planAction, planReply: steering?.planReply }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
   })
   signal.addEventListener('abort', stop, { once: true })
@@ -216,7 +223,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
       : status === 'paused' || status === 'waiting' || status === 'takeover' ? status
       : signal.reason === takeover.signal.reason ? 'takeover'
       : signal.reason?.name === 'TimeoutError' ? 'timeout' : 'stopped'
-    log?.record({ event: 'run.end', outcome, error: message(outcome === 'failed' ? error : signal.reason) })
+    log?.record({ event: 'run.end', outcome, error: minimal ? '[hidden]' : message(outcome === 'failed' ? error : signal.reason) })
     // Never start another reply if we couldn't release the previous desktop.
     if (!closing) signal.throwIfAborted()
     throw error
@@ -229,7 +236,6 @@ async function run(request: ComputerRequest, steering?: Steering) {
 async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean, reconnectIdle: boolean, steering?: Steering) {
   const { auth } = request
   const login = auth.kind === 'login' ? auth.account : undefined
-  const prompt: PromptBlock[] = [{ type: 'text', text: request.instruction }]
   const check = () => {
     signal.throwIfAborted()
     if (!steering) return
@@ -246,8 +252,10 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     }
     signal.throwIfAborted()
   }
-  const planned = steering?.task.planning ? steering : undefined
-  const changed = () => !!planned && planned.task.version !== planned.version
+  const live = steering?.task.steeringMode ? steering : undefined
+  const planned = live?.task.planning ? live : undefined
+  const minimal = live?.task.steeringMode === 'minimal'
+  const changed = () => !!live && (live.task.status !== 'running' || live.task.version !== live.version)
   function checkDecision() {
     check()
     if (changed()) throw new Error('Instructions changed. Reconcile the latest request before continuing.')
@@ -261,39 +269,51 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     const frame = await desktop.perform({ kind: 'look_at_screen' }, signal)
     check()
     if (!frame) throw new Error('No screenshot returned.')
-    request.diagnostics?.record({ event: 'desktop.observe', frame })
+    if (!minimal) request.diagnostics?.record({ event: 'desktop.observe', frame })
     initialFrame = { width: frame.width, height: frame.height }
     replaceFrame?.(initialFrame)
     return [{ type: 'text', text: `Current screenshot (${frame.width} × ${frame.height} pixels).` },
       { type: 'image', source: { type: 'base64', media_type: frame.mimeType, data: frame.data } }]
   }
-  if (steering?.continuing || planned) {
-    prompt.push(...await observe())
-    if (planned) {
-      planned.version = planned.task.version
-      prompt[0] = { type: 'text', text: planned.task.prompt(false) }
-    }
+  // Bind a decision to the revision observed. A correction can arrive even
+  // while obtaining the image, before the query has a chance to invalidate it.
+  async function refresh(current: Steering): Promise<PromptBlock[]> {
+    let observation: PromptBlock[]
+    do {
+      current.version = current.task.version
+      observation = await observe()
+      signal.throwIfAborted()
+    } while (minimal && changed())
+    current.version = current.task.version
+    current.answer = undefined
+    return [{ type: 'text', text: current.task.prompt(false) }, ...observation]
   }
-  const updates = planned && {
-    changed,
-    planAction: planned.planAction,
-    canReply: planned.planReply ? (revision: Record<string, unknown>) => finalRevision(planned.task, revision) : undefined,
-    invalidated: planned.invalidated,
-    version: () => planned.version,
-    workingPlan: () => planned.task.workingPlan(),
-    answer(text: string) { planned.answer = text },
-    async refresh(): Promise<PromptBlock[]> {
-      const observation = await observe()
-      // Include everything confirmed through the observation, with no
-      // silence timer or repeated restart while the user is speaking.
-      planned.version = planned.task.version
-      planned.answer = undefined
-      return [{ type: 'text', text: planned.task.prompt(false) }, ...observation]
-    }
+  const prompt: PromptBlock[] = live ? await refresh(live) : [{ type: 'text', text: request.instruction }]
+  if (!live && steering?.continuing) prompt.push(...await observe())
+
+  let invalidateField: (() => void) | undefined
+  let recorded = live?.task.progressCount ?? 0
+  const updates = live && {
+    changed, minimal,
+    beforeRequest: minimal ? check : undefined,
+    planAction: live.planAction,
+    canReply: live.planReply ? (revision: Record<string, unknown>) => finalRevision(live.task, revision) : undefined,
+    invalidated: live.invalidated,
+    version: () => live.version,
+    workingPlan: planned ? () => planned.task.workingPlan() : undefined,
+    invalidateField() { invalidateField?.() },
+    takeEvidence() {
+      const evidence = live.task.evidenceSince(recorded)
+      recorded = live.task.progressCount
+      return evidence
+    },
+    answer(text: string) { live.answer = text },
+    refresh: () => refresh(live)
   }
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {
-      initialFrame, checkAccess: checkDecision, strokeBatch: planned?.strokeBatch,
+      initialFrame, minimal, checkAccess: checkDecision, strokeBatch: live?.strokeBatch,
+      onInvalidateField(clear) { invalidateField = clear },
       onRefresh(replace) { replaceFrame = replace },
       checkPlan: planned ? () => {
         if (!planned.task.planReady) throw new Error('Call update_plan with a current pending step before sending input.')
@@ -309,7 +329,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     query: ({ prompt, options }) => {
       const stream = query({
         prompt, options: {
-          // Allow Terra to propose plan + action together. The steering
+          // Allow the model to propose plan + action together. The steering
           // query still dispatches all calls serially.
           ...options, tools: [], websocket: true, parallelToolCalls: !!planned,
           steering: updates, reconnectIdle,
@@ -330,10 +350,13 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     sessionId: randomUUID(), messageId: randomUUID(),
     session: { id: randomUUID(), persist: false, resume: null, baseCost: 0 },
     auth: auth.kind === 'login' ? { kind: 'login' } : auth,
-    model, effort: COMPUTER_EFFORT, instructions: 'You are Tomo.', profile: '',
+    model, effort: COMPUTER_EFFORT, profile: '',
+    instructions: minimal
+      ? 'You are Tomo. Work from all confirmed instructions in order. Add compatible requests and revise only conflicting work. Resolve uncertain or partial effects before acting again. Preserve manual edits. Check dependencies and verify every requested outcome against fresh evidence before reporting success. Send only one tool call per decision.'
+      : 'You are Tomo.',
     prompt, modules: steering ? [
       clarification(question => {
-        if (planned) checkDecision()
+        if (live) checkDecision()
         steering.ask(question)
       }),
       ...(planned ? [planTool(planned.task, checkDecision, example, {
@@ -341,7 +364,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       })] : []), computer
     ] : [computer]
   }, {
-    text: delta => { if (!planned) request.onText?.(delta) },
+    text: delta => { if (!live) request.onText?.(delta) },
     checkpoint() {},
     step: async () => {},
     attach: async () => {}

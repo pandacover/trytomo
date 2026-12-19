@@ -22,7 +22,7 @@ Use a **disposable desktop**. Tomo sends the instruction, screenshots and tool r
 
 The runner reuses the sign-in across attempts. Use `bun run computer --login` to sign in separately or `bun run computer --logout` to sign out. Neither command enables desktop access. The encrypted account file lives in `~/.config/tomo-computer/` (or under `XDG_CONFIG_HOME`). Windows protects the sign-in with your user account through DPAPI. On macOS, Tomo encrypts it with a key stored in Keychain.
 
-Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-in never switches to API billing. Computer use defaults to `gpt-6.1-terra` with medium reasoning. To override the model, set `TOMO_MODEL` to a model available to your account that accepts images and tool calls. The runner ignores `OPENAI_BASE_URL`.
+Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-in never switches to API billing. The terminal and pill default to GPT-6 Luna (`gpt-6-luna`) with medium reasoning. To override the model, set `TOMO_MODEL` to a model available to your account that accepts images and tool calls. The runner ignores `OPENAI_BASE_URL`.
 
 A short typing chunk can finish after Stop. Synthetic or remote input may not trigger takeover.
 
@@ -67,11 +67,11 @@ export function editCaptions(access: () => ComputerTaskRequest) {
 
 Use the same request fields as [runComputer](src/main/computer/run.ts) except for the instruction. Supply a fresh request on resume. The `open(takeover)` factory must be able to open a new helper on each call. Pass the current `permissions` object and keep it current during the attempt. Use the attempt's abort signal for cancellation. The required synchronous `checkTarget(desktop)` checks the host's authorized workspace, for example whether the selected disposable workspace is still active. Return true only when the target is in scope. A false or unavailable check pauses work. The generic desktop adapter cannot identify a logical document for you. The model still needs to check the app, document and edits in the fresh image.
 
-- Call `task.guide('Make captions smaller.')` while running to discard pending work and replan in the same attempt. Guidance while paused changes the instructions only. A new plan uses a fresh helper, model session and screenshot. Already dispatched input may still land.
-- To collect additions during a running attempt, create the task with `createComputerTask(instruction, { planning: true })` and call `task.enqueue(text)` for each confirmed turn. The next decision incorporates all new instructions and fresh evidence. The model supplies a versioned plan before input. The host delivers only the current final answer to `onText`. See [the offline workflow](test/hands-free.test.ts).
+- Call `task.guide('Make captions smaller.')` while running to discard pending work and replan in the same attempt. Guidance while paused changes the instructions only. Restarting after guidance uses a fresh helper, model session and screenshot. Already dispatched input may still land.
+- To collect additions during a running attempt, choose `createComputerTask(instruction, { desktopMode: 'minimal' })` for [minimal steering](#try-minimal-hands-free-steering) or `{ desktopMode: 'planned' }` for a versioned plan before input. Call `task.enqueue(text)` for each confirmed turn. The next decision incorporates all new instructions and fresh evidence. The host delivers only the current final answer to `onText`. See [the offline workflow](test/hands-free.test.ts).
 - For clarification, keep the task handle. When `const state = await task.start(request)` yields `state.question`, present its text and pass the original reference to `task.answer(state.question, answer)`. Corrections invalidate pending questions. Stale or repeated answers throw. An answer leaves the task paused and grants no access. Resume explicitly when requested.
 - `task.stop()` or cancellation of a running request ends the task. Physical takeover ends the attempt with status `takeover`. It allows an explicit resume. Wait for the previous attempt to settle first. Failures reject the promise. A normal `returned` means the model replied, with no guarantee of task completion.
-- Read `task.snapshot` for the task ID, version, attempt number, instructions, question and operation outcomes. Treat streamed `onText` as provisional when work is redirected. The task retains user text and answered questions in memory. It carries no old frames, field handles or input payloads into a new plan. Optional diagnostics can still contain private model text and screenshots.
+- Read `task.snapshot` for the task ID, version, attempt number, instructions, question and operation outcomes. Treat streamed `onText` as provisional when work is redirected. The task retains user text and answered questions in memory. It carries no old frames, field handles or input payloads into a new attempt. Optional diagnostics can still contain private model text and screenshots.
 
 See [ADR 0003](docs/decisions/0003-steering.md) for recovery limits and offline evidence.
 
@@ -162,7 +162,7 @@ After takeover, find `run.stop`. It gives the last event and the time since that
 | `model.stream` | The stream opened and the model response was still incomplete. |
 | `model.retry` | The runtime reported a retry. Check the reason and timing. |
 
-Each automatic screenshot belongs to the single batch call. The result lists which inputs ran and where execution stopped. Outside hands-free plans, match a screenshot's `tool.result` call ID to `imageCallIds` on the next `model.request` to see whether the image was included. The `transport` and `incremental` fields identify the connection and whether Tomo sent only new input. Request metadata excludes raw request bodies and authentication headers. The log includes your instruction, completed model replies, tool arguments and outcomes, including denied and skipped calls. Typed text and sensitive keys are masked in tool arguments.
+Each automatic screenshot belongs to the single batch call. The result lists which inputs ran and where execution stopped. Outside hands-free steering, match a screenshot's `tool.result` call ID to `imageCallIds` on the next `model.request` to see whether the image was included. The `transport` and `incremental` fields identify the connection and whether Tomo sent only new input. Request metadata excludes raw request bodies and authentication headers. The log includes your instruction, completed model replies, tool arguments and outcomes, including denied and skipped calls. Typed text and sensitive keys are masked in tool arguments.
 
 For timing comparisons, use `durationMs` on each `desktop.wait` event. It measures the wait after input, including communication with the native helper. It excludes input delivery, verification, screenshot capture and model time. A `returned` outcome means the wait ended normally. Check the verification and screenshot to see whether the action succeeded.
 
@@ -196,7 +196,7 @@ Use a **disposable desktop**. Choose one access level at launch. `--look` permit
 
 **Local diagnostics are on by default during dogfooding**, including in `--look` mode. The terminal prints one [diagnostics folder](#diagnose-a-stalled-run) per launch. On Windows the default location is `$HOME\.local\state\tomo-computer\runs` in PowerShell. To skip logging for one launch, use `bun run pill --look --no-diagnostics` or append `--no-diagnostics` to your usual command. If Tomo cannot save diagnostics it warns in the terminal and continues.
 
-For typing and push-to-talk, the files contain submitted instructions, corrections, questions, answers, model replies, tool activity and the screenshots Tomo used. **These files are unencrypted and remain until you delete the folder.** Keep them private. Logging takes no extra screenshots. The pill never writes microphone audio, credential fields, draft text or partial transcripts to the event log. Hands-free omits direct speech submissions and masks plan payloads in diagnostics. Model replies, questions and screenshots can still reveal sensitive information.
+For typing and push-to-talk, the files contain submitted instructions, corrections, questions, answers, model replies, tool activity and the screenshots Tomo used. **These files are unencrypted and remain until you delete the folder.** Keep them private. Logging takes no extra screenshots. The pill never writes microphone audio, credential fields, draft text or partial transcripts to the event log. Planned hands-free tasks omit direct speech submissions and mask plan payloads in diagnostics. Model replies and screenshots can still reveal sensitive information. [Minimal mode](#try-minimal-hands-free-steering) omits those as well.
 
 To investigate a session, open `events.jsonl` in the printed folder.
 
@@ -254,19 +254,33 @@ To listen while Tomo works, launch the pill on a disposable desktop. Use `bun ru
 4. Say **“stop”** or **“pause”** by itself to pause the queue and close the mic. Moving the mouse during work also yields control. Review any partial changes, focus the target and explicitly choose **Resume**. To continue hands-free, choose **Start listening** again while paused, then Resume. While paused, speech can revise the task without starting it.
 5. **End mic** closes capture and discards unfinished speech. Submitted work can continue, although moving toward the button during work can itself pause Tomo. Use the separate **Stop** menu item to end the task. End listening before typing or using push-to-talk.
 
-Tomo uses one sequential Terra loop by default. Scribe detects turns separately. Partial transcripts cannot authorize input. A standalone stop or pause can interrupt even on a partial, so a longer sentence starting with those words might pause early. Recognition can lag, miss words or merge turns. Use physical takeover when timing matters. Dispatched input may still land.
+Tomo uses one sequential model loop by default. Scribe detects turns separately. Partial transcripts cannot authorize input. A standalone stop or pause can interrupt even on a partial, so a longer sentence starting with those words might pause early. Recognition can lag, miss words or merge turns. Use physical takeover when timing matters. Dispatched input may still land.
 
 New instructions invalidate pending decisions and interrupt obsolete retry waits. An in-flight response can finish but its actions are discarded.
 
-When a planned batch fails validation, Tomo sends none of its inputs. Terra receives local guidance on the first problem and can submit the corrected computer call alone if the plan is still current and input is authorized. Tomo never automatically resends the batch. Planned computer history keeps only the kind of each schema-valid action and the explicit `drag` or `move` mode for a valid pointer path. Invalid actions use a placeholder. Coordinates, typed text and plan arguments stay masked. Terra receives the accepted working plan separately.
+When a planned batch fails validation, Tomo sends none of its inputs. The model receives local guidance on the first problem and can submit the corrected computer call alone if the plan is still current and input is authorized. Tomo never automatically resends the batch. Planned computer history keeps only the kind of each schema-valid action and the explicit `drag` or `move` mode for a valid pointer path. Invalid actions use a placeholder. Coordinates, typed text and plan arguments stay masked. The model receives the accepted working plan separately.
 
 Planned drawing defaults to one drag path per decision. A committed correction discards unsent work immediately. The current stroke can still finish. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Rapid additions are grouped. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
+
+#### Try minimal hands-free steering
+
+**Headless check.** Run `bun --no-env-file test ./scripts/desktop-bench/council/product.test.ts` for both [scripted workflows](scripts/desktop-bench/council/README.md#check-the-current-application-offline). Run `bun --no-env-file test test/hands-free.test.ts -t minimal` for synthetic speech and interruption. Both use in-memory desktops and scripted responses.
+
+**Pill opt-in.** Full planning remains the default. For a future live test on a disposable desktop, set `$env:TOMO_DESKTOP_MODE='minimal'` in PowerShell before `bun run pill --look`. On macOS use `TOMO_DESKTOP_MODE=minimal bun run pill --look`. Use `--allow` only to authorize input. Follow the [hands-free steps](#hands-free-steering) above. The setting neither starts listening nor changes the launch grant. Quit, clear the variable with `Remove-Item Env:TOMO_DESKTOP_MODE` or `unset TOMO_DESKTOP_MODE`, and relaunch to roll back.
+
+- Only the exact value `minimal` selects C for a new hands-free task. The choice lasts through Resume. New typed and push-to-talk tasks, the terminal runner and programmatic hosts ignore this environment variable.
+- For hosts, `desktopMode` takes precedence over `planning`. Without it, `planning: true` still selects planned steering. Omitting both retains ordinary task behavior. Read `task.desktopMode` to identify the selected live mode.
+- C ignores `TOMO_PLAN_ACTION`, `TOMO_PLAN_REPLY`, `TOMO_PLAN_PROMPT`, `TOMO_STROKE_BATCH` and their corresponding host options. Simple strokes are always available in C. The separate `TOMO_WS_RECONNECT_IDLE=1` transport experiment still applies to both steering modes.
+
+The model works from ordered instructions, answers, execution evidence and fresh observations. It can reply or make one tool call, including asking a question. The host checks the active attempt and current revision locally. There is no plan tool. Each computer call contains either ordered `actions` or one to four independent drags, for example `{"strokes":[[[100,120],[160,120]],[[100,150],[160,150]]]}`. Multiple strokes require preflight and same-window focus confirmation between drags. Each mark must make sense on its own. Check the actual marks after a correction or takeover.
+
+**Diagnostics.** Look for `run.start.desktopMode` set to `minimal`. Match local call IDs across `computer.validation`, `tool.start`, `desktop.verify` and `tool.result`. Use `desktop.action` for delivery evidence. Minimal task logs omit screenshots, user submissions, model text, raw arguments and result content. Other tasks in the same launch can still save sensitive files. Use `--no-diagnostics` to disable launch logging. Authorized images and confirmed user context still go to the model. See [ADR 0009](docs/decisions/0009-minimal-desktop-steering.md) for tradeoffs and evidence.
 
 #### Try combined decisions
 
 Both [experiments](scripts/desktop-bench/hands-free/README.md) are off by default. Set either environment variable to `1` before launching the pill, or set both. They affect only planned tasks. The usual voice and desktop permissions still apply.
 
-| Launch setting | Host option | What Terra can propose in `update_plan` |
+| Launch setting | Host option | What the model can propose in `update_plan` |
 | --- | --- | --- |
 | `TOMO_PLAN_ACTION=1` | `planAction: true` | Include one `computer` batch for the first pending step. A valid plan can stand even if validation rejects the batch. |
 | `TOMO_PLAN_REPLY=1` | `planReply: true` | Include an explicit `reply` when fresh evidence after an action supports marking the last pending step done. |
@@ -275,13 +289,13 @@ For example, in PowerShell use `$env:TOMO_PLAN_ACTION='1'` before `bun run pill 
 
 A host can use `createComputerTask(instruction, { planning: true, planAction: true, planReply: false })`. Explicit booleans override the corresponding environment settings for the life of that task, including Resume. With diagnostics enabled, check `run.start.planAction` and `run.start.planReply` for the active settings.
 
-The two optional fields are mutually exclusive in a single call. Terra can still update the plan alone, act on a current plan, observe again or ask a question. A plan marked done never triggers an automatic reply. Verify the result independently.
+The two optional fields are mutually exclusive in a single call. The model can still update the plan alone, act on a current plan, observe again or ask a question. A plan marked done never triggers an automatic reply. Verify the result independently.
 
 #### Try interruptible strokes
 
 This planned-task experiment is **off by default** and independent of both combined decisions. In PowerShell set `$env:TOMO_STROKE_BATCH='1'` before `bun run pill --allow`. On macOS use `TOMO_STROKE_BATCH=1 bun run pill --allow`. The existing hands-free opt-in and desktop permissions apply. To roll back, quit, clear the setting (`Remove-Item Env:TOMO_STROKE_BATCH` in PowerShell) and relaunch. A host can use `createComputerTask(instruction, { planning: true, strokeBatch: true })` or explicitly set `strokeBatch: false` to override the environment for that task.
 
-For two to four independent strokes in one pending step, Terra can send these `computer` arguments alone, after a plan, or inside an enabled plan action.
+For two to four independent strokes in one pending step, the model can send these `computer` arguments alone, after a plan, or inside an enabled plan action.
 
 ```json
 {"independent_strokes":true,"actions":[
@@ -290,7 +304,7 @@ For two to four independent strokes in one pending step, Terra can send these `c
 ]}
 ```
 
-Only use this on one stable foreground canvas with a persistent drawing tool. Each stroke must make sense even if an earlier one leaves no mark. The host checks every path and the original window before input. Each drag has its own release and dispatch. Every intermediate action requires an explicit `same` check. Omit the last check or use `same` again. Missing evidence, contradictions or lost authority block further strokes. A fresh image lets Terra inspect the marks when observation remains authorized. A window check cannot establish the tool, document or pixels. Use separate decisions for dependencies or uncertainty.
+Only use this on one stable foreground canvas with a persistent drawing tool. Each stroke must make sense even if an earlier one leaves no mark. The host checks every path and the original window before input. Each drag has its own release and dispatch. Every intermediate action requires an explicit `same` check. Omit the last check or use `same` again. Missing evidence, contradictions or lost authority block further strokes. A fresh image lets the model inspect the marks when observation remains authorized. A window check cannot establish the tool, document or pixels. Use separate decisions for dependencies or uncertainty.
 
 Check `run.start.strokeBatch` and `computer.strokes` in a private timeline. Proposed and accepted counts describe validation. Compare execution evidence and the visible result separately. See the [offline tests and host contract](scripts/desktop-bench/hands-free/README.md#compare-interruptible-strokes).
 

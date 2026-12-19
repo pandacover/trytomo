@@ -2,6 +2,8 @@ import type { ToolDef } from './tools'
 
 export interface PlannedCall {
   call_id: string
+  /** Minimal mode uses a local ID outside the provider's call/output pair. */
+  providerCallId?: string
   name: string
   input: Record<string, unknown>
   def: ToolDef | undefined
@@ -26,11 +28,11 @@ const liveStep = ({ name, input }: PlannedCall) =>
  * screen from before that response. A local check can authorize the next
  * semantic step, but cannot reinterpret preplanned pixels on a new screen.
  */
-export const desktopBatch = (calls: PlannedCall[], planning = false) => {
+export const desktopBatch = (calls: PlannedCall[], planning: boolean | 'minimal' = false) => {
   if (!planning && !calls.some(({ name }) => name.startsWith(desktop) || name.startsWith(browser) || approvalRequest(name))) return null
   // Check the order before the first dispatch. A previously accepted plan
   // might still authorize input even if this response tries to revise it.
-  const plan = planning && calls[0]?.name === 'mcp__plan__update_plan' ? calls[0] : undefined
+  const plan = planning === true && calls[0]?.name === 'mcp__plan__update_plan' ? calls[0] : undefined
   const combined = plan && (Object.hasOwn(plan.input, 'computer') || Object.hasOwn(plan.input, 'reply'))
   const invalidOrder = planning && calls.length > 1 &&
     !(plan && !combined && calls.length === 2 && [desktop + 'computer', desktop + 'look_at_screen'].includes(calls[1]!.name))
@@ -42,6 +44,7 @@ export const desktopBatch = (calls: PlannedCall[], planning = false) => {
   return {
     deadline, invalidOrder,
     before(call: PlannedCall): string | undefined {
+      if (invalidOrder && planning === 'minimal') return 'No inputs sent. Send one tool call alone.'
       if (invalidOrder && combined)
         return 'No inputs sent. Send update_plan with computer or reply alone, without any other tool calls.'
       if (invalidOrder && call !== plan)

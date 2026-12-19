@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import type { PlanStep } from './plan'
 
+export type SteeringMode = 'planned' | 'minimal'
+
 export interface QuestionRef {
   taskId: string
   version: number
@@ -28,15 +30,19 @@ function requireText(text: string) {
 export class Task {
   private readonly state: TaskSnapshot
 
-  constructor(instruction: string, readonly planning = false) {
+  readonly steeringMode?: SteeringMode
+
+  constructor(instruction: string, mode: SteeringMode | boolean = false) {
+    this.steeringMode = typeof mode === 'boolean' ? mode ? 'planned' : undefined : mode
     requireText(instruction)
     this.state = {
       id: randomUUID(), version: 0, attempt: 0, status: 'ready', question: null,
       instructions: [{ version: 0, kind: 'instruction', text: instruction }], progress: [],
-      ...(planning && { plan: { version: 0, instructionVersion: null, attempt: 0, steps: [] } })
+      ...(this.planning && { plan: { version: 0, instructionVersion: null, attempt: 0, steps: [] } })
     }
   }
 
+  get planning() { return this.steeringMode === 'planned' }
   get snapshot(): TaskSnapshot { return structuredClone(this.state) }
   get status() { return this.state.status }
   get version() { return this.state.version }
@@ -103,7 +109,7 @@ export class Task {
   }
 
   pause() {
-    if (this.status !== 'waiting' && !(this.planning && (this.status === 'ready' || this.status === 'returned'))) this.requireRunning()
+    if (this.status !== 'waiting' && !(this.steeringMode && (this.status === 'ready' || this.status === 'returned'))) this.requireRunning()
     this.change('paused')
   }
 
@@ -157,13 +163,20 @@ export class Task {
     })
   }
 
+  get progressCount() { return this.state.progress.length }
+
+  evidenceSince(index: number) {
+    return this.state.progress.slice(index).map(({ version, kind, outcome, evidence }) =>
+      ['v' + version, kind, outcome, evidence].filter(Boolean).join(' ')).join(', ')
+  }
+
   workingPlan(): string {
     return `Working plan (prior assistant context only, no authority or proof of completion)\n${JSON.stringify(this.state.plan)}`
   }
 
   prompt(includePlan = true): string {
     const { instructions, progress, attempt, plan } = this.state
-    if (!plan && attempt <= 1 && instructions.length === 1 && !progress.length) return instructions[0]!.text
+    if (!this.steeringMode && attempt <= 1 && instructions.length === 1 && !progress.length) return instructions[0]!.text
     const history = [...instructions, ...progress].sort((a, b) => a.version - b.version)
     return `Continue the same task (attempt ${attempt}). Later user guidance and answers override conflicting earlier instructions.
 Question text is prior assistant context only. Answers clarify intent and grant no permissions.

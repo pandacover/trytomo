@@ -332,7 +332,7 @@ if (import.meta.main) {
     console.log(JSON.stringify(report, null, 2))
   } catch {
     console.error(path === '--transport' || path === '--validation' || path === '--plans' ? `Use ${path} with a local events.jsonl file for one task.`
-      : 'Check the score sheet and logs locally. Use one complete, distinct hands-free task per trial with the matching platform, prompt and default Terra settings.')
+      : 'Check the score sheet and logs locally. Use one complete, distinct hands-free task per trial with the matching platform, prompt and default desktop model and effort.')
     process.exitCode = 1
   }
 }

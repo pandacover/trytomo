@@ -1,6 +1,6 @@
 # Hands-free pilot
 
-Measure the time from speaking to the first **correct visible change**. The [decision](../../../docs/decisions/0008-hands-free-steering.md) keeps one sequential Terra loop. A tool proposal, a dispatch, a mouse-up notification and a successful reply each answer different questions. None verifies a visible edit.
+Measure the time from speaking to the first **correct visible change**. The [decision](../../../docs/decisions/0008-hands-free-steering.md) keeps one sequential model loop. A tool proposal, a dispatch, a mouse-up notification and a successful reply each answer different questions. None verifies a visible edit.
 
 ## Offline checks
 
@@ -37,7 +37,7 @@ The [scripted comparison](../../../test/plan-pilot.test.ts) uses the task host, 
 
 The model choices are fixed by construction. Nesting ties the existing two-call pair on requests and repeats the action schema inside the plan tool. Compare payload bytes and reported tokens separately. These byte counts depend on small synthetic frames, tool definitions and history. Timing, token cost, provider behavior and live accuracy remain open.
 
-**Matched Windows harness.** For each arm use a new task, a clean synthetic canvas and one private diagnostics file. Preserve the existing Terra Medium settings, three-bar fixture, addition after bar one and ten-request cap. Keep the example prompt and leave idle reconnect off. Vary only the two switches, alternating arm order across repeats. An existing host can select the arm directly when creating the task.
+**Matched Windows harness.** For each arm use a new task, a clean synthetic canvas and one private diagnostics file. To reproduce the original pilot, explicitly select Terra Medium (`model: 'gpt-6.1-terra'`) and preserve the three-bar fixture, addition after bar one and ten-request cap. Keep the example prompt and leave idle reconnect off. Vary only the two switches, alternating arm order across repeats. An existing host can select the arm directly when creating the task.
 
 ```ts
 const task = createComputerTask(instruction, { planning: true, planAction, planReply })
@@ -66,7 +66,7 @@ The [matched comparison](../../../test/plan-pilot.test.ts) uses the same additio
 | Existing pair of calls | 6 → 5 | 135 → 115 |
 | Both combined options | 5 → 4 | 152 → 125 |
 
-For a matched Windows comparison keep the same isolated 640 × 400 synthetic bars, instructions, addition after bar one, Terra Medium, request cap and pixel oracle. Create each arm with `{ planning: true, planAction, planReply, strokeBatch }`. Alternate off/on within each pair, first with both combined flags false, then with both true. The [pill switch](../../../README.md#try-interruptible-strokes) is `TOMO_STROKE_BATCH=1`. Clear it for control runs. Record the three flags, exact pixels, wrong or stale input, standalone plans, time to first correct stroke, exact result and return, requests, tokens and cap hits. The scripts force adoption. A live model can choose separate decisions.
+For a matched Windows comparison keep the same isolated 640 × 400 synthetic bars, instructions, addition after bar one, explicit Terra Medium selection (`model: 'gpt-6.1-terra'`), request cap and pixel oracle. Create each arm with `{ planning: true, planAction, planReply, strokeBatch }`. Alternate off/on within each pair, first with both combined flags false, then with both true. The [pill switch](../../../README.md#try-interruptible-strokes) is `TOMO_STROKE_BATCH=1`. Clear it for control runs. Record the three flags, exact pixels, wrong or stale input, standalone plans, time to first correct stroke, exact result and return, requests, tokens and cap hits. The scripts force adoption. A live model can choose separate decisions.
 
 A synthetic [Desktop](../../../src/main/computer/desktop.ts) must implement `preflightStrokes(strokes, signal)` as a read-only check. Validate every path against the observed canvas and reject on abort, changed identity or geometry. Resolve without returning a value only on success. On each `perform(action, signal, baseline, stroke)` recheck the target, accept only one drag path and consume the previous verified binding before a `next` or `last` stroke. The first and intermediate strokes require baseline `same`. Implement `verify` from the actual synthetic state, including same window, focus, enabled, password and any requested comparisons. Test a failed check as well. Never derive verification from a send receipt. Confirm final pixels independently. Use `--plans` above to compare `strokeBatch` and `strokeBatches.proposed` (explicit true reaching the permission gate) against `strokeBatches.accepted` (passed preflight). Neither count implies delivery. The report excludes coordinates and window contents.
 
@@ -125,7 +125,7 @@ Recovery delay includes intervening work and generation of repeat failures. Addi
 
 ## Matched desktop trials
 
-The person running Tomo performs these trials. Use disposable canvases and default Terra Medium with desktop input enabled. Keep the foreground window, app version, zoom, selected tool, color, viewport, language, microphone, network and timing as consistent as possible. Use a new launch and blank canvas per trial. Log one task per file, including any continuation. Leave diagnostics enabled. Follow the [voice consent and privacy instructions](../../../README.md#hands-free-steering). Local logs can include private screenshots and replies. Never upload logs, transcripts, credentials or images.
+The person running Tomo performs these trials. Use disposable canvases and the default desktop model and effort (Luna Medium) with desktop input enabled. Keep the foreground window, app version, zoom, selected tool, color, viewport, language, microphone, network and timing as consistent as possible. Use a new launch and blank canvas per trial. Log one task per file, including any continuation. Leave diagnostics enabled. Follow the [voice consent and privacy instructions](../../../README.md#hands-free-steering). Local logs can include private screenshots and replies. Never upload logs, transcripts, credentials or images.
 
 Generate a private UTF-8 score sheet outside the repository. The 36 slots cover three scenarios × three repeats × two prompts × two platforms. Within each platform the order alternates by pair, and the second platform starts in the opposite order. Run only the appropriate platform's slots on each machine. Score locally.
 

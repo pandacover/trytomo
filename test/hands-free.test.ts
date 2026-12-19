@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { readdirSync } from 'node:fs'
 import { schedule, score } from '../scripts/desktop-bench/hands-free/pilot'
 import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
 import type { Desktop } from '../src/main/computer/desktop'
@@ -468,7 +469,23 @@ for (const interrupt of ['correction', 'takeover', 'spoken pause', 'terminal sto
   })
 }
 
-async function startStrokeBatch(f: ReturnType<typeof setup>) {
+async function withMinimalMode(run: () => Promise<void>) {
+  const previous = process.env.TOMO_DESKTOP_MODE
+  try {
+    process.env.TOMO_DESKTOP_MODE = 'minimal'
+    await run()
+  } finally {
+    if (previous === undefined) delete process.env.TOMO_DESKTOP_MODE
+    else process.env.TOMO_DESKTOP_MODE = previous
+  }
+}
+
+async function startStrokeBatch(f: ReturnType<typeof setup>, minimal = false) {
+  if (minimal) return withMinimalMode(async () => {
+    f.pill.listen()
+    f.say('private request')
+    await until(() => f.requests.length > 0)
+  })
   const previous = process.env.TOMO_STROKE_BATCH
   try {
     process.env.TOMO_STROKE_BATCH = '1'
@@ -504,14 +521,16 @@ test('losing scope during stroke verification pauses despite a successful same-w
   f.pill.stop()
 })
 
-for (const [interrupt, stage] of [
+const simpleStrokes = (...xs: number[]) => call(computer, { strokes: xs.map(x => [[x, 20], [x, 50]]) })
+
+for (const minimal of [false, true]) for (const [interrupt, stage] of [
   ['correction', 'dispatch'], ['correction', 'wait'], ['correction', 'verify'],
   ['pause', 'dispatch'], ['spoken stop', 'dispatch'], ['takeover', 'dispatch'], ['terminal stop', 'dispatch']
 ] as const) {
-  test(`independent strokes yield to ${interrupt} during second stroke ${stage}`, async () => {
+  test(`${minimal ? 'minimal' : 'planned'} independent strokes yield to ${interrupt} during second stroke ${stage}`, async () => {
     const log = await createDiagnostics('windows', tempDir())
-    const f = setup(log, strokeDecision(),
-      decision(1, [step('bars', 'private revision')], stroke(60)),
+    const f = setup(log, minimal ? simpleStrokes(10, 20, 30) : strokeDecision(),
+      minimal ? simpleStrokes(60) : decision(1, [step('bars', 'private revision')], stroke(60)),
       text('Checked.'))
     const correction = interrupt === 'correction'
     const terminal = interrupt === 'terminal stop'
@@ -538,14 +557,14 @@ for (const [interrupt, stage] of [
     }
 
     try {
-      await startStrokeBatch(f)
+      await startStrokeBatch(f, minimal)
       await until(() => !!pending)
       expect(f.events.filter(e => e.startsWith('preflight:') || e.startsWith('stroke:'))).toEqual([
         'preflight:3', 'stroke:first:same', 'stroke:next:same'
       ])
-      expect(f.pill.snapshot!.progress).toMatchObject([
-        { version: 1, stepId: 'bars', outcome: 'confirmed' },
-        { version: 1, stepId: 'bars', outcome: 'dispatched' }
+      expect(f.pill.snapshot!.progress.map(p => [p.version, p.stepId, p.outcome])).toEqual([
+        [1, minimal ? undefined : 'bars', 'confirmed'],
+        [1, minimal ? undefined : 'bars', 'dispatched']
       ])
       if (correction) f.say('private correction')
       else if (terminal) f.pill.stop()
@@ -707,4 +726,94 @@ test('matched pilot alternates both orders and scores correct visible edits apar
     if (original === undefined) delete process.env.TOMO_PLAN_PROMPT
     else process.env.TOMO_PLAN_PROMPT = original
   }
+})
+
+test('minimal hands-free keeps working through drafts and discards obsolete questions and corrections before dispatch', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const next = Promise.withResolvers<Response>()
+  const f = fixture(() => pending.promise, () => next.promise,
+    call(computer, { actions: [{ ...type('first'), expect: { focused: true } }, type('obsolete tail')] }),
+    call(computer, { actions: [type('corrected')] }), text('Current reply'))
+  await withMinimalMode(async () => {
+    f.pill.listen()
+    f.say('Open draft')
+    await until(() => f.requests.length === 1)
+  })
+  f.emit('partial', 'unconfirmed')
+  pending.resolve(call(computer, { actions: [type('open')] }))
+  await until(() => f.requests.length === 2)
+  expect(f.input).toEqual(['open'])
+  f.say('Add heading')
+  f.say('Add body')
+  next.resolve(call('mcp__task__ask_user', { question: 'obsolete question' }))
+  f.control.afterInput = () => { if (f.input.at(-1) === 'first') f.say('Change body') }
+  await f.settled()
+  expect(f.input).toEqual(['open', 'first', 'corrected'])
+  expect(f.state.reply).toBe('Current reply')
+  expect(f.pill.snapshot).toMatchObject({ status: 'returned', question: null, attempt: 1 })
+  expect(f.pill.snapshot).not.toHaveProperty('plan')
+  expect(f.pill.snapshot!.instructions.map(i => i.text)).toEqual(['Open draft', 'Add heading', 'Add body', 'Change body'])
+  expect(f.events.filter(e => e === 'open')).toHaveLength(1)
+  expect(JSON.stringify(f.requests.map(r => r.body))).not.toMatch(/update_plan|working plan|pending step|unconfirmed|obsolete/i)
+  for (const { body } of f.requests)
+    expect(body).toMatchObject({ model: 'gpt-6-luna', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
+  f.say('pause')
+  expect(f.state).toMatchObject({ phase: 'paused', canListen: true, handsFree: false })
+  f.pill.stop()
+})
+
+test('minimal hands-free retains a versioned clarification across replies with content-free local diagnostics', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  const ask = 'mcp__task__ask_user'
+  const f = setup(log, call(ask, { question: 'private invalid', extra: 'private constraint' }),
+    call(ask, { question: 'private question?' }), call(computer, { actions: [type('private input')] }),
+    text('private reply'), text('continued'))
+  await withMinimalMode(async () => {
+    f.pill.listen()
+    f.say('private instruction')
+    await f.settled()
+  })
+  expect(f.state.question).toBe('private question?')
+  expect(JSON.stringify(f.requests[1]!.body.input)).not.toContain('private invalid')
+  const id = f.pill.snapshot!.id
+  f.say('private choice')
+  await f.settled()
+  expect(f.state.reply).toBe('private reply')
+  expect(f.input).toEqual(['private input'])
+  f.say('private addition')
+  await f.settled()
+  expect(f.pill.snapshot).toMatchObject({ id, attempt: 3, status: 'returned' })
+  expect(f.pill.snapshot!.instructions[1]).toMatchObject({ kind: 'answer', question: 'private question?', text: 'private choice' })
+  const context = JSON.stringify(f.requests[4]!.body.input)
+  expect(context).toMatch(/private instruction.*private question.*private choice.*type_text.*sent.*private addition/)
+  expect(context).not.toMatch(/private input|private reply/)
+  f.pill.endListening()
+  const history = await rows(log)
+  expect(history.find(e => e.event === 'task.question')).toMatchObject({ text: '[hidden]' })
+  expect(history.filter(e => e.event === 'run.start').map(e => e.desktopMode)).toEqual(['minimal', 'minimal', 'minimal'])
+  expect(JSON.stringify(history)).not.toContain('private')
+  expect(readdirSync(log.directory)).toEqual(['events.jsonl'])
+})
+
+test('minimal Pause during the first foreground check preserves speech and requires explicit Resume', async () => {
+  const gate = Promise.withResolvers<boolean>()
+  const f = fixture(text('Resumed'))
+  f.control.check = () => gate.promise
+  await withMinimalMode(async () => {
+    f.pill.listen()
+    f.say('Start')
+    await until(() => f.events.includes('check'))
+    f.emit('partial', 'stop')
+  })
+  gate.resolve(true)
+  expect(f.pill.snapshot).toMatchObject({ status: 'paused', attempt: 0, instructions: [{ text: 'Start' }] })
+  expect(f.requests).toHaveLength(0)
+  f.pill.listen()
+  f.say('Add title')
+  expect(f.requests).toHaveLength(0)
+  await f.pill.resume()
+  await f.settled()
+  expect(f.state.reply).toBe('Resumed')
+  expect(JSON.stringify(f.requests[0]!.body.input)).toMatch(/Start.*Add title/)
+  f.pill.stop()
 })

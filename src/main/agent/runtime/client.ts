@@ -241,6 +241,8 @@ const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason
         reuseReason, prefixItems: 0, matchedItems: null, fullInputItems: Array.isArray(body.input) ? body.input.length : 1,
         prepareMs: Math.round(performance.now() - started), socketReused: false
       })
+      // Request observers can synchronously revoke a pending decision.
+      checkCurrent(o)
       const res = await f(url, {
         method: 'POST',
         headers: {
@@ -419,6 +421,7 @@ export function createResponseStream() {
             reuseReason, prefixItems, matchedItems, fullInputItems: full.length,
             prepareMs: Math.round(performance.now() - started), socketReused
           })
+          checkCurrent(o)
         })
       for await (const e of events(frames)) {
         if (!emitted) o.onOpen?.()

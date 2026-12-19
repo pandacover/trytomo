@@ -217,6 +217,12 @@ export interface Options {
   reconnectIdle?: boolean
   /** Refresh the full task context between serial decisions in a transient query. */
   steering?: {
+    /** One call per decision, with executor receipts in place of proposed arguments. */
+    minimal?: boolean
+    takeEvidence?(): string
+    invalidateField?(): void
+    /** Recheck authority immediately before a send, including retries. */
+    beforeRequest?(): void
     planAction?: boolean
     canReply?(revision: Record<string, unknown>): boolean
     changed(): boolean

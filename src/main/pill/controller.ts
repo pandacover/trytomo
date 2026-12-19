@@ -233,7 +233,7 @@ export class Pill {
 
   private canListen(s = this.snapshot) {
     return !this.resuming && !!this.view.shortcut && !this.reviewEnabled && !this.entry && !this.listening && !this.attempt &&
-      (!s || s.status === 'stopped' || !!s.plan && (s.status === 'paused' || s.status === 'takeover'))
+      (!s || s.status === 'stopped' || !!this.task?.desktopMode && (s.status === 'paused' || s.status === 'takeover'))
   }
 
   listen() {
@@ -308,7 +308,9 @@ export class Pill {
     const first = session.pending.shift()!
     const s = this.snapshot
     const resume = !!s && s.status !== 'stopped'
-    if (!resume) this.task = createComputerTask(first.text, { planning: true })
+    if (!resume) this.task = createComputerTask(first.text, {
+      desktopMode: process.env.TOMO_DESKTOP_MODE === 'minimal' ? 'minimal' : 'planned'
+    })
     else if (s.question) this.task!.answer(s.question, first.text)
     else this.task!.guide(first.text)
     this.submitted(session, first.voiceTurn)
@@ -556,7 +558,8 @@ export class Pill {
     const { version, kind, text } = instructions.at(-1)!
     this.record({
       event: 'entry.submit', entryId: entry.id, source: entry.voice || entry.review ? 'voice' : 'typed',
-      edited: entry.review ? text !== entry.final : undefined, taskId: id, version, kind, text
+      edited: entry.review ? text !== entry.final : undefined, taskId: id, version, kind,
+      text: this.task!.desktopMode === 'minimal' ? '[hidden]' : text
     })
   }
 
@@ -601,7 +604,7 @@ export class Pill {
     this.attempt = (resume ? task.resume(request) : task.start(request))
       .then(result => {
         if (result.question) this.record?.({
-          event: 'task.question', taskId: result.id, version: result.version, text: result.plan ? '[hidden]' : result.question.question
+          event: 'task.question', taskId: result.id, version: result.version, text: task.desktopMode ? '[hidden]' : result.question.question
         })
         if (result.status === 'paused') this.closeMic('pause')
         if (result.status === 'takeover') this.closeMic('takeover')
