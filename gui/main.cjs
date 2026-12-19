@@ -9,7 +9,6 @@ const bounds = require('./bounds.cjs')
 const mac = process.platform === 'darwin'
 const shortcut = process.argv.at(-1)
 let pill, overlay, helper, audio, state, inset = 0, id = 0, quitting = false
-let size = { width: 600, height: 100 }
 const pending = new Map()
 const send = message => { if (!quitting && process.connected) process.send(message) }
 function act(action, text) {
@@ -39,6 +38,8 @@ if (mac) app.setActivationPolicy('accessory')
 
 function layout() {
   if (!pill || !overlay || quitting) return
+  // Only the editor changes the hit area. Never resize for phase or audio updates.
+  const size = state?.editing ? { width: 518, height: 58 } : { width: 70, height: 46 }
   const rects = bounds(screen.getPrimaryDisplay(), inset, size)
   pill.setBounds(rects.pill)
   overlay.setBounds(rects.overlay)
@@ -130,7 +131,10 @@ function requestAccounts() {
 // separate in-memory session with no microphone or task capability.
 async function showAccounts() {
   if (quitting || settings) return
+  clearTimeout(hideOverlay)
+  hideOverlay = undefined
   overlay.hide()
+  overlay.webContents.send('state', {})
   const win = settings = new BrowserWindow({
     show: false, title: 'Accounts', useContentSize: true, width: 460, height: 560,
     resizable: false, fullscreenable: false, backgroundColor: '#f7f6f2',
@@ -181,12 +185,23 @@ process.on('message', message => {
         }
       })
     }
+    const wasEditing = !!state?.editing
     state = message.state
-    clearTimeout(hideOverlay)
+    if (wasEditing !== state.editing) layout()
+    pill.webContents.send('state', state)
     if (!settings && (state.question || state.transcript || state.error || state.reply)) {
+      clearTimeout(hideOverlay)
+      hideOverlay = undefined
       if (!overlay.isVisible()) overlay.showInactive()
-    } else if (overlay.isVisible()) hideOverlay = setTimeout(() => overlay.hide(), 230)
-    for (const win of [pill, overlay]) win.webContents.send('state', state)
+    } else {
+      // Start the fade once. Repeated empty updates must not postpone hiding.
+      if (!overlay.isVisible() || hideOverlay) return
+      hideOverlay = setTimeout(() => {
+        hideOverlay = undefined
+        overlay.hide()
+      }, 230)
+    }
+    overlay.webContents.send('state', state)
   }
 })
 
@@ -209,30 +224,32 @@ async function start() {
   pill.on('blur', () => { if (editing) act('cancel') })
   ipcMain.on('action', (event, action, text) => {
     if (!from(event, pill, 'index.html')) return
-    if (settings && action !== 'stop' && action !== 'pause') return settings.focus()
+    if (settings && action !== 'stop') return settings.focus()
     if (action === 'quit') return shutdown()
     if (action === 'draft' || action === 'submit') {
       if (typeof text === 'string') act(action, text)
-    } else if (['edit', 'cancel', 'stop', 'pause', 'resume'].includes(action)) act(action)
+    } else if (['edit', 'cancel', 'stop'].includes(action)) act(action)
   })
-  ipcMain.on('size', (event, width, height) => {
-    if (!from(event, pill, 'index.html') || !Number.isFinite(width) || !Number.isFinite(height)) return
-    size = { width: Math.min(600, Math.max(1, Math.ceil(width))), height: Math.min(180, Math.max(1, Math.ceil(height))) }
-    layout()
-  })
-  pill.webContents.on('context-menu', () => Menu.buildFromTemplate([
-    { label: 'Accounts…', click: requestAccounts },
-    { type: 'separator' },
-    { label: state?.shortcut ? 'Hold ' + state.shortcut + ' to speak' : 'Click to type', enabled: false },
-    { label: 'Review voice before sending', type: 'checkbox', visible: !!state?.shortcut, checked: reviewVoice,
-      click(item) {
-        reviewVoice = item.checked
-        act(reviewVoice ? 'review-on' : 'review-off')
+  pill.webContents.on('context-menu', () => {
+    const shown = state
+    const canResume = !settings && !shown?.editing && !shown?.busy && ['paused', 'takeover'].includes(shown?.phase)
+    Menu.buildFromTemplate([
+      { label: 'Accounts…', click: requestAccounts },
+      { type: 'separator' },
+      { label: shown?.shortcut ? 'Hold ' + shown.shortcut + ' to speak' : 'Click to type', enabled: false },
+      { label: 'Review voice before sending', type: 'checkbox', visible: !!shown?.shortcut, checked: reviewVoice,
+        click(item) {
+          reviewVoice = item.checked
+          act(reviewVoice ? 'review-on' : 'review-off')
+        } },
+      { label: 'Pause', enabled: ['thinking', 'working', 'waiting'].includes(shown?.phase), click: () => act('pause') },
+      { label: 'Resume', enabled: canResume, click: () => {
+        if (canResume && shown === state && !settings) act('resume')
       } },
-    { label: 'Pause', enabled: !!state?.active, click: () => act('pause') },
-    { label: 'Stop', click: () => act('stop') }, { type: 'separator' },
-    { label: 'Quit Tomo', click: () => shutdown() }
-  ]).popup({ window: pill }))
+      { label: 'Stop', click: () => act('stop') }, { type: 'separator' },
+      { label: 'Quit Tomo', click: () => shutdown() }
+    ]).popup({ window: pill })
+  })
   await Promise.all([pill, overlay].map(win => win.loadFile(join(__dirname, 'index.html'))))
   helper = require(mac ? './mac.cjs' : './windows.cjs')(shortcut)
   let ready = false

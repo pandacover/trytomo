@@ -36,6 +36,14 @@ The files can reveal private desktop contents and conversation text. Print the d
 
 [Controller tests](../../test/pill.test.ts) trace synthetic voice review, clarification, pause and resume. [Runner tests](../../test/computer.test.ts) cover interrupted dispatch, timeout and continuation screenshots. Windows Bun 1.4.0 with a simulated GUI exercised launch, opt-out, cancellation, shutdown and an unavailable log directory. No live account, voice service or desktop was required.
 
+## Four visual states · 2026-12-19
+
+Keep the host phases for steering and project them onto one transparent 70 × 46 window. The original logo means idle. A quiet waveform invites an answer to the center question and responds to audio only during an accepted hold. Transcription, thinking and desktop actions share a travelling wave. Pause and takeover share two still bars. The native context menu keeps Pause, Resume and Stop available without moving the click target. Only the editor expands the window.
+
+Each transition starts at the shape already on screen. A brief empty idle update can interrupt a sequence of actions, so the renderer waits up to 140 ms before folding the wave back into the logo. A reply, error, question, new hold or takeover bypasses that wait. This changes presentation only. The host handles input and cancellation immediately. Reduced motion skips interpolation and freezes the processing wave.
+
+On a virtual Linux display with Electron 44.7.2, a simulated sequence of 12 phase and activity updates triggered 11 calls to resize each window before this change and zero afterward. Repeated empty updates used to postpone hiding the caption window. The fade now runs once and a new question cancels the pending hide. [Renderer tests](../../test/pill-mark.test.ts) cover interruptions, quiet waiting and continuous motion. [Host tests](../../test/pill-ipc.test.ts) cover window bounds, caption timers and stale Resume clicks. Native Windows and macOS window behavior still needs verification.
+
 ## Consequences and checks
 
 This adds local dependencies only for the GUI. A global shortcut needs OS monitoring access and may conflict with assistive technology. Transcription can be wrong and the final words submit automatically unless review is enabled. The hook watchdog, self-target checks and capture exclusion reduce risks. They cannot undo a dispatched input, guarantee a foreground target between checks or prevent every capture of the pill. No installer, autostart, always-on microphone, spoken reply or persistent task recovery is included.

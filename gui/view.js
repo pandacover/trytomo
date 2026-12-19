@@ -9,46 +9,32 @@ else showOverlay()
 
 function showPill() {
   const pill = element('pill')
-  const controls = element('controls')
   const edit = element('edit')
   const draft = element('draft')
   const editor = element('editor')
   const submit = element('submit')
-  // Fold back in place on release. Never defer another state (e.g. a
-  // reviewed transcript that needs immediate keyboard focus).
-  const updateMark = animateMark(element('mark').firstElementChild, reduced, () => {
-    if (pill.dataset.phase === 'finishing') pill.dataset.bare = 'false'
+  const status = element('label')
+  const updateMark = animateMark(element('mark'), reduced, (morph, { phase, levels, shortcut, question }) => {
+    const label = morph === 'logo' ? 'Tomo'
+      : morph === 'processing' ? 'Processing'
+      : morph === 'paused' ? 'Paused'
+      : phase === 'waiting' ? 'Answer & resume' : levels.length ? 'Listening' : 'Opening mic'
+    if (status.textContent !== label) status.textContent = label
+    const hint = phase === 'listening' || phase === 'finishing' ? 'Esc to cancel'
+      : (question ? 'Click to answer' : 'Click to type') + (shortcut ? ' or hold ' + shortcut + ' to speak' : '')
+    const name = label + '. ' + hint + '. Right-click for task controls and Accounts'
+    if (edit.getAttribute('aria-label') !== name) edit.setAttribute('aria-label', name)
   })
 
-  // Measure the contents independently of the clipping mask. Reserve the larger
-  // window during a morph, then release the transparent area for desktop clicks.
-  let width = 0
-  let height = 0
-  let settle
-  function fit() {
-    const w = Math.ceil(controls.getBoundingClientRect().width)
-    const h = controls.offsetHeight
-    if (!w || (width === w && height === h)) return
-    clearTimeout(settle)
-    if (width > 0 && !reduced.matches && (pill.offsetWidth > w || pill.offsetHeight > h)) {
-      ui.size(Math.max(w, pill.offsetWidth) + 8, Math.max(h, pill.offsetHeight) + 10)
-      settle = setTimeout(() => ui.size(w + 8, h + 10), 260)
-    } else ui.size(w + 8, h + 10)
-    width = w
-    height = h
-    pill.style.width = w + 'px'
-    pill.style.height = h + 'px'
+  // A press during capture can release after the editor becomes available.
+  // Keyboard and assistive activations have no preceding pointer event.
+  let pressed = false
+  edit.onpointerdown = () => { pressed = !edit.disabled }
+  edit.onclick = event => {
+    if (!edit.hidden && !edit.disabled && (!event.detail || pressed)) ui.send('edit')
+    pressed = false
   }
-
-  function constrain() {
-    pill.style.setProperty('--cap', Math.min(592, screen.width - 24) + 'px')
-  }
-  constrain()
-  window.addEventListener('resize', constrain)
-  screen.addEventListener('change', constrain)
-  new ResizeObserver(fit).observe(controls)
-
-  for (const action of ['edit', 'pause', 'resume', 'cancel', 'stop']) {
+  for (const action of ['cancel', 'stop']) {
     element(action).onclick = () => ui.send(action)
   }
   draft.oninput = () => {
@@ -78,39 +64,19 @@ function showPill() {
     else editor.requestSubmit()
   })
 
-  const labels = {
-    idle: 'Tomo', listening: 'Listening', thinking: 'Thinking', working: 'Working',
-    paused: 'Paused', takeover: 'You took over', waiting: 'Answer & resume', finishing: 'Transcribing'
-  }
-
-  ui.onState(({ phase, editing, active, busy, shortcut, activity, levels, question, transcript, resumeOnSubmit }) => {
+  ui.onState(state => {
+    const { phase, editing, active, busy, question, transcript, resumeOnSubmit } = state
     const entering = editing && editor.hidden
-    const recording = phase === 'listening'
-    const label = recording && !levels.length ? 'Opening mic' : labels[phase]
-    const voice = recording || phase === 'finishing'
     const paused = phase === 'paused' || phase === 'takeover'
-    const detail = phase === 'working' ? activity : ''
     const prompt = question ? 'Your answer' : active ? 'Add a correction' : 'Ask Tomo'
 
-    const split = updateMark(recording && levels.length ? levels : null)
-    const idle = phase === 'idle' && !editing && !busy && !active
-    pill.dataset.bare = String(idle || recording || phase === 'finishing' && split > 0)
-    pill.dataset.phase = phase
+    updateMark(state)
     pill.dataset.editing = String(editing)
-    if (element('label').textContent !== label) element('label').textContent = label
-    element('activity').textContent = detail
-    element('activity').hidden = !detail
     edit.hidden = editing
-    edit.disabled = voice
-    const hint = voice ? 'Esc to cancel'
-      : 'Click to type' + (shortcut ? ' or hold ' + shortcut + ' to speak' : '') + '. Right-click for Accounts'
-    const name = [label, detail, hint].filter(Boolean).join('. ')
-    if (edit.getAttribute('aria-label') !== name) edit.setAttribute('aria-label', name)
-    element('pause').hidden = editing || !active || !['thinking', 'working'].includes(phase)
-    element('resume').hidden = editing || !paused
-    element('resume').disabled = busy
-    element('stop').hidden = !(active || voice || busy || phase === 'thinking')
-    element('cancel').hidden = !(editing || voice)
+    edit.disabled = phase === 'listening' || phase === 'finishing'
+    if (editing || edit.disabled) pressed = false
+    element('stop').hidden = !editing || !(active || busy)
+    element('cancel').hidden = !editing
     editor.hidden = !editing
     if (!editing) {
       pendingKey = undefined
@@ -164,14 +130,15 @@ function showOverlay() {
   for (const box of caption.children) observer.observe(box)
 
   ui.onState(({ question, transcript, error, reply }) => {
-    clearTimeout(clear)
     if (!(question || transcript || error || reply)) {
+      if (!caption.classList.contains('visible')) return
       caption.classList.remove('visible')
       clear = setTimeout(() => {
         for (const box of caption.children) box.firstElementChild.textContent = ''
       }, 200)
       return
     }
+    clearTimeout(clear)
     const messages = { question, transcript, error, reply: !question && !error ? reply : '' }
     for (const box of caption.children) {
       const text = messages[box.id] || ''

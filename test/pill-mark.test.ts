@@ -1,75 +1,142 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import type { PillState } from '../src/main/pill/controller'
 
 const source = readFileSync(new URL('../gui/mark.js', import.meta.url), 'utf8')
 const original = 'M6 6.5L12 12.5L12 25.5L6 19.5ZM13 6.5L19 12.5L19 21.3L13 15.3ZM20 6.5L26 12.5L26 17.2L20 11.1Z'
 
-function renderer(reduced = false) {
+function renderer() {
   let now = 0
-  let path = ''
-  let rests = 0
+  let morph = ''
+  let changed!: () => void
+  const reduced = { matches: false, addEventListener(_: string, fn: () => void) { changed = fn } }
   const frames = new Set<(now: number) => void>()
-  const update: (levels: number[] | null) => void = runInNewContext(source + '\nanimateMark(path, reduced, onRest)', {
-    path: { setAttribute(_: string, value: string) { path = value } },
-    reduced: { matches: reduced },
-    onRest() { rests++ },
+  const timers = new Map<() => void, number>()
+  const paths: { d: string, opacity: number }[] = []
+  const update = runInNewContext(source + '\nanimateMark(svg, reduced, describe)', {
+    document: { createElementNS() {
+      const path = { d: '', opacity: 0 }
+      paths.push(path)
+      return { setAttribute(key: string, value: string) { Object.assign(path, { [key]: value }) } }
+    } },
+    svg: { appendChild: (path: unknown) => path },
+    reduced, describe(name: string) { morph = name },
     performance: { now: () => now },
-    requestAnimationFrame(fn: (now: number) => void) { frames.add(fn); return 1 }
+    requestAnimationFrame(fn: (now: number) => void) { frames.add(fn); return fn },
+    cancelAnimationFrame: frames.delete.bind(frames),
+    setTimeout(fn: () => void, ms: number) { timers.set(fn, now + ms); return fn },
+    clearTimeout: timers.delete.bind(timers)
   })
   return {
-    update,
+    show(phase: PillState['phase'], props: Partial<PillState> = {}) { update({ phase, levels: [], ...props }) },
+    reduce(value: boolean) { reduced.matches = value; changed() },
     step(ms: number) {
       now += ms
+      for (const [fn, due] of timers) if (due <= now) { timers.delete(fn); fn() }
       const scheduled = [...frames]
       frames.clear()
       for (const draw of scheduled) draw(now)
-      return { path, rests, pending: frames.size }
+      return { morph, path: paths.map(p => p.d).join(''), opacity: paths.map(p => p.opacity), pending: frames.size }
     }
   }
 }
 
-test('the original three faces split into six sound-reactive bars and rejoin exactly', () => {
-  const { update, step } = renderer()
-  update(null)
-  expect(step(50)).toEqual({ path: original, pending: 0, rests: 0 })
-  update([0])
-  const midway = step(120).path
-  const quiet = step(120).path
-  expect(midway.match(/M/g)).toHaveLength(6)
-  expect(midway).not.toBe(quiet)
-  update([0, .2, .1, .4, .6, 1])
-  const loud = step(240).path
-  expect(loud.match(/M/g)).toHaveLength(6)
-  expect(loud).not.toBe(quiet)
-  update(null)
-  const returning = step(120).path
-  expect(returning).not.toBe(loud)
-  expect(returning).not.toBe(original)
-  expect(step(120)).toEqual({ path: original, pending: 0, rests: 1 })
-})
-
-test('a quick release reverses partway and a new hold interrupts the return', () => {
-  const { update, step } = renderer()
-  update([.5])
-  step(100)
-  update(null)
-  step(50)
-  update([.2])
-  expect(step(100).rests).toBe(0)
-  update(null)
-  expect(step(160)).toEqual({ path: original, pending: 0, rests: 1 })
-})
-
-test('reduced motion displays current levels without interpolating between frames', () => {
-  const { update, step } = renderer(true)
-  update([.1])
-  const quiet = step(16)
+test('waiting is a quiet waveform even with stale audio, and only a hold drives the six bars', () => {
+  const { show, step } = renderer()
+  show('idle')
+  expect(step(50)).toMatchObject({ path: original, pending: 0 })
+  const levels = [.2, .5, .1, .3, .4, 1]
+  show('waiting', { levels })
+  const quiet = step(600)
+  expect(quiet.morph).toBe('waveform')
+  expect(quiet.path.match(/M/g)).toHaveLength(6)
   expect(quiet.pending).toBe(0)
-  update([.9])
+  show('listening')
+  expect(step(16)).toEqual(quiet)
+  show('listening', { levels })
+  const onset = step(16)
+  expect(onset.path).not.toEqual(quiet.path)
+  for (let i = 0; i < 10; i++) step(50)
   const loud = step(16)
+  expect(loud.path).not.toEqual(onset.path)
   expect(loud.pending).toBe(0)
+  show('idle')
+  expect(step(600)).toMatchObject({ path: original, pending: 0 })
+})
+
+test('rapid actions, phase changes and short idle gaps keep a single travelling wave', () => {
+  const { show, step } = renderer()
+  show('finishing')
+  let last = step(600)
+  for (let i = 0; i < 60; i++) {
+    show(i % 3 ? 'working' : 'thinking', { activity: i % 2 ? 'Checking the screen' : 'Clicking' })
+    if (i === 20) {
+      show('idle')
+      expect(step(65).morph).toBe('processing')
+      show('working')
+      last = step(0)
+    }
+    const next = step(16)
+    expect(next.morph).toBe('processing')
+    expect(next.pending).toBe(1)
+    expect(next.path).not.toBe(last.path)
+    expect(Math.min(...next.opacity)).toBeLessThan(.55)
+    // A reset would jump to an unrelated point in the wave or freeze the bars.
+    const delta = Math.max(...next.opacity.map((v, j) => Math.abs(v - last.opacity[j]!)))
+    expect(delta).toBeGreaterThan(.015)
+    expect(delta).toBeLessThan(.03)
+    last = next
+  }
+  show('idle')
+  step(100)
+  show('idle')
+  expect(step(50).morph).toBe('logo')
+  expect(step(600)).toMatchObject({ path: original, pending: 0 })
+})
+
+test('a change mid-morph starts at the rendered pose and takeover settles into two static bars', () => {
+  const { show, step } = renderer()
+  show('listening', { levels: [.5] })
+  for (const phase of ['finishing', 'waiting', 'listening', 'thinking'] as const) {
+    const before = step(215)
+    expect(before.path).not.toBe(original)
+    show(phase)
+    expect(step(0).path).toBe(before.path)
+  }
+  step(200)
+  show('idle')
+  step(70)
+  show('takeover')
+  expect(step(80).morph).toBe('paused')
+  show('paused')
+  const paused = step(470)
+  expect(paused.path.match(/M/g)).toHaveLength(2)
+  expect(paused.pending).toBe(0)
+  show('takeover')
+  expect(step(1000)).toEqual(paused)
+  show('idle')
+  expect(step(600)).toMatchObject({ path: original, pending: 0 })
+})
+
+test('changing reduced motion stops flow, keeps current voice feedback and skips interpolation', () => {
+  const { show, step, reduce } = renderer()
+  show('working')
+  step(100)
+  reduce(true)
+  const frozen = step(0)
+  expect(frozen.pending).toBe(0)
+  show('thinking')
+  expect(step(1000)).toEqual(frozen)
+  show('waiting')
+  const quiet = step(0)
+  show('listening', { levels: [.8] })
+  const loud = step(0)
   expect(loud.path).not.toBe(quiet.path)
-  update(null)
-  expect(step(16)).toEqual({ path: original, pending: 0, rests: 1 })
+  expect(loud.pending).toBe(0)
+  show('finishing')
+  reduce(false)
+  expect(step(20).pending).toBe(1)
+  show('idle', { reply: 'Done.' })
+  expect(step(600)).toMatchObject({ path: original, pending: 0 })
 })

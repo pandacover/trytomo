@@ -1,75 +1,141 @@
 'use strict'
 
-// pandacover/singularity, apps/landing/public/favicon.svg (937c1a9).
-// Each face runs from (x, 6.5) to (x + 6, 12.5). Preserve the original
-// bottom coordinates, including the slightly steeper third edge.
-const faces = [[6, 19.5, 25.5], [13, 15.3, 21.3], [20, 11.1, 17.2]]
+// Each stroke stores its left and right edges, the two top and bottom
+// corners, cap radius and opacity. Pairs coincide on the original favicon
+// faces (including the third face's slightly steeper bottom edge).
+const faces = [
+  [6, 12, 6.5, 12.5, 19.5, 25.5, 0, 1],
+  [13, 19, 6.5, 12.5, 15.3, 21.3, 0, 1],
+  [20, 26, 6.5, 12.5, 11.1, 17.2, 0, 1]
+]
+const logo = faces.flatMap(face => [face, face])
+const weights = [.32, .71, 1, .82, .57, .29]
+const ages = [5, 3, 1, 2, 4, 6]
 
-function markPath(split, heights) {
-  const mix = (a, b) => a + (b - a) * split
-  let d = ''
-  for (const [index, [x, left, right]] of faces.entries()) {
-    if (!split) {
-      d += `M${x} 6.5L${x + 6} 12.5L${x + 6} ${right}L${x} ${left}Z`
-      continue
-    }
-    // Bisect each face vertically. As the halves separate, straighten their
-    // sloping ends and curve them into caps around a common center line.
-    for (const side of [0, 1]) {
-      const i = index * 2 + side
-      const start = x + 3 * side
-      const end = 7 * i - 3.5
-      const a = mix(start, end)
-      const b = mix(start + 3, end + 4)
-      const top = 6.5 + 3 * side
-      const middle = (left + right) / 2
-      const t0 = mix(top, 16 - heights[i])
-      const t1 = mix(top + 3, 16 - heights[i])
-      const b0 = mix(side ? middle : left, 16 + heights[i])
-      const b1 = mix(side ? right : middle, 16 + heights[i])
-      // A cubic with both controls raised 8/3 peaks two units above its ends.
-      const r = split * 8 / 3
-      d += `M${a} ${t0}C${a} ${t0 - r} ${b} ${t1 - r} ${b} ${t1}L${b} ${b1}C${b} ${b1 + r} ${a} ${b0 + r} ${a} ${b0}Z`
-    }
-  }
-  return d
+// The reference's actual-size scale, centered on the favicon at (16, 16).
+function bar(x, width, height, opacity = 1) {
+  const center = 16 + x * .38
+  const r = width * .19
+  const h = height * .19
+  return [center - r, center + r, 16 - h, 16 - h, 16 + h, 16 + h, r, opacity]
 }
 
-function animateMark(path, reduced, onRest) {
-  const base = [0.5, 2, 3.5, 2, 2.5, 0.5]
-  let heights = base
-  let target = base
-  let split = 0
-  let listening = false
-  let previous
-  let frame
+function outline([l, r, top, end, bottom, base, radius]) {
+  if (!radius) return `M${l} ${top}L${r} ${end}L${r} ${base}L${l} ${bottom}Z`
+  const point = (x, y) => x.toFixed(3) + ' ' + y.toFixed(3)
+  const cap = Math.min(radius, (r - l) / 2, (bottom - top) / 2, (base - end) / 2)
+  const slope = (end - top) * cap / (r - l)
+  const foot = (base - bottom) * cap / (r - l)
+  return `M${point(l + cap, top + slope)}L${point(r - cap, end - slope)}Q${point(r, end)} ${point(r, end + cap)}` +
+    `L${point(r, base - cap)}Q${point(r, base)} ${point(r - cap, base - foot)}L${point(l + cap, bottom + foot)}` +
+    `Q${point(l, bottom)} ${point(l, bottom - cap)}L${point(l, top + cap)}Q${point(l, top)} ${point(l + cap, top + slope)}Z`
+}
 
-  function draw(now) {
-    const elapsed = Math.max(0, now - previous)
-    previous = now
-    split = reduced.matches ? Number(listening)
-      : Math.max(0, Math.min(1, split + (listening ? 1 : -1) * elapsed / 240))
-    const blend = 1 - Math.exp(-elapsed / 35)
-    heights = reduced.matches ? target : heights.map((height, i) => Math.abs(target[i] - height) < .05
-      ? target[i] : height + (target[i] - height) * blend)
-    path.setAttribute('d', markPath(split * split * (3 - 2 * split), heights))
-    frame = split !== Number(listening) || listening && heights.some((height, i) => height !== target[i])
-      ? requestAnimationFrame(draw) : undefined
-    if (!split && !listening) onRest()
+function animateMark(svg, reduced, describe) {
+  const paths = logo.map(() => svg.appendChild(document.createElementNS(svg.namespaceURI, 'path')))
+  let morph = 'logo'
+  let current = logo
+  let from, started, frame, previous, idleTimer
+  let angle = 0
+  let speed = 5.7
+  let rate = speed
+  let levels = []
+  const voice = weights.map(() => 0)
+
+  function paint() {
+    let last
+    current.forEach((stroke, i) => {
+      const d = outline(stroke)
+      // Paint coincident faces only once, keeping their edges crisp at rest.
+      paths[i].setAttribute('d', d === last ? '' : d)
+      paths[i].setAttribute('opacity', stroke[7])
+      last = d
+    })
   }
 
-  path.setAttribute('d', markPath(0, base))
-  return levels => {
-    if (!levels && !listening) return split
-    listening = !!levels
-    // Six recent 100 ms RMS samples. The newest is near the center so the
-    // first sound is visible immediately. Taper both ends of the wave.
-    if (levels) target = [5, 3, 1, 2, 4, 6].map((age, i) =>
-      base[i] + [5, 9, 11, 10, 7, 5][i] * Math.sqrt(levels.at(-age) ?? 0))
+  function schedule() {
     if (frame === undefined) {
       previous = performance.now()
       frame = requestAnimationFrame(draw)
     }
-    return split
+  }
+
+  function draw(now) {
+    frame = undefined
+    const dt = Math.max(0, Math.min(50, now - previous))
+    previous = now
+    let moving = false
+    if (morph === 'processing' && !reduced.matches) {
+      speed += (rate - speed) * (1 - Math.exp(-dt / 300))
+      angle += speed * dt / 1000
+      moving = true
+    }
+    current = logo.map((face, i) => {
+      let target = face
+      if (morph === 'paused') target = bar(i < 3 ? -10 : 10, 12, 43)
+      if (morph === 'processing') {
+        const wave = (1 + Math.cos(angle - i * .92)) / 2
+        target = bar((i - 2.5) * 14, 9, 11 + 30 * wave * wave, .46 + .54 * wave)
+      }
+      if (morph === 'waveform') {
+        // Recent RMS samples replace the demo's synthesized envelope.
+        const level = Math.sqrt(levels.at(-ages[i]) ?? 0)
+        const delta = level - voice[i]
+        if (reduced.matches || Math.abs(delta) < .001) voice[i] = level
+        else {
+          voice[i] += delta * (1 - Math.exp(-dt / 45))
+          moving = true
+        }
+        target = bar((i - 2.5) * 15, 9, 12 + weights[i] * (12 + 57 * voice[i]))
+      }
+      if (!from || reduced.matches) return target
+      const delay = (morph === 'paused' ? Math.abs(i - 2.5) : i) * 17
+      const u = Math.max(0, (now - started - delay) / 490)
+      if (u >= 1) return target
+      moving = true
+      const ease = u ** 3 * (u * (u * 6 - 15) + 10)
+      return target.map((v, k) => from[i][k] + (v - from[i][k]) * ease)
+    })
+    if (!moving || now - started >= 575) from = undefined
+    paint()
+    if (moving) frame = requestAnimationFrame(draw)
+  }
+
+  function change(next) {
+    if (next !== morph) {
+      from = current
+      started = performance.now()
+      morph = next
+      voice.fill(0)
+    }
+    if (reduced.matches) {
+      cancelAnimationFrame(frame)
+      draw(performance.now())
+    } else schedule()
+  }
+
+  paint()
+  reduced.addEventListener('change', () => change(morph))
+  return state => {
+    const { phase, reply, error, editing } = state
+    const next = phase === 'idle' ? 'logo'
+      : phase === 'waiting' || phase === 'listening' ? 'waveform'
+      : phase === 'paused' || phase === 'takeover' ? 'paused' : 'processing'
+    // Bridge a brief empty update without interrupting the travelling wave.
+    // Only the drawing waits. Input, captions and the host use the live state.
+    if (next === 'logo' && morph === 'processing' && !reply && !error && !editing) {
+      idleTimer ??= setTimeout(() => {
+        idleTimer = undefined
+        describe('logo', state)
+        change('logo')
+      }, 140)
+      return
+    }
+    clearTimeout(idleTimer)
+    idleTimer = undefined
+    rate = phase === 'working' ? 6 : phase === 'thinking' ? 5.4 : 5.7
+    levels = phase === 'listening' ? state.levels : []
+    describe(next, state)
+    if (next !== morph || next === 'waveform') change(next)
   }
 }

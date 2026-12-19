@@ -11,13 +11,10 @@
 <body>
   <main id="pill" hidden>
     <div id="controls">
-      <button id="edit" aria-label="Type to Tomo">
-        <svg id="mark" aria-hidden="true" viewBox="-8 -4 48 40">
-          <path fill="#f2eee5"/>
-        </svg>
-        <span id="label" role="status"></span>
-        <span id="activity" dir="auto" hidden></span>
+      <button id="edit" aria-label="Type to Tomo" aria-haspopup="menu">
+        <svg id="mark" aria-hidden="true" viewBox="-19 -7 70 46" fill="#f7f6f2"></svg>
       </button>
+      <span id="label" role="status"></span>
       <form id="editor" hidden>
         <input id="draft" type="text" dir="auto" autocomplete="off" spellcheck="false">
         <button type="submit" id="submit" disabled>
@@ -27,13 +24,6 @@
       </form>
       <button id="cancel" title="Cancel (Esc)" aria-label="Cancel" hidden>
         <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></svg>
-      </button>
-      <button id="pause" title="Pause" aria-label="Pause" hidden>
-        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M5.5 3.5v9m5-9v9"/></svg>
-      </button>
-      <button id="resume" hidden>
-        <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m5 3 7 5-7 5Z"/></svg>
-        Resume
       </button>
       <button id="stop" title="Stop" aria-label="Stop" hidden>
         <svg aria-hidden="true" viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="2" fill="currentColor"/></svg>

@@ -222,11 +222,20 @@ Opening Accounts cancels a draft or recording and waits for desktop work to paus
 
 ### Talk or type
 
-Click the logo to type. Enter submits, Esc cancels. Tomo tries to restore the previous window on Windows or app on macOS. If the target changed or focus could not be confirmed, check the foreground and retry. The center overlay passes clicks through. It shows the current question with your draft beneath it. Submit an answer to record it against that question and continue with a fresh observation. An ordinary model reply ends this interaction. The next instruction starts a new task.
+The mark stays in one spot. Right-click it for **Pause**, **Resume**, **Stop**, Accounts and voice review.
+
+| Mark | What it means |
+| --- | --- |
+| Three angled shapes | Tomo is idle. Click to type. |
+| Waveform | A question in the center means Tomo is waiting for your answer. Click to type or hold the voice shortcut to speak. Waiting alone never opens the microphone. The bars respond to your voice during a hold. |
+| Flowing bars | Tomo is transcribing, thinking or working. The wave continues as the activity changes. |
+| Two still bars | You paused Tomo or took over. Check the app before choosing **Resume**. |
+
+In the editor, Enter submits and Esc cancels. Tomo tries to restore the previous window on Windows or app on macOS. If the target changed or focus could not be confirmed, check the foreground and retry. The center overlay passes clicks through. It shows the current question with your draft beneath it. Submit an answer to record it against that question and continue with a fresh observation. An ordinary model reply ends this interaction. The next instruction starts a new task.
 
 - **During work**, hold the voice shortcut to interrupt. Release to submit the correction and continue after the previous helper closes and the desktop is observed again. Keep the pointer still and release all keys. Esc cancels the pending utterance. An interrupted task stays paused after cancellation.
 - **Pause** keeps the task. **Physical takeover** by mouse movement or a key also yields immediately. Moving toward the pill to type can itself cause takeover. Type or speak a correction in either state, then choose **Resume**. If the shortcut cannot be matched to the interruption, Tomo also waits for Resume. Review any partial edits first.
-- **Stop** ends the task locally, even while transcription or a model response is pending. Already dispatched input may still arrive. Right-click the pill for Pause, Stop or **Quit Tomo**, or press Ctrl+C in the launching terminal to quit. There is no auto-start. Quitting discards the task and releases helpers. Each attempt has a five-minute timeout.
+- **Stop** ends the task locally, even while transcription or a model response is pending. Already dispatched input may still arrive. To quit, right-click the mark and choose **Quit Tomo** or press Ctrl+C in the launching terminal. There is no auto-start. Quitting discards the task and releases helpers. Each attempt has a five-minute timeout.
 
 ### Enable ElevenLabs push-to-talk
 
@@ -267,7 +276,7 @@ bash -c 'read -rsp "ElevenLabs key: " ELEVENLABS_API_KEY && echo && export ELEVE
 
 If the key is already in the native Windows or Mac environment, simply run `bun run pill --look --voice`. Replace `--look` with `--allow` only when you want to permit desktop input.
 
-Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. When audio starts, the three shapes split into six bars that respond to your voice. Speak when you see them move. The live transcript appears in the center of the screen. Press Esc to cancel. Release either key to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
+Hold **left Ctrl + left Alt** on Windows or **left Control + left Option** on macOS. The six bars react as microphone audio arrives. The live transcript appears in the center of the screen. Press Esc to cancel. Release either key to end capture. The chord passes the physical modifiers through to the OS, so use `--shortcut f8` if VoiceOver, AltGr or another shortcut conflicts. F8 is reserved while enabled and may require Fn on a Mac. Other physical input during capture or finalization cancels speech. A two-minute watchdog cancels a lost release.
 
 By default, releasing submits the final transcript once all keys are up. To correct names before submission, right-click the pill and turn on **Review voice before sending**. The next hold opens the transcript in the existing editor after release. Edit and press Enter to send, or Esc to discard. The setting lasts until you turn it off or quit. Review still streams audio to ElevenLabs. Only the submitted text goes to the task.
 

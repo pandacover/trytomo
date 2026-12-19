@@ -3,8 +3,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 contextBridge.exposeInMainWorld('tomo', {
   surface: process.argv.includes('--overlay') ? 'overlay' : 'pill',
   onState(callback) { ipcRenderer.on('state', (_, state) => callback(state)) },
-  send(action, text) { ipcRenderer.send('action', action, text) },
-  size(width, height) { ipcRenderer.send('size', width, height) }
+  send(action, text) { ipcRenderer.send('action', action, text) }
 })
 
 // Capture stays in the isolated preload. The page has no microphone controls

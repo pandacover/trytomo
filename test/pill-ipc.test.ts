@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test'
+import { EventEmitter } from 'node:events'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { PassThrough } from 'node:stream'
+import { runInNewContext } from 'node:vm'
 import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { Accounts } from '../src/main/pill/accounts'
 import { connect, spawnPill } from '../src/main/pill/cli'
@@ -9,6 +13,86 @@ import { call, fakeApi, text } from './fakeResponses'
 import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-pill-ipc-')
+
+test('Electron keeps passive bounds, hides empty captions once and rejects stale Resume clicks', async () => {
+  // Exercise the shipping main process with synthetic windows and helper pipes.
+  const main = new URL('../gui/main.cjs', import.meta.url)
+  const load = createRequire(main)
+  const windows: BrowserWindow[] = []
+  class BrowserWindow extends EventEmitter {
+    visible = false
+    sizes: number[][] = []
+    webContents = Object.assign(new EventEmitter(), {
+      setWindowOpenHandler() {}, send() {},
+      session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }
+    })
+    constructor() { super(); windows.push(this) }
+    setBounds({ width, height }: { width: number, height: number }) { this.sizes.push([width, height]) }
+    isVisible() { return this.visible }
+    showInactive() { this.visible = true }
+    hide() { this.visible = false }
+    setAlwaysOnTop() {}
+    setIgnoreMouseEvents() {}
+    setContentProtection() {}
+    loadFile() {}
+  }
+  const bounds = { x: 0, y: 0, width: 1200, height: 800 }
+  type Item = { label: string, enabled?: boolean, click(): void }
+  let menu: Item[] = []
+  const electron = {
+    BrowserWindow, ipcMain: new EventEmitter(), powerMonitor: new EventEmitter(),
+    app: Object.assign(new EventEmitter(), { setName() {}, async whenReady() {} }),
+    screen: Object.assign(new EventEmitter(), { getPrimaryDisplay: () => ({ bounds, workArea: bounds }) }),
+    Menu: { setApplicationMenu() {}, buildFromTemplate(items: Item[]) { menu = items; return { popup() {} } } }
+  }
+  const helper = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough()
+  })
+  const actions: string[] = []
+  const host = Object.assign(new EventEmitter(), {
+    connected: true, argv: ['off'], send({ action }: { action: string }) { actions.push(action) }
+  })
+  const timers = new Set<() => void>()
+  await runInNewContext(await Bun.file(main).text(), {
+    process: host, __dirname: import.meta.dir,
+    require: (name: string) => name === 'electron' ? electron : name === './windows.cjs' ? () => helper : load(name),
+    setTimeout(fn: () => void) { timers.add(fn); return fn },
+    clearTimeout(fn: () => void) { timers.delete(fn) }
+  })
+  const pill = windows[0]!, overlay = windows[1]!
+  const show = (phase: string, props = {}) => host.emit('message', { state: { phase, editing: false, ...props } })
+  const item = (label: string) => {
+    pill.webContents.emit('context-menu')
+    return menu.find(x => x.label === label)!
+  }
+  show('listening', { transcript: 'Hello' })
+  show('finishing')
+  const hide = [...timers][0]!
+  for (const phase of ['working', 'thinking', 'idle', 'working']) show(phase)
+  expect([...timers]).toEqual([hide])
+  expect(item('Pause').enabled).toBe(true)
+  item('Pause').click()
+  show('waiting', { question: 'Continue?' })
+  expect(timers.size).toBe(0)
+  expect(overlay.visible).toBe(true)
+  show('takeover')
+  for (const fn of timers) fn()
+  expect(overlay.visible).toBe(false)
+  const old = item('Resume')
+  expect(old.enabled).toBe(true)
+  show('paused', { busy: true })
+  expect(item('Resume').enabled).toBe(false)
+  show('paused')
+  old.click()
+  item('Resume').click()
+  item('Stop').click()
+  expect(actions).toEqual(['pause', 'resume', 'stop'])
+  expect(pill.sizes).toEqual([[70, 46]])
+  show('paused', { editing: true })
+  show('paused', { editing: true, transcript: 'Change it' })
+  show('paused')
+  expect(pill.sizes).toEqual([[70, 46], [518, 58], [70, 46]])
+})
 
 // Exercise the production channel in both directions without a desktop or account.
 async function fixture(script: string, recognize?: Recognize) {
