@@ -7,7 +7,7 @@ Use this vocabulary when discussing what Tomo knows, perceives and does. The ter
 - **One Tomo, one ongoing conversation.** The user can change subjects, interfaces or models and return years later without managing threads or projects.
 - **Continuity has several sources.** History preserves what happened. Memory carries forward what Tomo understands. A task tracks what Tomo owes the user. An artifact preserves what they can return to and change.
 - **Tomo exercises judgment.** It can explain, guide, demonstrate or act as the situation changes. Its judgment about what would help is separate from permission to act.
-- **V1 uses on-demand perception and request-response models.** Tomo can observe again as needed during authorized work. Continuous observation would require opt-in and is outside V1.
+- **V1 uses on-demand perception and request-response models.** Tomo can observe again as needed during authorized work. Continuous screen observation is outside V1. A hands-free listening session requires separate opt-in and may span several replies.
 
 ## Working definitions
 
@@ -47,6 +47,9 @@ Use these meanings across sessions. A named concept does not necessarily need it
 | **Task** | A finite commitment with an identifiable outcome. It can survive an interruption, a change of approach or a restart. |
 | **Responsibility** | A standing commitment that can give rise to multiple tasks. Preparing a brief every Friday is a responsibility. Preparing this Friday's brief is a task. |
 | **Artifact** | Something the user or Tomo can revisit, edit or reuse, such as a draft. It can outlive a task or emerge through collaboration without an outstanding task. |
+| **Listening session** | A user-initiated period of microphone access. Confirmed speech can add to or revise the same task across attempts. Ending capture leaves submitted work intact. |
+| **Plan** | The current ordered steps toward a task, including any dependencies. A step keeps its identity across revisions. Changing the plan preserves the original instructions and execution evidence. |
+| **Execution evidence** | What the host observed about an action, including a dispatch whose effect remains uncertain. A plan marking a step done expresses Tomo’s interpretation. |
 | **Attempt** | One effort to carry out work. It can involve several model requests and actions. Resuming the same task can start another attempt. |
 | **Capability** | Something Tomo has the means to do, such as inspect a document or edit a clip. |
 | **Permission** | What Tomo is allowed to do in the circumstances. An **approval** is a specific decision authorizing a proposed action. |
@@ -65,6 +68,8 @@ Use these meanings across sessions. A named concept does not necessarily need it
 | “What's the difference between 24 and 30 fps?” | Attention shifts. The paused task stays intact. |
 | Tomorrow, “Carry on with that shot.” | Tomo identifies the task and checks the current clip, permissions and any human edits before a fresh attempt. If the target is unclear, it asks. |
 | The app closes during the save. | The outcome is uncertain. Tomo checks the destination before retrying or claiming success. |
+
+In the pill, **Pause** and physical takeover preserve progress and require explicit Resume. A recognized standalone “stop” pauses locally. The **Stop** control ends the task. These controls apply to the in-memory desktop task.
 
 ## Still open
 

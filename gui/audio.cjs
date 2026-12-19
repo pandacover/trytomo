@@ -1,10 +1,10 @@
-// Native edges arrive independently of the host's decision to accept the
-// gesture. Require both before opening a microphone, and stop on either edge.
+// A trusted local gesture and the matching host command must both arrive
+// before opening a microphone. Neither can authorize the other mode.
 module.exports = function microphone(contents, send, url) {
-  let held = false
+  let grant
   let current
   const active = (sender, permission, details) =>
-    sender === contents && held && !!current && permission === 'media' && details.isMainFrame &&
+    sender === contents && !!current && !current.ending && permission === 'media' && details.isMainFrame &&
     contents.getURL() === url && (!details.requestingUrl || details.requestingUrl === url)
   contents.session.setPermissionCheckHandler((sender, permission, origin, details) =>
     active(sender, permission, details) && details.mediaType === 'audio')
@@ -12,7 +12,7 @@ module.exports = function microphone(contents, send, url) {
     callback(active(sender, permission, details) && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio'))
 
   function stop(cancel) {
-    held = false
+    grant = undefined
     if (!current || current.ending && !cancel) return
     if (!contents.isDestroyed()) contents.send('capture', cancel ? 'cancel' : 'end', current.token)
     if (cancel) current = undefined
@@ -20,15 +20,19 @@ module.exports = function microphone(contents, send, url) {
   }
 
   return {
+    get available() { return !grant && !current },
+    get handsFree() { return grant === 'listen' || current?.mode === 'listen' },
     edge(event) {
-      if (event === 'down') held = true
-      else if (event === 'up') stop(false)
-      else if (['stop', 'pause', 'cancel', 'quit', 'done'].includes(event)) stop(true)
+      if (event === 'listen' || event === 'down') {
+        if (this.available) grant = event === 'listen' ? 'listen' : 'start'
+      } else if (event === 'up') stop(false)
+      else if (['stop', 'pause', 'cancel', 'quit', 'done', 'end-listening'].includes(event)) stop(true)
     },
     command(command, token) {
-      if (command === 'start') {
-        if (!held) return send({ action: 'drained', token })
-        current = { token, ending: false }
+      if (command === 'start' || command === 'listen') {
+        if (grant !== command || current) return send({ action: 'drained', token })
+        grant = undefined
+        current = { token, mode: command, ending: false }
         contents.send('capture', 'start', token)
       } else if (current?.token === token) stop(command === 'cancel')
     },

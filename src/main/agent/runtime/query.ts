@@ -818,6 +818,15 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         finish({ subtype: 'error_max_turns', is_error: true, result: '', errors: [`Reached the maximum number of turns (${o.maxTurns})`] })
         return
       }
+      if (o.steering?.changed()) {
+        const content = await o.steering.refresh()
+        step.signal.throwIfAborted()
+        // Each refresh supplies the entire instruction and evidence history.
+        // Retain the preceding decision context without accumulating duplicate
+        // snapshots and full-sized user images throughout a long session.
+        if (!persist) chain = chain.slice(chain.findLastIndex(entry => entry.kind === 'user'))
+        record('user', [{ type: 'message', role: 'user', content: inputParts(content, 'user') }])
+      }
       turns++
       o.onDiagnostic?.({ event: 'model.start', turn: turns })
       let call: CallResult
@@ -831,6 +840,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         return await failedCall((e as Error)?.message ?? String(e), kind)
       }
       addUsage(usage, call.usage)
+      // An obsolete reply cannot finish this turn, ask a question or supply
+      // calls. Charge its usage but leave it out of the next request.
+      if (o.steering?.changed()) {
+        step.signal.throwIfAborted()
+        lastText = ''
+        continue
+      }
       const content: Array<{ type: 'text'; text: string } | ToolUseBlock> = []
       if (call.text) content.push({ type: 'text', text: call.text })
       for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: toolLogInput(c.name, c.input) })
@@ -845,7 +861,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (call.text) lastText = call.text
       if (call.incomplete === 'max_output_tokens') return await failedCall("The reply hit the model's output limit.", 'max_output_tokens')
       if (call.incomplete) return await failedCall(`The model stopped early (${call.incomplete}).`, 'unknown')
-      if (call.calls.length === 0) return finish({ subtype: 'success', is_error: false, result: lastText })
+      if (call.calls.length === 0) {
+        o.steering?.answer(call.text)
+        return finish({ subtype: 'success', is_error: false, result: lastText })
+      }
       if (interrupted) return interruptedEnd()
       // Save parallel results as they finish so a crash loses only unfinished work.
       const outcomes: CallOutcome[] = []
@@ -858,10 +877,10 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         record('tools', [r.item], undefined, r.block.is_error ? { failed: [r.block.tool_use_id] } : {})
         return r
       }
-      if (call.calls.every((c) => c.def?.readOnly && !approvalRequest(c.name))) {
+      if (!o.steering && call.calls.every((c) => c.def?.readOnly && !approvalRequest(c.name))) {
         outcomes.push(...(await Promise.all(call.calls.map((c) => callTool(c).then(save)))))
       } else {
-        const batch = desktopBatch(call.calls)
+        const batch = desktopBatch(call.calls, !!o.steering)
         let stopped = false
         for (const c of call.calls) {
           const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)

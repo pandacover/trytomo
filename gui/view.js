@@ -15,16 +15,17 @@ function showPill() {
   const editor = element('editor')
   const submit = element('submit')
   const status = element('label')
-  const updateMark = animateMark(element('mark'), reduced, (morph, { phase, levels, shortcut, question }) => {
+  const updateMark = animateMark(element('mark'), reduced, (morph, { phase, levels, shortcut, question, handsFree }) => {
     const label = morph === 'logo' ? 'Tomo'
       : morph === 'processing' ? 'Processing'
       : morph === 'paused' ? 'Paused'
       : phase === 'waiting' ? 'Answer & resume' : levels.length ? 'Listening' : 'Opening mic'
-    if (status.textContent !== label) status.textContent = label
+    const message = handsFree && morph === 'processing' ? label + ' with mic on' : label
+    if (status.textContent !== message) status.textContent = message
     const type = question ? 'Click to answer' : morph === 'paused' ? 'Type a correction' : 'Click to type'
-    const hint = phase === 'listening' || phase === 'finishing' ? 'Esc to cancel'
+    const hint = handsFree ? 'Say stop to pause' : phase === 'listening' || phase === 'finishing' ? 'Esc to cancel'
       : type + (shortcut ? ' or hold ' + shortcut + ' to speak' : '')
-    const name = label + '. ' + hint + '. Right-click for task controls and Accounts'
+    const name = message + '. ' + hint + '. Right-click for task controls and Accounts'
     if (edit.getAttribute('aria-label') !== name) edit.setAttribute('aria-label', name)
   })
 
@@ -56,7 +57,7 @@ function showPill() {
   resume.onkeyup = event => {
     if (event.key === ' ' && pressed !== resume) event.preventDefault()
   }
-  for (const action of ['cancel', 'stop']) {
+  for (const action of ['cancel', 'stop', 'end-listening']) {
     element(action).onclick = () => ui.send(action)
   }
   draft.oninput = () => {
@@ -87,7 +88,7 @@ function showPill() {
   })
 
   ui.onState(state => {
-    const { phase, editing, active, busy, question, transcript, resumeOnSubmit } = state
+    const { phase, editing, active, busy, question, transcript, resumeOnSubmit, handsFree } = state
     const entering = editing && editor.hidden
     const paused = phase === 'paused' || phase === 'takeover'
     const prompt = question ? 'Your answer' : active ? 'Add a correction' : 'Ask Tomo'
@@ -95,9 +96,15 @@ function showPill() {
     updateMark(state)
     pill.dataset.editing = String(editing)
     pill.dataset.paused = String(paused && !editing)
+    element('listening').hidden = !handsFree
+    if (handsFree) {
+      const mic = element('mic')
+      const message = state.levels.length ? 'Mic on' : 'Opening mic'
+      if (mic.textContent !== message) mic.textContent = message
+    }
     edit.hidden = editing
-    edit.disabled = phase === 'listening' || phase === 'finishing'
-    if (editing || edit.disabled || pressed === resume && resumeId !== state.resumeId) pressed = undefined
+    edit.disabled = !!handsFree || phase === 'listening' || phase === 'finishing'
+    if (editing || pressed === edit && edit.disabled || pressed === resume && resumeId !== state.resumeId) pressed = undefined
     resumeId = state.resumeId
     resume.disabled = !resumeId
     resume.hidden = editing

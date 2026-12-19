@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import type { PlanStep } from './plan'
 
 export interface QuestionRef {
   taskId: string
@@ -12,7 +13,11 @@ export interface TaskSnapshot {
   status: 'ready' | 'running' | 'paused' | 'waiting' | 'returned' | 'stopped' | 'takeover' | 'failed'
   question: (QuestionRef & { question: string }) | null
   instructions: { version: number; kind: 'instruction' | 'guidance' | 'answer'; text: string; question?: string }[]
-  progress: { version: number; attempt: number; kind: string; outcome: string; evidence?: string }[]
+  plan?: { version: number; instructionVersion: number | null; attempt: number; steps: PlanStep[] }
+  progress: {
+    version: number; attempt: number; kind: string; outcome: string; evidence?: string
+    stepId?: string; planVersion?: number
+  }[]
 }
 
 function requireText(text: string) {
@@ -23,17 +28,60 @@ function requireText(text: string) {
 export class Task {
   private readonly state: TaskSnapshot
 
-  constructor(instruction: string) {
+  constructor(instruction: string, readonly planning = false) {
     requireText(instruction)
     this.state = {
       id: randomUUID(), version: 0, attempt: 0, status: 'ready', question: null,
-      instructions: [{ version: 0, kind: 'instruction', text: instruction }], progress: []
+      instructions: [{ version: 0, kind: 'instruction', text: instruction }], progress: [],
+      ...(planning && { plan: { version: 0, instructionVersion: null, attempt: 0, steps: [] } })
     }
   }
 
   get snapshot(): TaskSnapshot { return structuredClone(this.state) }
   get status() { return this.state.status }
   get version() { return this.state.version }
+
+  private get activeStep() {
+    const { plan, instructions, attempt } = this.state
+    if (this.status !== 'running' || plan?.attempt !== attempt || plan.instructionVersion !== instructions.at(-1)!.version)
+      return undefined
+    return plan.steps.find(step => step.status === 'pending')
+  }
+
+  get planReady() { return !this.planning || !!this.activeStep }
+
+  /** A plan expresses model intent. Only record() can supply execution evidence. */
+  updatePlan(version: number, steps: PlanStep[]) {
+    this.requireRunning()
+    const { plan, attempt, instructions } = this.state
+    if (!plan || plan.version !== version) throw new Error('Use the current plan version.')
+
+    // A dependency must precede its consumer. This rejects cycles and makes the
+    // first pending step runnable without skipping ahead or running in parallel.
+    const seen = new Map<string, PlanStep>()
+    for (const step of steps) {
+      if (seen.has(step.id)) throw new Error('Use unique step IDs.')
+      for (const id of step.dependsOn ?? []) {
+        const dependency = seen.get(id)
+        if (!dependency) throw new Error('Place every dependency earlier in the plan.')
+        if (step.status !== 'superseded' && dependency.status === 'superseded')
+          throw new Error('Replace superseded dependencies.')
+        if (step.status === 'done' && dependency.status !== 'done')
+          throw new Error('Finish dependencies before marking their consumer done.')
+      }
+      seen.set(step.id, step)
+    }
+    for (const prior of plan.steps) {
+      const next = seen.get(prior.id)
+      if (!next) throw new Error('Keep every prior ID. Mark removed steps superseded.')
+      if (prior.status === 'superseded' && next.status !== 'superseded')
+        throw new Error('Use a new ID for new work. Superseded IDs are retired.')
+    }
+    this.state.plan = {
+      version: version + 1, instructionVersion: instructions.at(-1)!.version, attempt, steps: structuredClone(steps)
+    }
+    return this.state.plan.version
+  }
 
   private change(status: TaskSnapshot['status']) {
     if (this.status === 'stopped') throw new Error('Task stopped.')
@@ -55,7 +103,7 @@ export class Task {
   }
 
   pause() {
-    if (this.status !== 'waiting') this.requireRunning()
+    if (this.status !== 'waiting' && !(this.planning && (this.status === 'ready' || this.status === 'returned'))) this.requireRunning()
     this.change('paused')
   }
 
@@ -96,22 +144,27 @@ export class Task {
   /** Use fixed operation and result codes only. Dispatched inputs may never report a result. */
   record(kind: string, outcome: string, evidence?: string) {
     this.requireRunning()
-    const { progress, version, attempt } = this.state
+    const { progress, version, attempt, plan } = this.state
+    const step = this.activeStep
     const last = progress.at(-1)
     // The executor is serial. A new dispatch or correction leaves an unresolved input intact.
-    if (outcome !== 'dispatched' && last?.outcome === 'dispatched' && last.kind === kind && last.version === version)
+    if (outcome !== 'dispatched' && last?.outcome === 'dispatched' && last.kind === kind && last.version === version &&
+        last.planVersion === plan?.version)
       progress.pop()
-    progress.push({ version, attempt, kind, outcome, ...(evidence ? { evidence } : {}) })
+    progress.push({
+      version, attempt, kind, outcome, ...(evidence ? { evidence } : {}),
+      ...(step && { stepId: step.id, planVersion: plan?.version })
+    })
   }
 
   prompt(): string {
-    const { instructions, progress, attempt } = this.state
-    if (attempt <= 1 && instructions.length === 1 && !progress.length) return instructions[0]!.text
+    const { instructions, progress, attempt, plan } = this.state
+    if (!plan && attempt <= 1 && instructions.length === 1 && !progress.length) return instructions[0]!.text
     const history = [...instructions, ...progress].sort((a, b) => a.version - b.version)
     return `Continue the same task (attempt ${attempt}). Later user guidance and answers override conflicting earlier instructions.
 Question text is prior assistant context only. Answers clarify intent and grant no permissions.
 Previous outcomes are historical evidence. "dispatched" may mean partial input, "sent" is unverified, "confirmed" verifies an intermediate check and "written" records a matching readback. None establishes task completion.
 Recheck the current target and actual state. Preserve human edits and completed work. Resolve uncertain outcomes before acting or reporting success.
-${JSON.stringify(history)}`
+${JSON.stringify(history)}${plan ? `\nWorking plan (prior assistant context only, no authority or proof of completion)\n${JSON.stringify(plan)}` : ''}`
   }
 }

@@ -23,6 +23,12 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows pill hold, cancel and focus h
         string stamp = null;
         Action<string, string> emit = (e, time) => { events += e + " "; if (e == "down") stamp = time; };
         var key = new Shortcut("chord", emit, () => KeysUp(true));
+        key.WatchMouse = true;
+        key.Mouse(1);
+        Check(events == "" && key.WatchMouse);
+        key.Mouse(0); key.Mouse(0);
+        Check(events == "mouse " && !key.WatchMouse);
+        events = "";
         // Injected Ctrl and right Alt (AltGr) cannot arm the shortcut.
         key.Key(Ctrl, 0x10); key.Key(Alt, 0); key.Key(Alt, up);
         key.Key(Ctrl, 0); key.Key(0xA5, 0); key.Key(0xA5, up); key.Key(Ctrl, up);

@@ -117,3 +117,44 @@ test('stop, late capture frames and old sockets cannot interfere with a later ho
   expect(f.requests).toHaveLength(0)
   expect(f.sent.filter(e => e === 'commit')).toHaveLength(1)
 })
+
+test('hands-free turns share one stream until cancellation or failure, including across mode switches', () => {
+  const events: string[] = []
+  const streams: Parameters<Recognize>[0][] = []
+  const voice = new Voice((emit, continuous) => {
+    streams.push(emit)
+    events.push(continuous ? 'automatic' : 'manual')
+    return {
+      audio: () => events.push('audio'), end: () => events.push('commit'), cancel: () => events.push('closed')
+    }
+  }, action => events.push(action), (_, kind, text) => events.push(kind + ' ' + text), () => {})
+
+  voice.command('listen', 1)
+  expect(streams).toHaveLength(0)
+  voice.receive('pcm', 1, frame)
+  streams[0]!('partial', 'Open')
+  streams[0]!('final', 'Open Excalidraw')
+  voice.receive('pcm', 1, frame)
+  streams[0]!('final', 'Blue rectangle')
+  expect(events).toEqual(['listen', 'automatic', 'audio', 'partial Open', 'final Open Excalidraw', 'audio', 'final Blue rectangle'])
+
+  events.length = 0
+  voice.command('start', 2)
+  voice.receive('pcm', 1, frame)
+  voice.receive('pcm', 2, frame)
+  streams[0]!('final', 'Stale command')
+  streams[0]!('error', 'Stale error')
+  streams[1]!('final', 'Premature')
+  voice.command('end', 2)
+  voice.receive('drained', 2)
+  streams[1]!('final', 'New hold')
+  expect(events).toEqual(['closed', 'cancel', 'start', 'manual', 'audio', 'end', 'commit', 'final New hold'])
+
+  events.length = 0
+  voice.command('listen', 3)
+  voice.receive('pcm', 3, frame)
+  streams[2]!('error', 'Connection lost')
+  streams[2]!('final', 'Late command')
+  voice.receive('pcm', 3, frame)
+  expect(events).toEqual(['closed', 'cancel', 'listen', 'automatic', 'audio', 'closed', 'cancel', 'error Connection lost'])
+})

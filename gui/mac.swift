@@ -138,6 +138,7 @@ func mouseDown() -> Bool {
 var gesture = Shortcut(f8: CommandLine.arguments.last == "f8")
 var firstEdge = FirstEdge()
 var consumed: Set<Int> = []
+var watchMouse = false
 var missedRelease = false
 func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
@@ -148,6 +149,10 @@ func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
     guard event.getIntegerValueField(.eventSourceUnixProcessID) == 0,
           event.getIntegerValueField(.eventSourceUserData) == 0 else { return false }
     if type != .flagsChanged && type != .keyDown && type != .keyUp {
+        if watchMouse {
+            watchMouse = false
+            emit("mouse")
+        }
         firstEdge.reset()
         if gesture.pending { emit(gesture.cancel()) }
         return false
@@ -191,6 +196,7 @@ func handle(_ type: CGEventType, _ event: CGEvent) -> Bool {
 var tap: CFMachPort?
 var releaseTimer: Timer?
 func disableVoice() {
+    watchMouse = false
     releaseTimer?.invalidate()
     releaseTimer = nil
     if let tap = tap { CFMachPortInvalidate(tap) }
@@ -243,6 +249,9 @@ func command(_ request: Request, pill: pid_t) {
     case "voice-on":
         if tap == nil && CommandLine.arguments.last != "off" { tap = installTap() }
         reply(tap != nil)
+    case "watch-mouse", "unwatch-mouse":
+        watchMouse = request.command == "watch-mouse" && tap != nil
+        reply(request.command == "unwatch-mouse" || watchMouse)
     case "voice-off":
         disableVoice()
         reply(true)

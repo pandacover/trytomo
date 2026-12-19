@@ -2,6 +2,8 @@
 
 Accepted scope · In-memory host implemented 2026-12-18 · [Architecture](../architecture.md)
 
+[ADR 0008](0008-hands-free-steering.md) adds a separately authorized listening session and incremental planning during desktop work.
+
 ## Context
 
 A person can redirect a task while Tomo works. Tomo may also need the person's judgment, for example when importing captions could duplicate existing styled clips. Both interactions need to identify the task, preserve progress and handle actions already sent. Separate pause systems for each interface could disagree about which work is still authorized.

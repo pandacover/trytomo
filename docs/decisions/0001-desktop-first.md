@@ -2,6 +2,8 @@
 
 Accepted · Recorded 2026-12-18 · [Architecture](../architecture.md)
 
+[ADR 0008](0008-hands-free-steering.md) adds a separately authorized listening session and incremental planning during desktop work.
+
 ## Context
 
 The [foundation proposal](../shared-foundation.md) starts with persistence and recovery. Those matter for commitments that outlive a session. The immediate question is how effectively Tomo can operate ordinary software while a person watches, corrects it or takes over. A durable task database alone cannot answer that.

@@ -2,6 +2,8 @@
 
 Accepted interaction scope · Proposed implementation stack · 2026-12-18 · [Architecture](../architecture.md)
 
+[ADR 0008](0008-hands-free-steering.md) adds a separately authorized listening session and incremental planning during desktop work.
+
 ## Context
 
 The [steering host](0003-steering.md) already distinguishes a correction, a pending question, a pause, takeover and Stop. While using a desktop app, the user should be able to speak without changing focus, or click once to type. A model round trip cannot be the mechanism that releases local input.

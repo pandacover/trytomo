@@ -19,6 +19,13 @@
           <path d="M1.5 2.9Q1.5 .7 3.5 1.8L13.2 7Q15 8 13.2 9L3.5 14.2Q1.5 15.3 1.5 13.1Z"/>
         </svg>
       </button>
+      <div id="listening" hidden>
+        <span id="mic"></span>
+        <button id="end-listening" title="End listening and discard unfinished speech">
+          <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></svg>
+          End mic
+        </button>
+      </div>
       <span id="label" role="status"></span>
       <form id="editor" hidden>
         <input id="draft" type="text" dir="auto" autocomplete="off" spellcheck="false">

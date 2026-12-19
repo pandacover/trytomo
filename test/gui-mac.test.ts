@@ -55,6 +55,12 @@ ${source.slice(source.indexOf('var gesture ='), source.indexOf('func installTap(
 let ctrl = CGEvent(timestamp: 1001, flags: .maskControl, key: 59)
 let option = CGEvent(timestamp: 1200, flags: [.maskControl, .maskAlternate], key: 58)
 let movement = CGEvent(timestamp: 1199)
+watchMouse = true
+_ = handle(.mouseMoved, CGEvent(timestamp: 1198, source: 20))
+precondition(watchMouse && messages.isEmpty)
+_ = handle(.mouseMoved, movement)
+_ = handle(.mouseMoved, movement)
+precondition(!watchMouse && messages.count == 1 && messages.last?["event"] == "mouse")
 let takeover = shortcutEdge(.flagsChanged, ctrl)!
 for interrupted in [false, true] {
     held = [59]

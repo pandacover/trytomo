@@ -26,8 +26,12 @@ const liveStep = ({ name, input }: PlannedCall) =>
  * screen from before that response. A local check can authorize the next
  * semantic step, but cannot reinterpret preplanned pixels on a new screen.
  */
-export const desktopBatch = (calls: PlannedCall[]) => {
+export const desktopBatch = (calls: PlannedCall[], planning = false) => {
   if (!calls.some(({ name }) => name.startsWith(desktop) || name.startsWith(browser) || approvalRequest(name))) return null
+  // A leading update of the host's in-memory plan leaves the desktop untouched.
+  // Only pair it with one ordered computer call, never an approval or field token.
+  const plan = planning && calls.length === 2 && calls[0]!.name === 'mcp__plan__update_plan' &&
+    calls[1]!.name === desktop + 'computer' ? calls[0] : undefined
   const deadline = calls.some(liveStep) ? performance.now() + 12_000 : undefined
   let steps = 0
   let changed = false
@@ -57,11 +61,13 @@ export const desktopBatch = (calls: PlannedCall[]) => {
       }
       return undefined
     },
-    after({ name, def }: PlannedCall, result: { failed?: boolean; replan?: boolean; verified?: boolean }) {
+    after(call: PlannedCall, result: { failed?: boolean; replan?: boolean; verified?: boolean }) {
       if (result.failed || result.replan) {
         skipped = 'Review the preceding result and any new instructions before deciding what to do next.'
         return
       }
+      if (call === plan) return
+      const { name, def } = call
       const tool = name.startsWith(desktop) ? name.slice(desktop.length) : ''
       // An approval or wait may have taken minutes. A refresh can also replace
       // the coordinate frame even if no input was sent.

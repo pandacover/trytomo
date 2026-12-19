@@ -119,8 +119,9 @@ function animateMark(svg, reduced, describe) {
   reduced.addEventListener('change', () => change(morph))
   return state => {
     const { phase, reply, error, editing } = state
-    const next = phase === 'idle' ? 'logo'
-      : phase === 'waiting' || phase === 'listening' ? 'waveform'
+    const listening = phase === 'listening' || state.handsFree && phase === 'idle'
+    const next = listening ? 'waveform' : phase === 'idle' ? 'logo'
+      : phase === 'waiting' ? 'waveform'
       : phase === 'paused' || phase === 'takeover' ? 'paused' : 'processing'
     // Bridge a brief empty update without interrupting the travelling wave.
     // Only the drawing waits. Input, captions and the host use the live state.
@@ -135,11 +136,11 @@ function animateMark(svg, reduced, describe) {
     clearTimeout(idleTimer)
     idleTimer = undefined
     rate = phase === 'working' ? 6 : phase === 'thinking' ? 5.4 : 5.7
-    levels = phase === 'listening' ? state.levels : []
+    levels = listening || state.handsFree ? state.levels : []
     describe(next, state)
     // Announce opening immediately, but don't cue speech until capture delivers
     // the first frame. A pending question keeps its quiet waveform.
-    if (phase === 'listening' && !levels.length) return
+    if (listening && !levels.length) return
     if (next !== morph || next === 'waveform') change(next)
   }
 }

@@ -51,6 +51,21 @@ test('the waveform does not signal a ready microphone while the device is openin
   expect(step(600).path.match(/M/g)).toHaveLength(6)
 })
 
+test('hands-free keeps the mic waveform between turns and shows processing and pause independently', () => {
+  const { show, step } = renderer()
+  show('idle', { handsFree: true })
+  expect(step(600).path).toBe(original)
+  const live = { handsFree: true, levels: [.5, .4, .8] }
+  show('idle', live)
+  expect(step(600).morph).toBe('waveform')
+  show('working', live)
+  expect(step(600).morph).toBe('processing')
+  show('idle', live)
+  expect(step(600).morph).toBe('waveform')
+  show('takeover', live)
+  expect(step(600).morph).toBe('paused')
+})
+
 test('waiting is a quiet waveform even with stale audio, and only a hold drives the six bars', () => {
   const { show, step } = renderer()
   show('idle')
@@ -164,7 +179,9 @@ test('the triangle needs a fresh activation and the pause bars still open correc
   })
   const pill = { dataset: {}, onmousedown(_: { detail: number }) {} }
   const edit = button(), resume = button()
-  const elements = new Map<string, object>([['pill', pill], ['edit', edit], ['resume', resume]])
+  const end = button(), mic = { textContent: '' }, listening = { hidden: true }
+  const elements = new Map<string, object>([['pill', pill], ['edit', edit], ['resume', resume],
+    ['end-listening', end], ['listening', listening], ['mic', mic]])
   runInNewContext(readFileSync(new URL('../gui/view.js', import.meta.url), 'utf8'), {
     window: { tomo, addEventListener() {} }, matchMedia() {}, animateMark: () => () => {},
     document: { getElementById: (id: string) => elements.get(id) ?? {} }
@@ -199,4 +216,18 @@ test('the triangle needs a fresh activation and the pause bars still open correc
   update({ phase: 'paused', resumeId: 5 })
   resume.onclick({ detail: 0 })
   expect(actions).toEqual([['edit'], ['resume', 3], ['resume', 4], ['resume', 5]])
+  update({ phase: 'paused', handsFree: true, levels: [], resumeId: 6 })
+  expect(mic.textContent).toBe('Opening mic')
+  expect(edit.disabled).toBe(true)
+  resume.onpointerdown()
+  update({ phase: 'paused', handsFree: true, levels: [.5], resumeId: 6 })
+  resume.onclick({ detail: 1 })
+  expect(actions.at(-1)).toEqual(['resume', 6])
+  update({ phase: 'working', handsFree: true, levels: [.1] })
+  expect(listening.hidden).toBe(false)
+  expect(mic.textContent).toBe('Mic on')
+  end.onclick({ detail: 1 })
+  expect(actions.at(-1)).toEqual(['end-listening'])
+  update({ phase: 'working', handsFree: false })
+  expect(listening.hidden).toBe(true)
 })

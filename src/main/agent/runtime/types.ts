@@ -186,6 +186,12 @@ export type QueryDiagnostic =
   | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
 
 export interface Options {
+  /** Refresh the full task context between serial decisions in a transient query. */
+  steering?: {
+    changed(): boolean
+    refresh(): Promise<ContentBlock[]>
+    answer(text: string): void
+  }
   onDiagnostic?: (event: QueryDiagnostic) => void
   onPromptSample?: (sample: PromptSample) => void
   credentials?: Credentials

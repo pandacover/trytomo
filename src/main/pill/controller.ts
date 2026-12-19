@@ -16,12 +16,14 @@ export interface PillPorts {
   }
   display(state: PillState): void
   window(command: 'focus' | 'review' | 'restore' | 'check' | 'confirm' | 'done'): Promise<boolean>
-  audio(command: 'start' | 'end' | 'cancel', id: number): void
+  audio(command: 'start' | 'listen' | 'end' | 'cancel', id: number): void
   shortcut: string
 }
 
 export interface PillState {
   phase: 'idle' | 'listening' | 'finishing' | 'thinking' | 'working' | 'waiting' | 'paused' | 'takeover'
+  handsFree: boolean
+  canListen: boolean
   editing: boolean
   resumeOnSubmit: boolean
   active: boolean
@@ -34,6 +36,15 @@ export interface PillState {
   reply: string
   error: string
 }
+
+interface Listening {
+  id: number
+  pending: string[]
+  checking: boolean
+  caption?: ReturnType<typeof setTimeout>
+}
+
+const voicePause = (value: string) => /^(?:stop|pause)[.!?,…]*$/i.test(value.trim())
 
 interface Entry {
   id: number
@@ -56,7 +67,9 @@ export class Pill {
   private task?: ReturnType<typeof createComputerTask>
   private attempt?: Promise<void>
   private entry?: Entry
+  private listening?: Listening
   private serial = 0
+  private resuming = false
   private reviewEnabled = false
   // The desktop and shortcut taps run in separate processes. Match their first
   // hardware event, never a time window that could swallow a real takeover.
@@ -69,7 +82,7 @@ export class Pill {
   constructor(private readonly ports: PillPorts) {
     this.record = ports.diagnostics?.recordInteraction
     this.view = {
-      phase: 'idle', active: false, busy: false, editing: false, resumeOnSubmit: false, shortcut: ports.shortcut,
+      phase: 'idle', handsFree: false, canListen: false, active: false, busy: false, editing: false, resumeOnSubmit: false, shortcut: ports.shortcut,
       activity: '', question: '', transcript: '', levels: [], reply: '', error: ''
     }
   }
@@ -80,7 +93,9 @@ export class Pill {
     const v = this.view
     v.question = s?.question?.question ?? ''
     v.active = !!s && s.status !== 'stopped'
-    v.busy = !!this.attempt || !!this.entry?.submitting
+    v.busy = this.resuming || !!this.attempt || !!this.entry?.submitting || !!this.listening?.checking
+    v.handsFree = !!this.listening
+    v.canListen = this.canListen(s)
     v.resumeOnSubmit = !!(v.editing && this.entry && this.redirects(this.entry))
     v.phase = this.entry?.voice ? this.entry.released ? 'finishing' : 'listening'
       : s?.status === 'running' ? v.activity ? 'working' : 'thinking'
@@ -99,6 +114,7 @@ export class Pill {
   }
 
   private clearEntry(outcome: 'cancel' | 'submit' | 'error' = 'cancel') {
+    this.closeMic()
     clearTimeout(this.watchdog)
     this.serial++
     this.physical = undefined
@@ -133,8 +149,12 @@ export class Pill {
   }
 
   pause() {
+    // Keep committed speech even if takeover beat the foreground check.
+    // No permissions carry over from the interrupted check.
+    if (this.listening?.pending.length) this.admit(this.listening)
+    const status = this.snapshot?.status
+    if (status === 'ready' || status === 'running' || status === 'waiting' || status === 'returned') this.pauseTask()
     this.clearEntry()
-    if (this.snapshot?.status === 'running' || this.snapshot?.status === 'waiting') this.pauseTask()
     this.notice()
     this.render()
   }
@@ -152,6 +172,7 @@ export class Pill {
   setShortcut(shortcut: string) {
     if (shortcut === this.view.shortcut) return
     this.view.shortcut = shortcut
+    if (!shortcut && this.listening) return this.pause()
     if (!shortcut && this.entry?.voice) this.clearEntry()
     this.render()
   }
@@ -181,6 +202,108 @@ export class Pill {
 
   reviewVoice(enabled: boolean) {
     this.reviewEnabled = enabled
+    if (enabled) this.closeMic()
+    this.render()
+  }
+
+  private canListen(s = this.snapshot) {
+    return !this.resuming && !!this.view.shortcut && !this.reviewEnabled && !this.entry && !this.listening && !this.attempt &&
+      (!s || s.status === 'stopped' || !!s.plan && (s.status === 'paused' || s.status === 'takeover'))
+  }
+
+  listen() {
+    if (!this.canListen()) {
+      if (!this.listening) void this.ports.window('done')
+      return
+    }
+    this.notice()
+    const session: Listening = { id: ++this.serial, pending: [], checking: false }
+    this.listening = session
+    this.watchdog = setTimeout(() => {
+      if (this.listening === session) this.micError('Microphone stopped responding. Check access and try again.')
+    }, 30_000)
+    this.watchdog.unref()
+    this.render()
+    this.ports.audio('listen', session.id)
+  }
+
+  private closeMic() {
+    const session = this.listening
+    if (!session) return
+    this.listening = undefined
+    session.pending.length = 0
+    clearTimeout(session.caption)
+    clearTimeout(this.watchdog)
+    this.ports.audio('cancel', session.id)
+    this.view.transcript = ''
+    this.view.levels = []
+    if (this.snapshot?.status === 'returned') this.task = undefined
+  }
+
+  endListening() {
+    this.closeMic()
+    this.render()
+  }
+
+  private micError(message: string) {
+    this.record?.({ event: 'entry.error', entryId: this.listening?.id, stage: 'recognition' })
+    this.pause()
+    this.notice(message)
+    this.render()
+  }
+
+  // Screenshots can coincide with speech. Never put hands-free drafts
+  // on the desktop, even when the OS supports capture exclusion.
+  private caption(session: Listening, text: string) {
+    clearTimeout(session.caption)
+    this.view.transcript = text
+    session.caption = setTimeout(() => {
+      if (this.listening !== session) return
+      this.view.transcript = ''
+      this.render()
+    }, 2400)
+    session.caption.unref()
+  }
+
+  private admit(session: Listening) {
+    const first = session.pending.shift()!
+    const s = this.snapshot
+    const resume = !!s && s.status !== 'stopped'
+    if (!resume) this.task = createComputerTask(first, { planning: true })
+    else if (s.question) this.task!.answer(s.question, first)
+    else this.task!.guide(first)
+    for (const addition of session.pending.splice(0)) this.task!.guide(addition)
+    return resume
+  }
+
+  // During execution the executor owns target checks. Between attempts,
+  // serialize confirmation of the foreground without losing arriving turns.
+  private async accept(session: Listening, text: string) {
+    this.notice()
+    const status = this.snapshot?.status
+    if (status === 'running') {
+      this.task!.enqueue(text)
+    } else if (status === 'paused' || status === 'takeover') {
+      this.task!.guide(text)
+      this.notice('', 'Correction saved. Choose Resume to continue.')
+    } else {
+      session.pending.push(text)
+      if (session.checking) return
+      session.checking = true
+      this.render()
+      await this.attempt
+      if (this.listening !== session) return
+      const ok = await this.ports.window('check')
+      if (this.listening !== session) return
+      session.checking = false
+      if (!ok) return this.fail('target', 'Focus the app you want Tomo to use, then start listening again.')
+      this.notice()
+      const resume = this.admit(session)
+      this.caption(session, this.snapshot!.instructions.at(-1)!.text)
+      return this.run(resume)
+    }
+    this.caption(session, text)
+    this.render()
   }
 
   private async edit(entry: Entry) {
@@ -192,7 +315,7 @@ export class Pill {
   }
 
   begin(voice: boolean, shortcut?: string) {
-    if (this.entry || this.snapshot?.status === 'stopped' && this.attempt || voice && !this.view.shortcut) {
+    if (this.listening || this.entry || this.snapshot?.status === 'stopped' && this.attempt || voice && !this.view.shortcut) {
       if (voice) void this.ports.window('done')
       return
     }
@@ -248,6 +371,11 @@ export class Pill {
   }
 
   level(id: number, level: number) {
+    if (this.listening?.id === id) {
+      this.watchdog?.refresh()
+      this.view.levels = [...this.view.levels.slice(-31), level]
+      return this.render()
+    }
     const e = this.entry
     if (!e?.voice || e.id !== id) return
     if (!e.audio) this.record?.({ event: 'voice.audio', entryId: id })
@@ -261,6 +389,14 @@ export class Pill {
 
   speech(id: number, kind: 'partial' | 'final' | 'error', value: string) {
     const e = this.entry
+    const session = this.listening
+    if (session?.id === id) {
+      if (kind === 'error') return this.micError(value)
+      // A standalone stop can only remove authority, even on a partial.
+      if (voicePause(value)) return this.pause()
+      if (kind === 'final' && value.trim()) void this.accept(session, value.trim())
+      return
+    }
     if (!e?.voice || id !== e.id || e.final !== undefined) return
     if (kind === 'error') return this.fail('recognition', value)
     if (kind === 'partial') {
@@ -282,10 +418,13 @@ export class Pill {
 
   async resume() {
     const s = this.snapshot
-    if (this.entry || this.attempt || !s || !['paused', 'takeover'].includes(s.status)) return
+    if (this.resuming || this.entry || this.attempt || !s || !['paused', 'takeover'].includes(s.status)) return
     const id = ++this.serial
+    this.resuming = true
+    this.render()
     const ok = await this.ports.window('check')
-    if (this.serial !== id || this.snapshot?.version !== s.version) return
+    this.resuming = false
+    if (this.serial !== id || this.snapshot?.version !== s.version) return this.render()
     if (!ok) return this.fail('resume', 'Release held keys and focus the target app before resuming.')
     this.notice()
     this.run(true)
@@ -298,6 +437,9 @@ export class Pill {
 
   private async commit(e: Entry, value: string) {
     if (e.submitting) return
+    // Review still gets the first chance to correct a misheard command.
+    const reviewing = e.review && !e.voice
+    if ((reviewing || e.voice && !e.review) && voicePause(value)) return this.pause()
     e.submitting = true
     this.view.editing = false
     this.render()
@@ -360,13 +502,20 @@ export class Pill {
       diagnostics: this.ports.diagnostics ?? access.diagnostics,
       open: async takeover => {
         const desktop = await access.open(shortcut => {
-          this.physical ??= { shortcut }
+          // A shortcut that took over a hands-free session cannot also
+          // authorize resumption when the delayed key edge arrives.
+          this.physical ??= { shortcut: this.listening ? undefined : shortcut }
           takeover()
-          if (task.snapshot.status === 'takeover') this.taskEvent('task.takeover')
+          if (task.snapshot.status === 'takeover') {
+            this.taskEvent('task.takeover')
+            this.closeMic()
+            this.render()
+          }
         })
         // Compiling a native helper can take seconds. Recheck focus after startup.
         if (task.snapshot.status === 'running' && !await this.ports.window('confirm') && task.snapshot.status === 'running') {
           this.pauseTask()
+          this.closeMic()
           this.record?.({ event: 'entry.error', stage: 'target' })
           this.notice('Focus changed while opening the desktop. Check the target before resuming.')
         }
@@ -387,8 +536,9 @@ export class Pill {
         if (result.question) this.record?.({
           event: 'task.question', taskId: result.id, version: result.version, text: result.question.question
         })
-        if (result.status === 'returned') {
-          this.task = undefined
+        if (result.status === 'paused' || result.status === 'takeover' || result.status === 'stopped') this.closeMic()
+        if (result.status === 'returned' && task.snapshot.status === 'returned') {
+          if (!this.listening) this.task = undefined
           this.notice('', reply.trim() || 'Reply ended. Check the result in the app.')
         }
       }).catch(error => {

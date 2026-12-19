@@ -8,6 +8,7 @@ type Socket = Pick<WebSocket, 'onmessage' | 'onerror' | 'onclose' | 'send' | 'cl
 type Connect = (url: string, options: { headers: Record<string, string> }) => Socket
 type Emit = (kind: 'partial' | 'final' | 'error', value: string) => void
 interface ScribeOptions {
+  continuous?: boolean
   keyterms?: readonly string[]
   connect?: Connect
   timeoutMs?: number
@@ -35,9 +36,10 @@ function failure(type: string) {
   }
 }
 
-/** One authenticated connection per hold. No retry or replay of recorded speech. */
+/** One authenticated connection per hold or listening session. No retry or replay. */
 export class Scribe {
   private readonly timeoutMs: number
+  private readonly continuous: boolean
   private socket?: Socket
   private timer?: ReturnType<typeof setTimeout>
   private ready = false
@@ -51,8 +53,15 @@ export class Scribe {
 
   constructor(key: string, private readonly emit: Emit, options: ScribeOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? 10_000
+    this.continuous = !!options.continuous
     try {
       const url = new URL(endpoint)
+      if (this.continuous) {
+        url.searchParams.set('commit_strategy', 'turn_prediction')
+        url.searchParams.set('filter_background_audio', 'true')
+        // Even in silence, loss of the recognition path must end capture.
+        url.searchParams.set('keepalive_interval_ms', '2000')
+      }
       for (const term of options.keyterms ?? []) url.searchParams.append('keyterms', term)
       const connect = options.connect ?? ((url, options) => new WebSocket(url, options))
       const socket = this.socket = connect(url.href, { headers: { 'xi-api-key': key } })
@@ -82,6 +91,8 @@ export class Scribe {
 
   end() {
     if (this.closed || this.released) return
+    // Never turn an unfinished sentence into an instruction on exit.
+    if (this.continuous) return this.cancel()
     this.released = true
     if (!this.frames.length) return this.fail(failure('insufficient_audio_activity'))
     this.drain()
@@ -116,13 +127,13 @@ export class Scribe {
   private drain() {
     const socket = this.socket
     if (!socket || !this.ready) return
-    // Keep the newest frame for the release commit, including a short tail.
-    // Commit long holds in segments before Scribe's automatic ~36 s boundary.
-    while (!this.closed && this.frames.length > (this.released ? 0 : 1)) {
+    // Only push-to-talk needs a retained release frame and manual segments.
+    const retain = this.continuous || this.released ? 0 : 1
+    while (!this.closed && this.frames.length > retain) {
       const frame = this.frames.shift()!
       this.queuedBytes -= frame.length
-      this.segmentBytes += frame.length
-      const commit = !this.frames.length || this.segmentBytes >= 25 * bytesPerSecond
+      if (!this.continuous) this.segmentBytes += frame.length
+      const commit = !this.continuous && (!this.frames.length || this.segmentBytes >= 25 * bytesPerSecond)
       if (commit) {
         this.segmentBytes = 0
         if (++this.commitsPending === 1) this.deadline()
@@ -146,14 +157,25 @@ export class Scribe {
     const type = event?.message_type
     if (type === 'session_started' && !this.ready) {
       clearTimeout(this.timer)
+      if (this.continuous) this.deadline()
       this.ready = true
       this.drain()
       return
     }
     // Accounts without zero retention may receive a warning after session_started.
     if (type === 'warning' || type === 'committed_transcript_with_timestamps' || type === 'final_transcript') return
+    if (type === 'eager_end_of_turn' || type === 'turn_resumed') return
     if (!this.ready || (type !== 'partial_transcript' && type !== 'committed_transcript') ||
         typeof event.text !== 'string') return this.fail(failure(type))
+
+    if (this.continuous) {
+      this.timer?.refresh()
+      // Even high-confidence partials can change. Treat each committed
+      // segment independently and clear provisional captions on silence.
+      const text = event.text.trim()
+      this.emit(text && type === 'committed_transcript' ? 'final' : 'partial', text)
+      return
+    }
 
     const text = [this.transcript, event.text.trim()].filter(Boolean).join(' ')
     if (type === 'committed_transcript') {

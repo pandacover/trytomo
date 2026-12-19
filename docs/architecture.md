@@ -2,7 +2,7 @@
 
 **One assistant, one ongoing conversation.** You can ask a question, watch Tomo work, correct it and come back later. Changing the model, switching apps or asking about something else should leave unfinished work intact.
 
-**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. An [optional pill](../README.md#try-the-optional-floating-pill) accepts typed or spoken instructions on both platforms. A [programmatic host](../README.md#steer-a-desktop-task-from-a-host) can also steer a task across attempts in memory. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
+**Today** the terminal runner handles one instruction on a visible Windows or macOS desktop. An [optional pill](../README.md#try-the-optional-floating-pill) accepts typing, push-to-talk and [hands-free steering](../README.md#hands-free-steering) on both platforms. A [programmatic host](../README.md#steer-a-desktop-task-from-a-host) can also steer a task across attempts in memory. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
 
 ## Decision register
 
@@ -17,17 +17,18 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | [0005 · Inspect a field before replacing its value](decisions/0005-desktop-fields.md) | Accepted scope | Standalone tools implemented on both platforms. Dispatch rules amended by 0006 |
 | [0006 · Verify a named destination independently](decisions/0006-independent-field-execution.md) | Accepted scope | Local field execution, fallback, readback recovery and concurrent edit checks implemented. Synthetic tests on both adapters. Live coverage remains open. |
 | [0007 · Floating pill and push-to-talk](decisions/0007-floating-pill.md) | Accepted interaction scope, proposed stack | Electron client with four visual states in a fixed window, Accounts, streaming voice, optional vocabulary hints and transcript review implemented. Rapid phase changes, one-click Resume after takeover and menu controls tested in isolated Linux Electron. Local diagnostics default on during dogfooding. Account setup and voice opt-in tested offline in virtual Linux Electron. Windows Electron tested on an isolated desktop through Accounts recovery, typing and synthetic capture. Native Windows Bun and PowerShell tested offline through release and simulated observation. Live recognition quality and macOS startup pending |
+| [0008 · Hands-free steering](decisions/0008-hands-free-steering.md) | Accepted scope | One opt-in Scribe session across replies, one sequential Terra loop and a versioned plan. Synthetic speech, mocked decisions and simulated desktop delivery tested offline. Live execution pending. |
 
 ## How the pieces fit
 
 | Part | Intended responsibility | What exists today |
 | --- | --- | --- |
 | Conversation | Let people move between subjects and interfaces without managing threads or projects. | A [terminal client](../src/main/computer/cli.ts) starts a fresh attempt per instruction. The [pill controller](../src/main/pill/controller.ts) routes text and speech to one active task. The [account service](../src/main/pill/accounts.ts) loads the shared ChatGPT profile and a separate ElevenLabs key, and manages the per-launch voice grant. |
-| Work | Track the outcome, instructions, progress and evidence for each task. A standing responsibility can produce many tasks. | The [task](../src/main/agent/task.ts) keeps instructions, questions and execution evidence across attempts. The [runner](../src/main/computer/run.ts) opens a new desktop and model session on continuation. |
+| Work | Track the outcome, instructions, progress and evidence for each task. A standing responsibility can produce many tasks. | The [task](../src/main/agent/task.ts) keeps instructions, questions, an optional [versioned plan](../src/main/agent/plan.ts) and execution evidence across attempts. The [runner](../src/main/computer/run.ts) opens a new desktop and model session on continuation. |
 | Context | Bring together permitted history, memories, observations and artifacts. Preserve sources and uncertainty. | Each [model request](../src/main/agent/runtime/query.ts) draws on conversation items and [recent screenshots](../src/main/agent/runtime/sessions.ts). |
 | Model and tools | A replaceable model decides how to help. The host determines what it may do. | The [driver](../src/main/agent/driver.ts) accepts [tool modules](../src/main/agent/module.ts). Task runs also expose a clarification tool. |
 | Desktop | Deliver input, observe results and yield to the user. | A [shared executor](../src/main/computer/tools.ts) calls native [Windows](../src/main/computer/windows.cs) and [macOS](../src/main/computer/macos.swift) adapters. |
-| Intervention | Route corrections, pauses, questions and approvals to the right task. | The host invalidates pending replies and queued inputs locally. A [clarification tool](../src/main/agent/clarification.ts) can yield for a versioned answer. [Windows Task View](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18) worked in one run. A [MacBook run](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18) reported takeover without user input. The CLI still supports only Stop and takeover. |
+| Intervention | Route corrections, pauses, questions and approvals to the right task. | The host invalidates pending replies and queued inputs locally. Hands-free additions are reconciled together at a decision boundary. Pause and takeover end listening and require explicit Resume. A [clarification tool](../src/main/agent/clarification.ts) can yield for a versioned answer. [Windows Task View](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18) worked in one run. A [MacBook run](decisions/0002-desktop-verification.md#live-macbook-captioning-attempts--2026-12-18) reported takeover without user input. The CLI still supports only Stop and takeover. |
 
 ### One task across these boundaries
 
@@ -37,7 +38,7 @@ Suppose you ask Tomo to finish captions using a timed transcript and the style o
 2. **Act and verify.** An attempt can span many model calls and batches. Closing an import dialog leaves the result uncertain. Check the actual clips for timing, coverage and style.
 3. **Handle intervention.** “Make the captions smaller” revises the work. “Let me try” yields the desktop. A later “carry on” should start from the actual timeline, including your edits. Reconcile uncertain changes before retrying.
 
-The task API preserves work after takeover for explicit resume. The terminal client exits. Both clients save [local diagnostics](../README.md#diagnose-a-stalled-run) by default during dogfooding. Each pill launch links submissions to tasks and attempts, including interruptions and the fresh screenshot on continuation. These private files serve troubleshooting. Tomo never reads them back into a task or its working memory.
+The task API preserves work after takeover for explicit resume. The terminal client exits. Both clients save [local diagnostics](../README.md#diagnose-a-stalled-run) by default during dogfooding. Ordinary submissions link to tasks and attempts. Hands-free omits direct transcript entries and masks plan payloads. Interruptions, model replies and fresh screenshots on continuation can still expose private context. These private files serve troubleshooting. Tomo never reads them back into a task or its working memory.
 
 ## Where to pick up
 
@@ -52,7 +53,7 @@ The following investigations remain useful on equivalent disposable workflows on
 3. **Test reference retention.** Repeat a cross-app edit after the source leaves recent images. Measure accuracy and cost.
 4. **Evaluate model-directed refresh.** After the [Windows transition investigation](decisions/0002-desktop-verification.md#live-windows-recovery--2026-12-18), measure wrong-target clicks, extra refreshes and completion time. Separately, compare [verification stages](../README.md#diagnose-a-stalled-run) from a fresh recipient-field attempt with the offline regression and investigate macOS modifier release.
 
-**Deferred** work includes a distinct visual cursor, a model picker, background web tools and durable recovery. Production packaging and storage design remain open. Continuous observation would require separate opt-in beyond V1.
+**Deferred** work includes a distinct visual cursor, a model picker, background web tools and durable recovery. Production packaging and storage design remain open. Continuous screen observation remains outside V1. A second reasoning loop for background work is deferred.
 
 ## Keeping this current
 

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { clarification } from '../agent/clarification'
+import { planTool } from '../agent/plan'
 import { Task, type QuestionRef } from '../agent/task'
 import { makeAgent, type PromptBlock } from '../agent/driver'
 import { DEFAULT_BASE_URL, query, type FetchFn } from '../agent/runtime'
@@ -33,6 +34,8 @@ export interface ComputerTaskRequest extends Omit<ComputerRequest, 'instruction'
 interface Steering {
   task: Task
   continuing: boolean
+  version: number
+  answer?: string
   checkTarget: ComputerTaskRequest['checkTarget']
   ask(question: string): void
   pause(): void
@@ -40,8 +43,8 @@ interface Steering {
 }
 
 /** One in-memory commitment. Every attempt gets fresh authority and owns its desktop until closed. */
-export function createComputerTask(instruction: string) {
-  const task = new Task(instruction)
+export function createComputerTask(instruction: string, options: { planning?: boolean } = {}) {
+  const task = new Task(instruction, options.planning)
   let current: AbortController | undefined
   const pause = () => {
     task.pause()
@@ -71,8 +74,8 @@ export function createComputerTask(instruction: string) {
         const reply = new AbortController()
         current = reply
         try {
-          await run({ ...request, instruction: task.prompt(), signal: reply.signal }, {
-            task, continuing, checkTarget: request.checkTarget, pause,
+          const steering: Steering = {
+            task, continuing, version: task.version, checkTarget: request.checkTarget, pause,
             ask(question) {
               reply.signal.throwIfAborted()
               task.ask(question)
@@ -83,8 +86,13 @@ export function createComputerTask(instruction: string) {
               task.takeover()
               reply.abort()
             }
-          })
-          if (!reply.signal.aborted) task.finish('returned')
+          }
+          await run({ ...request, instruction: task.prompt(), signal: reply.signal }, steering)
+          // A final utterance can arrive while the desktop is closing.
+          if (!reply.signal.aborted && steering.version === task.version) {
+            task.finish('returned')
+            if (steering.answer) request.onText?.(steering.answer)
+          }
         } catch (error) {
           if (!reply.signal.aborted || error !== reply.signal.reason) {
             if (task.status === 'running') task.finish('failed')
@@ -104,6 +112,12 @@ export function createComputerTask(instruction: string) {
     get snapshot() { return task.snapshot },
     start: (request: ComputerTaskRequest) => attempt(request, false),
     resume: (request: ComputerTaskRequest) => attempt(request, true),
+    // No second model or desktop. The running query drains revisions at
+    // decision boundaries and the executor rejects obsolete dispatches.
+    enqueue(text: string) {
+      if (!task.planning || task.status !== 'running') throw new Error('No active plan.')
+      task.guide(text)
+    },
     guide(text: string) {
       task.guide(text)
       current?.abort()
@@ -183,8 +197,15 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     if (!allowed || !request.permissions.screenshots) steering.pause()
     signal.throwIfAborted()
   }
+  const planned = steering?.task.planning ? steering : undefined
+  const changed = () => !!planned && planned.task.version !== planned.version
+  function checkDecision() {
+    check()
+    if (changed()) throw new Error('Instructions changed. Reconcile the latest request before continuing.')
+  }
   let initialFrame: Pick<Frame, 'width' | 'height'> | undefined
-  if (steering?.continuing) {
+  let replaceFrame: ((frame: Pick<Frame, 'width' | 'height'>) => void) | undefined
+  async function observe(): Promise<PromptBlock[]> {
     check()
     request.onAction?.('look_at_screen')
     check()
@@ -193,13 +214,39 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     if (!frame) throw new Error('No screenshot returned.')
     request.diagnostics?.record({ event: 'desktop.observe', frame })
     initialFrame = { width: frame.width, height: frame.height }
-    prompt.push({ type: 'text', text: `Current screenshot (${frame.width} × ${frame.height} pixels).` },
-      { type: 'image', source: { type: 'base64', media_type: frame.mimeType, data: frame.data } })
+    replaceFrame?.(initialFrame)
+    return [{ type: 'text', text: `Current screenshot (${frame.width} × ${frame.height} pixels).` },
+      { type: 'image', source: { type: 'base64', media_type: frame.mimeType, data: frame.data } }]
+  }
+  if (steering?.continuing || planned) {
+    prompt.push(...await observe())
+    if (planned) {
+      planned.version = planned.task.version
+      prompt[0] = { type: 'text', text: planned.task.prompt() }
+    }
+  }
+  const updates = planned && {
+    changed,
+    answer(text: string) { planned.answer = text },
+    async refresh(): Promise<PromptBlock[]> {
+      const observation = await observe()
+      // Include everything confirmed through the observation, with no
+      // silence timer or repeated restart while the user is speaking.
+      planned.version = planned.task.version
+      planned.answer = undefined
+      return [{ type: 'text', text: planned.task.prompt() }, ...observation]
+    }
   }
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {
-      initialFrame, checkAccess: check,
+      initialFrame, checkAccess: checkDecision,
+      onRefresh(replace) { replaceFrame = replace },
+      checkPlan() {
+        if (planned && !planned.task.planReady) throw new Error('Call update_plan with a current pending step before sending input.')
+      },
       record(kind, outcome, evidence) {
+        // A revision during native delivery leaves the old dispatch uncertain.
+        if (changed()) return
         steering.task.record(kind, outcome, evidence)
         request.diagnostics?.record({ event: 'desktop.action', kind, outcome, evidence })
       }
@@ -208,7 +255,10 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     query: ({ prompt, options }) => {
       const stream = query({
         prompt, options: {
-          ...options, tools: [], websocket: true, parallelToolCalls: false,
+          // Allow Terra to propose plan + action together. The steering
+          // query still dispatches all calls serially.
+          ...options, tools: [], websocket: true, parallelToolCalls: !!planned,
+          steering: updates,
           onDiagnostic: event => { if (!signal.aborted) request.diagnostics?.record(event) }
         }
       })
@@ -227,9 +277,15 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     session: { id: randomUUID(), persist: false, resume: null, baseCost: 0 },
     auth: auth.kind === 'login' ? { kind: 'login' } : auth,
     model, effort: COMPUTER_EFFORT, instructions: 'You are Tomo.', profile: '',
-    prompt, modules: steering ? [clarification(steering.ask), computer] : [computer]
+    prompt, modules: steering ? [
+      clarification(question => {
+        if (planned) checkDecision()
+        steering.ask(question)
+      }),
+      ...(planned ? [planTool(planned.task, checkDecision)] : []), computer
+    ] : [computer]
   }, {
-    text: delta => request.onText?.(delta),
+    text: delta => { if (!planned) request.onText?.(delta) },
     checkpoint() {},
     step: async () => {},
     attach: async () => {}

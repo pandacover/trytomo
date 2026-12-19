@@ -60,7 +60,7 @@ test('Bun authenticates on upgrade and streams a held utterance to a loopback Sc
   }
 })
 
-function fixture(timeoutMs?: number, keyterms?: string[]) {
+function fixture(options: ConstructorParameters<typeof Scribe>[2] = {}) {
   const sent: { audio_base_64: string; commit: boolean }[] = []
   const events: string[] = []
   let closed = 0
@@ -71,7 +71,7 @@ function fixture(timeoutMs?: number, keyterms?: string[]) {
   }
   let endpoint = ''
   const client = new Scribe('fixture', (kind, text) => events.push(kind + ' ' + text), {
-    timeoutMs, keyterms, connect(url) { endpoint = url; return socket }
+    ...options, connect(url) { endpoint = url; return socket }
   })
   function deliver(message_type: string, text?: string) {
     socket.onmessage!.call(socket as WebSocket, new MessageEvent('message', {
@@ -81,12 +81,56 @@ function fixture(timeoutMs?: number, keyterms?: string[]) {
   return { sent, socket, client, events, endpoint, get closed() { return closed }, deliver }
 }
 
+test('hands-free streams every frame and only independent committed turns become final', () => {
+  const f = fixture({ keyterms: ['Excalidraw'], continuous: true })
+  expect(Object.fromEntries(new URL(f.endpoint).searchParams)).toEqual({
+    model_id: 'scribe_v3_live', commit_strategy: 'turn_prediction', audio_format: 'pcm_16000',
+    enable_logging: 'false', filter_background_audio: 'true', keepalive_interval_ms: '2000', keyterms: 'Excalidraw'
+  })
+  f.client.audio(frame)
+  expect(f.sent).toHaveLength(0)
+  f.deliver('session_started')
+  expect(f.sent).toHaveLength(1)
+  f.deliver('partial_transcript', 'Open X')
+  f.deliver('eager_end_of_turn', 'Open X')
+  f.deliver('turn_resumed', 'Open Excalidraw')
+  f.deliver('committed_transcript', ' Open Excalidraw ')
+  f.deliver('committed_transcript_with_timestamps', 'Open Excalidraw')
+  for (let i = 0; i < 300; i++) f.client.audio(frame)
+  expect(f.sent).toHaveLength(301)
+  expect(f.sent.some(chunk => chunk.commit)).toBe(false)
+  f.deliver('committed_transcript', '   ')
+  f.deliver('partial_transcript', 'Blue')
+  f.deliver('committed_transcript', 'Blue rectangle.')
+  f.deliver('partial_transcript', 'Unfinished')
+  expect(f.closed).toBe(0)
+  f.client.end()
+  f.deliver('committed_transcript', 'Late')
+  expect(f.closed).toBe(1)
+  expect(f.events).toEqual([
+    'partial Open X', 'final Open Excalidraw', 'partial ', 'partial Blue', 'final Blue rectangle.', 'partial Unfinished'
+  ])
+})
+
+test('hands-free closes once on backpressure and drops any later transcript', () => {
+  const f = fixture({ continuous: true })
+  f.deliver('session_started')
+  f.socket.bufferedAmount = 1_000_000
+  f.client.audio(frame)
+  f.deliver('committed_transcript', 'Late')
+  f.client.cancel()
+  expect(f.closed).toBe(1)
+  expect(f.sent).toHaveLength(0)
+  expect(f.events).toHaveLength(1)
+  expect(f.events[0]).toStartWith('error ')
+})
+
 test('optional keyterms are individually encoded and never rewrite the transcript', () => {
   expect(parseKeyterms(undefined)).toEqual([])
   expect(parseKeyterms(', ,')).toEqual([])
   const terms = parseKeyterms(' Excalidraw, ,Excalidraw, 東京, A&B+C #1, X&enable_logging=true ')
   expect(terms).toEqual(['Excalidraw', '東京', 'A&B+C #1', 'X&enable_logging=true'])
-  const f = fixture(undefined, terms)
+  const f = fixture({ keyterms: terms })
   const url = new URL(f.endpoint)
   expect(url.searchParams.getAll('keyterms')).toEqual(terms)
   expect(url.searchParams.getAll('enable_logging')).toEqual(['false'])
@@ -233,14 +277,18 @@ test('every error is terminal and omits server or transport details', async () =
 })
 
 test('setup and commitment timeouts discard partials, and audio backlog is bounded', async () => {
-  const pending = fixture(10)
-  const waiting = fixture(10)
+  const pending = fixture({ timeoutMs: 10 })
+  const stalled = fixture({ timeoutMs: 10, continuous: true })
+  stalled.deliver('session_started')
+  stalled.client.audio(frame)
+  stalled.deliver('partial_transcript', '')
+  const waiting = fixture({ timeoutMs: 10 })
   waiting.deliver('session_started')
   waiting.client.audio(frame)
   waiting.deliver('partial_transcript', 'not final')
   waiting.client.end()
   await Bun.sleep(30)
-  for (const f of [pending, waiting]) {
+  for (const f of [pending, waiting, stalled]) {
     f.deliver('committed_transcript', 'late')
     expect(f.closed).toBe(1)
     expect(f.events.at(-1)).toStartWith('error ')

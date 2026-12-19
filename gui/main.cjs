@@ -38,8 +38,9 @@ if (mac) app.setActivationPolicy('accessory')
 
 function layout() {
   if (!pill || !overlay || quitting) return
-  // Only the editor changes the hit area. Never resize for phase or audio updates.
-  const size = state?.editing ? { width: 518, height: 58 } : { width: 70, height: 46 }
+  // Keep each mode's hit area stable across phase and audio updates.
+  const size = state?.editing ? { width: 518, height: 58 }
+    : state?.handsFree ? { width: 280, height: 46 } : { width: 70, height: 46 }
   const rects = bounds(screen.getPrimaryDisplay(), inset, size)
   pill.setBounds(rects.pill)
   overlay.setBounds(rects.overlay)
@@ -121,6 +122,34 @@ async function windowCommand(command) {
 }
 
 let accounts, settings, nextResumeId = 0
+
+function canListen(shown) {
+  return !settings && !reviewVoice && shown?.shortcut && shown.canListen && audio.available
+}
+
+function endListening() {
+  if (state?.handsFree && audio.handsFree) act('end-listening')
+}
+
+// Keep consent in a native menu. The renderer may end a session, but
+// cannot grant access, and a dialog would steal focus from the target app.
+function listeningMenu(shown) {
+  if (shown?.handsFree) return { label: 'End listening', click: endListening }
+  return {
+    label: reviewVoice ? 'Hands-free requires review off' : 'Hands-free',
+    visible: !!shown?.shortcut, enabled: !!canListen(shown),
+    submenu: [
+      { label: 'Streams mic audio to ElevenLabs until ended', enabled: false },
+      { label: 'Separate charges may apply, even during silence', enabled: false },
+      { label: 'Recognized instructions go to OpenAI automatically', enabled: false },
+      { label: 'Say “stop” to pause or click End mic to stop listening', enabled: false },
+      { type: 'separator' },
+      { label: 'Start listening', click() {
+        if (shown === state && canListen(shown)) act('listen')
+      } }
+    ]
+  }
+}
 
 // Bind both Resume controls to the exact state shown. A mouse press or
 // an open menu can outlive a pause, even through another takeover.
@@ -206,12 +235,24 @@ process.on('message', message => {
         }
       })
     }
-    const wasEditing = !!state?.editing
+    const prior = state
     state = message.state
-    if (!settings && !state.editing && !state.busy && ['paused', 'takeover'].includes(state.phase)) {
-      state.resumeId = ++nextResumeId
+    // Cover preflight and helper startup before the desktop has its own monitor.
+    const watch = !!(state.handsFree && state.busy)
+    if (watch !== !!(prior?.handsFree && prior.busy)) {
+      // Queue the target check behind this acknowledgement so an unavailable
+      // monitor pauses the host before the check can authorize work.
+      queue = queue.then(async () => {
+        const ok = await native(watch ? 'watch-mouse' : 'unwatch-mouse')
+        if (watch && !ok && state.handsFree && state.busy) act('pause')
+      })
     }
-    if (wasEditing !== state.editing) layout()
+    if (!settings && !state.editing && !state.busy && ['paused', 'takeover'].includes(state.phase)) {
+      // Live microphone updates must not invalidate a press on the same pause.
+      state.resumeId = state.handsFree && prior?.handsFree && prior.phase === state.phase && !prior.busy
+        ? prior.resumeId : ++nextResumeId
+    }
+    if (!!prior?.editing !== !!state.editing || !!prior?.handsFree !== !!state.handsFree) layout()
     pill.webContents.send('state', state)
     if (!settings && (state.question || state.transcript || state.error || state.reply)) {
       clearTimeout(hideOverlay)
@@ -249,6 +290,7 @@ async function start() {
   ipcMain.on('action', (event, action, text) => {
     if (!from(event, pill, 'index.html')) return
     if (settings && action !== 'stop') return revealAccounts()
+    if (action === 'end-listening') return endListening()
     if (action === 'resume') return resume(text)
     if (action === 'quit') return shutdown()
     if (action === 'draft' || action === 'submit') {
@@ -258,17 +300,20 @@ async function start() {
   pill.webContents.on('context-menu', () => {
     const shown = state
     const hint = settings ? 'Close Accounts to use Tomo'
+      : shown?.handsFree ? 'Listening · Say “stop” to pause'
       : shown?.shortcut ? 'Hold ' + shown.shortcut + ' to speak' : 'Click to type'
     Menu.buildFromTemplate([
       { label: 'Accounts…', click: requestAccounts },
       { type: 'separator' },
       { label: hint, enabled: false },
+      listeningMenu(shown),
       { label: 'Review voice before sending', type: 'checkbox', visible: !!shown?.shortcut, checked: reviewVoice,
+        enabled: !shown?.handsFree,
         click(item) {
           reviewVoice = item.checked
           act(reviewVoice ? 'review-on' : 'review-off')
         } },
-      { label: 'Pause', enabled: ['thinking', 'working', 'waiting'].includes(shown?.phase), click: () => act('pause') },
+      { label: 'Pause', enabled: !!shown?.handsFree || ['thinking', 'working', 'waiting'].includes(shown?.phase), click: () => act('pause') },
       { label: 'Resume', enabled: !!shown?.resumeId, click: () => resume(shown?.resumeId) },
       { label: 'Stop', click: () => act('stop') }, { type: 'separator' },
       { label: 'Quit Tomo', click: () => shutdown() }
@@ -296,6 +341,11 @@ async function start() {
         pill.showInactive()
         act('ready')
       }
+    } else if (message.event === 'mouse') {
+      if (state?.handsFree && state.busy) act('pause')
+    } else if (audio.handsFree && ['down', 'up', 'clear', 'cancel'].includes(message.event)) {
+      // A stray hold must not release or replace an open hands-free mic.
+      if (message.event === 'down') void native('done')
     } else if (message.event === 'down' && (settings || !state?.shortcut)) {
       void native('done')
     } else if (message.event === 'cancel') {

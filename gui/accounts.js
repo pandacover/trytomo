@@ -62,7 +62,7 @@ function render() {
   el('hints').textContent = keyterms ? 'Vocabulary hints cost extra and appear in request URLs.' : ''
   el('help').textContent = pending ? 'Closing this window cancels sign-in.'
     : signedIn ? 'Close settings, focus your app, then click the logo to type.'
-    : voice ? 'Sign in to use push to talk.' : 'Sign in to type. Voice is optional.'
+    : voice ? 'Sign in to use voice.' : 'Sign in to type. Voice is optional.'
   el('close').textContent = pending ? 'Cancel & close' : 'Done'
   el('error').textContent = error
   if (error) el('error').scrollIntoView({ block: 'nearest' })

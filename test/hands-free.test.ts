@@ -1,0 +1,338 @@
+import { expect, test } from 'bun:test'
+import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
+import { Pill, type PillState } from '../src/main/pill/controller'
+import { Voice, type Recognize } from '../src/main/pill/voice'
+import { fakeApi, call, calls, text, type Responder } from './fakeResponses'
+import { useTempDirs } from './kit'
+
+const { tempDir } = useTempDirs('tomo-listening-')
+async function until(predicate: () => boolean) {
+  for (let i = 0; i < 500 && !predicate(); i++) await Bun.sleep(3)
+  expect(predicate()).toBeTrue()
+}
+
+function fixture(...responses: Responder[]) {
+  const api = fakeApi(...responses)
+  const sessionsDir = tempDir()
+  const input: string[] = []
+  const events: string[] = []
+  let takeover!: () => void
+  let emit!: Parameters<Recognize>[0]
+  let state!: PillState
+  const control = {
+    diagnostics: undefined as Diagnostics | undefined,
+    target: true,
+    check: async () => true,
+    afterInput: () => {},
+    close: async () => {}
+  }
+  const image = () => Buffer.from(JSON.stringify(input)).toString('base64')
+  const voice: Voice = new Voice((callback, continuous) => {
+    if (!continuous) throw new Error('Expected continuous transcription')
+    emit = callback
+    return { audio() {}, end() {}, cancel() { events.push('disconnect') } }
+  }, (command, token) => {
+    events.push(command)
+    if (command === 'listen') voice.receive('pcm', token, Buffer.alloc(3200, 1).toString('base64'))
+  }, (token, kind, value) => pill.speech(token, kind, value), (token, level) => pill.level(token, level))
+  const pill: Pill = new Pill({
+    shortcut: 'F8',
+    display(value) { state = value },
+    audio: (command, token) => voice.command(command, token),
+    window: async command => {
+      events.push(command)
+      return command !== 'check' || control.check()
+    },
+    request: () => ({
+      diagnostics: control.diagnostics,
+      auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir,
+      permissions: { screenshots: true, input: true }, signal: new AbortController().signal,
+      checkTarget: () => control.target,
+      open: async take => {
+        events.push('open')
+        takeover = take
+        return {
+          platform: 'windows',
+          async perform(action) {
+            events.push(action.kind)
+            if (action.kind === 'look_at_screen') return { width: 100, height: 100, mimeType: 'image/png', data: image() }
+            if (action.kind !== 'type_text') throw new Error('Unexpected action')
+            input.push(action.text)
+            control.afterInput()
+          },
+          async verify() {
+            return { verified: true, outcome: 'confirmed', reason: 'matched', sameWindow: true, enabled: true,
+              hasKeyboardFocus: true, password: false }
+          },
+          async close() { events.push('close'); await control.close() }
+        }
+      }
+    })
+  })
+  pill.render()
+  return {
+    pill, events, control, input, image, requests: api.requests,
+    get state() { return state }, get emit() { return emit },
+    say: (value: string) => emit('final', value),
+    take: () => takeover(),
+    settled: () => until(() => !state.busy)
+  }
+}
+
+const planName = 'mcp__plan__update_plan'
+const computer = 'mcp__computer__computer'
+const step = (id: string, goal: string, status = 'pending', ...dependsOn: string[]) => ({ id, goal, status, dependsOn })
+const type = (text: string) => ({ kind: 'type_text', text })
+function decision(version: number, steps: ReturnType<typeof step>[], ...actions: object[]) {
+  return calls([
+    { id: 'plan' + version, name: planName, args: { version, steps } },
+    { id: 'input' + version, name: computer, args: { actions } }
+  ])
+}
+
+// The scripted provider operates a tiny simulated drawing console. The real
+// runtime owns turn ordering, tool validation, permissions and delivery.
+test('related speech revises a drawing before dispatch, during a batch and after a reply', async () => {
+  const open = step('open', 'Open Excalidraw')
+  const opened = { ...open, status: 'done' }
+  const blue = step('rect', 'blue rectangle', 'pending', 'open')
+  const red = { ...blue, goal: 'red rectangle' }
+  const circle = step('circle', 'adjacent circle', 'pending', 'rect')
+  const square = step('square', 'adjacent square', 'pending', 'rect')
+  const arrow = step('arrow', 'connect them', 'pending', 'rect', 'square')
+  const drawn = [opened, { ...red, status: 'done' }, { ...circle, status: 'superseded' }]
+  const complete = [...drawn, { ...square, status: 'done' }, arrow]
+  const pending = Promise.withResolvers<Response>()
+  const f = fixture(
+    decision(0, [open], type('open')),
+    () => pending.promise,
+    decision(1, [opened, blue, circle], { ...type('blue rectangle'), expect: { focused: true } }, type('circle')),
+    decision(2, [opened, red, circle], type('recolor red')),
+    text('Rectangle updated.'),
+    decision(3, [...drawn, square, arrow], type('adjacent square')),
+    decision(4, complete, type('connect')),
+    call(planName, { version: 5, steps: complete.map(s => s.id === 'arrow' ? { ...s, status: 'done' } : s) }),
+    text('Connected.')
+  )
+  f.pill.listen()
+  f.emit('partial', 'Unsubmitted')
+  expect(f.state.transcript).toBe('')
+  expect(f.requests).toHaveLength(0)
+  f.say('Open Excalidraw')
+  await until(() => f.requests.length === 2)
+  expect(f.input).toEqual(['open'])
+  const id = f.pill.snapshot!.id
+  f.say('draw a blue rectangle')
+  f.say('put a circle next to it')
+  expect(f.state.transcript).toBe('put a circle next to it')
+  expect(f.requests[1]!.signal?.aborted).toBeFalse()
+  expect(f.state.handsFree).toBeTrue()
+  expect(f.events.filter(e => e === 'open')).toHaveLength(1)
+  const canvas: { left?: string; right?: string; arrow?: string } = {}
+  f.control.afterInput = () => {
+    switch (f.input.at(-1)) {
+      case 'blue rectangle':
+        canvas.left = 'blue rectangle'
+        f.say('actually make the rectangle red')
+        break
+      case 'recolor red': canvas.left = canvas.left?.replace('blue', 'red'); break
+      case 'adjacent square': canvas.right = 'square'; break
+      case 'connect': canvas.arrow = canvas.left + ' → ' + canvas.right; break
+    }
+  }
+  pending.resolve(decision(1, [open], type('obsolete')))
+  await f.settled()
+  expect(f.state.reply).toBe('Rectangle updated.')
+  expect(f.input).toEqual(['open', 'blue rectangle', 'recolor red'])
+  expect(f.pill.snapshot!.progress[1]).toMatchObject({ stepId: 'rect', outcome: 'dispatched' })
+  expect(JSON.stringify(f.requests[3]!.body.input)).toContain('dispatched')
+  expect(f.events.filter(e => e === 'open')).toHaveLength(1)
+  f.say('replace the circle with a square')
+  f.say('connect them with an arrow')
+  await f.settled()
+  expect(f.state.reply).toBe('Connected.')
+  expect(canvas).toEqual({ left: 'red rectangle', right: 'square', arrow: 'red rectangle → square' })
+  expect(f.input).toEqual(['open', 'blue rectangle', 'recolor red', 'adjacent square', 'connect'])
+  expect(f.pill.snapshot).toMatchObject({ id, attempt: 2, plan: { version: 6 } })
+  expect(f.pill.snapshot!.plan!.steps.map(s => [s.id, s.goal, s.status])).toEqual([
+    ['open', 'Open Excalidraw', 'done'], ['rect', 'red rectangle', 'done'], ['circle', 'adjacent circle', 'superseded'],
+    ['square', 'adjacent square', 'done'], ['arrow', 'connect them', 'done']
+  ])
+  expect(f.pill.snapshot!.instructions.map(i => i.text)).toEqual(['Open Excalidraw', 'draw a blue rectangle',
+    'put a circle next to it', 'actually make the rectangle red', 'replace the circle with a square', 'connect them with an arrow'])
+  expect(JSON.stringify(f.requests.map(r => r.body.input))).not.toMatch(/Unsubmitted|obsolete/)
+  expect(f.events.filter(e => e === 'open')).toHaveLength(2)
+  f.pill.endListening()
+  expect(f.pill.snapshot).toBeUndefined()
+  expect(f.events.slice(-2)).toEqual(['disconnect', 'cancel'])
+})
+
+for (const interruption of ['spoken stop', 'mouse', 'recognition error']) {
+  test(interruption + ' pauses pending work, ignores late speech, and requires a fresh explicit resume', async () => {
+    const old = Promise.withResolvers<Response>()
+    const f = fixture(() => old.promise, decision(0, [step('a', 'append')], type('new')), text('Done.'))
+    f.pill.listen()
+    f.say('Start')
+    await until(() => f.requests.length === 1)
+    f.say('And continue')
+    const late = f.emit
+    if (interruption === 'mouse') f.take()
+    else if (interruption === 'recognition error') f.emit('error', 'Connection lost')
+    else f.emit('partial', 'Stop!')
+    expect(f.state.handsFree).toBeFalse()
+    await f.settled()
+    expect(f.state.phase).toBe(interruption === 'mouse' ? 'takeover' : 'paused')
+    f.input.push('manual')
+    const manual = f.image()
+    f.pill.listen()
+    late('final', 'late words')
+    f.say('Preserve my edit')
+    old.resolve(decision(0, [step('bad', 'obsolete')], type('obsolete')))
+    expect(f.requests).toHaveLength(1)
+    await f.pill.resume()
+    await f.settled()
+    expect(JSON.stringify(f.requests[1]!.body.input)).toContain(manual)
+    expect(f.input).toEqual(['manual', 'new'])
+    expect(f.pill.snapshot!.instructions.map(i => i.text)).toEqual(['Start', 'And continue', 'Preserve my edit'])
+    f.say('stop.')
+    expect(f.state.phase).toBe('paused')
+    f.pill.stop()
+    expect(f.pill.snapshot?.status).toBe('stopped')
+  })
+}
+
+test('review, preflight cancellation, and late speech cannot start a task', async () => {
+  const f = fixture()
+  f.pill.reviewVoice(true)
+  f.pill.listen()
+  expect(f.state.handsFree).toBeFalse()
+  f.pill.reviewVoice(false)
+  const gate = Promise.withResolvers<boolean>()
+  f.control.check = () => gate.promise
+  f.pill.listen()
+  f.say('Try')
+  f.say('Again')
+  f.pill.endListening()
+  gate.resolve(true)
+  f.emit('final', 'Late')
+  await Bun.sleep(10)
+  expect(f.requests).toHaveLength(0)
+  expect(f.state).toMatchObject({ handsFree: false, busy: false, active: false })
+})
+
+test('no stale completion after a burst and no dispatch without a current plan', async () => {
+  const first = Promise.withResolvers<Response>()
+  const f = fixture(() => first.promise, call(computer, { actions: [type('rejected')] }),
+    decision(0, [step('a', 'latest')], type('only once')), text('Current'))
+  f.pill.listen()
+  f.say('Start')
+  await until(() => f.requests.length === 1)
+  for (let i = 0; i < 30; i++) f.say('Addition ' + i)
+  first.resolve(text('Obsolete completion'))
+  await f.settled()
+  expect(f.state.reply).toBe('Current')
+  expect(f.requests).toHaveLength(4)
+  expect(f.pill.snapshot!.instructions).toHaveLength(31)
+  expect(f.events.filter(e => e === 'open')).toHaveLength(1)
+  expect(f.input).toEqual(['only once'])
+  f.pill.stop()
+})
+
+test('stop during preflight keeps confirmed instructions and invalidates the pending focus check', async () => {
+  const gate = Promise.withResolvers<boolean>()
+  const f = fixture(text('Resumed'))
+  f.control.check = () => gate.promise
+  f.pill.listen()
+  f.say('Start')
+  await until(() => f.events.includes('check'))
+  f.say('Add a title')
+  f.say('Stop!')
+  gate.resolve(true)
+  await Bun.sleep(5)
+  expect(f.pill.snapshot?.instructions.map(i => i.text)).toEqual(['Start', 'Add a title'])
+  expect(f.state).toMatchObject({ phase: 'paused', busy: false, handsFree: false })
+  expect(f.requests).toHaveLength(0)
+  f.pill.listen()
+  const second = Promise.withResolvers<boolean>()
+  f.control.check = () => second.promise
+  const resuming = f.pill.resume()
+  f.say('pause')
+  second.resolve(true)
+  await resuming
+  expect(f.requests).toHaveLength(0)
+  f.control.check = async () => true
+  await f.pill.resume()
+  await f.settled()
+  expect(f.state).toMatchObject({ reply: 'Resumed', handsFree: false })
+})
+
+test('turns during desktop close wait for exclusive access and obsolete text stays hidden', async () => {
+  const gate = Promise.withResolvers<void>()
+  const f = fixture(text('Old answer'), text('Current answer'))
+  f.control.close = () => gate.promise
+  f.pill.listen()
+  f.say('Start')
+  await until(() => f.events.includes('close'))
+  f.say('Also this')
+  expect(f.events.filter(e => e === 'open')).toHaveLength(1)
+  gate.resolve()
+  await f.settled()
+  expect(f.state.reply).toBe('Current answer')
+  expect(f.events.filter(e => e === 'open' || e === 'close')).toEqual(['open', 'close', 'open', 'close'])
+  expect(JSON.stringify(f.requests[1]!.body.input)).toContain('Also this')
+  f.pill.stop()
+})
+
+test('answering a question rechecks access, and loss of scope blocks the next queued decision', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const f = fixture(call('mcp__task__ask_user', { question: 'Which shape?' }), () => pending.promise)
+  f.pill.listen()
+  f.say('Draw it')
+  await f.settled()
+  expect(f.state.question).toBe('Which shape?')
+  f.say('A square')
+  await until(() => f.requests.length === 2)
+  expect(f.pill.snapshot!.instructions.at(-1)).toMatchObject({ kind: 'answer', question: 'Which shape?', text: 'A square' })
+  f.control.target = false
+  f.say('Use red')
+  pending.resolve(decision(0, [step('a', 'Draw')], type('obsolete')))
+  await f.settled()
+  expect(f.input).toEqual([])
+  expect(f.state).toMatchObject({ phase: 'paused', handsFree: false })
+  expect(f.requests).toHaveLength(2)
+})
+
+test('terminal Stop invalidates a pending decision and all future input for its task', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const f = fixture(() => pending.promise)
+  f.pill.listen()
+  f.say('Draw')
+  await until(() => f.requests.length === 1)
+  f.say('Make it red')
+  f.pill.stop()
+  pending.resolve(decision(0, [step('a', 'Draw')], type('obsolete')))
+  f.say('Late')
+  await f.pill.resume()
+  await f.settled()
+  expect(f.pill.snapshot).toMatchObject({ status: 'stopped', progress: [] })
+  expect(f.pill.snapshot!.instructions).toHaveLength(2)
+  expect(f.requests).toHaveLength(1)
+  expect(f.input).toEqual([])
+  expect(f.state.handsFree).toBeFalse()
+})
+
+test('hands-free diagnostics omit speech drafts, direct transcripts and plan arguments', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  const f = fixture(call(planName, { version: 0, steps: [step('a', 'private goal')] }), text('Done'))
+  f.control.diagnostics = log
+  f.pill.listen()
+  f.emit('partial', 'private draft')
+  f.say('private instruction')
+  await f.settled()
+  f.pill.endListening()
+  await log.flush()
+  const events = await Bun.file(log.directory + '/events.jsonl').text()
+  expect(events).toContain('mcp__plan__update_plan')
+  expect(events).not.toContain('private')
+  expect(JSON.stringify(f.requests[1]!.body.input)).toContain('private goal')
+})

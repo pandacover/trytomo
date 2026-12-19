@@ -28,15 +28,19 @@ async function electronHost() {
     webContents = Object.assign(new EventEmitter(), {
       mainFrame: { url: '' },
       resumeId: undefined as number | undefined,
+      capture: [] as [string, number][],
+      isDestroyed: () => false,
       setWindowOpenHandler() {},
-      send(channel: string, value: { resumeId?: number }) {
-        if (channel === 'state') this.resumeId = value.resumeId
+      send(channel: string, value: { resumeId?: number } | string, token: number) {
+        if (channel === 'state' && typeof value !== 'string') this.resumeId = value.resumeId
+        if (channel === 'capture' && typeof value === 'string') this.capture.push([value, token])
       },
       session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} }
     })
     constructor() { super(); windows.push(this) }
     setBounds({ width, height }: { width: number, height: number }) { this.sizes.push([width, height]) }
     isVisible() { return this.visible }
+    isFocused() { return this.focused }
     isMinimized() { return this.minimized }
     restore() { this.minimized = false }
     show() { this.visible = true }
@@ -50,7 +54,7 @@ async function electronHost() {
     loadFile(file: string) { this.webContents.mainFrame.url = pathToFileURL(file).href }
   }
   const bounds = { x: 0, y: 0, width: 1200, height: 800 }
-  type Item = { label: string, enabled?: boolean, click(): void }
+  type Item = { label: string, enabled?: boolean, submenu?: Item[], click(item?: { checked: boolean }): void }
   let menu: Item[] = []
   const electron = {
     BrowserWindow, ipcMain: new EventEmitter(), powerMonitor: new EventEmitter(),
@@ -78,8 +82,92 @@ async function electronHost() {
     pill.webContents.emit('context-menu')
     return menu.find(x => x.label === label)!
   }
-  return { pill, overlay, show, item, actions, host, timers, windows, ipcMain: electron.ipcMain }
+  return { pill, overlay, show, item, actions, host, timers, windows, ipcMain: electron.ipcMain, helper }
 }
+
+test('only fresh native consent and host acceptance open hands-free, and End mic cancels locally', async () => {
+  const { pill, show, item, actions, ipcMain, host, helper } = await electronHost()
+  const sender = pill.webContents
+  const click = (action: string) => ipcMain.emit('action', { sender, senderFrame: sender.mainFrame }, action)
+  const choose = () => item('Hands-free').submenu!.find(x => x.label === 'Start listening')!
+  const ready = { shortcut: 'F8', canListen: true }
+  show('idle', ready)
+  click('listen')
+  host.emit('message', { capture: 'listen', token: 1 })
+  expect(sender.capture).toEqual([])
+  expect(actions).toEqual(['drained'])
+  const old = choose()
+  show('idle', ready)
+  old.click()
+  expect(actions).toEqual(['drained'])
+  item('Review voice before sending').click({ checked: true })
+  expect(item('Hands-free requires review off').enabled).toBe(false)
+  item('Review voice before sending').click({ checked: false })
+  choose().click()
+  const live = { shortcut: 'F8', handsFree: true }
+  show('idle', live)
+  click('end-listening')
+  host.emit('message', { capture: 'listen', token: 2 })
+  expect(sender.capture).toEqual([])
+  expect(actions.slice(-3)).toEqual(['listen', 'end-listening', 'drained'])
+  show('idle', ready)
+  choose().click()
+  host.emit('message', { capture: 'listen', token: 3 })
+  show('idle', live)
+  for (const event of ['down', 'up', 'clear', 'cancel']) helper.stdout.write(JSON.stringify({ event }) + '\n')
+  await Bun.sleep(0)
+  expect(item('Review voice before sending').enabled).toBe(false)
+  expect(sender.capture).toEqual([['start', 3]])
+  click('end-listening')
+  expect(sender.capture.at(-1)).toEqual(['cancel', 3])
+  expect(actions.slice(-2)).toEqual(['listen', 'end-listening'])
+})
+
+test('hands-free has stable Resume controls and pauses on physical mouse input during startup', async () => {
+  const { pill, show, item, actions, host, helper } = await electronHost()
+  const commands: string[] = []
+  helper.stdin.on('data', chunk => {
+    const { id, command } = JSON.parse(chunk)
+    commands.push(command)
+    helper.stdout.write(JSON.stringify({ id, ok: true }) + '\n')
+  })
+  show('takeover', { shortcut: 'F8', canListen: true })
+  item('Hands-free').submenu!.at(-1)!.click()
+  host.emit('message', { capture: 'listen', token: 4 })
+  const live = { shortcut: 'F8', handsFree: true }
+  show('takeover', live)
+  const resume = item('Resume')
+  show('takeover', { ...live, levels: [.1] })
+  resume.click()
+  show('takeover', { ...live, busy: true })
+  show('working', { ...live, busy: true })
+  await Bun.sleep(0)
+  helper.stdout.write('{"event":"mouse"}\n')
+  await Bun.sleep(0)
+  show('paused', { shortcut: 'F8' })
+  await Bun.sleep(0)
+  expect(actions).toEqual(['listen', 'resume', 'pause'])
+  expect(commands.filter(command => command.endsWith('mouse'))).toEqual(['watch-mouse', 'unwatch-mouse'])
+  expect(pill.sizes).toEqual([[70, 46], [280, 46], [70, 46]])
+  expect(pill.webContents.capture).toEqual([['start', 4], ['cancel', 4]])
+})
+
+test('unavailable mouse monitoring pauses hands-free before the target check', async () => {
+  const { show, item, actions, host, helper } = await electronHost()
+  const order: string[] = []
+  helper.stdin.on('data', chunk => {
+    const { id, command } = JSON.parse(chunk)
+    if (command === 'check') order.push(...actions, command)
+    helper.stdout.write(JSON.stringify({ id, ok: command !== 'watch-mouse' }) + '\n')
+  })
+  show('idle', { shortcut: 'F8', canListen: true })
+  item('Hands-free').submenu!.at(-1)!.click()
+  host.emit('message', { capture: 'listen', token: 5 })
+  show('idle', { shortcut: 'F8', handsFree: true, busy: true })
+  host.emit('message', { command: 'check', id: 2 })
+  await Bun.sleep(0)
+  expect(order).toEqual(['listen', 'pause', 'check'])
+})
 
 test('Electron keeps passive bounds, hides empty captions once and rejects stale Resume clicks', async () => {
   const { pill, overlay, show, item, actions, timers } = await electronHost()
@@ -258,6 +346,36 @@ test('voice frames and release reach the recognizer through JSON IPC', async () 
     cancel() { events.push('cancel') }
   }))
   expect(events).toEqual(['audio 2', 'end', 'cancel'])
+})
+
+test('hands-free IPC opens a continuous stream and End mic discards partials and late input', async () => {
+  const events: string[] = []
+  await fixture(`
+    let stage = 0
+    process.on('message', ({ state, capture, token }) => {
+      if (stage === 0 && state?.canListen) {
+        stage++
+        process.send({ action: 'listen' })
+      } else if (stage === 1 && capture === 'listen') {
+        stage++
+        process.send({ action: 'pcm', token, data: 'AQA=' })
+      } else if (stage === 2 && state?.handsFree && state.levels.length && !state.transcript) {
+        stage++
+        process.send({ action: 'end-listening' })
+      } else if (stage === 3 && capture === 'cancel') {
+        stage++
+        process.send({ action: 'pcm', token, data: 'AQA=' })
+      } else if (stage === 4 && state?.canListen && !state.handsFree && !state.transcript) {
+        process.send({ action: 'quit' })
+      }
+    })
+    process.send({ action: 'ready' })
+  `, (emit, continuous) => ({
+    audio() { events.push(continuous ? 'continuous' : 'manual'); emit('partial', 'unfinished') },
+    end() { events.push('end') },
+    cancel() { events.push('cancel'); emit('final', 'late') }
+  }))
+  expect(events).toEqual(['continuous', 'cancel'])
 })
 
 // Exercise the second helper, opened only after submission. Run this test

@@ -25,7 +25,19 @@ public static class TomoPill
             this.available = available;
         }
 
+        // Bridge the gap between queued speech and desktop helper startup.
+        public bool WatchMouse;
+        public void Mouse(int flags) {
+            if ((flags & 1) != 0) return; // LLMHF_INJECTED
+            if (WatchMouse) {
+                WatchMouse = false;
+                emit("mouse", null);
+            }
+            Cancel();
+        }
+
         public void Reset() {
+            WatchMouse = false;
             Done();
             first = null;
             ctrl = alt = escape = f8 = releasing = false;
@@ -217,7 +229,7 @@ public static class TomoPill
                 return CallNextHookEx(IntPtr.Zero, code, message, data);
             };
             Hook mouse = (code, message, data) => {
-                if (code >= 0 && (Marshal.ReadInt32(data, 12) & 1) == 0) shortcut.Cancel();
+                if (code >= 0) shortcut.Mouse(Marshal.ReadInt32(data, 12));
                 return CallNextHookEx(IntPtr.Zero, code, message, data);
             };
             IntPtr keys = IntPtr.Zero, clicks = IntPtr.Zero;
@@ -239,6 +251,10 @@ public static class TomoPill
                 shortcut.Reset();
             };
             Func<string, bool> dispatch = command => {
+                if (command == "watch-mouse" || command == "unwatch-mouse") {
+                    shortcut.WatchMouse = command == "watch-mouse" && clicks != IntPtr.Zero;
+                    return command == "unwatch-mouse" || shortcut.WatchMouse;
+                }
                 if (command == "voice-off") { disable(); return true; }
                 if (command != "voice-on") return Command(command, pill, shortcut);
                 if (mode == "off") return false;

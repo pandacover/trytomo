@@ -17,6 +17,8 @@ export type DesktopOperation = Action['kind'] | FieldRequest['kind']
 
 export interface ExecutionChecks {
   initialFrame?: Pick<Frame, 'width' | 'height'>
+  onRefresh?(replace: (frame: Pick<Frame, 'width' | 'height'>) => void): void
+  checkPlan?(): void
   checkAccess(): void
   /** Only fixed codes. A dispatch without a result may have partially succeeded. */
   record(kind: DesktopOperation, outcome: 'dispatched' | 'sent' | Verification['outcome'] | FieldResult['status'],
@@ -124,6 +126,10 @@ export const computerTools = (
   // Desktop calls are dispatched serially after permission checks.
   let permittedCallId: string | undefined
   let binding: string | undefined
+  checks?.onRefresh?.(current => {
+    binding = undefined
+    frame = current
+  })
   const fieldSchemas = new Map<string, z.ZodType>([
     ['inspect_field', inspectField], ['inspect_field_at', inspectFieldAt], ['write_field', writeField]
   ])
@@ -155,6 +161,7 @@ export const computerTools = (
     const tool = kind === 'write_field' ? kind : 'computer'
     checkAccess(tool)
     if (!checks) return
+    checks.checkPlan?.()
     checks.record(kind, 'dispatched')
     requireAccess(tool)
   }

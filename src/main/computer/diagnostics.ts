@@ -56,6 +56,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   let lastEvent: RunEvent['event'] | undefined
   let lastAt = 0
   const tools = new Map<string, number>()
+  const plans = new Set<string>()
 
   // Preserve order without making desktop dispatch or Stop wait for disk I/O.
   const enqueue = (write: () => Promise<void>) => {
@@ -80,6 +81,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       turn = request = 0
       requestedAt = elapsedMs
       tools.clear()
+      plans.clear()
     }
     if (event.event === 'desktop.observe') {
       const { width, height, data, mimeType } = event.frame
@@ -92,6 +94,13 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       turn = event.turn
       requestedAt = elapsedMs
     }
+    if (event.event === 'model.response' && event.calls.some(call => call.name === 'mcp__plan__update_plan')) {
+      entry = { ...event, calls: event.calls.map(call => {
+        if (call.name !== 'mcp__plan__update_plan') return call
+        plans.add(call.id)
+        return { ...call, input: '[hidden]' }
+      }) }
+    }
     if (event.event === 'model.request') {
       request++
       requestedAt = elapsedMs
@@ -103,7 +112,8 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       const start = tools.get(event.callId)
       if (start !== undefined) durationMs = elapsedMs - start
       tools.delete(event.callId)
-      const content = typeof event.content === 'string' ? event.content : event.content.map(block => {
+      // Invalid arguments can also be quoted by schema validation errors.
+      const content = plans.delete(event.callId) ? '[hidden]' : typeof event.content === 'string' ? event.content : event.content.map(block => {
         if (block.type === 'text') return block.text
         if (block.type !== 'image') return '[document omitted]'
         return { screenshot: screenshot(block.source.data, block.source.media_type) }

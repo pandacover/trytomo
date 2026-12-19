@@ -21,8 +21,9 @@ Local diagnostics save submitted text, replies and screenshots unencrypted until
 Pass --no-diagnostics to disable logging for this launch.
 Right-click the logo for Accounts to sign in with ChatGPT or set up ElevenLabs.
 Enable voice there or use --voice with a saved key or ELEVENLABS_API_KEY.
-Push-to-talk streams audio to ElevenLabs (usage may be billed). TOMO_VOICE_KEYTERMS
-sends comma-separated vocabulary hints at additional cost.
+Push-to-talk and optional hands-free sessions stream audio to ElevenLabs.
+Hands-free includes silence and submits recognized turns automatically. Usage may be billed.
+TOMO_VOICE_KEYTERMS sends comma-separated vocabulary hints at additional cost.
 Right-click for voice review or Quit, or press Ctrl+C here. See README for setup.`
 
 // Windows Electron can print a blank line before main runs and expose stdin
@@ -43,7 +44,7 @@ const token = z.int().positive()
 const response = z.union([
   z.strictObject({ id: token, ok: z.boolean() }),
   z.strictObject({ action: z.enum(['ready', 'up', 'clear', 'edit', 'cancel', 'cancel-voice',
-    'review-on', 'review-off', 'pause', 'resume', 'stop']) }),
+    'review-on', 'review-off', 'listen', 'end-listening', 'pause', 'resume', 'stop']) }),
   z.strictObject({ action: z.enum(['down', 'quit']), text: z.string().optional() }),
   z.strictObject({ action: z.enum(['draft', 'submit']), text: z.string() }),
   z.strictObject({ action: z.enum(['accounts-open', 'accounts-close', 'shortcut-error']) }),
@@ -58,8 +59,8 @@ async function launch(options: AccountOptions, dir: string, input: boolean,
   electron: string, keyterms: string[], mode: string, diagnostics?: Diagnostics) {
   const { signal } = options
   let accounts: Accounts
-  // Read the current key on the first frame of each accepted hold.
-  const recognize: Recognize = emit => new Scribe(accounts.speechKey!, emit, { keyterms })
+  // Read the current key on the first frame of each accepted capture.
+  const recognize: Recognize = (emit, continuous) => new Scribe(accounts.speechKey!, emit, { keyterms, continuous })
   signal.throwIfAborted()
   const mac = process.platform === 'darwin'
   const shortcut = mode === 'f8' ? 'F8' : mac ? 'Control + Option' : 'Ctrl + Alt'
@@ -190,6 +191,8 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
       case 'pcm': return voice?.receive(message.action, message.token, message.data)
       case 'drained': return voice?.receive(message.action, message.token)
       case 'mic-error': return voice?.receive(message.action, message.token, message.text)
+      case 'listen': if (voice) pill.listen(); return
+      case 'end-listening': return pill.endListening()
       case 'down': return pill.begin(true, message.text)
       case 'up': return pill.release()
       case 'clear': return pill.keysClear()

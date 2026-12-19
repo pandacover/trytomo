@@ -7,7 +7,7 @@ contextBridge.exposeInMainWorld('tomo', {
 })
 
 // Capture stays in the isolated preload. The page has no microphone controls
-// or access to audio bytes. The main process authorizes one physical hold.
+// or access to audio bytes. Main authorizes each hold or listening session.
 if (process.argv.includes('--pill')) {
   let current
 
