@@ -14,7 +14,8 @@ type RunEvent = QueryDiagnostic
   | { event: 'computer.validation'; callId: string; status: 'accepted' }
   | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)
   | { event: 'run.start'; instruction: string; model: string; permissions: Permissions; desktop: string;
-      taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example'; reconnectIdle?: boolean }
+      taskId?: string; version?: number; attempt?: number; planPrompt?: 'baseline' | 'example'; reconnectIdle?: boolean
+      planAction?: boolean; planReply?: boolean }
   | { event: 'decision.invalidate'; previous: number; version: number }
   | { event: 'desktop.access_lost' }
   | { event: 'desktop.release'; outcome: 'posted' | 'failed'; nativeStopToReleaseMs: number | null }
@@ -115,7 +116,10 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       entry = { ...event, calls: event.calls.map(call => {
         if (call.name !== 'mcp__plan__update_plan') return call
         plans.add(call.id)
-        return { ...call, input: '[hidden]' }
+        const proposal = call.input && typeof call.input === 'object' ? call.input : {}
+        return { ...call, input: '[hidden]',
+          ...(Object.hasOwn(proposal, 'computer') && { computer: true }),
+          ...(Object.hasOwn(proposal, 'reply') && { reply: true }) }
       }) }
     }
     if (event.event === 'model.request') {
@@ -128,7 +132,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     if (event.event === 'model.end') inFlight = false
     if (event.event === 'model.stream' || event.event === 'model.response' || event.event === 'model.retry' || event.event === 'model.error')
       durationMs = elapsedMs - requestedAt
-    if (event.event === 'tool.start') tools.set(event.callId, elapsedMs)
+    if (event.event === 'tool.start' && !tools.has(event.callId)) tools.set(event.callId, elapsedMs)
     if (event.event === 'tool.result') {
       const start = tools.get(event.callId)
       if (start !== undefined) durationMs = elapsedMs - start

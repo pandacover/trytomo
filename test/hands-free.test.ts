@@ -107,6 +107,44 @@ function decision(version: number, steps: ReturnType<typeof step>[], ...actions:
   ])
 }
 
+test('hands-free launch switches independently enable combined decisions without requiring diagnostics', async () => {
+  const setFlags = (action?: string, reply?: string) => {
+    if (action === undefined) delete process.env.TOMO_PLAN_ACTION
+    else process.env.TOMO_PLAN_ACTION = action
+    if (reply === undefined) delete process.env.TOMO_PLAN_REPLY
+    else process.env.TOMO_PLAN_REPLY = reply
+  }
+  const { TOMO_PLAN_ACTION, TOMO_PLAN_REPLY } = process.env
+  try {
+    for (const [a, r] of [[undefined, undefined], ['1', '0'], ['true', '1'], ['1', '1']] as const) {
+      setFlags(a, r)
+      const action = a === '1'
+      const reply = r === '1'
+      const mark = step('box', 'blue box')
+      const plan = { version: 0, steps: [mark] }
+      const done = { version: 1, steps: [{ ...mark, status: 'done' }] }
+      const draw = { actions: [type('blue box')] }
+      const f = fixture(
+        ...(action ? [call(planName, { ...plan, computer: draw })] : [call(planName, plan), call(computer, draw)]),
+        ...(reply ? [call(planName, { ...done, reply: 'Box visible.' })] : [call(planName, done), text('Box visible.')])
+      )
+      f.pill.listen()
+      f.say('Draw a blue box')
+      await f.settled()
+      const schema = f.requests[0]!.body.tools.find((t: { name: string }) => t.name === planName).parameters
+      expect('computer' in schema.properties).toBe(action)
+      expect('reply' in schema.properties).toBe(reply)
+      expect(f.input).toEqual(['blue box'])
+      expect(f.state.reply).toBe('Box visible.')
+      expect(f.pill.snapshot).toMatchObject({ status: 'returned', plan: { version: 2 } })
+      expect(f.requests).toHaveLength(4 - Number(action) - Number(reply))
+      f.pill.endListening()
+    }
+  } finally {
+    setFlags(TOMO_PLAN_ACTION, TOMO_PLAN_REPLY)
+  }
+})
+
 // The scripted provider operates a tiny simulated drawing console. The real
 // runtime owns turn ordering, tool validation, permissions and delivery.
 test('related speech revises a drawing before dispatch, during a batch and after a reply', async () => {

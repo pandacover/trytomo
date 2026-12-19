@@ -10,9 +10,9 @@ import {
 } from './desktop'
 import { canResolveField, fieldResult, fillField, inspectField, inspectFieldAt, writeField, type FieldRequest, type FieldResult } from './fields'
 import type { Diagnostics } from './diagnostics'
-import { inputSchema, type Input } from './inputs'
+import { computerBatch, type Input } from './inputs'
 import { parseShortcut } from './keys'
-import { PixelError, planPath } from './paths'
+import { PixelError, planPath, strokeExample } from './paths'
 import { schemaFeedback, type ValidationFeedback } from './validation'
 
 export type DesktopOperation = Action['kind'] | FieldRequest['kind']
@@ -53,7 +53,7 @@ Use expect.mode "same" to require the original window. For an intentional switch
 Identify the focused control by expect.focus (exact accessible name) or role, with editable, focused, selected or enabled as needed. Before typing, confirm the intended editable field. The control must be enabled and focused. Never continue into a secure field. Use value only for exact non-sensitive text with focus or role "text_field". For example, in an empty Notes field, type cats with expect {focus: "Notes", value: "cats"} then press ${platform === 'macos' ? 'Cmd' : 'Ctrl'}+A in the same array.
 Use expect {mode: "observe"} alone to stop after an input and inspect the screenshot before a decision, an uncertain transition or a new pixel target. Any remaining inputs are skipped. Only the first action can use coordinates.
 Every pointer_path action requires its own mode and paths. Use "move" to hover or "drag" to hold the left button along each path and release between paths. The pointer goes directly to each starting point. For example, with a drawing tool selected, these computer arguments draw one stroke.
-{"actions":[{"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120],[180,140]]}]}]}
+${strokeExample}
 Use [x,y] pairs from the latest screenshot. Omit duration_ms for automatic timing unless a task needs a specific duration.${planning ? ' Past actions are abbreviated in history. Supply all required fields each time.' : ''}
 Use press_keys for one key or shortcut and type_text for literal text.
 For drawing, first confirm the canvas and selected tool in the screenshot. ${planning
@@ -177,9 +177,9 @@ export const computerTools = (
   }
 
   function rejection(callId: string | undefined, feedback: ValidationFeedback) {
-    const { message, category, actionIndex, kind, path } = feedback
+    const { message, category, reason, actionIndex, kind, path } = feedback
     if (planning && callId) diagnostics?.record({
-      event: 'computer.validation', callId, status: 'rejected', category, actionIndex, kind, path
+      event: 'computer.validation', callId, status: 'rejected', category, reason, actionIndex, kind, path
     })
     return message + ' No inputs sent.' +
       (planning ? ' If the plan is current and input is authorized, send only the corrected computer call.' : '')
@@ -368,7 +368,8 @@ export const computerTools = (
         break
       }
     }
-    const result = { content, isError: failed, _meta: { 'tomo/replan': true } }
+    // An explicit observe can succeed while leaving later inputs unsent.
+    const result = { content, isError: failed, _meta: { 'tomo/replan': true, 'tomo/skipped': attempted < plan.length } }
     return attempted ? withScreenshot(result) : result
   }
 
@@ -409,7 +410,7 @@ export const computerTools = (
         { for_field: z.boolean().optional().describe('Set true to prepare for inspect_field_at.') },
         args => capture(args.for_field))
     : tool('look_at_screen', 'Capture the current screen.', {}, () => capture())
-  const batch = z.strictObject({ actions: z.array(inputSchema(desktop.platform)).min(1) })
+  const batch = computerBatch(desktop.platform)
   const tools = [
     ...fieldTools, look,
     tool('computer', 'Execute one or more inputs in order. Include expect on each intermediate action. Returns a fresh screenshot.',

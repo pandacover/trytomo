@@ -29,7 +29,7 @@ function decision(turn: number, script: Script): Item {
 }
 
 type Request = Extract<QueryDiagnostic, { event: 'model.request' }>
-async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect') {
+async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect', planAction = false) {
   const stress = script === 'observations'
   const task = new Task(stress ? 'Draw a line' : 'Draw five lines', true)
   task.begin()
@@ -45,12 +45,15 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect') 
   const denials: string[] = []
   const contexts: Item[][] = []
   const wireBytes: number[] = []
+  let firstRequest: Record<string, any> | undefined
   const previous: (string | undefined)[] = []
   let prefix: Item[] = []
   const closed = Promise.withResolvers<void>()
   function respond(payload: string) {
     wireBytes.push(Buffer.byteLength(payload))
-    const { input, previous_response_id } = JSON.parse(payload)
+    const body = JSON.parse(payload)
+    firstRequest ??= body
+    const { input, previous_response_id } = body
     previous.push(previous_response_id)
     // Rebuild exactly what a provider would see, including any unmasked output
     // inherited through a response ID. The full replay is our context oracle.
@@ -58,6 +61,13 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect') 
     const turn = contexts.push(context)
     if (stress && turn === 5) guide('Leave the line alone')
     const output = [decision(turn, script)]
+    if (planAction && turn === 1) {
+      // An invalid nested proposal leaves the accepted plan current. Its
+      // private argument must never reappear through previous_response_id.
+      const args = JSON.parse(String(output[0]!.arguments))
+      args.computer = { actions: [{ kind: 'pointer_path', mode: 'drag', paths: 'hidden-value' }] }
+      output[0]!.arguments = JSON.stringify(args)
+    }
     prefix = [...context, ...output]
     return { type: 'response.completed', response: { id: 'response-' + turn, output } }
   }
@@ -79,7 +89,7 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect') 
     signal: AbortSignal.timeout(4000), sessionId: 'fixture', messageId: 'fixture',
     async step() {}, async attach() {}
   }
-  const plan = planTool(task, () => {})(ctx)
+  const plan = planTool(task, () => {}, true, { platform: 'windows', planAction, planReply: false })(ctx)
   const computer = computerTools({
     platform: 'windows', async close() {},
     async perform(action) {
@@ -107,7 +117,7 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect') 
       },
       systemPrompt: { type: 'custom', prompt: plan.instructions + computer.instructions },
       steering: {
-        changed: () => version !== task.version, invalidated: () => revision.signal,
+        planAction, changed: () => version !== task.version, invalidated: () => revision.signal,
         workingPlan: () => task.workingPlan(), answer() {},
         async refresh() {
           version = task.version
@@ -124,13 +134,13 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect') 
     expect(messages.at(-1)).toMatchObject({ subtype: 'success', result: 'Finished' })
     expect(task.snapshot.plan?.version).toBe(2)
     expect(task.snapshot.progress.map(p => [p.kind, p.outcome])).toEqual(Array(stress ? 1 : 5).fill(['pointer_path', 'sent']))
-    expect(denials).toEqual(stress ? [] : ['call-4', 'call-7'])
+    expect(denials).toEqual(stress ? [] : [...(planAction ? ['call-1'] : []), 'call-4', 'call-7'])
     expect(requests.some(r => 'imageCallIds' in r)).toBe(false)
     expect(requests.flatMap((r, i) => r.contextRefreshed ? [i + 1] : [])).toEqual(stress ? [5, 6] : [])
     expect(requests.map(r => r.payloadBytes)).toEqual(wireBytes)
     expect(previous).toEqual(requests.map((r, i) => r.incremental ? 'response-' + i : undefined))
     return {
-      contexts, requests,
+      contexts, requests, firstRequest: firstRequest!,
       summary: { script, policy, requests: requests.length, websocket: requests.filter(r => r.transport === 'websocket').length,
         incremental: requests.filter(r => r.incremental).length, bytes: wireBytes.reduce((a, b) => a + b, 0) }
     }
@@ -138,6 +148,21 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect') 
     await server.stop(true)
   }
 }
+
+test('the WebSocket request carries the same required paths in both tools and an unabridged example', async () => {
+  const { firstRequest: body, contexts } = await trial('drawing', 'baseline', true)
+  expect(JSON.stringify(contexts)).not.toContain('hidden-value')
+  expect(contexts[1]!.at(-1)!.output).toContain('Wrong type for actions[0].paths')
+  expect(body.type).toBe('response.create')
+  const schema = (name: string) => body.tools.find((t: { name: string }) => t.name === name).parameters
+  const actions = schema('mcp__computer__computer').properties.actions
+  expect(schema('mcp__plan__update_plan').properties.computer.properties.actions).toEqual(actions)
+  const stroke = actions.items.oneOf.find((v: { properties: { kind: { const: string } } }) =>
+    v.properties.kind.const === 'pointer_path')
+  expect(stroke.required).toEqual(['kind', 'mode', 'paths'])
+  const example = body.instructions.match(/^\{.*"pointer_path".*\}$/m)?.[0]
+  expect(JSON.parse(example).actions[0]).toMatchObject({ mode: 'drag', paths: [{ points: expect.any(Array) }] })
+})
 
 async function compare(script: Script) {
   const full = await trial(script, 'full')

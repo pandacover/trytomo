@@ -27,6 +27,19 @@ test('identify a missing drag coordinate without echoing this action or its vali
   expect(result.message).not.toContain('879')
 })
 
+test('missing paths and present non-arrays use distinct safe reasons and a complete correction', () => {
+  const stroke = { kind: 'pointer_path', mode: 'drag' }
+  for (const paths of [undefined, null, secret, { points: [[1, 2], [3, secret]] }]) {
+    const result = feedback({ actions: [paths === undefined ? stroke : { ...stroke, paths }] })
+    expect(result).toMatchObject({ category: 'invalid_type', path: 'actions[0].paths',
+      reason: paths === undefined ? 'missing' : 'wrong_type' })
+    expect(result.message).toContain((paths === undefined ? 'Missing' : 'Wrong type for') + ' actions[0].paths')
+    expect(result.message).toContain('array')
+    const correction = JSON.parse(result.message.slice(result.message.indexOf('{"actions"')))
+    expect(batch.parse(correction)).toMatchObject({ actions: [{ ...stroke, paths: [{ points: expect.any(Array) }] }] })
+  }
+})
+
 test('report a malformed waypoint, including a specific coordinate when the union identifies it', () => {
   for (const [point, suffix] of [[null, ''], [[1, 2, 3], ''], [[secret, 5], '[0]'], [{ x: 2, y: secret }, '.y'],
     [{ y: 2 }, '.x'], [[1, -2], '[1]'], [{ x: 2, y: 3, [secret]: true }, '']] as const) {

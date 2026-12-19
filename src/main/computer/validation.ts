@@ -1,6 +1,7 @@
 import type { z } from 'zod'
 import { expectation } from './desktop'
 import { inputSchema, type Input } from './inputs'
+import { strokeExample } from './paths'
 
 const actions = new Map(inputSchema().options.map(({ shape }) => [shape.kind.value, Object.keys(shape)]))
 const checks = Object.keys(expectation.shape)
@@ -32,7 +33,8 @@ function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.c
     if (field === 'duration_ms') return 'Use a positive integer in milliseconds or omit for automatic timing.'
     if (field === 'points') return 'Supply an array of at least two waypoints. ' + waypoint
     if (typeof field === 'number') return 'Supply a path object with points and optional duration_ms.'
-    return 'Supply a nonempty array of path objects with points and optional duration_ms.'
+    return 'Past pointer_path calls can hide paths. Supply paths as a nonempty array, even for one stroke. Put points inside each path object. ' +
+      'Choose pixels from the latest screenshot. This example shows one drag. ' + strokeExample
   }
   if (path[2] === 'expect') {
     switch (field) {
@@ -79,6 +81,7 @@ function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.c
 export interface ValidationFeedback {
   category: keyof typeof reasons | 'schema' | 'field_order' | 'pixel_order' | 'grouped_strokes' |
     'missing_check' | 'shortcut' | 'coordinates' | 'distinct_points' | 'missing_frame'
+  reason?: 'missing' | 'wrong_type'
   actionIndex?: number
   kind?: Input['kind']
   path?: string
@@ -120,7 +123,8 @@ export function schemaFeedback(input: unknown, error: z.ZodError): ValidationFee
     }
   }
   const label = actionIndex ? `Input ${actionIndex}${kind ? ' (' + kind + ')' : ''}. ` : ''
-  const reason = value === undefined ? 'Missing' : explanation
-  const message = `${label}${reason} ${name || 'computer arguments'}. ${advice(path, kind, issue, value)}`
-  return { category, actionIndex, kind, path: name || undefined, message }
+  const missing = value === undefined
+  const reason = category === 'invalid_type' ? (missing ? 'missing' : 'wrong_type') : undefined
+  const message = `${label}${missing ? 'Missing' : explanation} ${name || 'computer arguments'}. ${advice(path, kind, issue, value)}`
+  return { category, reason, actionIndex, kind, path: name || undefined, message }
 }

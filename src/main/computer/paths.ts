@@ -14,6 +14,9 @@ export const pointerPathSchema = z.strictObject({
   paths: z.array(path).min(1).describe('Paths in execution order.')
 })
 
+// A fixed example for instructions and corrections, never a previously submitted stroke.
+export const strokeExample = '{"actions":[{"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120],[180,140]]}]}]}'
+
 type Point = { x: number; y: number }
 const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y)
 

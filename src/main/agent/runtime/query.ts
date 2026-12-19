@@ -341,7 +341,14 @@ function reportedUsage(raw?: Record<string, unknown>) {
 function pairing(items: Item[]) {
   const calls = items.filter(i => i?.type === 'function_call')
   if (calls[0]?.name === 'mcp__plan__update_plan') {
-    if (calls.length === 1) return 'plan-only'
+    if (calls.length === 1) {
+      try {
+        const proposal = parseArgs(calls[0].arguments)
+        if (Object.hasOwn(proposal, 'computer')) return 'plan-action'
+        if (Object.hasOwn(proposal, 'reply')) return 'plan-reply'
+      } catch { return 'other' }
+      return 'plan-only'
+    }
     if (calls.length === 2 && calls[1]?.name === 'mcp__computer__computer') return 'plan-action'
   }
   return 'other'
@@ -355,6 +362,7 @@ interface CallOutcome {
   stopReason?: string
   replan?: boolean
   verified?: boolean
+  skippedInputs?: boolean
   loaded: ToolDef[]
 }
 
@@ -518,6 +526,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let response: unknown
     let replan = false
     let verified = false
+    let skippedInputs = false
     const hookFields = () => ({
       session_id: sessionId,
       tool_name: def.name,
@@ -549,6 +558,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         if (!server.external && (approval || server.name === 'computer' || server.name === 'browser')) {
           replan = approvalBoundary || r._meta?.['tomo/replan'] === true
           verified = r._meta?.['tomo/verified'] === true
+          skippedInputs = r._meta?.['tomo/skipped'] === true
         }
         blocks = blocksOfMcp(r)
         isError = r.isError === true
@@ -563,7 +573,41 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       return applyHooks(finish([{ type: 'text', text: `<tool_use_error>${error}</tool_use_error>` }], true), answers)
     }
     const answers = await runHooks({ ...hookFields(), hook_event_name: 'PostToolUse', tool_response: response })
-    return applyHooks(finish(blocks, isError, { loaded: loadedNow, replan, verified }), answers)
+    return applyHooks(finish(blocks, isError, { loaded: loadedNow, replan, verified, skippedInputs }), answers)
+  }
+
+  // One provider call and one output. Run each part through the same
+  // permission, cancellation and MCP paths as the standalone tools.
+  const callPlan = async (call: PlannedCall, skip: string | undefined, freshResult: boolean) => {
+    const { computer, reply, ...revision } = call.input
+    const steering = o.steering!
+    const callId = call.call_id
+    if (computer !== undefined && reply !== undefined)
+      skip ??= 'Choose either computer or reply. Never send a reply alongside an action.'
+    if (computer !== undefined && !steering.planAction)
+      skip ??= 'Use a separate computer call after update_plan.'
+    if (reply !== undefined) {
+      const answer = typeof reply === 'string' ? reply.trim() : ''
+      if (!skip && !(answer && freshResult && steering.canReply?.(revision)))
+        skip = 'Reply withheld. Use the current version, a fresh successful result image and only mark the last pending step done. Otherwise update the plan and reply separately.'
+      const result = await callTool({ ...call, input: revision }, skip)
+      const accepted = !result.block.is_error && !result.stop && !step.signal.aborted && !steering.changed()
+      o.onDiagnostic?.({ event: 'plan.reply', callId, status: accepted ? 'accepted' : 'rejected' })
+      return { result, answer: accepted ? answer : undefined }
+    }
+
+    const plan = await callTool({ ...call, input: revision }, skip)
+    if (skip || plan.block.is_error || plan.stop || plan.replan || step.signal.aborted || steering.changed())
+      return { result: plan }
+    const name = 'mcp__computer__computer'
+    const def = toolsNow().find(tool => tool.name === name)
+    // A non-object is invalid. Send an empty object through the ordinary
+    // strict batch validator for fixed, value-free correction instructions.
+    const input = computer && typeof computer === 'object' && !Array.isArray(computer)
+      ? computer as Record<string, unknown> : {}
+    const action = await callTool({ call_id: callId, name, def, input })
+    const content = [...plan.block.content, ...action.block.content]
+    return { result: { ...action, block: { ...action.block, content }, item: { ...action.item, output: outputOf(content) } } }
   }
 
   // Reconnect before a call if needed. Once sent, only read-only calls are safe to retry.
@@ -875,6 +919,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     const usage = usageOf()
     let turns = 0
     let lastText = ''
+    let freshResult = false
     const finish = (r: Parameters<typeof result>[0]) => out.push(result(r, turns, usage))
     const interruptedEnd = () => finish({ subtype: 'error_during_execution', is_error: true, result: '', errors: ['The reply was interrupted.'] })
     const failedCall = async (message: string, error: SDKAssistantMessageError) => {
@@ -908,6 +953,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (o.steering?.changed()) {
         const content = await o.steering.refresh()
         contextRefreshed = true
+        freshResult = false
         step.signal.throwIfAborted()
         o.onDiagnostic?.({ event: 'model.refresh', version: o.steering.version?.() })
         if (o.steering.changed()) continue
@@ -963,6 +1009,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       }
       if (interrupted) return interruptedEnd()
       // Save parallel results as they finish so a crash loses only unfinished work.
+      let combinedAnswer: string | undefined
       const outcomes: CallOutcome[] = []
       const save = (r: CallOutcome) => {
         o.onDiagnostic?.({
@@ -980,12 +1027,19 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         let stopped = false
         for (const c of call.calls) {
           const skip = stopped ? 'The reply stopped before this step.' : batch?.before(c)
-          if (o.steering && !stopped && !o.steering.changed() && c.name === 'mcp__computer__computer' &&
-              (batch?.invalidOrder || (!skip && c.invalid))) {
+          const plan = o.steering && c.name === 'mcp__plan__update_plan'
+          const nested = plan && Object.hasOwn(c.input, 'computer')
+          const reply = plan && Object.hasOwn(c.input, 'reply')
+          if (o.steering && !stopped && !o.steering.changed() && (c.name === 'mcp__computer__computer' || nested) &&
+              (batch?.invalidOrder || (nested && reply) || (!skip && c.invalid))) {
             o.onDiagnostic?.({ event: 'computer.validation', callId: c.call_id, status: 'rejected',
-              category: batch?.invalidOrder ? 'tool_order' : 'invalid_json' })
+              category: c.invalid && !batch?.invalidOrder ? 'invalid_json' : 'tool_order' })
           }
-          const outcome = save(await callTool(c, skip ?? c.invalid, batch?.deadline))
+          const execution = nested || reply
+            ? await callPlan(c, skip, freshResult)
+            : { result: await callTool(c, skip ?? c.invalid, batch?.deadline) }
+          if (execution.answer) combinedAnswer = execution.answer
+          const outcome = save(execution.result)
           outcomes.push(outcome)
           if (outcome.stop || step.signal.aborted) {
             if (!batch) break
@@ -995,10 +1049,16 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         }
       }
       if (userAbort.signal.aborted) throw abortError()
+      const last = outcomes.at(-1)
+      freshResult = !!last && !last.block.is_error && !last.skippedInputs && hasImage(last.item)
       const checkpoint = chain.at(-1)!.uuid
       await writer?.flush()
       out.push({ type: 'user', message: { role: 'user', content: outcomes.map((r) => r.block) }, parent_tool_use_id: null, uuid: checkpoint, session_id: sessionId })
       if (interrupted) return interruptedEnd()
+      if (combinedAnswer && o.steering && !o.steering.changed()) {
+        o.steering.answer(combinedAnswer)
+        return finish({ subtype: 'success', is_error: false, result: combinedAnswer })
+      }
       const stop = outcomes.find((r) => r.stop)
       if (stop) return finish({ subtype: 'success', is_error: false, result: stop.stopReason ?? lastText })
     }

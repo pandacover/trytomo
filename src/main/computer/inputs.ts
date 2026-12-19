@@ -26,3 +26,6 @@ export const inputSchema = (platform?: DesktopPlatform) => z.discriminatedUnion(
 ])
 
 export type Input = z.infer<ReturnType<typeof inputSchema>>
+
+export const computerBatch = (platform?: DesktopPlatform) =>
+  z.strictObject({ actions: z.array(inputSchema(platform)).min(1) })

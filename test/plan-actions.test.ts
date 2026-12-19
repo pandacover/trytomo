@@ -52,6 +52,29 @@ async function runLogged(f: ReturnType<typeof fixture>) {
   return { snapshot, rows, validation: rows.filter(row => row.event === 'computer.validation'), score: await scoreValidation(path) }
 }
 
+test('planned task options override launch flags across attempts and leave ordinary tasks unchanged', async () => {
+  const previous = process.env.TOMO_PLAN_ACTION
+  try {
+    process.env.TOMO_PLAN_ACTION = '1'
+    const f = fixture(text('Checking'), text('Checking again'), text('Ordinary'))
+    f.task = createComputerTask('Draw one line', { planning: true, planAction: false, planReply: true })
+    const { rows } = await runLogged(f)
+    expect(rows.find(r => r.event === 'run.start')).toMatchObject({ planAction: false, planReply: true })
+    await f.task.resume(f.request)
+    const ordinary = createComputerTask('Just look', { planAction: true, planReply: true })
+    await ordinary.start(f.request)
+    const plans = f.requests.map(({ body }) => body.tools.find((t: { name: string }) => t.name === update))
+    for (const plan of plans.slice(0, 2)) {
+      expect(plan.parameters.properties).toHaveProperty('reply')
+      expect(plan.parameters.properties).not.toHaveProperty('computer')
+    }
+    expect(plans[2]).toBeUndefined()
+  } finally {
+    if (previous === undefined) delete process.env.TOMO_PLAN_ACTION
+    else process.env.TOMO_PLAN_ACTION = previous
+  }
+})
+
 test('the worked example uses the actual tools, updates a prior plan and delivers only its first step', async () => {
   const box = { id: 'box', goal: 'Draw rectangle', status: 'pending' }
   const result = await run(call(update, { version: 0, steps: [box] }), ({ body }) => {
@@ -81,6 +104,50 @@ test('the drawing example dispatches a full stroke and planned history retains o
     expect(logged.calls[0].input).toEqual(masked)
   }
 })
+
+for (const planAction of [false, true]) {
+  test(`planned wire schema, stroke example and masked paths recovery (planAction=${planAction})`, async () => {
+    const stroke = { kind: 'pointer_path', mode: 'drag' }
+    const missing = input(stroke)
+    const first = planAction
+      ? call(update, { ...plan().args, computer: missing.args })
+      : calls([plan(), missing])
+    const f = fixture(first,
+      call(computer, { actions: [{ ...stroke, paths: { points: 'privatePaths' } }] }),
+      ({ body }) => call(computer, JSON.parse(body.instructions.match(/^\{.*"pointer_path".*\}$/m)?.[0] ?? '{}')),
+      text('Checking'))
+    f.task = createComputerTask('Draw one line', { planning: true, planAction })
+    const { snapshot, rows, validation } = await runLogged(f)
+    expect(snapshot.plan?.version).toBe(1)
+    expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
+    const { body } = f.requests[0]!
+    const schema = (name: string) => body.tools.find((t: { name: string }) => t.name === name).parameters
+    const ordinary = schema(computer)
+    const nested = schema(update).properties.computer
+    if (planAction) {
+      expect(schema(update).required).not.toContain('computer')
+      expect(nested.required).toContain('actions')
+      expect(nested.properties.actions).toEqual(ordinary.properties.actions)
+    } else expect(nested).toBeUndefined()
+    const path = ordinary.properties.actions.items.oneOf.find(
+      (v: { properties: { kind: { const: string } } }) => v.properties.kind.const === 'pointer_path')
+    expect(path.required).toEqual(['kind', 'mode', 'paths'])
+    expect(path.properties.paths).toMatchObject({ type: 'array', minItems: 1, items: {
+      required: ['points'], properties: { points: { type: 'array', minItems: 2 } }
+    } })
+    const problem = { category: 'invalid_type', kind: 'pointer_path', path: 'actions[0].paths' }
+    expect(validation).toMatchObject([
+      { ...problem, reason: 'missing' }, { ...problem, reason: 'wrong_type' }, { status: 'accepted' }
+    ])
+    for (const [index, reason] of ['Missing', 'Wrong type for'].entries()) {
+      const receipt = JSON.stringify(f.requests[index + 1]!.body.input.at(-1).output)
+      expect(receipt).toContain(reason + ' actions[0].paths')
+      expect(receipt).toContain('Past pointer_path calls can hide paths')
+      expect(receipt).toContain('points')
+    }
+    expect(JSON.stringify([rows, f.requests.map(r => r.body.input)])).not.toContain('privatePaths')
+  })
+}
 
 test('transport measurements stay local and opting into reconnect never enables diagnostics', async () => {
   const state = process.env.XDG_STATE_HOME
@@ -347,4 +414,207 @@ test('a failed dispatch after correction stays uncertain and cannot expose a pri
   expect(receipt).not.toContain('No inputs sent')
   expect(JSON.stringify([f.requests, rows])).not.toContain('private adapter payload')
   expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'drag', 'look_at_screen'])
+})
+
+const batch = { actions: [draw] }
+const nested = { ...plan().args, computer: batch }
+const done = { version: 1, steps: steps.map(step => ({ ...step, status: 'done' })) }
+const final = { ...done, reply: 'privateReply' }
+
+function experimental(...responses: Responder[]) {
+  const f = fixture(...responses)
+  f.task = createComputerTask('Draw one line', { planning: true, planAction: true, planReply: true })
+  const answers: string[] = []
+  f.request.onText = answer => answers.push(answer)
+  return { ...f, answers }
+}
+
+test('the combined example is one call with one output and the next decision can observe and ask', async () => {
+  const f = experimental(call(update, { version: 0, steps: [{ id: 'box', goal: 'Draw rectangle', status: 'pending' }] }),
+    ({ body }) => {
+      const example = [...body.instructions.matchAll(/^(mcp__\w+) (\{.*\})$/gm)]
+      expect(example).toHaveLength(1)
+      return call(example[0]![1]!, JSON.parse(example[0]![2]!), 'example')
+    }, call(look, {}), call(ask, { question: 'Where should the circle go?' }))
+  const snapshot = await f.task.start(f.request)
+  expect(snapshot).toMatchObject({ status: 'waiting', plan: { version: 2 }, progress: [{ stepId: 'box', outcome: 'sent' }] })
+  expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'drag', 'look_at_screen', 'look_at_screen'])
+  const items = f.requests[2]!.body.input.filter((i: { call_id: string }) => i.call_id === 'example')
+  expect(items.map((i: { type: string }) => i.type)).toEqual(['function_call', 'function_call_output'])
+  expect(JSON.parse(items[0].arguments)).toEqual({ steps: '[hidden]', computer: { actions: [{ kind: 'drag' }] } })
+  expect(items[1].output.at(-1).type).toBe('input_image')
+})
+
+test('malformed computer envelopes keep only the valid plan, mask nested values and recover with an ordinary call', async () => {
+  const f = experimental(...[null, 'privateString', [draw], { actions: [draw], privateKey: 1 },
+    { actions: [{ kind: 'type_text', text: 'privateText', expect: { focused: true } }, { ...draw, mode: 'privateMode' }] }
+  ].map((computer, version) => call(update, { ...plan(version).args, computer })),
+  call(computer, batch), text('Checking'))
+  const { snapshot, rows, score } = await runLogged(f)
+  expect(snapshot).toMatchObject({ plan: { version: 5 }, progress: [{ planVersion: 5, stepId: 'line' }] })
+  expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
+  expect(score).toMatchObject({ evaluated: 6, rejected: 5, recovered: 1 })
+  expect(JSON.stringify([rows, f.requests])).not.toMatch(/private(String|Key|Text|Mode)/)
+  for (const { body } of f.requests.slice(1, 6)) expect(body.input.at(-1).output).toContain('No inputs sent')
+})
+
+test('stale, malformed, mixed and misordered combined calls cannot borrow authority from a current plan', async () => {
+  const proposal = (id: string) => ({ id, name: update, args: { ...nested, version: 1 } })
+  const f = experimental(call(update, plan().args), call(update, nested),
+    call('mcp__plan__update_plans', { ...nested, reply: final.reply }),
+    call(update, { ...nested, version: 1, steps: [...steps, ...steps] }),
+    call(update, { ...nested, version: 1, reply: final.reply }),
+    calls([proposal('a'), input(draw)]), calls([{ ...input(draw), id: 'b' }, proposal('c')]),
+    calls([proposal('d'), { id: 'e', name: ask, args: { question: 'privateQuestion' } }]),
+    calls([{ id: 'f', name: update, args: final }, { ...input(draw), id: 'g' }]), text('Checking'))
+  const { snapshot, rows } = await runLogged(f)
+  expect(snapshot).toMatchObject({ status: 'returned', plan: { version: 1 }, progress: [] })
+  expect(f.actions).toEqual([{ kind: 'look_at_screen' }])
+  expect(f.answers).toEqual(['Checking'])
+  expect(JSON.stringify([rows, f.requests])).not.toMatch(/privateReply|privateQuestion/)
+})
+
+test('the default path rejects unadvertised extensions even if a model guesses them', async () => {
+  const f = experimental(call(update, nested), call(update, { ...final, version: 0 }), text('Checking'))
+  f.task = createComputerTask('Draw one line', { planning: true, planAction: false, planReply: false })
+  const snapshot = await f.task.start(f.request)
+  expect(snapshot).toMatchObject({ plan: { version: 0 }, progress: [] })
+  expect(f.answers).toEqual(['Checking'])
+})
+
+for (const interruption of ['guidance', 'pause', 'takeover', 'permission', 'scope', 'stop'] as const) {
+  test('combined dispatch rechecks ' + interruption + ' after accepting the plan', async () => {
+    const f = experimental(call(update, nested), text('Checking'))
+    const open = f.request.open
+    let takeover: () => void
+    f.request.open = async callback => {
+      takeover = callback
+      return open(callback)
+    }
+    f.request.onAction = kind => {
+      if (kind !== 'pointer_path') return
+      expect(f.task.snapshot.plan?.version).toBe(1)
+      switch (interruption) {
+        case 'guidance': f.task.enqueue('Wait for the new target'); break
+        case 'pause': f.task.pause(); break
+        case 'takeover': takeover(); break
+        case 'permission': f.request.permissions.input = false; break
+        case 'scope': f.request.permissions.screenshots = false; break
+        case 'stop': f.task.stop(); break
+      }
+    }
+    const snapshot = await f.task.start(f.request)
+    expect(snapshot.progress).toEqual([])
+    expect(f.actions.every(a => a.kind === 'look_at_screen')).toBe(true)
+    expect(snapshot.status).toBe(({ guidance: 'returned', permission: 'returned', pause: 'paused',
+      takeover: 'takeover', scope: 'paused', stop: 'stopped' } as const)[interruption])
+  })
+}
+
+test('a combined action stops at unknown verification and a screenshot alone cannot override it', async () => {
+  const f = experimental(call(update, { ...nested, computer: input(tab, { kind: 'type_text', text: 'privateText' }).args }),
+    call(update, final), text('Checking'))
+  const { snapshot, rows } = await runLogged(f)
+  expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'press_keys', 'look_at_screen'])
+  expect(snapshot).toMatchObject({ plan: { version: 1 }, progress: [{ outcome: 'unknown' }] })
+  expect(f.answers).toEqual(['Checking'])
+  expect(JSON.stringify([rows, f.requests])).not.toMatch(/privateReply|privateText/)
+})
+
+for (const [label, proposal] of [
+  ['wrong version', { ...final, version: 0 }],
+  ['pending work', { ...final, steps }],
+  ['revised goal', { ...final, steps: [{ ...done.steps[0], goal: 'privateGoal' }] }],
+  ['added step', { ...final, steps: [...done.steps, { ...done.steps[0], id: 'other' }] }],
+  ['malformed reply', { ...final, reply: { value: 'privateReply' } }],
+  ['blank reply', { ...final, reply: '   ' }]
+] as const) {
+  test('combined reply withheld with ' + label + ' even after a fresh successful result', async () => {
+    const f = experimental(call(update, nested), call(update, proposal), text('Checking'))
+    const { snapshot, rows } = await runLogged(f)
+    expect(snapshot.plan?.version).toBe(1)
+    expect(f.answers).toEqual(['Checking'])
+    expect(rows.filter(r => r.event === 'plan.reply')).toMatchObject([{ status: 'rejected' }])
+    expect(JSON.stringify([rows, f.requests])).not.toMatch(/privateReply|privateGoal/)
+  })
+}
+
+test('plan status never supplies evidence or triggers a reply, even after a look', async () => {
+  const f = experimental(call(update, plan().args), call(look, {}), call(update, final), call(update, done), text('Checking'))
+  const snapshot = await f.task.start(f.request)
+  expect(snapshot).toMatchObject({ plan: { version: 2, steps: done.steps }, progress: [] })
+  expect(f.answers).toEqual(['Checking'])
+  expect(f.requests).toHaveLength(5)
+})
+
+test('a sent receipt without a result image cannot support a combined reply', async () => {
+  const f = experimental(call(update, nested), call(update, final), text('Checking'))
+  const open = f.request.open
+  f.request.open = async takeover => {
+    const desktop = await open(takeover)
+    const perform = desktop.perform
+    desktop.perform = async (...args) => {
+      if (args[0].kind === 'look_at_screen' && f.actions.length) throw new Error('privateFailure')
+      return perform(...args)
+    }
+    return desktop
+  }
+  const { snapshot, rows } = await runLogged(f)
+  expect(snapshot).toMatchObject({ plan: { version: 1 }, progress: [{ outcome: 'sent' }] })
+  expect(f.answers).toEqual(['Checking'])
+  expect(JSON.stringify([rows, f.requests])).not.toMatch(/privateReply|privateFailure/)
+})
+
+test('a fresh combined reply is masked and held until desktop close, where new guidance can still supersede it', async () => {
+  const f = experimental(call(update, nested), call(update, final), text('New answer'))
+  const open = f.request.open
+  f.request.open = async takeover => {
+    const desktop = await open(takeover)
+    desktop.close = async () => {
+      if (f.requests.length === 2) f.task.enqueue('Another line')
+    }
+    return desktop
+  }
+  const { snapshot, rows } = await runLogged(f)
+  expect(snapshot.plan?.version).toBe(2)
+  expect(f.answers).toEqual(['New answer'])
+  expect(JSON.stringify([rows, f.requests])).not.toContain('privateReply')
+})
+
+test('an explicit observe that skipped queued input requires another decision before a combined reply', async () => {
+  const actions = [{ ...tab, expect: { mode: 'observe' } }, { kind: 'press_keys', combo: 'Enter' }]
+  const f = experimental(call(update, { ...nested, computer: { actions } }), call(update, final), text('Checking'))
+  const snapshot = await f.task.start(f.request)
+  expect(snapshot.progress).toMatchObject([{ kind: 'press_keys', outcome: 'sent' }])
+  expect(f.answers).toEqual(['Checking'])
+})
+
+test('an obsolete final revision cannot supply a reply or mark work done for the new instruction', async () => {
+  const f = experimental(call(update, nested), () => {
+    f.task.enqueue('Draw a second line')
+    return call(update, final)
+  }, call(update, final), text('Checking'))
+  const { snapshot, rows } = await runLogged(f)
+  expect(snapshot.plan).toMatchObject({ version: 1, steps })
+  expect(f.answers).toEqual(['Checking'])
+  expect(rows.filter(row => row.event === 'model.discard')).toHaveLength(1)
+  expect(JSON.stringify([rows, f.requests])).not.toContain('privateReply')
+})
+
+test('nested preflight rejects grouped strokes and late pixel targets without sending a valid prefix', async () => {
+  const f = experimental(call(update, { ...nested, computer: input({ ...draw, paths: [...draw.paths, ...draw.paths] }).args }),
+    call(update, { ...nested, version: 1, computer: input(tab, draw).args }), text('Checking'))
+  const { snapshot, validation } = await runLogged(f)
+  expect(snapshot).toMatchObject({ plan: { version: 2 }, progress: [] })
+  expect(f.actions).toEqual([{ kind: 'look_at_screen' }])
+  expect(validation).toMatchObject([{ category: 'grouped_strokes' }, { category: 'pixel_order' }])
+})
+
+test('an authentication failure after a combined action cannot finish from its receipt or retry the input', async () => {
+  const f = experimental(call(update, nested), new Response(null, { status: 401 }), call(update, final))
+  await expect(f.task.start(f.request)).rejects.toThrow()
+  expect(f.task.snapshot).toMatchObject({ status: 'failed', plan: { version: 1 }, progress: [{ outcome: 'sent' }] })
+  expect(f.requests).toHaveLength(2)
+  expect(f.answers).toEqual([])
+  expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
 })

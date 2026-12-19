@@ -200,7 +200,7 @@ export type QueryDiagnostic =
   | (RequestReuse & { event: 'model.request'; model: string; effort: Effort | null; transport: 'websocket' | 'http'; incremental: boolean;
       contextRefreshed: boolean; imageCallIds?: string[]; inputItems: number; payloadBytes: number })
   | { event: 'model.end'; outcome: 'completed' | 'incomplete' | 'failed' | 'aborted'; durationMs: number | null;
-      firstOutputMs: number | null; pairing: 'plan-only' | 'plan-action' | 'other' | null;
+      firstOutputMs: number | null; pairing: 'plan-only' | 'plan-action' | 'plan-reply' | 'other' | null;
       usage: { inputTokens: number; outputTokens: number; cachedTokens: number | null; reasoningTokens: number | null } | null }
   | { event: 'model.stream' }
   | { event: 'model.first_output'; firstOutputMs: number }
@@ -208,6 +208,7 @@ export type QueryDiagnostic =
   | { event: 'model.retry'; attempt: number; reason: string }
   | { event: 'model.response'; id: string; text: string; calls: ToolUseBlock[]; usage: CallUsage | null; incomplete: string | null }
   | { event: 'computer.validation'; callId: string; status: 'rejected'; category: 'invalid_json' | 'tool_order' }
+  | { event: 'plan.reply'; callId: string; status: 'accepted' | 'rejected' }
   | { event: 'tool.start'; callId: string; name: string }
   | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
 
@@ -216,6 +217,8 @@ export interface Options {
   reconnectIdle?: boolean
   /** Refresh the full task context between serial decisions in a transient query. */
   steering?: {
+    planAction?: boolean
+    canReply?(revision: Record<string, unknown>): boolean
     changed(): boolean
     invalidated?(): AbortSignal
     version?(): number

@@ -262,6 +262,21 @@ When a planned batch fails validation, Tomo sends none of its inputs. Terra rece
 
 Planned drawing allows one drag path per decision, so the current stroke can finish before a correction takes effect. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Rapid additions are grouped. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
 
+#### Try combined decisions
+
+Both [experiments](scripts/desktop-bench/hands-free/README.md) are off by default. Set either environment variable to `1` before launching the pill, or set both. They affect only planned tasks. The usual voice and desktop permissions still apply.
+
+| Launch setting | Host option | What Terra can propose in `update_plan` |
+| --- | --- | --- |
+| `TOMO_PLAN_ACTION=1` | `planAction: true` | Include one `computer` batch for the first pending step. A valid plan can stand even if validation rejects the batch. |
+| `TOMO_PLAN_REPLY=1` | `planReply: true` | Include an explicit `reply` when fresh evidence after an action supports marking the last pending step done. |
+
+For example, in PowerShell use `$env:TOMO_PLAN_ACTION='1'` before `bun run pill --allow`. After quitting, run `Remove-Item Env:TOMO_PLAN_ACTION` to clear it. For an offline check with synthetic speech, run `bun test test/hands-free.test.ts -t "hands-free launch switches"`.
+
+A host can use `createComputerTask(instruction, { planning: true, planAction: true, planReply: false })`. Explicit booleans override the corresponding environment settings for the life of that task, including Resume. With diagnostics enabled, check `run.start.planAction` and `run.start.planReply` for the active settings.
+
+The two optional fields are mutually exclusive in a single call. Terra can still update the plan alone, act on a current plan, observe again or ask a question. A plan marked done never triggers an automatic reply. Verify the result independently.
+
 #### Read a hands-free timeline
 
 Use `elapsedMs` within a single launch. Keep the unencrypted files private. The extra events contain IDs, counts, timing and outcome codes. They add no audio, words, plan contents or screenshots. Existing model replies and on-demand screenshots can still expose private context.

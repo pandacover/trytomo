@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { clarification } from '../agent/clarification'
-import { planTool } from '../agent/plan'
+import { finalRevision, planTool } from '../agent/plan'
 import { Task, type QuestionRef } from '../agent/task'
 import { makeAgent, type PromptBlock } from '../agent/driver'
 import { DEFAULT_BASE_URL, query, type FetchFn } from '../agent/runtime'
@@ -33,6 +33,8 @@ export interface ComputerTaskRequest extends Omit<ComputerRequest, 'instruction'
 
 interface Steering {
   task: Task
+  readonly planAction: boolean
+  readonly planReply: boolean
   continuing: boolean
   version: number
   invalidated(): AbortSignal
@@ -43,9 +45,18 @@ interface Steering {
   takeover(): void
 }
 
+export interface ComputerTaskOptions {
+  planning?: boolean
+  /** Planned tasks only. Explicit values override launch flags for the lifetime of the task. */
+  planAction?: boolean
+  planReply?: boolean
+}
+
 /** One in-memory commitment. Every attempt gets fresh authority and owns its desktop until closed. */
-export function createComputerTask(instruction: string, options: { planning?: boolean } = {}) {
+export function createComputerTask(instruction: string, options: ComputerTaskOptions = {}) {
   const task = new Task(instruction, options.planning)
+  const planAction = task.planning && (options.planAction ?? process.env.TOMO_PLAN_ACTION === '1')
+  const planReply = task.planning && (options.planReply ?? process.env.TOMO_PLAN_REPLY === '1')
   let current: AbortController | undefined
   let revision = new AbortController()
   let diagnostics: Diagnostics | undefined
@@ -79,7 +90,7 @@ export function createComputerTask(instruction: string, options: { planning?: bo
         current = reply
         try {
           const steering: Steering = {
-            task, continuing, version: task.version, checkTarget: request.checkTarget, pause,
+            task, planAction, planReply, continuing, version: task.version, checkTarget: request.checkTarget, pause,
             invalidated: () => revision.signal,
             ask(question) {
               reply.signal.throwIfAborted()
@@ -162,7 +173,8 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const reconnectIdle = !!steering?.task.planning && process.env.TOMO_WS_RECONNECT_IDLE === '1'
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
-    ...(task?.plan && { reconnectIdle, planPrompt: example ? 'example' : 'baseline' }),
+    ...(task?.plan && { reconnectIdle, planPrompt: example ? 'example' : 'baseline',
+      planAction: steering?.planAction, planReply: steering?.planReply }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
   })
   signal.addEventListener('abort', stop, { once: true })
@@ -261,6 +273,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   }
   const updates = planned && {
     changed,
+    planAction: planned.planAction,
+    canReply: planned.planReply ? (revision: Record<string, unknown>) => finalRevision(planned.task, revision) : undefined,
     invalidated: planned.invalidated,
     version: () => planned.version,
     workingPlan: () => planned.task.workingPlan(),
@@ -319,7 +333,9 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
         if (planned) checkDecision()
         steering.ask(question)
       }),
-      ...(planned ? [planTool(planned.task, checkDecision, example)] : []), computer
+      ...(planned ? [planTool(planned.task, checkDecision, example, {
+        platform: desktop.platform, planAction: planned.planAction, planReply: planned.planReply
+      })] : []), computer
     ] : [computer]
   }, {
     text: delta => { if (!planned) request.onText?.(delta) },

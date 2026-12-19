@@ -40,14 +40,21 @@ export function schedule(): Trial[] {
 
 const row = z.object({
   event: z.string(), run: count.optional(), request: count.optional(), desktop: z.string().optional(), planPrompt: z.string().optional(),
+  planAction: z.boolean().optional(), planReply: z.boolean().optional(),
   turn: count.optional(), version: count.optional(), elapsedMs: count.nullish(), durationMs: count.nullish(),
-  calls: z.array(z.object({ id: z.string(), name: z.string() })).optional(), callId: z.string().optional(), status: z.string().optional(),
+  calls: z.array(z.object({
+    id: z.string(), name: z.string(), computer: z.boolean().optional()
+  })).optional(),
+  callId: z.string().optional(), status: z.string().optional(),
+  category: z.unknown().optional(), path: z.unknown().optional(), reason: z.unknown().optional(), kind: z.unknown().optional(),
   permissions: z.object({ input: z.boolean(), screenshots: z.boolean() }).optional(),
   taskId: z.string().optional(), model: z.string().optional(), effort: z.string().nullish(),
   usage: z.unknown().optional(), outcome: z.string().optional(), pairing: z.string().nullish(),
   detectedToCommitMs: count.nullish(), nativeStopToReleaseMs: count.nullish()
 })
 type Row = z.infer<typeof row>
+const nested = (call: NonNullable<Row['calls']>[number]) =>
+  call.name === 'mcp__plan__update_plan' && call.computer === true
 async function readLog(path: string) {
   return (await Bun.file(path).text()).trim().split('\n').map(line => row.parse(JSON.parse(line)))
 }
@@ -62,6 +69,7 @@ function median(values: number[]) {
 // alone, but it consumes just one request and permits just one next decision.
 function validationSummary(logs: Row[][]) {
   let retained = 0, evaluated = 0, rejected = 0, rejectedDecisions = 0
+  let missingPaths = 0, wrongTypePaths = 0, unknownPathsReason = 0
   let knownGenerationMs = 0, missingGenerationTimes = 0, knownGenerationTokens = 0, missingGenerationUsage = 0
   let acceptedNextDecision = 0, repeated = 0, superseded = 0, interrupted = 0, unresolved = 0
   let recovered = 0
@@ -98,7 +106,7 @@ function validationSummary(logs: Row[][]) {
       if (e.event === 'model.end') end = e
       if (e.event === 'model.response') {
         response = e
-        for (const call of e.calls ?? []) if (call.name === 'mcp__computer__computer') {
+        for (const call of e.calls ?? []) if (call.name === 'mcp__computer__computer' || nested(call)) {
           retained++
           calls.add(call.id)
         }
@@ -111,6 +119,12 @@ function validationSummary(logs: Row[][]) {
       evaluated++
       if (e.status === 'rejected') {
         rejected++
+        if (e.kind === 'pointer_path' && e.category === 'invalid_type' &&
+            typeof e.path === 'string' && /^actions\[\d+\]\.paths$/.test(e.path)) {
+          if (e.reason === 'missing') missingPaths++
+          else if (e.reason === 'wrong_type') wrongTypePaths++
+          else unknownPathsReason++
+        }
         if (rejectedHere) continue
         rejectedHere = true
         rejectedDecisions++
@@ -137,6 +151,7 @@ function validationSummary(logs: Row[][]) {
   }
   return {
     retained, evaluated, unevaluated: retained - evaluated, rejected, rejectionRate: evaluated ? rejected / evaluated : null,
+    missingPaths, wrongTypePaths, unknownPathsReason,
     rejectedDecisions, knownGenerationMs, missingGenerationTimes, knownGenerationTokens, missingGenerationUsage,
     acceptedNextDecision, acceptedNextProposal: recovered, repeated, superseded, interrupted, unresolved,
     bursts: rejectedDecisions - repeated, recovered, knownRecoveryMs: recoveryTimes.reduce((n, ms) => n + ms, 0),
@@ -146,6 +161,38 @@ function validationSummary(logs: Row[][]) {
 
 export async function scoreValidation(path: string) {
   return validationSummary([await readLog(path)])
+}
+
+// Programmatic hosts can submit a task without a microphone or listen.commit.
+// Count retained proposals apart from stale replies, validation and delivery.
+export async function scorePlans(path: string) {
+  const events = await readLog(path)
+  const starts = events.filter(e => e.event === 'run.start')
+  const first = starts[0]
+  if (!first?.taskId || !first.planPrompt || starts.some(e => e.taskId !== first.taskId ||
+      e.planAction !== first.planAction || e.planReply !== first.planReply || e.planPrompt !== first.planPrompt))
+    throw new Error('Expected one planned task with consistent experiment settings.')
+  const key = (e: Row) => [e.run, e.turn, e.request].join('/')
+  const responses = new Map(events.filter(e => e.event === 'model.response').map(e => [key(e), e]))
+  const proposals = events.filter(e => e.event === 'model.end' && responses.has(key(e)))
+  function group(pairing: string, combined = false) {
+    const matches = proposals.filter(e => e.pairing === pairing &&
+      !!responses.get(key(e))?.calls?.some(nested) === combined)
+    const times = matches.flatMap(e => e.durationMs ?? [])
+    return { count: matches.length, knownGenerationMs: times.reduce((a, b) => a + b, 0),
+      missingGenerationTimes: matches.length - times.length }
+  }
+  const countEvent = (event: string, status?: string) =>
+    events.filter(e => e.event === event && (!status || e.status === status)).length
+  return {
+    planAction: first.planAction ?? null, planReply: first.planReply ?? null,
+    runs: starts.length, runsEnded: countEvent('run.end'), requests: countEvent('model.request'),
+    discarded: countEvent('model.discard'), standalone: group('plan-only'), paired: group('plan-action'),
+    nested: group('plan-action', true), withReply: group('plan-reply'),
+    repliesAccepted: countEvent('plan.reply', 'accepted'), repliesRejected: countEvent('plan.reply', 'rejected'),
+    dispatches: events.filter(e => e.event === 'desktop.action' && e.outcome === 'dispatched').length,
+    validation: validationSummary([events])
+  }
 }
 
 // Project only allowlisted fields from the private timeline. A retry within
@@ -212,6 +259,7 @@ export async function score(input: unknown) {
     const id = starts[0]?.taskId
     if (!t.log && t.editMs !== null) throw new Error('Unlogged trial with an edit time')
     if (t.log && (!id || tasks.has(id) || starts.some(e => e.taskId !== id || e.desktop !== t.platform ||
+        e.planAction || e.planReply ||
         !e.permissions?.input || !e.permissions.screenshots ||
         e.planPrompt !== t.prompt || e.model !== COMPUTER_MODEL) ||
         requests.some(e => e.effort !== COMPUTER_EFFORT) ||
@@ -277,11 +325,12 @@ if (import.meta.main) {
   const path = process.argv[2]
   try {
     const report = path === '--transport' ? await scoreTransport(process.argv[3]!)
+      : path === '--plans' ? await scorePlans(process.argv[3]!)
       : path === '--validation' ? await scoreValidation(process.argv[3]!)
       : path ? await score(await Bun.file(path).json()) : schedule()
     console.log(JSON.stringify(report, null, 2))
   } catch {
-    console.error(path === '--transport' || path === '--validation' ? `Use ${path} with a local events.jsonl file.`
+    console.error(path === '--transport' || path === '--validation' || path === '--plans' ? `Use ${path} with a local events.jsonl file for one task.`
       : 'Check the score sheet and logs locally. Use one complete, distinct hands-free task per trial with the matching platform, prompt and default Terra settings.')
     process.exitCode = 1
   }

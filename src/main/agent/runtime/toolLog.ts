@@ -29,8 +29,15 @@ function maskExpectation(logged: Record<string, unknown>) {
 
 /** The original arguments go to permission checks and dispatch only. */
 export const toolLogInput = (name: string, input: Record<string, unknown>, planning = false): Record<string, unknown> => {
-  if (name === 'mcp__plan__update_plan') return { steps: '[hidden]' }
-  if (planning && name === 'mcp__computer__look_at_screen') return {}
+  if (name === 'mcp__plan__update_plan') {
+    const computer = input.computer
+    return {
+      steps: '[hidden]',
+      ...(Object.hasOwn(input, 'reply') && { reply: '[hidden]' }),
+      ...(Object.hasOwn(input, 'computer') && { computer: toolLogInput('mcp__computer__computer',
+        computer && typeof computer === 'object' && !Array.isArray(computer) ? computer as Record<string, unknown> : {}, true) })
+    }
+  }
   if (name === 'mcp__task__ask_user') return { question: '[hidden]' }
   if (name === 'mcp__approval__ask_approval' || name === 'mcp__computer__ask_approval') {
     return { action: '[hidden]', detail: '[hidden]' }
@@ -59,6 +66,9 @@ export const toolLogInput = (name: string, input: Record<string, unknown>, plann
     })
     return { actions }
   }
+  // Observation takes no logged arguments. Unknown tools can carry the
+  // same sensitive nested arguments as a misspelled plan or computer call.
+  if (planning) return {}
   if (name.startsWith('mcp__computer__')) {
     const logged = { ...input }
     for (const key of ['application', 'window', 'name', 'section', 'expected_value', 'token', 'text'])

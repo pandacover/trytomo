@@ -14,6 +14,46 @@ TOMO_TRANSPORT_BENCH=1 bun test test/websocket.test.ts -t 'compare discarded'
 - In the [matched fixture](../../../test/hands-free.test.ts) a simulated Windows drawing console receives a compatible addition, a correction and a burst. Each task supersedes one pending request. Both scripts produce the same five intended edits across three tasks. Forcing separate plans takes 16 requests including three discarded replies. Forcing pairs takes 11 including three discarded replies. This checks the mechanics and scorer. The scripts choose their own responses, so these counts cannot establish a prompt effect, latency or cost savings.
 - In the [transport experiment](../../../test/websocket.test.ts), an obsolete reply is delayed by 25 ms. Waiting and discarding it sends three WebSocket requests with 1, 2 and 1 input items. The correction sends full context and the last request uses a matching prefix. Cancelling just that request sends one WebSocket request then two full HTTP requests with 1, 2 and 4 items respectively. JSON bodies total 636 versus 761 bytes. The scripted responses report 360 versus 240 tokens **plus one unknown**. Elapsed times include the injected delay. Neither result estimates real provider performance. The cancellation alternative exists only in this test.
 
+## Compare combined decisions
+
+The [two switches](../../../README.md#try-combined-decisions) are independent and off by default. For a local regression with scripted Responses API calls, run the following in Windows PowerShell. On WSL, use `TOMO_PLAN_BENCH=1 bun test test/plan-pilot.test.ts`.
+
+```powershell
+$env:TOMO_PLAN_BENCH='1'
+bun test test/plan-pilot.test.ts
+Remove-Item Env:TOMO_PLAN_BENCH
+```
+
+The [scripted comparison](../../../test/plan-pilot.test.ts) uses the task host, query and serial executor with a simulated Windows desktop in WSL. After the first of two bars, a third is requested while a decision is pending. Every arm discards one obsolete proposal, sends exactly three strokes, matches the full 20 × 20 pixel grid, passes the final image payload to the scripted provider and returns one explicit reply. The last row forces a missing `paths` in a nested proposal and a wrong type in the next ordinary computer call. Both are rejected before dispatch. The corrected call can use the accepted plan.
+
+| Scripted choices | Requests including discard | Rejected / evaluated | Approximate HTTP JSON kB |
+| --- | ---: | ---: | ---: |
+| Separate plan, action and reply | 9 | 0 / 3 | 201 |
+| Existing pair of calls in one response | 6 | 0 / 3 | 135 |
+| Nested action only | 6 | 0 / 3 | 183 |
+| Separate actions, final plan with reply | 8 | 0 / 3 | 180 |
+| Nested actions and final plan with reply | 5 | 0 / 3 | 152 |
+| Both switches with two forced rejections | 7 | 2 / 5 | 219 |
+
+The model choices are fixed by construction. Nesting ties the existing two-call pair on requests and repeats the action schema inside the plan tool. Compare payload bytes and reported tokens separately. These byte counts depend on small synthetic frames, tool definitions and history. Timing, token cost, provider behavior and live accuracy remain open.
+
+**Matched Windows harness.** For each arm use a new task, a clean synthetic canvas and one private diagnostics file. Preserve the existing Terra Medium settings, three-bar fixture, addition after bar one and ten-request cap. Keep the example prompt and leave idle reconnect off. Vary only the two switches, alternating arm order across repeats. An existing host can select the arm directly when creating the task.
+
+```ts
+const task = createComputerTask(instruction, { planning: true, planAction, planReply })
+```
+
+Alternatively omit both booleans and set `$env:TOMO_PLAN_ACTION='1'` or `$env:TOMO_PLAN_REPLY='1'` or both **before** launching the host. Clear both with `Remove-Item Env:TOMO_PLAN_ACTION, Env:TOMO_PLAN_REPLY -ErrorAction SilentlyContinue` for the default arm. Check the flags in the report. If the harness wraps the transport, verify after any normalization that the instructions still contain a complete single-stroke example, and that both ordinary and enabled nested schemas require `kind`, `mode` and `paths` for `pointer_path`. Record booleans only. The host masks the combined tool result, so score the canvas directly. `TOMO_PLAN_BENCH` only prints the offline comparison. No microphone or `listen.commit` event is needed to score these runs.
+
+```powershell
+bun scripts/desktop-bench/hands-free/pilot.ts --plans "$pathToEvents"
+bun scripts/desktop-bench/hands-free/pilot.ts --transport "$pathToEvents"
+```
+
+- `--plans` requires one planned task with consistent flags. Missing flags in older logs are null. Check `runsEnded` against `runs` and record cap hits separately. The original two-prompt score sheet below excludes either combined experiment.
+- `standalone`, `paired` (two tool calls), `nested` (one call with a computer proposal) and `withReply` count retained proposals and their generation times. `repliesAccepted` and `repliesRejected` measure the host check. An accepted proposal may still be interrupted. Compare the actual reply and exact canvas separately, including capped trials. Record time to the first correct visible change and final exact result independently of `dispatches`.
+- The [validation report](#measure-validation-recovery) includes nested actions under the plan call ID. For `invalid_type` on a pointer action’s `paths` field, it distinguishes `missingPaths`, `wrongTypePaths` and `unknownPathsReason` (including older records without a reason). The scorer never needs the submitted values.
+
 ## Compare transport and prompt caching
 
 For an offline comparison run `TOMO_TRANSPORT_BENCH=1 bun test test/context-reuse.test.ts test/websocket.test.ts`. On Windows PowerShell use the following commands.
@@ -26,7 +66,7 @@ Remove-Item Env:TOMO_TRANSPORT_BENCH
 
 The [matched fixture](../../../test/context-reuse.test.ts) reconstructs every request from the actual loopback payload and the referenced response. It checks every resulting input against a full HTTP replay, including masking, the current plan, revised instructions, supersession and image eviction. The simulated desktop uses 12 KiB image payloads. The scripts choose the decisions. They cannot measure prompt effectiveness, cost or live latency.
 
-In WSL, each cell below gives incremental requests and total JSON bytes. The full HTTP arm provides the reference context.
+In WSL at `8f10322`, each cell below gives incremental requests and total JSON bytes. The full HTTP arm provides the reference context.
 
 | Synthetic script | Full HTTP | Default WebSocket with fallback | Idle reconnect enabled |
 | --- | ---: | ---: | ---: |
@@ -104,4 +144,4 @@ If a trial fails before a complete log exists, leave `log` empty and set `verifi
 
 On each platform try a correction during a long stroke, then separate runs with physical takeover, spoken “pause” and the terminal Stop control. Check that an ordinary correction can finish the current stroke and prevents any stale next stroke. For pause and takeover, confirm release, make a manual edit, wait, then explicitly Resume. Check the fresh observation, preserved manual edit and absence of replay. Stop must prevent resumption. Compare recognition delay, pause requests, native stop-to-release and shutdown separately. Review release failures and missing evidence. Also try a compatible addition while speaking and an ambiguous “make that one red” with two plausible targets.
 
-Suggested pilot criteria are at least 20% lower matched median edit time, no loss in verified completion or interruption behavior, no stale dispatches, duplicate replay or lost manual edits, and at most 10% more tokens per verified completion. Missing usage or safety observations leave the corresponding criterion open. Review outliers and worst stalls. Repeat at larger scale before making performance claims. Only consider a combined tool if safe pairing opportunities are still being missed. Compare any future cancellation experiment separately against the better prompt.
+Suggested pilot criteria are at least 20% lower matched median edit time, no loss in verified completion or interruption behavior, no stale dispatches, duplicate replay or lost manual edits, and at most 10% more tokens per verified completion. Missing usage or safety observations leave the corresponding criterion open. Review outliers and worst stalls. Repeat at larger scale before making performance claims. Score the [combined decision experiment](#compare-combined-decisions) separately from prompt and transport changes.
