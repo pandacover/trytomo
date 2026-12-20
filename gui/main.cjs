@@ -140,14 +140,15 @@ function endListening() {
 // cannot grant access, and a dialog would steal focus from the target app.
 function listeningMenu(shown) {
   if (shown?.handsFree) return { label: 'End listening', click: endListening }
+  const local = accounts?.backend === 'moonshine'
   return {
     label: reviewVoice ? 'Hands-free requires review off' : 'Hands-free',
     visible: !!shown?.shortcut, enabled: !!canListen(shown),
     submenu: [
-      { label: 'Streams mic audio to ElevenLabs until ended', enabled: false },
-      { label: 'Separate charges may apply, even during silence', enabled: false },
+      { label: local ? 'Moonshine keeps mic audio on this device' : 'Streams mic audio to ElevenLabs until ended', enabled: false },
+      { label: local ? 'The mic stays on until you end listening' : 'Separate charges may apply, even during silence', enabled: false },
       { label: 'Recognized instructions go to OpenAI automatically', enabled: false },
-      { label: 'Say “stop” to pause or click End mic to stop listening', enabled: false },
+      { label: local ? 'Use Pause if “stop” is missed. End mic closes the mic.' : 'Say “stop” to pause or click End mic to stop listening', enabled: false },
       { type: 'separator' },
       { label: 'Start listening', click() {
         if (shown === state && canListen(shown)) act('listen')
@@ -242,6 +243,7 @@ process.on('message', message => {
     }
     const prior = state
     state = message.state
+    reviewVoice = state.reviewVoice ?? reviewVoice
     // Cover preflight and helper startup before the desktop has its own monitor.
     const watch = !!(state.handsFree && state.busy)
     if (watch !== !!(prior?.handsFree && prior.busy)) {
@@ -304,9 +306,10 @@ async function start() {
   })
   pill.webContents.on('context-menu', () => {
     const shown = state
+    const local = accounts?.backend === 'moonshine'
     const hint = settings ? 'Close Accounts to use Tomo'
-      : shown?.handsFree ? 'Listening · Say “stop” to pause'
-      : shown?.shortcut ? 'Hold ' + shown.shortcut + ' to speak' : 'Click to type'
+      : shown?.handsFree ? (local ? 'Listening · Moonshine on device' : 'Listening · Say “stop” to pause')
+      : shown?.shortcut ? (local ? 'Moonshine · Hold ' : 'Hold ') + shown.shortcut + ' to speak' : 'Click to type'
     Menu.buildFromTemplate([
       { label: 'Accounts…', click: requestAccounts },
       { type: 'separator' },

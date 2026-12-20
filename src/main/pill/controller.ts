@@ -1,6 +1,7 @@
 import { createComputerTask, type ComputerTaskRequest } from '../computer/run'
 import type { Diagnostics } from '../computer/diagnostics'
 import type { DesktopOperation } from '../computer/tools'
+import type { VoiceBackend } from './voice'
 
 const activities: Record<DesktopOperation, string> = {
   look_at_screen: 'Checking the screen', move_mouse: 'Moving the pointer', click: 'Clicking',
@@ -10,6 +11,7 @@ const activities: Record<DesktopOperation, string> = {
 }
 
 export interface PillPorts {
+  backend?: VoiceBackend
   diagnostics?: Diagnostics
   request(): Omit<ComputerTaskRequest, 'open'> & {
     open(takeover: (shortcut?: string) => void): ReturnType<ComputerTaskRequest['open']>
@@ -23,6 +25,7 @@ export interface PillPorts {
 export interface PillState {
   phase: 'idle' | 'listening' | 'finishing' | 'thinking' | 'working' | 'waiting' | 'paused' | 'takeover'
   handsFree: boolean
+  reviewVoice: boolean
   canListen: boolean
   editing: boolean
   resumeOnSubmit: boolean
@@ -90,7 +93,6 @@ export class Pill {
   private listening?: Listening
   private serial = 0
   private resuming = false
-  private reviewEnabled = false
   // The desktop and shortcut taps run in separate processes. Match their first
   // hardware event, never a time window that could swallow a real takeover.
   private physical?: { shortcut?: string }
@@ -102,6 +104,7 @@ export class Pill {
   constructor(private readonly ports: PillPorts) {
     this.record = ports.diagnostics?.recordInteraction
     this.view = {
+      reviewVoice: ports.backend === 'moonshine',
       phase: 'idle', handsFree: false, canListen: false, active: false, busy: false, editing: false, resumeOnSubmit: false, shortcut: ports.shortcut,
       activity: '', question: '', transcript: '', levels: [], reply: '', error: ''
     }
@@ -226,13 +229,13 @@ export class Pill {
   }
 
   reviewVoice(enabled: boolean) {
-    this.reviewEnabled = enabled
+    this.view.reviewVoice = enabled
     if (enabled) this.closeMic('review')
     this.render()
   }
 
   private canListen(s = this.snapshot) {
-    return !this.resuming && !!this.view.shortcut && !this.reviewEnabled && !this.entry && !this.listening && !this.attempt &&
+    return !this.resuming && !!this.view.shortcut && !this.view.reviewVoice && !this.entry && !this.listening && !this.attempt &&
       (!s || s.status === 'stopped' || !!this.task?.desktopMode && (s.status === 'paused' || s.status === 'takeover'))
   }
 
@@ -370,7 +373,7 @@ export class Pill {
     this.notice()
     const task = this.snapshot
     const entry: Entry = {
-      id: ++this.serial, version: task?.version, voice, review: voice && this.reviewEnabled,
+      id: ++this.serial, version: task?.version, voice, review: voice && this.view.reviewVoice,
       interrupted, shortcut, released: false, clear: false
     }
     this.entry = entry
@@ -479,7 +482,8 @@ export class Pill {
       if (!e.final) {
         if (!e.audio) return this.fail('empty', 'No speech captured. Hold the shortcut until the microphone opens, then speak.')
         if (e.audio === 'silent') return this.fail('empty', 'The microphone was silent. Check mute and the default input in sound settings.')
-        return this.fail('empty', 'ElevenLabs returned no words. Check the default microphone and hold the shortcut through the end of your sentence.')
+        const provider = this.ports.backend === 'moonshine' ? 'Moonshine' : 'ElevenLabs'
+        return this.fail('empty', `${provider} returned no words. Check the default microphone and hold the shortcut through the end of your sentence.`)
       }
       if (e.clear) void this.commit(e, e.final)
     }

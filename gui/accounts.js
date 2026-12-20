@@ -33,6 +33,14 @@ function render() {
   el('login').disabled = saving
   el('cancel-login').hidden = !pending
 
+  const local = status.backend === 'moonshine'
+  el('eleven-section').hidden = local
+  el('moonshine').hidden = !local
+  el('moonshine-status').classList.toggle('ready', !status.voiceError)
+  el('moonshine-status').textContent = status.voiceError ? 'Unavailable' : 'Ready'
+  el('moonshine-help').textContent = status.voiceError ||
+    'Audio stays on this device. Tomo sends submitted text and permitted screenshots to OpenAI.'
+
   const environment = key === 'environment'
   const hasKey = key !== 'none'
   const blocked = pending || saving
@@ -56,16 +64,19 @@ function render() {
   el('confirm').hidden = mode !== 'remove'
   el('forget').disabled = blocked
 
-  el('voice').disabled = blocked || !hasKey || mode !== 'view'
+  el('voice').disabled = blocked || (local ? !!status.voiceError : !hasKey) || mode !== 'view'
   el('voice').setAttribute('aria-checked', String(voice))
   el('shortcut').textContent = shortcut
-  el('hints').textContent = keyterms ? 'Vocabulary hints cost extra and appear in request URLs.' : ''
+  el('voice-help').textContent = local
+    ? 'Review is on by default. Right-click Tomo and turn off review to send on release or start hands-free. Hands-free sends each turn automatically.'
+    : 'Right-click Tomo for hands-free. ElevenLabs may bill for mic audio. Text goes to OpenAI on release by default or automatically in hands-free.'
+  el('hints').textContent = !local && keyterms ? 'Vocabulary hints cost extra and appear in request URLs.' : ''
   el('help').textContent = pending ? 'Closing this window cancels sign-in.'
     : signedIn ? 'Close settings, focus your app, then click the logo to type.'
     : voice ? 'Sign in to use voice.' : 'Sign in to type. Voice is optional.'
   el('close').textContent = pending ? 'Cancel & close' : 'Done'
-  el('error').textContent = error
-  if (error) el('error').scrollIntoView({ block: 'nearest' })
+  el('error').textContent = local && error === status.voiceError ? '' : error
+  if (el('error').textContent) el('error').scrollIntoView({ block: 'nearest' })
 }
 
 function reset() {

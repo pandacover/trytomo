@@ -1,3 +1,5 @@
+export type VoiceBackend = 'elevenlabs' | 'moonshine'
+
 // A hold commits after the release tail drains. Hands-free sessions deliver
 // multiple committed turns while the microphone stays open.
 export type Recognize = (emit: (event: 'partial' | 'final' | 'error', text: string) => void,

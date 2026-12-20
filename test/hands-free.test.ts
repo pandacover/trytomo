@@ -5,7 +5,7 @@ import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagno
 import type { Desktop } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
 import { Pill, type PillState } from '../src/main/pill/controller'
-import { Voice, type Recognize } from '../src/main/pill/voice'
+import { Voice, type Recognize, type VoiceBackend } from '../src/main/pill/voice'
 import { fakeApi, call, calls, text, type Responder } from './fakeResponses'
 import { useTempDirs } from './kit'
 
@@ -20,6 +20,10 @@ function fixture(...responses: Responder[]) {
 }
 
 function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
+  return listeningSession(undefined, log, ...responses)
+}
+
+function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | undefined, ...responses: Responder[]) {
   const api = fakeApi(...responses)
   const sessionsDir = tempDir()
   const input: string[] = []
@@ -32,6 +36,7 @@ function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
     wait: undefined as Desktop['waitForUpdate'],
     verify: async (_signal: AbortSignal) => {},
     target: true,
+    input: true,
     check: async () => true,
     afterInput: () => {},
     close: async () => {}
@@ -46,6 +51,7 @@ function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
     if (command === 'listen') voice.receive('pcm', token, Buffer.alloc(3200, 1).toString('base64'))
   }, (token, kind, value) => pill.speech(token, kind, value), (token, level) => pill.level(token, level))
   const pill: Pill = new Pill({
+    backend,
     diagnostics: log,
     shortcut: 'F8',
     display(value) { state = value },
@@ -56,7 +62,7 @@ function setup(log: Diagnostics | undefined, ...responses: Responder[]) {
     },
     request: () => ({
       auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir,
-      permissions: { screenshots: true, input: true }, signal: new AbortController().signal,
+      permissions: { screenshots: true, input: control.input }, signal: new AbortController().signal,
       checkTarget: () => control.target,
       open: async take => {
         events.push('open')
@@ -726,6 +732,39 @@ test('matched pilot alternates both orders and scores correct visible edits apar
     if (original === undefined) delete process.env.TOMO_PLAN_PROMPT
     else process.env.TOMO_PLAN_PROMPT = original
   }
+})
+
+test('Moonshine final turns respect minimal look-only access and a decoder failure pauses the task', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const f = listeningSession('moonshine', undefined,
+    call(computer, { batch: { actions: [type('unauthorized')] } }), () => pending.promise, text('Updated.'))
+  f.control.input = false
+  f.pill.listen()
+  expect(f.state.handsFree).toBeFalse()
+  expect(f.events).not.toContain('listen')
+  f.pill.reviewVoice(false)
+  await withMinimalMode(async () => {
+    f.pill.listen()
+    f.say('Describe the drawing')
+    await until(() => f.requests.length === 2)
+  })
+  const { body } = f.requests[0]!
+  expect(body.tools.map((tool: { name: string }) => tool.name)).not.toContain(planName)
+  expect(body.parallel_tool_calls).toBeFalse()
+  f.say('Include the labels')
+  f.emit('error', 'Moonshine stopped')
+  f.say('Late result')
+  pending.resolve(text('Stale reply'))
+  await f.settled()
+  expect(f.state).toMatchObject({ phase: 'paused', handsFree: false, error: 'Moonshine stopped' })
+  expect(f.events).toContain('disconnect')
+  expect(f.requests).toHaveLength(2)
+  expect(f.pill.snapshot!.instructions.map(i => i.text)).toEqual(['Describe the drawing', 'Include the labels'])
+  await f.pill.resume()
+  await f.settled()
+  expect(f.state).toMatchObject({ handsFree: false, reply: 'Updated.' })
+  expect(f.input).toEqual([])
+  expect(f.events.filter(e => e === 'listen')).toHaveLength(1)
 })
 
 test('minimal hands-free keeps working through drafts and discards obsolete questions and corrections before dispatch', async () => {

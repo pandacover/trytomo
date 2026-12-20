@@ -54,7 +54,7 @@ async function electronHost() {
     loadFile(file: string) { this.webContents.mainFrame.url = pathToFileURL(file).href }
   }
   const bounds = { x: 0, y: 0, width: 1200, height: 800 }
-  type Item = { label: string, enabled?: boolean, submenu?: Item[], click(item?: { checked: boolean }): void }
+  type Item = { label: string, enabled?: boolean, checked?: boolean, submenu?: Item[], click(item?: { checked: boolean }): void }
   let menu: Item[] = []
   const electron = {
     BrowserWindow, ipcMain: new EventEmitter(), powerMonitor: new EventEmitter(),
@@ -125,6 +125,25 @@ test('only fresh native consent and host acceptance open hands-free, and End mic
   click('end-listening')
   expect(sender.capture.at(-1)).toEqual(['cancel', 3])
   expect(actions.slice(-2)).toEqual(['listen', 'end-listening'])
+})
+
+test('the Moonshine menu reflects review and discloses automatic model submission before listening', async () => {
+  const { show, item, host, actions } = await electronHost()
+  host.emit('message', { accounts: { backend: 'moonshine' } })
+  show('idle', { shortcut: 'F8', reviewVoice: true, canListen: false })
+  const review = item('Review voice before sending')
+  expect(review.checked).toBeTrue()
+  expect(item('Hands-free requires review off').enabled).toBeFalse()
+  review.click({ checked: false })
+  show('idle', { shortcut: 'F8', reviewVoice: false, canListen: true })
+  const choices = item('Hands-free').submenu!
+  const description = choices.map(choice => choice.label).join(' ')
+  expect(description).toContain('Moonshine')
+  expect(description).toContain('OpenAI')
+  expect(description).not.toMatch(/ElevenLabs|charges/)
+  expect(actions).toEqual(['review-off'])
+  choices.find(choice => choice.label === 'Start listening')!.click()
+  expect(actions).toEqual(['review-off', 'listen'])
 })
 
 test('hands-free has stable Resume controls and pauses on physical mouse input during startup', async () => {
@@ -274,14 +293,15 @@ test('Accounts reopens a hidden or minimized window from the menu and the mark',
 })
 
 // Exercise the production channel in both directions without a desktop or account.
-async function fixture(script: string, recognize?: Recognize, diagnostics?: Awaited<ReturnType<typeof createDiagnostics>>) {
+async function fixture(script: string, recognize?: Recognize, diagnostics?: Awaited<ReturnType<typeof createDiagnostics>>,
+  setup?: (changed: () => void) => Accounts) {
   const child = spawnPill(process.execPath, ['--no-env-file', '-e', `
     process.on('disconnect', () => process.exit(0))
     setTimeout(() => process.exit(1), 3000)
     ${script}
   `])
   await connect(child, recognize, new AbortController().signal, recognize ? 'F8' : '',
-    () => { throw new Error('Unexpected task') }, undefined, 0, diagnostics)
+    () => { throw new Error('Unexpected task') }, setup, 0, diagnostics)
   expect(child.exitCode).toBe(0)
 }
 
@@ -381,6 +401,60 @@ test('voice frames and release reach the recognizer through JSON IPC', async () 
     cancel() { events.push('cancel') }
   }))
   expect(events).toEqual(['audio 2', 'end', 'cancel'])
+})
+
+test('Moonshine opt-in without a speech key opens review on release and cancellation discards the draft', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  const events: string[] = []
+  await fixture(`
+    const act = action => process.send({ action })
+    let step = 0
+    process.on('message', ({ accounts, showAccounts, state, capture, token, command, id }) => {
+      if (command) process.send({ id, ok: true })
+      if (step === 0 && accounts && !accounts.loading) {
+        if (accounts.voice || accounts.backend !== 'moonshine') process.exit(2)
+        step++
+        act('down')
+        act('listen')
+        act('accounts-open')
+      } else if (step === 1 && showAccounts) {
+        step++
+        process.send({ account: 'voice-on' })
+      } else if (step === 2 && state?.shortcut) {
+        if (!state.reviewVoice || state.canListen) process.exit(3)
+        step++
+        act('accounts-close')
+        act('listen')
+        act('down')
+      } else if (step === 3 && capture === 'start') {
+        step++
+        process.send({ action: 'pcm', token, data: 'AQD//w==' })
+        act('up')
+        act('clear')
+      } else if (capture === 'start' || capture === 'listen') process.exit(4)
+      else if (capture === 'end') process.send({ action: 'drained', token })
+      else if (step === 4 && state?.editing && state.transcript === 'Private draft') {
+        step++
+        act('cancel')
+      } else if (step === 5 && command === 'restore') act('quit')
+    })
+    act('ready')
+  `, emit => ({
+    audio() { events.push('audio') },
+    end() { emit('final', 'Private draft') },
+    cancel() { events.push('cancel'); emit('final', 'Late result') }
+  }), log, changed => new Accounts({
+    signal: new AbortController().signal, apiKey: 'fixture', backend: 'moonshine', voice: false
+  }, changed, {
+    account: async () => { throw Error('Unexpected login') },
+    secrets: { get: async () => null, set: async () => {}, delete: async () => false }
+  }))
+  await log.flush()
+  const saved = await Bun.file(join(log.directory, 'events.jsonl')).text()
+  expect(events).toEqual(['audio', 'cancel'])
+  expect(saved).toContain('voice.review')
+  expect(saved).toContain('entry.cancel')
+  expect(saved).not.toMatch(/entry.submit|Private draft|Late result|AQD\/\/w==/)
 })
 
 test('hands-free IPC opens a continuous stream and End mic discards partials and late input', async () => {

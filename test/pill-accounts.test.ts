@@ -1,11 +1,11 @@
 import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { Accounts } from '../src/main/pill/accounts'
+import { Accounts, type AccountOptions } from '../src/main/pill/accounts'
 
 // Never touch the user's OS credential manager. The API-key option isolates
 // voice storage from the ChatGPT profile and its browser callback.
-function fixture(saved: string | null = null, options: { voice?: boolean, speechKey?: string, voiceError?: string } = {}) {
+function fixture(saved: string | null = null, options: Partial<AccountOptions> = {}) {
   const history: string[] = []
   const secrets = {
     async get() { return saved },
@@ -27,7 +27,7 @@ test('saving and replacing keys is independent of the per-launch voice grant', a
   const { accounts, history, stored } = fixture()
   await accounts.init()
   await accounts.action('sign-in')
-  expect(accounts.status).toMatchObject({ chat: 'api-key', key: 'none', voice: false, error: '' })
+  expect(accounts.status).toMatchObject({ backend: 'elevenlabs', chat: 'api-key', key: 'none', voice: false, error: '' })
   await accounts.action('voice-on')
   expect(accounts.status.voice).toBeFalse()
   for (const key of [' ', 'private\nkey', 'private\0key']) {
@@ -122,7 +122,41 @@ test('bad voice settings leave typing usable and report the reason on opt-in', a
   expect(missing.status.voice).toBeFalse()
 })
 
-test('the isolated Accounts bridge clears the field before sending and never submits on cancel', () => {
+test('Moonshine requires a launch grant, never reads a cloud key and leaves it untouched', async () => {
+  const { accounts, secrets, stored } = fixture('private-saved', { backend: 'moonshine' })
+  let reads = 0
+  secrets.get = async () => { reads++; return 'private-saved' }
+  await accounts.init()
+  expect(accounts.status).toMatchObject({ backend: 'moonshine', key: 'none', voice: false })
+  expect(accounts.voiceEnabled).toBeFalse()
+  await accounts.action('voice-on')
+  expect(accounts.voiceEnabled).toBeTrue()
+  expect(accounts.speechKey).toBeUndefined()
+  await accounts.action('voice-off')
+  expect(accounts.voiceEnabled).toBeFalse()
+  await accounts.action('save-key', 'private-new')
+  await accounts.action('remove-key')
+  expect(reads).toBe(0)
+  expect(stored()).toBe('private-saved')
+  const launch = fixture(null, { backend: 'moonshine', voice: true }).accounts
+  expect(launch.voiceEnabled).toBeFalse()
+  await launch.init()
+  expect(launch.voiceEnabled).toBeTrue()
+  expect(launch.speechKey).toBeUndefined()
+})
+
+test('missing Moonshine setup keeps typing available even with a cloud key and an explicit voice grant', async () => {
+  const voiceError = 'Install Moonshine first'
+  const { accounts } = fixture(null, { backend: 'moonshine', voice: true, speechKey: 'private', voiceError })
+  await accounts.init()
+  expect(accounts.status).toMatchObject({ voice: false, error: voiceError, chat: 'api-key' })
+  await accounts.action('voice-on')
+  expect(accounts.voiceEnabled).toBeFalse()
+  expect(accounts.speechKey).toBeUndefined()
+  expect(accounts.status.error).toBe(voiceError)
+})
+
+function accountsPage() {
   const source = (name: string) => readFileSync(new URL('../gui/' + name, import.meta.url), 'utf8')
   const elements = Object.fromEntries([...source('accounts.html').matchAll(/id="([^"]+)"/g)].map(([, id]) =>
     [id, { value: '', classList: { toggle() {} }, focus() {}, setAttribute() {} }]))
@@ -144,6 +178,27 @@ test('the isolated Accounts bridge clears the field before sending and never sub
   }
   runInNewContext(source('accounts-preload.cjs'), { document, require: () => electron })
   runInNewContext(source('accounts.js'), Object.assign(page, { window: page }))
+  return { elements, calls, deliver }
+}
+
+test('Moonshine settings offer local voice without a key and describe the selected recognizer', () => {
+  const { elements, calls, deliver } = accountsPage()
+  const status = { backend: 'moonshine', key: 'none', chat: 'api-key', voice: false, keyterms: 2 }
+  deliver({}, status)
+  expect(elements['eleven-section'].hidden).toBeTrue()
+  expect(elements.moonshine.hidden).toBeFalse()
+  expect(elements.voice.disabled).toBeFalse()
+  expect(elements['moonshine-status'].textContent).toBe('Ready')
+  expect(elements.hints.textContent).not.toMatch(/cost|URLs/)
+  elements.voice.onclick()
+  expect(calls).toEqual([['account', 'voice-on']])
+  deliver({}, { ...status, voiceError: 'Install Moonshine first' })
+  expect(elements.voice.disabled).toBeTrue()
+  expect(elements['moonshine-help'].textContent).toBe('Install Moonshine first')
+})
+
+test('the isolated Accounts bridge clears the field before sending and never submits on cancel', () => {
+  const { elements, calls, deliver } = accountsPage()
   deliver({}, { key: 'none', chat: 'out', voice: false })
   elements.key.value = 'discard'
   elements.key.oninput()

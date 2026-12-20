@@ -4,6 +4,8 @@ Accepted scope · Implemented in memory 2026-12-19 · [Architecture](../architec
 
 [ADR 0009](0009-minimal-desktop-steering.md) adds an opt-in alternative to the plan requirement. This record describes the default hands-free mode. [ADR 0010](0010-strict-desktop-tools.md) adds strict generation and explicit nulls for unused optional fields, including nested computer calls.
 
+[ADR 0011](0011-local-speech.md) adds local Moonshine Tiny as an opt-in alternative to the default Scribe behavior described here.
+
 ## Context
 
 A user can add several related requests while Tomo works, correct an earlier request, or speak again after a reply. Cancelling the entire attempt on every sentence loses useful context and keeps reopening the desktop. Running a pending batch despite a correction can create work the user just withdrew.

@@ -10,20 +10,23 @@ import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
 import { Pill, type PillPorts } from './controller'
 import { parseKeyterms, Scribe } from './scribe'
-import { Voice, type Recognize } from './voice'
+import { checkMoonshine, moonshine } from './moonshine'
+import { Voice, type Recognize, type VoiceBackend } from './voice'
 
 const gui = resolve(import.meta.dir, '../../../gui')
-const help = `Usage: bun run pill (--look | --allow) [--voice] [--shortcut chord|f8] [--api-key] [--no-diagnostics]
+const help = `Usage: bun run pill (--look | --allow) [--voice] [--voice-backend elevenlabs|moonshine]
+                  [--shortcut chord|f8] [--api-key] [--no-diagnostics]
 Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
-in ANY focused app. Instructions, final transcripts, screenshots and results go to OpenAI.
+in ANY focused app. Submitted text, screenshots and results can go to OpenAI.
 Local diagnostics save submitted text, replies and screenshots unencrypted until deleted.
 Pass --no-diagnostics to disable logging for this launch.
-Right-click the logo for Accounts to sign in with ChatGPT or set up ElevenLabs.
-Enable voice there or use --voice with a saved key or ELEVENLABS_API_KEY.
-Push-to-talk and optional hands-free sessions stream audio to ElevenLabs.
-Hands-free includes silence and submits recognized turns automatically. Usage may be billed.
-TOMO_VOICE_KEYTERMS sends comma-separated vocabulary hints at additional cost.
+Right-click the logo to sign in and enable voice in Accounts, or opt in with --voice.
+ElevenLabs (default) streams audio with a saved key or ELEVENLABS_API_KEY. Usage
+may be billed. TOMO_VOICE_KEYTERMS adds comma-separated hints at extra cost there.
+--voice-backend moonshine uses local English transcription with review on by default.
+Run scripts/moonshine/setup.py first. Selecting a backend alone leaves voice off.
+Hands-free includes silence and submits recognized turns automatically.
 Right-click for voice review or Quit, or press Ctrl+C here. See README for setup.`
 
 // Windows Electron can print a blank line before main runs and expose stdin
@@ -56,12 +59,28 @@ const response = z.union([
   z.strictObject({ action: z.literal('mic-error'), token, text: z.string() })
 ])
 
+export function voiceBackend(name = 'elevenlabs'): VoiceBackend {
+  if (name !== 'elevenlabs' && name !== 'moonshine') throw new Error('Choose --voice-backend elevenlabs or moonshine.')
+  return name
+}
+
+export function recognizer(backend: VoiceBackend, keyterms: string[], key: () => string | undefined): Recognize {
+  if (backend === 'moonshine') return moonshine(keyterms)
+  // Read the current key on the first frame of each accepted capture.
+  return (emit, continuous, onReady) => new Scribe(key()!, emit, { keyterms, continuous, onReady })
+}
+
 async function launch(options: AccountOptions, dir: string, input: boolean,
   electron: string, keyterms: string[], mode: string, diagnostics?: Diagnostics) {
   const { signal } = options
   let accounts: Accounts
-  // Read the current key on the first frame of each accepted capture.
-  const recognize: Recognize = (emit, continuous, onReady) => new Scribe(accounts.speechKey!, emit, { keyterms, continuous, onReady })
+  const backend = options.backend ?? 'elevenlabs'
+  const recognize = recognizer(backend, keyterms, () => accounts.speechKey)
+  if (backend === 'moonshine' && !options.voiceError) {
+    console.log('Checking Moonshine Tiny locally. No microphone access.')
+    options.voiceError = await checkMoonshine(recognize)
+    console.log(options.voiceError ?? 'Moonshine Tiny ready. Audio stays local. Review is on.')
+  }
   signal.throwIfAborted()
   const mac = process.platform === 'darwin'
   const shortcut = mode === 'f8' ? 'F8' : mac ? 'Control + Option' : 'Ctrl + Alt'
@@ -101,7 +120,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     if (authorized && !accounts.auth) pill.stop(accounts.status.error, 'account')
     authorized = !!accounts.auth
     write({ accounts: { ...accounts.status, shortcut, keyterms } })
-    pill.setShortcut(accounts.auth && accounts.speechKey ? shortcut : '')
+    pill.setShortcut(accounts.auth && accounts.voiceEnabled ? shortcut : '')
   }
   async function openAccounts() {
     if (settings || !accounts) return
@@ -113,6 +132,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     write({ showAccounts: true })
   }
   const pill: Pill = new Pill({
+    backend: accounts?.status.backend,
     shortcut: accounts ? '' : shortcut,
     diagnostics,
     request,
@@ -224,14 +244,15 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
 async function main() {
   const { values } = parseArgs({ args: process.argv.slice(2), options: {
     'no-diagnostics': { type: 'boolean' }, help: { type: 'boolean' }, 'api-key': { type: 'boolean' }, look: { type: 'boolean' },
-    allow: { type: 'boolean' }, voice: { type: 'boolean' }, shortcut: { type: 'string', default: 'chord' }
+    'voice-backend': { type: 'string' }, allow: { type: 'boolean' }, voice: { type: 'boolean' }, shortcut: { type: 'string', default: 'chord' }
   } })
   if (values.help) return console.log(help)
+  const backend = voiceBackend(values['voice-backend'])
   if (values.look === values.allow || !['chord', 'f8'].includes(values.shortcut)) throw new Error(help)
   if (!['win32', 'darwin'].includes(process.platform)) throw new Error('Run the pill from native Windows or macOS. The terminal runner also supports WSL.')
   // Strip host secrets before spawning any helper, including the installer.
   const apiKey = values['api-key'] ? process.env.OPENAI_API_KEY?.trim() : undefined
-  const speechKey = process.env.ELEVENLABS_API_KEY?.trim()
+  const speechKey = backend === 'elevenlabs' ? process.env.ELEVENLABS_API_KEY?.trim() : undefined
   delete process.env.OPENAI_API_KEY
   delete process.env.ELEVENLABS_API_KEY
   if (values['api-key'] && !apiKey) throw new Error('Set OPENAI_API_KEY or omit --api-key to use ChatGPT.')
@@ -240,7 +261,7 @@ async function main() {
   try { keyterms = parseKeyterms(process.env.TOMO_VOICE_KEYTERMS) }
   catch (error) { voiceError = (error as Error).message }
   delete process.env.TOMO_VOICE_KEYTERMS
-  if (keyterms.length) console.warn('Voice vocabulary enabled. ElevenLabs charges extra for keyterms.')
+  if (backend === 'elevenlabs' && keyterms.length) console.warn('Voice vocabulary enabled. ElevenLabs charges extra for keyterms.')
   let electron: string
   try { electron = require(join(gui, 'node_modules/electron')) }
   catch { throw new Error('Install the pill first with bun install --cwd gui --frozen-lockfile.') }
@@ -262,7 +283,7 @@ async function main() {
       console.log(`Diagnostics saved in ${log.directory}`)
       log.recordInteraction({ event: 'session.start', client: 'pill', desktop, input: !!values.allow })
     }
-    await launch({ apiKey, speechKey, voiceError, voice: !!values.voice, signal: stop.signal },
+    await launch({ backend, apiKey, speechKey, voiceError, voice: !!values.voice, signal: stop.signal },
       dir, !!values.allow, electron, keyterms, values.shortcut, log)
     outcome = 'closed'
   } finally {

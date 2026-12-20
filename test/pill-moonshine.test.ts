@@ -1,0 +1,113 @@
+import { expect, test } from 'bun:test'
+import { join } from 'node:path'
+import { voiceBackend } from '../src/main/pill/cli'
+import { checkMoonshine, moonshine } from '../src/main/pill/moonshine'
+import { useTempDirs } from './kit'
+
+const { tempDir } = useTempDirs('tomo-moonshine-')
+
+// Exercise real child pipes without installing Python, opening a microphone or
+// connecting to any provider. Simulate a worker that exits on malformed input.
+function worker(body: string, timeout?: number) {
+  return moonshine(['Café'], [process.execPath, '--no-env-file', '-e', `
+    import { createInterface } from 'node:readline'
+    const send = event => console.log(JSON.stringify(event))
+    let config
+    createInterface({input: process.stdin}).on('line', line => {
+      const msg = JSON.parse(line)
+      if (!config) {
+        config = msg
+        if (JSON.stringify(config.keyterms) !== '["Café"]' || process.argv.includes('Café')) process.exit(2)
+        send({ready:true})
+        return
+      }
+      ${body}
+    })`], timeout)
+}
+
+test('ElevenLabs stays the default and a typo cannot select a cloud backend', () => {
+  expect(voiceBackend()).toBe('elevenlabs')
+  expect(voiceBackend('elevenlabs')).toBe('elevenlabs')
+  expect(voiceBackend('moonshine')).toBe('moonshine')
+  expect(() => voiceBackend('moonshne')).toThrow('--voice-backend')
+})
+
+test('an absent local installation fails readiness without reading a cloud key or retrying', async () => {
+  const home = tempDir()
+  const result = Bun.spawn([process.execPath, '--no-env-file', '-e', `
+    import { recognizer } from './src/main/pill/cli'
+    import { checkMoonshine } from './src/main/pill/moonshine'
+    const local = recognizer('moonshine', [], () => { throw Error('unexpected key access') })
+    console.log(await checkMoonshine(local))
+  `], { cwd: join(import.meta.dir, '..'), env: { ...process.env, HOME: home, USERPROFILE: home }, stdout: 'pipe' })
+  expect(await result.exited).toBe(0)
+  expect(await new Response(result.stdout).text()).toContain('scripts/moonshine/setup.py')
+})
+
+test('readiness requires model load and a short hold delivers the tail before the only final', async () => {
+  const recognize = worker(`
+    if (config.continuous) process.exit(3)
+    if (msg.audio) {
+      config.frames = [...(config.frames ?? []), msg.audio]
+      send({ack:true})
+    } else if (msg.end) {
+      send({final:config.frames.join(',')})
+      send({final:'duplicate'})
+    }
+  `)
+  expect(await checkMoonshine(recognize)).toBeUndefined()
+  const done = Promise.withResolvers<void>()
+  const events: string[] = []
+  const stream = recognize((kind, text) => {
+    events.push(kind, text)
+    done.resolve()
+  }, false, () => events.push('ready'))
+  stream.audio(Uint8Array.of(0, 1, 2, 3))
+  stream.audio(Uint8Array.of(4, 5))
+  stream.end()
+  stream.end()
+  stream.audio(Uint8Array.of(6, 7))
+  await done.promise
+  expect(events).toEqual(['ready', 'final', 'AAECAw==,BAU='])
+})
+
+test('hands-free delivers distinct turns and cancellation discards events already in the pipe', async () => {
+  const recognize = worker(`
+    if (!config.continuous) process.exit(3)
+    send({final:msg.audio})
+    send({ack:true})
+  `)
+  const done = Promise.withResolvers<void>()
+  const events: string[] = []
+  const stream = recognize((kind, text) => {
+    events.push(kind, text)
+    if (events.length === 4 || kind === 'error') {
+      stream.cancel()
+      done.resolve()
+    }
+  }, true)
+  for (const n of [0, 1, 2]) stream.audio(Uint8Array.of(n, n))
+  await done.promise
+  expect(events).toEqual(['final', 'AAA=', 'final', 'AQE='])
+})
+
+test('early finals, malformed replies, process loss and a stalled worker fail closed', async () => {
+  for (const body of [
+    "send({final:'private'})", "console.log('private')", "process.exit(3)", ''
+  ]) {
+    const done = Promise.withResolvers<[string, string]>()
+    const stream = worker(body, 500)((kind, text) => done.resolve([kind, text]))
+    stream.audio(Uint8Array.of(1, 2))
+    const [kind, message] = await done.promise
+    expect(kind).toBe('error')
+    expect(message).not.toContain('private')
+  }
+})
+
+test('an unresponsive process cannot queue unbounded microphone audio', () => {
+  const events: string[] = []
+  const stream = worker('')((kind) => events.push(kind), true)
+  for (let i = 0; i < 105; i++) stream.audio(Buffer.alloc(3200))
+  stream.end()
+  expect(events).toEqual(['error'])
+})

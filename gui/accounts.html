@@ -26,7 +26,7 @@
         </button>
         <button id="cancel-login" hidden>Cancel sign-in</button>
       </section>
-      <section aria-labelledby="eleven">
+      <section id="eleven-section" aria-labelledby="eleven">
         <div class="row">
           <h2 id="eleven">ElevenLabs</h2>
           <span id="key-status" role="status"></span>
@@ -47,12 +47,19 @@
           <button id="forget" class="danger">Remove key</button>
         </div>
       </section>
+      <section id="moonshine" aria-labelledby="moonshine-title" hidden>
+        <div class="row">
+          <h2 id="moonshine-title">Moonshine Tiny · English</h2>
+          <span id="moonshine-status" role="status"></span>
+        </div>
+        <p id="moonshine-help"></p>
+      </section>
       <section aria-labelledby="hold">
         <div class="row">
           <h2 id="hold">Voice this session</h2>
           <button id="voice" role="switch" aria-checked="false" aria-labelledby="hold" aria-describedby="cost hints"></button>
         </div>
-        <p id="cost">Hold <kbd id="shortcut"></kbd> to speak or right-click Tomo for hands-free. ElevenLabs may bill for mic audio. Text goes to OpenAI on release by default or automatically in hands-free.</p>
+        <p id="cost">Hold <kbd id="shortcut"></kbd> to speak. <span id="voice-help"></span></p>
         <p id="hints"></p>
       </section>
     </div>

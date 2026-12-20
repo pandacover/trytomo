@@ -199,7 +199,7 @@ bun gui/node_modules/electron/install.js
 bun run pill --look
 ```
 
-Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill uses the same ChatGPT profile as the terminal on that OS. It respects `TOMO_MODEL` and supports the explicit `--api-key` billing option. Instructions, final transcripts, screenshots and tool results go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The task lives in memory and cannot be resumed after quitting.
+Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill uses the same ChatGPT profile as the terminal on that OS. It respects `TOMO_MODEL` and supports the explicit `--api-key` billing option. Submitted instructions, screenshots and tool results can go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The task lives in memory and cannot be resumed after quitting.
 
 **Local diagnostics are on by default during dogfooding**, including in `--look` mode. The terminal prints one [diagnostics folder](#diagnose-a-stalled-run) per launch. On Windows the default location is `$HOME\.local\state\tomo-computer\runs` in PowerShell. To skip logging for one launch, use `bun run pill --look --no-diagnostics` or append `--no-diagnostics` to your usual command. If Tomo cannot save diagnostics it warns in the terminal and continues.
 
@@ -227,10 +227,10 @@ The Windows account profile is separate from Linux's. Install the Electron binar
 Right-click the three-shape logo at the top center of your primary display and choose **Accounts…**. Clicking the logo while signed out also opens Accounts. Tomo checks local credentials at launch. It opens a browser only when you choose **Continue with ChatGPT**.
 
 1. Finish the ChatGPT authorization in your browser and return to Accounts. You can cancel in the window or close it to abandon sign-in. A saved sign-in is checked with OpenAI when used. If it expires, sign in again. For typing, this is all you need.
-2. For speech, paste an [ElevenLabs API key](https://elevenlabs.io/docs/api-reference/authentication) with Speech to Text access into the masked field and choose **Save**. Tomo checks the key on first use. **Replace key** and **Remove** manage your local copy. Removal disables voice. Revoke a compromised key separately at ElevenLabs.
+2. For the default speech backend, paste an [ElevenLabs API key](https://elevenlabs.io/docs/api-reference/authentication) with Speech to Text access into the masked field and choose **Save**. Tomo checks the key on first use. **Replace key** and **Remove** manage your local copy. Removal disables voice. Revoke a compromised key separately at ElevenLabs.
 3. Turn on **Voice this session** each launch you want voice. Saving the key alone leaves the microphone off. Choose **Done** and bring the target app forward.
 
-Push-to-talk and hands-free listening both use English transcription. Tomo sets [ElevenLabs Scribe](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) to English and disables multilingual mode. Typed instructions are unaffected.
+For [local Moonshine Tiny](#try-moonshine-tiny-locally), skip step 2. Both backends support English push-to-talk and hands-free listening. By default Tomo sets [ElevenLabs Scribe](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime) to English and disables multilingual mode. Typed instructions are unaffected.
 
 The ChatGPT profile retains its existing Windows DPAPI or macOS Keychain-backed encryption. Tomo uses [Bun’s credential store](https://bun.com/docs/runtime/secrets) for the ElevenLabs key, with local Windows Credential Manager storage or macOS Keychain. If it cannot store a new key, **Session only** means it will be forgotten on quit. A failed replacement keeps the previous saved key. An environment key takes precedence. Choose **Forget for now** to reveal and manage any saved key without changing the launching shell.
 
@@ -249,21 +249,55 @@ The mark stays in one spot. Right-click it for **Pause**, **Resume**, **Stop**, 
 
 In the editor, Enter submits and Esc cancels. Tomo tries to restore the previous window on Windows or app on macOS. If the target changed or focus could not be confirmed, check the foreground and retry. The center overlay passes clicks through. It shows the current question with your draft beneath it. Submit an answer to record it against that question and continue with a fresh observation. Outside a hands-free session, an ordinary model reply ends this interaction. The next instruction starts a new task.
 
-- **During work**, hold the voice shortcut to interrupt. Release to submit the correction and continue after the previous helper closes and the desktop is observed again. Keep the pointer still and release all keys. Esc cancels the pending utterance. An interrupted task stays paused after cancellation.
+- **During work**, hold the voice shortcut to interrupt. Release to submit the correction (or review it if enabled) and continue after the previous helper closes and the desktop is observed again. Keep the pointer still and release all keys. Esc cancels the pending utterance. An interrupted task stays paused after cancellation.
 - **Pause** keeps the task. **Physical takeover** by mouse movement or a key also yields immediately. Moving toward the pill to type can itself cause takeover. Type or speak a correction in either state, then choose **Resume**. The triangle is dim while the previous attempt finishes closing or Accounts is open. If the shortcut cannot be matched to the interruption, Tomo also waits for Resume. Review any partial edits first.
 - **Stop** ends the task locally, even while transcription or a model response is pending. Already dispatched input may still arrive. To quit, right-click the mark and choose **Quit Tomo** or press Ctrl+C in the launching terminal. There is no auto-start. Quitting discards the task and releases helpers. Each attempt has a five-minute timeout.
+
+### Try Moonshine Tiny locally
+
+**English speech to text, on your CPU.** Choose `--voice-backend moonshine` for one launch. No ElevenLabs key is used. Raw audio stays in memory on this computer. The recognizer never retries through a cloud service. Tomo still needs its normal model sign-in. Submitted text, permitted screenshots and results can go to OpenAI. Replies remain text.
+
+**From WSL on x64 Windows**, first install the [Windows pill](#try-the-optional-floating-pill) as above. Use Windows Python 3.13 x64 with the Python launcher, or substitute `-3.12` below. From the project root run setup once, then launch with Windows Bun.
+
+```bash
+py.exe -3.13 -I "$(wslpath -w "$PWD/scripts/moonshine/setup.py")"
+bun.exe "$(wslpath -w "$PWD/src/main/pill/cli.ts")" --look --no-diagnostics --voice-backend moonshine
+```
+
+From a Windows checkout in PowerShell use `py -3.13 -I scripts/moonshine/setup.py` followed by `bun run pill --look --no-diagnostics --voice-backend moonshine`. Setup creates an isolated environment under `%USERPROFILE%\.tomo\moonshine`, installs CPU dependencies, downloads about 122 MiB of [pinned models and tokenizer](scripts/moonshine/setup.py), verifies their SHA-256 hashes and tests loading without a mic. Normal installs skip all of this. The host checks local readiness again at launch. If Accounts shows **Unavailable**, check setup output and rerun setup under the same Windows user, then restart. Typing remains available.
+
+**Try your voice without submitting a task.**
+
+1. Right-click the idle logo and open **Accounts…**. Sign in, check **Moonshine Tiny · English** says **Ready**, enable **Voice this session** and choose **Done**. Allow desktop microphone access in Windows. Selecting Moonshine alone leaves the mic off. You can also grant voice at launch with `--voice`.
+2. Focus a disposable app and check **Review voice before sending** is on. It starts on for every Moonshine launch. Hold **left Ctrl + left Alt**, wait for the bars, say a short phrase, release both keys and keep the pointer still. Use `--shortcut f8` if the chord conflicts.
+3. Read the draft and press **Esc** to discard it. Nothing has been submitted. **Enter** sends the edited text. Even with `--look`, submission permits screen observation. Keep `--no-diagnostics` for a private test.
+
+**Hands-free sends turns automatically.** For [minimal mode C](#try-minimal-hands-free-steering), quit and relaunch as follows. Omit the environment settings for ordinary planned hands-free work.
+
+```bash
+TOMO_DESKTOP_MODE=minimal WSLENV="TOMO_DESKTOP_MODE/w${WSLENV:+:$WSLENV}" \
+  bun.exe "$(wslpath -w "$PWD/src/main/pill/cli.ts")" --look --no-diagnostics --voice-backend moonshine
+```
+
+Enable voice again, turn off review (this also enables sending on push-to-talk release), then choose **Hands-free → Start listening**. Wait for **Mic on**. Try “Describe the window” and pause between phrases. **End mic** discards unfinished speech and leaves submitted work intact. **Pause** or physical takeover during work requires explicit **Resume**. **Stop** ends the task. Use these controls when timing matters. A spoken “pause” was missed in synthetic tests. Only switch to `--allow` on a disposable desktop when you want to authorize real input.
+
+**Limits.** Moonshine loads once per hold or listening session and produces final text only. Hands-free uses Silero voice activity detection to end a turn after about half a second of silence. It can split sentences, miss short words or pick up other speakers. Keep holds and individual turns under 30 seconds. Oversize utterances are discarded. WSL tests covered real inference on synthetic audio and Windows x64 wheel availability. Native Windows and macOS microphone behavior and latency remain unverified.
+
+**Vocabulary.** The decoder favors a [small shared vocabulary](scripts/moonshine/worker.py). Add explicit names with `TOMO_VOICE_KEYTERMS` (comma-separated, up to 100 terms and 1,000 characters). From WSL prefix the launch command with `TOMO_VOICE_KEYTERMS="Acme,Project Ember" WSLENV="TOMO_VOICE_KEYTERMS/w${WSLENV:+:$WSLENV}"`. Hints can introduce errors. No screen-derived terms or spelling replacement are used.
+
+**Switch back** by quitting and omitting `--voice-backend moonshine`. Clear any persistent keyterms first. ElevenLabs sends them in request URLs and charges extra. To uninstall local speech, quit and delete only `%USERPROFILE%\.tomo\moonshine` (or `~/.tomo/moonshine` on POSIX).
 
 ### Hands-free steering
 
 To listen while Tomo works, launch the pill on a disposable desktop. Use `bun run pill --look` for observation only or `bun run pill --allow` for actual input. Keep [local diagnostics](#diagnose-a-stalled-run) on for the [matched hands-free pilot](scripts/desktop-bench/hands-free/README.md). Add `--no-diagnostics` to opt out on other runs. The launch controls the level of desktop access. The mic starts off.
 
-1. In **Accounts…**, sign in with ChatGPT, add an ElevenLabs key and enable **Voice this session**. Grant microphone access to Electron. Close Accounts and focus the target app.
-2. With **Review voice before sending** off, right-click the idle pill and choose **Hands-free → Start listening**. Wait for **Mic on**. Audio streams to ElevenLabs until the session ends, including during work and silence. [All streamed audio can incur charges](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies). Use a quiet space. Background filtering cannot identify who spoke.
+1. In **Accounts…**, sign in with ChatGPT, add a key if using ElevenLabs and enable **Voice this session**. Grant microphone access to Electron. Close Accounts and focus the target app.
+2. With **Review voice before sending** off, right-click the idle pill and choose **Hands-free → Start listening**. Wait for **Mic on**. Moonshine processes audio locally. With the default backend, audio streams to ElevenLabs until the session ends, including during work and silence. [All streamed audio can incur charges](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies). Use a quiet space. Background filtering cannot identify who spoke.
 3. Speak in short turns. Try “Open Excalidraw”, “draw a blue rectangle”, “put a circle next to it”, “actually make the rectangle red”, “replace the circle with a square”, then “connect them with an arrow”. Check for a red rectangle and adjacent square joined by an arrow. The pill briefly shows each committed turn as it arrives. The caption acknowledges receipt even while Tomo checks focus. A failed check can still prevent submission. The mic stays open between replies. New turns automatically join the same task and go to OpenAI for reasoning. End the session before changing tasks.
 4. Say **“stop”** or **“pause”** by itself to pause the queue and close the mic. Moving the mouse during work also yields control. Review any partial changes, focus the target and explicitly choose **Resume**. To continue hands-free, choose **Start listening** again while paused, then Resume. While paused, speech can revise the task without starting it.
 5. **End mic** closes capture and discards unfinished speech. Submitted work can continue, although moving toward the button during work can itself pause Tomo. Use the separate **Stop** menu item to end the task. End listening before typing or using push-to-talk.
 
-Tomo uses one sequential model loop by default. Scribe detects turns separately. Partial transcripts cannot authorize input. A standalone stop or pause can interrupt even on a partial, so a longer sentence starting with those words might pause early. Recognition can lag, miss words or merge turns. Use physical takeover when timing matters. Dispatched input may still land.
+Tomo uses one sequential model loop by default. Moonshine only recognizes controls on a final transcript. Scribe can also interrupt on a partial “stop” or “pause”, so a longer sentence starting with those words might pause early. Recognition can lag, miss words or merge turns. Use physical takeover when timing matters. Dispatched input may still land.
 
 New instructions invalidate pending decisions and interrupt obsolete retry waits. An in-flight response can finish but its actions are discarded.
 
@@ -388,7 +422,7 @@ Grant microphone access separately for Electron in OS privacy settings. On Windo
 
 **Windows diagnostics.** The pill shortcut helper starts at launch. The desktop helper starts after a typed or spoken submission, including in `--look`. If an error persists, note which helper, whether the pill stayed open, the startup stage or exit code, and `bun --version`. Run `bun test test/pill-ipc.test.ts test/pill-windows.test.ts` for an offline check with simulated input and PowerShell. Share only the failing test name and helper status. Keep transcripts, keys, request URLs, screenshots and raw logs private.
 
-**Remove the optional components** by removing any saved ElevenLabs key in Accounts, quitting and deleting only `gui/node_modules`. Clear the shell variable if you exported it separately. There is no local speech runtime or model to uninstall. The shared ChatGPT sign-in remains until you run `bun run computer --logout`. See [ADR 0007](docs/decisions/0007-floating-pill.md) for test coverage and native limitations.
+**Remove the optional components** by removing any saved ElevenLabs key in Accounts, quitting and deleting only `gui/node_modules`. Clear the shell variable if you exported it separately. If you installed [Moonshine](#try-moonshine-tiny-locally), remove its separate directory as described above. The shared ChatGPT sign-in remains until you run `bun run computer --logout`. See [ADR 0007](docs/decisions/0007-floating-pill.md) for test coverage and native limitations.
 
 ## Verify the baseline
 

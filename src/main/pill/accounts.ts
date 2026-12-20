@@ -1,6 +1,7 @@
 import { ChatGptAuthError, isTerminal } from '../agent/runtime/chatgpt'
 import { computerAccount, ensureLogin, type ComputerAuth } from '../computer/auth'
 import type { ChatGpt } from '../services/ChatGpt'
+import type { VoiceBackend } from './voice'
 
 const entry = { service: 'tomo-computer', name: 'elevenlabs-api-key' }
 
@@ -15,6 +16,7 @@ interface Ports {
 
 export interface AccountOptions {
   signal: AbortSignal
+  backend?: VoiceBackend
   voice: boolean
   voiceError?: string
   apiKey?: string
@@ -25,6 +27,7 @@ export interface AccountOptions {
 // token, launches OAuth, checks a key with ElevenLabs or enables a microphone.
 export class Accounts {
   private readonly signal: AbortSignal
+  private readonly backend: VoiceBackend
   private readonly voiceError?: string
   private account?: ChatGpt['Service']
   private pending?: AbortController
@@ -39,7 +42,8 @@ export class Accounts {
   constructor(options: AccountOptions, private readonly changed: () => void,
     private readonly ports: Ports = { account: computerAccount, secrets: Bun.secrets }) {
     if (options.apiKey) this.#auth = { kind: 'apiKey', key: options.apiKey }
-    if (options.speechKey) {
+    this.backend = options.backend ?? 'elevenlabs'
+    if (this.backend === 'elevenlabs' && options.speechKey) {
       this.#key = options.speechKey
       this.source = 'environment'
     }
@@ -50,10 +54,12 @@ export class Accounts {
   }
 
   get auth() { return this.#auth }
-  get speechKey() { return this.voice && !this.loading && !this.saving ? this.#key : undefined }
+  get voiceEnabled() { return this.voice && !this.loading && !this.saving }
+  get speechKey() { return this.voiceEnabled ? this.#key : undefined }
   get status() {
     return {
       chat: this.pending ? 'pending' : this.#auth?.kind === 'apiKey' ? 'api-key' : this.#auth ? 'signed-in' : 'out',
+      backend: this.backend, voiceError: this.voiceError,
       key: this.source, voice: this.voice && !this.loading, error: this.error, loading: this.loading, saving: this.saving
     } as const
   }
@@ -67,16 +73,16 @@ export class Accounts {
         this.error = 'Could not open the ChatGPT profile. Check access to protected storage and try signing in.'
       }
     }
-    if (!this.#key) await this.loadKey()
+    if (this.backend === 'elevenlabs' && !this.#key) await this.loadKey()
     if (this.voice) this.enableVoice()
     this.loading = false
     this.changed()
   }
 
   private enableVoice() {
-    this.voice = !!this.#key && !this.voiceError
+    this.voice = (this.backend === 'moonshine' || !!this.#key) && !this.voiceError
     if (this.voiceError) this.error = this.voiceError
-    else if (!this.#key && !this.error) this.error = 'Add an ElevenLabs key before enabling voice.'
+    else if (!this.voice && !this.error) this.error = 'Add an ElevenLabs key before enabling voice.'
   }
 
   private async loadKey() {
@@ -197,6 +203,7 @@ export class Accounts {
       return this.changed()
     }
     if (this.loading || this.saving || this.pending) return
+    if (this.backend === 'moonshine' && (action === 'save-key' || action === 'remove-key')) return
     if (action === 'save-key' && this.source === 'environment') return
     this.error = ''
     if (action === 'sign-in') return this.signIn()
