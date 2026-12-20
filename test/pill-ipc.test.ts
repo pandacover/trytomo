@@ -63,14 +63,16 @@ async function electronHost() {
     Menu: { setApplicationMenu() {}, buildFromTemplate(items: Item[]) { menu = items; return { popup() {} } } }
   }
   const helper = Object.assign(new EventEmitter(), {
-    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough()
+    pid: 1, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough()
   })
   const actions: string[] = []
   const pauses: (string | undefined)[] = []
+  const quits: (string | undefined)[] = []
   const host = Object.assign(new EventEmitter(), {
-    connected: true, argv: ['off'], send({ action, origin }: { action: string; origin?: string }) {
+    connected: true, argv: ['off'], send({ action, origin, shortcutHelper }: { action: string; origin?: string; shortcutHelper?: string }) {
       actions.push(action)
       if (action === 'pause') pauses.push(origin)
+      if (action === 'quit') quits.push(shortcutHelper)
     }
   })
   const timers = new Set<() => void>()
@@ -86,8 +88,20 @@ async function electronHost() {
     pill.webContents.emit('context-menu')
     return menu.find(x => x.label === label)!
   }
-  return { pill, overlay, show, item, actions, pauses, host, timers, windows, ipcMain: electron.ipcMain, helper }
+  return { pill, overlay, show, item, actions, pauses, quits, host, timers, windows, ipcMain: electron.ipcMain, helper }
 }
+
+test('Quit reports only what Electron observed about the shortcut helper before disconnecting', async () => {
+  for (const status of ['not_started', 'stdin_end_requested', 'exited', 'closed']) {
+    const { item, helper, quits } = await electronHost()
+    if (status === 'not_started') helper.pid = 0
+    if (status === 'exited') Object.assign(helper, { exitCode: 0 })
+    if (status === 'closed') helper.emit('close', 1)
+    item('Quit Tomo').click()
+    expect(helper.stdin.writableEnded).toBe(true)
+    expect(quits).toEqual([status])
+  }
+})
 
 test('only fresh native consent and host acceptance open hands-free, and End mic cancels locally', async () => {
   const { pill, show, item, actions, ipcMain, host, helper } = await electronHost()
@@ -374,6 +388,27 @@ test('hands-free IPC accepts only known pause origins and ignores a late recogni
 
 test('an early quit cannot be mistaken for a successful launch', async () => {
   await expect(fixture("process.send({ action: 'quit' })")).rejects.toThrow('closed before startup completed')
+})
+
+test('shutdown records Electron separately and accepts only fixed shortcut states', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  await fixture(`
+    process.send({ action: 'ready' })
+    process.send({ action: 'quit', shortcutHelper: 'stdin_end_requested' })
+  `, undefined, log)
+  await expect(fixture(`
+    process.send({ action: 'quit', shortcutHelper: 'private state', text: 'private details' })
+  `, undefined, log)).rejects.toThrow('Invalid response from the pill')
+  await log.flush()
+  const saved = await Bun.file(join(log.directory, 'events.jsonl')).text()
+  expect(saved).not.toMatch(/private|electron.timeout/)
+  const rows = saved.trim().split('\n').map(line => JSON.parse(line))
+  expect(rows.filter(r => r.event === 'session.quit')).toMatchObject([
+    { source: 'gui', shortcutHelper: 'stdin_end_requested' }, { source: 'protocol' }
+  ])
+  expect(rows.filter(r => r.event.startsWith('electron.')).map(r => [r.event, r.code])).toEqual([
+    ['electron.exit', 0], ['electron.close', 0], ['electron.exit', 0], ['electron.close', 0]
+  ])
 })
 
 test('early Electron exit identifies the startup stage and exit code', async () => {

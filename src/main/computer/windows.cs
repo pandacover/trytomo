@@ -164,14 +164,25 @@ public static class TomoDesktop
             (cursor.handle == Cursors.WaitCursor.Handle || cursor.handle == Cursors.AppStarting.Handle);
     }
 
+    static void ShutdownStatus(string stage)
+    {
+        try { Console.WriteLine("{\"shutdown\":\"" + stage + "\"}"); }
+        catch (IOException) { } // The host may already have gone away.
+    }
+
     // Closing stdin is Stop, even during a long operation.
     static void ReadRequests()
     {
+        bool eof = false;
         try {
             string line;
             while ((line = Console.ReadLine()) != null) requests.Add(line);
+            eof = true;
         } catch (IOException) {
-        } finally { CancelInput(); }
+        } finally {
+            CancelInput();
+            ShutdownStatus(eof ? "eof" : "read_error");
+        }
     }
 
     public static void Run()
@@ -192,7 +203,11 @@ public static class TomoDesktop
                 catch (Exception e) { Console.WriteLine(json.Serialize(new { error = e.Message })); }
             }
         } catch (OperationCanceledException) { }
-        finally { Disarm(); }
+        finally {
+            ShutdownStatus("cleanup_start");
+            Disarm();
+            ShutdownStatus("cleanup_end");
+        }
         if (takeover) Console.WriteLine(shortcutTime == null ? "{\"takeover\":true}" :
             json.Serialize(new { takeover = true, shortcut = shortcutTime }));
     }

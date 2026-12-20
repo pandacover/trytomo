@@ -188,6 +188,21 @@ Run `bun test test/computer.test.ts -t "Windows draft recipient"` for the offlin
 
 The runner masks expected application names, titles, control names and values in tool arguments before logging or replay. It keeps comparison details local and omits raw accessibility text. **Screenshots and conversation text can contain private information.** These local files are unencrypted and remain until you delete the run folder. Review them before sharing. Use `bun run computer --no-diagnostics` to skip saving them for a run.
 
+#### Diagnose a slow shutdown
+
+Match `desktop.close` and `desktop.closed` by `run`. The first marks the runner starting its wait. The second gives the result. For a native desktop, `desktop.shutdown` summarizes what the host observed. Its stage times are milliseconds since spawning that helper. Subtract `closeStartMs` to locate a stage relative to the wait. Missing fields mean the host had no evidence yet.
+
+| Fields | What they establish |
+| --- | --- |
+| `stdinEndMs`, `stdinFinishMs` | The host requested end of input and finished writing. Cancellation can request this before the wait starts. |
+| `eofMs`, `readErrorMs` | The helper reported end of input or a Windows read failure. |
+| `cleanupStartMs`, `cleanupEndMs` | The helper reached and returned from final observation cleanup. Windows reads input on a separate thread, so its acknowledgment can race cleanup. Check `desktop.release` separately for mouse-up evidence. |
+| `exitMs`, `exitCode`, `stdoutEndMs`, `stderrEndMs`, `closeMs` | Process exit, individual output stream ends and final child close can arrive separately. |
+
+At five seconds, a snapshot with `timeoutMs` freezes the evidence before any termination request. Its `termination` value is `already_exited`, `requested` or `failed`. A request alone cannot establish exit. An exit with no `closeMs` means the host was still waiting for closure. If closure arrives later, a second snapshot stays with the original run. The attempt still failed.
+
+For pill shutdown, `session.quit` identifies the trigger and may include the separate shortcut helper's status when Electron requested quit. `stdin_end_requested` leaves receipt unknown. Follow `electron.exit`, `electron.close` and any `electron.timeout` separately from the desktop attempt.
+
 ## Try the optional floating pill
 
 Run from the project root on **native Windows** (PowerShell, Windows PowerShell 5.1 installed) or **macOS 14+** (Terminal, Xcode Command Line Tools). Use Bun 1.4.5 or compatible. The UI dependencies live under `gui/`. The terminal runner needs none of them.

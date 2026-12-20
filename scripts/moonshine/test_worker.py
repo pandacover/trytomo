@@ -7,6 +7,7 @@ import runpy
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 
@@ -17,6 +18,12 @@ RATE = worker["RATE"]
 
 
 class WorkerTests(unittest.TestCase):
+    def test_inference_threads_can_sleep_between_frames(self):
+        with patch.object(worker["ort"], "InferenceSession") as create:
+            worker["load"](Path("silero.onnx"))
+        options = create.call_args.args[1]
+        self.assertEqual(options.get_session_config_entry("session.intra_op.allow_spinning"), "0")
+
     def test_shared_prefixes_do_not_stack(self):
         scores = np.zeros(10)
         worker["bias"](scores, [1, 2], [[1, 2, 3], [1, 2, 3], [1, 2, 4], [3, 5]])

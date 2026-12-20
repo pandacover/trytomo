@@ -206,7 +206,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
       log?.record({ event: 'desktop.close' })
       closing = true
       try {
-        await desktop.close()
+        await desktop.close(log?.shutdownReporter?.())
         closing = false
       } finally {
         log?.record({ event: 'desktop.closed', outcome: closing ? 'failed' : 'closed',

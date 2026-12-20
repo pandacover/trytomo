@@ -979,6 +979,31 @@ function windowsProvider() {
 }
 
 const { tempDir } = useTempDirs('tomo-windows-fields-')
+test.skipIf(!Bun.which('powershell.exe'))('Windows reader reports EOF and final cleanup without a monitor or OS input', async () => {
+  const { source, fixture } = windowsProvider()
+  const loop = source.slice(source.indexOf('    static void ShutdownStatus'), source.indexOf('    static Size screen'))
+  const synthetic = fixture.replace('    public static void FieldWorkflow()', `
+    static readonly BlockingCollection<string> requests = new BlockingCollection<string>();
+    static bool takeover = false;
+    static string shortcutTime = null;
+    static void MonitorInput() { Console.WriteLine(json.Serialize(new { ready = true })); }
+    ${loop}
+    public static void FieldWorkflow()`)
+  expect(synthetic).not.toMatch(/DllImport|static extern|CopyFromScreen|GetProcessById/)
+  const desktop = await openNative('windows', 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
+    $ErrorActionPreference = 'Stop'
+    $source = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))
+    Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing,System.Windows.Forms,System.Web.Extensions,WindowsBase
+    [TomoDesktop]::Run()
+  `], Buffer.from(synthetic).toString('base64'), () => {})
+  const reports: unknown[] = []
+  await desktop.close(report => reports.push(report))
+  expect(reports).toMatchObject([{
+    eofMs: expect.any(Number), cleanupStartMs: expect.any(Number), cleanupEndMs: expect.any(Number),
+    exitCode: 0, closeMs: expect.any(Number)
+  }])
+}, 15_000)
+
 test.skipIf(!Bun.which('powershell.exe'))('scripted model drives the compiled Windows resolver on a synthetic UIA tree', async () => {
   const { fixture } = windowsProvider()
   const bootstrap = `

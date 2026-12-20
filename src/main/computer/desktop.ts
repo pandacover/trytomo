@@ -144,6 +144,24 @@ export function desktopPlatform(host = process.platform, wsl = process.env.WSL_D
   throw new Error('Tomo supports Windows (including WSL) and macOS.')
 }
 
+/** Host observations in milliseconds since spawning this helper. Missing means unobserved. */
+export interface NativeShutdown {
+  closeStartMs?: number
+  stdinEndMs?: number
+  stdinFinishMs?: number
+  eofMs?: number
+  readErrorMs?: number
+  cleanupStartMs?: number
+  cleanupEndMs?: number
+  exitMs?: number
+  exitCode?: number | null
+  stdoutEndMs?: number
+  stderrEndMs?: number
+  closeMs?: number
+  timeoutMs?: number
+  termination?: 'already_exited' | 'requested' | 'failed'
+}
+
 export interface Desktop {
   readonly platform: DesktopPlatform
   /** Validate every sampled point against native window geometry without posting input. */
@@ -157,5 +175,5 @@ export interface Desktop {
   field?(request: FieldRequest, signal: AbortSignal): Promise<FieldResult>
   /** Native mouse-up submission. A closed helper alone gives no delivery evidence. */
   onDragRelease?(report: (outcome: 'posted' | 'failed', nativeStopToReleaseMs: number | null) => void): void
-  close(): Promise<void>
+  close(report?: (snapshot: NativeShutdown) => void): Promise<void>
 }

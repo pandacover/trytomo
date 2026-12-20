@@ -51,7 +51,12 @@ func reply(_ result: Object, unlessStopped: Bool = false) {
     outputLock.lock()
     defer { outputLock.unlock() }
     if unlessStopped && (try? checkStop()) == nil { return }
-    FileHandle.standardOutput.write(data)
+    if result["shutdown"] != nil, #available(macOS 10.15.4, *) {
+        // The host may have gone away while a drag still needs release.
+        try? FileHandle.standardOutput.write(contentsOf: data)
+    } else {
+        FileHandle.standardOutput.write(data)
+    }
 }
 
 // Tag our own events. External input stops the entire attempt, including while
@@ -1413,7 +1418,13 @@ func run() throws {
             }
         }
         stop(takeover: false)
-        queue.async { updates.disarm(); exit(0) }
+        reply(["shutdown": "eof"])
+        queue.async {
+            reply(["shutdown": "cleanup_start"])
+            updates.disarm()
+            reply(["shutdown": "cleanup_end"])
+            exit(0)
+        }
     }
     withExtendedLifetime(tap) { CFRunLoopRun() }
 }

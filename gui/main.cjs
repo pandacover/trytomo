@@ -21,13 +21,17 @@ function pause(origin) {
   audio?.edge('pause')
 }
 
-function shutdown(message) {
+function shutdown(message, helperClosed = false) {
   if (quitting) return
   quitting = true
   audio?.edge('quit')
+  // Electron exits after handing off the quit message. We cannot observe
+  // the shortcut helper receiving EOF once this process has gone away.
+  const shortcutHelper = !helper?.pid ? 'not_started' : helperClosed ? 'closed'
+    : helper.exitCode != null || helper.signalCode != null ? 'exited' : 'stdin_end_requested'
   helper?.stdin.end()
   const exit = () => app.exit(message ? 1 : 0)
-  if (process.connected) process.send({ action: 'quit', text: message }, exit)
+  if (process.connected) process.send({ action: 'quit', text: message, shortcutHelper }, exit)
   else exit()
 }
 const failed = () => shutdown('Pill window or shortcut helper unavailable. Check native setup and restart.')
@@ -330,11 +334,11 @@ async function start() {
   await Promise.all([pill, overlay].map(win => win.loadFile(join(__dirname, 'index.html'))))
   helper = require(mac ? './mac.cjs' : './windows.cjs')(shortcut)
   let ready = false
-  const helperFailed = reason => shutdown(ready
+  const helperFailed = (reason, closed) => shutdown(ready
     ? `${mac ? 'Mac' : 'Windows'} pill shortcut helper stopped (${reason}). Restart Tomo.`
     : mac ? 'Pill helper failed. Check Xcode Command Line Tools and shortcut permissions.'
-    : `Windows pill shortcut helper failed before ready (${reason}). Check PowerShell 5.1 and Add-Type access.`)
-  helper.on('error', () => helperFailed('process error')).on('close', code => helperFailed('exit ' + code))
+    : `Windows pill shortcut helper failed before ready (${reason}). Check PowerShell 5.1 and Add-Type access.`, closed)
+  helper.on('error', () => helperFailed('process error')).on('close', code => helperFailed('exit ' + code, true))
   helper.stdin.on('error', () => helperFailed('pipe error'))
   helper.stderr.resume()
   createInterface({ input: helper.stdout }).on('line', line => {

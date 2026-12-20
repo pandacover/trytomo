@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { Accounts, type AccountOptions } from './accounts'
-import { createDiagnostics, type Diagnostics } from '../computer/diagnostics'
+import { createDiagnostics, type Diagnostics, type SessionQuit } from '../computer/diagnostics'
 import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
 import { Pill, type PillPorts } from './controller'
@@ -49,7 +49,9 @@ const response = z.union([
   z.strictObject({ action: z.enum(['ready', 'up', 'clear', 'edit', 'cancel', 'cancel-voice',
     'review-on', 'review-off', 'listen', 'end-listening', 'resume', 'stop']) }),
   z.strictObject({ action: z.literal('pause'), origin: z.enum(['mouse', 'monitor', 'suspend', 'lock-screen']).optional() }),
-  z.strictObject({ action: z.enum(['down', 'quit']), text: z.string().optional() }),
+  z.strictObject({ action: z.literal('down'), text: z.string().optional() }),
+  z.strictObject({ action: z.literal('quit'), text: z.string().optional(),
+    shortcutHelper: z.enum(['not_started', 'stdin_end_requested', 'exited', 'closed']).optional() }),
   z.strictObject({ action: z.enum(['draft', 'submit']), text: z.string() }),
   z.strictObject({ action: z.enum(['accounts-open', 'accounts-close', 'shortcut-error']) }),
   z.strictObject({ account: z.enum(['sign-in', 'cancel-login', 'remove-key', 'voice-on', 'voice-off']) }),
@@ -149,9 +151,10 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
       write({ id, command })
     })
   }
-  function quit(message?: string) {
+  function quit(source: SessionQuit['source'], message?: string, shortcutHelper?: SessionQuit['shortcutHelper']) {
     if (closed) return
     closed = true
+    diagnostics?.recordInteraction({ event: 'session.quit', source, shortcutHelper })
     if (message) done.reject(new Error(message))
     else done.resolve()
     ready = false
@@ -159,22 +162,27 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     pill.stop('', 'shutdown')
     for (const complete of pending.values()) complete(false)
   }
-  if (signal.aborted) quit()
-  else signal.addEventListener('abort', () => quit(), { once: true })
-  window.on('error', () => quit(ready ? 'Lost the Electron connection. Restart the pill.'
+  if (signal.aborted) quit('signal')
+  else signal.addEventListener('abort', () => quit('signal'), { once: true })
+  window.on('error', () => quit('electron_error', ready ? 'Lost the Electron connection. Restart the pill.'
     : 'Electron failed to launch. Check the GUI installation and run bun gui/node_modules/electron/install.js.'))
-  window.on('close', code => quit(ready ? 'The pill exited unexpectedly. Restart the pill.'
-    : `Electron exited before the pill was ready (exit ${code}). Check the GUI installation and native helper.`))
+  window.once('exit', code => diagnostics?.recordInteraction({ event: 'electron.exit', code }))
+  window.once('close', code => {
+    diagnostics?.recordInteraction({ event: 'electron.close', code })
+    quit('electron_close', ready ? 'The pill exited unexpectedly. Restart the pill.'
+      : `Electron exited before the pill was ready (exit ${code}). Check the GUI installation and native helper.`)
+  })
   window.on('message', raw => {
     if (closed) return
     const parsed = response.safeParse(raw)
-    if (!parsed.success) return quit('Invalid response from the pill. Check that the GUI and host versions match.')
+    if (!parsed.success) return quit('protocol', 'Invalid response from the pill. Check that the GUI and host versions match.')
     const message = parsed.data
     if ('action' in message && message.action === 'quit') {
-      return quit(message.text || (ready ? undefined : 'The pill closed before startup completed. Check the native helper.'))
+      return quit('gui', message.text || (ready ? undefined : 'The pill closed before startup completed. Check the native helper.'),
+        message.shortcutHelper)
     }
     if ('action' in message && message.action === 'ready') {
-      if (ready) return quit('Unexpected second ready message from the pill.')
+      if (ready) return quit('protocol', 'Unexpected second ready message from the pill.')
       ready = true
       diagnostics?.recordInteraction({ event: 'session.ready' })
       pill.render()
@@ -182,10 +190,10 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
       publish()
       if (accounts) void accounts.init().then(() => {
         if (accounts.status.error) console.warn(accounts.status.error)
-      }).catch(() => quit('Could not initialize Accounts.'))
+      }).catch(() => quit('accounts_error', 'Could not initialize Accounts.'))
       return
     }
-    if (!ready) return quit('Unexpected message before the pill was ready. Check the GUI installation.')
+    if (!ready) return quit('protocol', 'Unexpected message before the pill was ready. Check the GUI installation.')
     if ('id' in message) return pending.get(message.id)?.(message.ok)
     if ('account' in message) {
       if (!settings || !accounts) return
@@ -230,13 +238,20 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     }
   })
   try {
-    const startup = setTimeout(() => { if (!ready) quit('The pill did not start. Check the native helper and shortcut permissions.') }, 60_000)
+    const startup = setTimeout(() => {
+      if (!ready) quit('startup_timeout', 'The pill did not start. Check the native helper and shortcut permissions.')
+    }, 60_000)
     try { await done.promise } finally { clearTimeout(startup) }
   } finally {
     if (window.connected) window.disconnect()
-    const timeout = setTimeout(() => window.kill(), 2500)
-    await Promise.all([pill.close(), window.exitCode !== null || window.signalCode !== null || !window.pid
-      ? undefined : new Promise<void>(resolve => window.once('close', () => resolve()))])
+    const running = () => window.exitCode === null && window.signalCode === null && !!window.pid
+    const timeout = setTimeout(() => {
+      // A slow desktop shutdown can outlast Electron.
+      if (!running()) return
+      const killRequested = window.kill()
+      diagnostics?.recordInteraction({ event: 'electron.timeout', killRequested })
+    }, 2500)
+    await Promise.all([pill.close(), running() ? new Promise<void>(resolve => window.once('close', () => resolve())) : undefined])
     clearTimeout(timeout)
   }
 }

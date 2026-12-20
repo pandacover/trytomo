@@ -1215,6 +1215,31 @@ test('a failed desktop shutdown prevents automatic continuation after a correcti
   expect(f.api.requests).toHaveLength(1)
 })
 
+test('a late helper close stays with the failed run and leaves the next Stop context alone', async () => {
+  const f = fixture(text('First'), text('Second'))
+  const log = await f.log()
+  let lateClose: () => void
+  f.desktop.close = async report => {
+    report!({ timeoutMs: 5120, termination: 'already_exited', exitMs: 150 })
+    lateClose = () => report!({ closeMs: 5900, exitMs: 150 })
+    throw new TimedOut('Windows desktop shutdown', 5000)
+  }
+  await expect(f.run()).rejects.toThrow('shutdown')
+  f.desktop.close = async () => {}
+  f.request.open = async () => {
+    lateClose()
+    f.controller.abort()
+    return f.desktop
+  }
+  await expect(f.run()).rejects.toThrow()
+  const rows = events(log)
+  expect(rows.filter(e => e.event === 'desktop.shutdown')).toMatchObject([
+    { run: 1, termination: 'already_exited', timeoutMs: 5120 }, { run: 1, closeMs: 5900 }
+  ])
+  expect(rows.find(e => e.event === 'run.stop')).toMatchObject({ run: 2, lastEvent: 'run.start' })
+  expect(rows.filter(e => e.event === 'desktop.closed').map(e => e.outcome)).toEqual(['failed', 'closed'])
+})
+
 test('task diagnostics omit the composed prompt and clarification arguments', async () => {
   const name = 'mcp__task__ask_user'
   expect(toolLogInput(name, { question: 'private', extra: 'private' })).toEqual({ question: '[hidden]' })

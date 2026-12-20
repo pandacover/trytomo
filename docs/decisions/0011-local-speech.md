@@ -22,6 +22,14 @@ The earlier vocabulary experiment used 64 prompts in two synthetic English voice
 
 The replay used CPU inference, 100 ms frames and a fresh detector per clip. Holds ended at the file boundary. Hands-free received two more seconds of silence. Scoring ignored case and punctuation and normalized contractions and numbers. Both modes recognized both isolated “stop” clips. Hands-free missed both isolated “pause” clips and push-to-talk missed one. Adding “Pause” to the vocabulary recovered one hands-free pause but increased word errors in both modes. Keep physical takeover, Pause and Stop prominent.
 
+### Windows CPU replay · 2026-12-20
+
+Disable ONNX Runtime intra-op spinning in the shared loader for all five CPU sessions. This lets idle inference threads sleep between frames. Keep the thread counts, model, detector and decoder unchanged.
+
+Native Windows Python ran the baseline (`e002f82`), edited worker, edited worker and baseline in that order. Each pass loaded fresh models, processed five seconds of silence and then four synthetic Piper turns with one-second silence tails at 100 ms cadence. Worker CPU as a share of 16 logical processors fell from 3.21% to 0.39% during speech with tails and from 2.13% to 0.18% during silence. The median of each clip's slowest frame rose from 75.2 to 90.6 ms. The slowest single frame rose from 96.7 to 111.7 ms. These timings exclude model loading and do not measure end-to-end response time.
+
+In a separate replay, both versions produced identical final text lists for all 128 synthetic clips in each mode, including empty results. A Windows Python subprocess also completed a synthetic turn over the worker protocol in both modes. Microphone accuracy and interruption latency remain open.
+
 ## Checks
 
 Run `bun --no-env-file test test/pill-moonshine.test.ts test/pill-accounts.test.ts test/pill-ipc.test.ts test/hands-free.test.ts` for headless host checks. After setup run the environment's Python with `-I scripts/moonshine/test_worker.py` for decoder and segmentation tests. The shipping Bun adapter and Python worker also transcribed synthetic audio together in WSL. Windows x64 wheels resolved for Python 3.12 and 3.13. Native startup, microphone quality, load latency and interruption timing still need hands-on testing. Start in review with observation-only access.

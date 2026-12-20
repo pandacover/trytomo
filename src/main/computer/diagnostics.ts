@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { HandsFreeDiagnostic, PauseOrigin } from '../pill/controller'
 import type { SteeringMode } from '../agent/task'
 import type { QueryDiagnostic } from '../agent/runtime'
-import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type Verification } from './desktop'
+import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type NativeShutdown, type Verification } from './desktop'
 import type { ValidationFeedback } from './validation'
 import type { DesktopOperation, Permissions } from './tools'
 
@@ -30,8 +30,17 @@ type RunEvent = QueryDiagnostic
   | { event: 'run.stop'; reason: string; source: 'physical' | 'pause' | 'stop' | 'question' | 'revision' | 'timeout' }
   | { event: 'run.end'; outcome: 'returned' | 'failed' | 'stopped' | 'takeover' | 'timeout' | 'revised' | 'paused' | 'waiting'; error?: string }
 
+export type SessionQuit = {
+  event: 'session.quit'
+  source: 'signal' | 'gui' | 'electron_error' | 'electron_close' | 'protocol' | 'startup_timeout' | 'accounts_error'
+  shortcutHelper?: 'not_started' | 'stdin_end_requested' | 'exited' | 'closed'
+}
+
 // Keep host events separate from the runner's turn counters and last event at Stop.
 type InteractionEvent = HandsFreeDiagnostic
+  | SessionQuit
+  | { event: 'electron.exit' | 'electron.close'; code: number | null }
+  | { event: 'electron.timeout'; killRequested: boolean }
   | { event: 'session.start'; desktop: string; input: boolean; client: 'pill' }
   | { event: 'session.ready' | 'voice.unavailable' }
   | { event: 'session.end'; outcome: 'closed' | 'failed' }
@@ -160,6 +169,15 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     append({ elapsedMs: Math.round(performance.now() - started), ...event })
   }
 
+  // A pipe can outlive the timeout and even the next run's start. Don't
+  // attribute its close to that run or change the last event at Stop.
+  function shutdownReporter() {
+    const owner = { run, attempt }
+    return (snapshot: NativeShutdown) => append({
+      event: 'desktop.shutdown', elapsedMs: Math.round(performance.now() - started), ...owner, ...snapshot
+    })
+  }
+
   function append(entry: object) {
     const line = JSON.stringify({ at: new Date().toISOString(), ...entry }, (_, v) => typeof v === 'string' ? redact(v) : v)
     enqueue(() => appendFile(file, line + '\n', { mode: 0o600 }))
@@ -174,7 +192,8 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     })
   }
 
-  return { directory, desktop, record, recordInteraction, recordVerification, flush: () => pending }
+  return { directory, desktop, record, recordInteraction, recordVerification, shutdownReporter, flush: () => pending }
 }
 
-export type Diagnostics = Awaited<ReturnType<typeof createDiagnostics>>
+type LocalDiagnostics = Awaited<ReturnType<typeof createDiagnostics>>
+export type Diagnostics = Omit<LocalDiagnostics, 'shutdownReporter'> & Partial<Pick<LocalDiagnostics, 'shutdownReporter'>>

@@ -3,13 +3,14 @@ import { createInterface } from 'node:readline'
 import { TimedOut, within } from '../bounded'
 import {
   unknownVerification, type Action, type Baseline, type Desktop, type DesktopPlatform,
-  type Expectation, type Frame, type StrokePosition, type Verification
+  type Expectation, type Frame, type NativeShutdown, type StrokePosition, type Verification
 } from './desktop'
 import type { FieldRequest, FieldResult } from './fields'
 import type { PointerPath } from './paths'
 import { armPathTimeout } from './pathTimeout'
 
 interface Response {
+  shutdown?: unknown
   ready?: boolean
   released?: boolean
   stopToReleaseMs?: number
@@ -34,14 +35,32 @@ export async function openNative(
   delete env.TOMO_VOICE_KEYTERMS
   // Native Windows Bun loses the PowerShell pipes when detached. Keep the
   // separate process group on POSIX so Stop can still release input on EOF.
+  const started = performance.now()
+  const elapsed = () => Math.round(performance.now() - started)
+  const shutdown: NativeShutdown = {}
   const child = spawn(command, args,
     { env, windowsHide: true, detached: process.platform !== 'win32', stdio: 'pipe' })
-  const exited = new Promise<void>(resolve => child.once('close', () => resolve()))
+  child.stdin.once('finish', () => { shutdown.stdinFinishMs = elapsed() })
+  child.stdout.once('end', () => { shutdown.stdoutEndMs = elapsed() })
+  child.stderr.once('end', () => { shutdown.stderrEndMs = elapsed() })
+  child.once('exit', code => {
+    shutdown.exitMs = elapsed()
+    shutdown.exitCode = code
+  })
+  const closed = new Promise<void>(resolve => child.once('close', () => {
+    shutdown.closeMs = elapsed()
+    resolve()
+  }))
   let startupError: string | undefined = ''
   let failure: Error | undefined
   let release: Parameters<NonNullable<Desktop['onDragRelease']>>[0] | undefined
   let pending: ReturnType<typeof Promise.withResolvers<Response>> | undefined
-  const stop = () => { if (!child.stdin.writableEnded) child.stdin.end() }
+  const stop = () => {
+    if (!child.stdin.writableEnded && shutdown.stdinEndMs === undefined) {
+      shutdown.stdinEndMs = elapsed()
+      child.stdin.end()
+    }
+  }
   const fail = (error: Error) => {
     failure ??= error
     pending?.reject(failure)
@@ -73,6 +92,14 @@ export async function openNative(
     } else if (message.takeover) {
       takeover(message.shortcut)
       fail(new Error('User took over.'))
+    } else if (message.shutdown !== undefined) {
+      // Never echo arbitrary output or settle a request with a status line.
+      switch (message.shutdown) {
+        case 'eof': shutdown.eofMs ??= elapsed(); break
+        case 'read_error': shutdown.readErrorMs ??= elapsed(); break
+        case 'cleanup_start': shutdown.cleanupStartMs ??= elapsed(); break
+        case 'cleanup_end': shutdown.cleanupEndMs ??= elapsed(); break
+      }
     } else if (message.error) pending?.reject(new Error(message.error))
     else pending?.resolve(message)
   })
@@ -91,9 +118,23 @@ export async function openNative(
     }
   }
 
-  async function close() {
+  async function close(report?: (snapshot: NativeShutdown) => void) {
+    shutdown.closeStartMs = elapsed()
     stop()
-    await within(exited, 5000, `${label} desktop shutdown`, () => child.kill())
+    // Exit can precede pipe closure. Freeze the deadline evidence before
+    // kill() can trigger more events, then report eventual closure separately.
+    if (report) void closed.then(() => report({ ...shutdown }))
+    await within(closed, 5000, `${label} desktop shutdown`, () => {
+      shutdown.timeoutMs = elapsed()
+      const snapshot = { ...shutdown }
+      if (shutdown.exitMs !== undefined || child.exitCode !== null || child.signalCode !== null) {
+        shutdown.termination = 'already_exited'
+      } else {
+        try { shutdown.termination = child.kill() ? 'requested' : 'failed' }
+        catch { shutdown.termination = 'failed' }
+      }
+      report?.({ ...snapshot, termination: shutdown.termination })
+    })
   }
 
   try {
