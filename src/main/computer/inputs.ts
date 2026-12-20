@@ -40,21 +40,22 @@ export const computerBatch = (platform?: DesktopPlatform, strokeBatch = false) =
     })
   })
 
-// Minimal tasks use the ordinary action vocabulary, with a single drawing
-// form. Keep the legacy pointer_path contract for the other desktop modes.
+// Responses requires an object root. Nest two closed alternatives so
+// generation and local parsing enforce exactly one kind of batch.
 export function minimalBatch(platform: DesktopPlatform) {
+  const actions = z.array(z.discriminatedUnion('kind', [...ordinaryInputs(platform), fillField])).min(1)
+  const strokes = z.array(z.array(z.array(pixel).length(2)).min(2)).min(1).max(4)
+    .describe('One to four independent drags, each a list of [x,y] points.')
   return z.strictObject({
-    actions: z.array(z.discriminatedUnion('kind', [...ordinaryInputs(platform), fillField])).min(1).optional(),
-    strokes: z.array(z.array(z.array(pixel).length(2)).min(2)).min(1).max(4).optional()
-      .describe('One to four independent drags, each a list of [x,y] points. Omit actions.')
-  }).refine(({ actions, strokes }) => !!actions !== !!strokes)
+    batch: z.union([z.strictObject({ actions }), z.strictObject({ strokes })])
+  })
 }
 
 // Run only after strict parsing, then validate again as a normal computer
 // batch. Each intermediate drag needs affirmative same-window focus proof.
-export function expandStrokes({ actions, strokes }: z.infer<ReturnType<typeof minimalBatch>>): z.input<ReturnType<typeof computerBatch>> {
-  if (actions) return { actions }
-  if (!strokes) throw new Error('Missing strokes.')
+export function expandStrokes({ batch }: z.infer<ReturnType<typeof minimalBatch>>): z.input<ReturnType<typeof computerBatch>> {
+  if ('actions' in batch) return batch
+  const { strokes } = batch
   return {
     ...(strokes.length > 1 && { independent_strokes: true as const }),
     actions: strokes.map((points, i) => ({

@@ -8,7 +8,7 @@ import type { Action, Desktop, Frame } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
 import { createComputerTask, runComputer, type ComputerRequest } from '../src/main/computer/run'
 import { call, calls, fakeApi, hanging, httpError, text, type Responder } from './fakeResponses'
-import { useTempDirs } from './kit'
+import { useTempDirs, wireParameters } from './kit'
 
 const { tempDir } = useTempDirs('tomo-computer-')
 const batch = (...actions: object[]) => call('mcp__computer__computer', { actions })
@@ -777,14 +777,13 @@ test('the tool accepts compact paths with local timing and long explicit overrid
   expect(sent.paths[0]!.points.at(-1)).toMatchObject({ x: 50, y: 60 })
   expect(sent.paths[0]!.points.at(-1)!.ms).toBeGreaterThan(0)
   expect(sent.paths[1]!.points.at(-1)).toEqual({ x: 50, y: 20, ms: 7600 })
-  const tool = f.api.requests[0]!.body.tools.find((t: { name: string }) => t.name === 'mcp__computer__computer')
-  const variants = tool.parameters.properties.actions.items.oneOf
-  const schema = (kind: string) => variants.find((v: { properties: { kind: { const: string } } }) =>
-    v.properties.kind.const === kind).properties
+  const variants = wireParameters(f.api.requests[0]!.body, 'mcp__computer__computer').properties.actions.items.anyOf
+  const schema = (kind: string) => variants.find((v: { properties: { kind: { enum: string[] } } }) =>
+    v.properties.kind.enum[0] === kind).properties
   const pathList = schema('pointer_path').paths
   expect(pathList.maxItems).toBeUndefined()
   const path = pathList.items
-  expect(path.required).toEqual(['points'])
+  expect(path.required).toEqual(['points', 'duration_ms'])
   expect(path.properties.points.maxItems).toBeUndefined()
   expect(path.properties.points.items.anyOf).toContainEqual(expect.objectContaining({
     type: 'array', minItems: 2, maxItems: 2

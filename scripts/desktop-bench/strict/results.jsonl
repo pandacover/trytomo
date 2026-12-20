@@ -1,0 +1,68 @@
+{"arm":"before","keyboard":{"mode":"ordinary","requests":3,"verified":true,"bytes":63505,"tools":31458,"instructions":20049,"args":148,"valid":[true,true],"validation":[]}}
+{"arm":"before","keyboard":{"mode":"minimal","requests":2,"verified":true,"bytes":46251,"tools":18866,"instructions":14978,"args":146,"valid":[true],"validation":[]}}
+{"arm":"before","keyboard":{"mode":"planned","requests":3,"verified":true,"bytes":84847,"tools":34389,"instructions":28515,"args":295,"valid":[true,true,true],"validation":[]}}
+{"arm":"before","keyboard":{"mode":"combined","requests":2,"verified":true,"bytes":74719,"tools":39880,"instructions":21818,"args":322,"valid":[true,true],"validation":[]}}
+{"arm":"before","workflow":"drawing","clean":{"requests":5,"dispatches":6,"verified":true,"bytes":93639,"tools":37070,"instructions":29035,"args":382,"valid":[true,true,true,true],"validation":["accepted","accepted","accepted","accepted"]}}
+{"arm":"before","workflow":"drawing","name":"empty root","wireValid":true,"rejected":"custom","verified":true,"extraBytes":17232}
+{"arm":"before","workflow":"drawing","name":"mixed arrays","wireValid":true,"rejected":"custom","verified":true,"extraBytes":17232}
+{"arm":"before","workflow":"drawing","name":"empty actions","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":17238}
+{"arm":"before","workflow":"drawing","name":"empty strokes","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":17238}
+{"arm":"before","workflow":"drawing","name":"fifth stroke","wireValid":false,"rejected":"too_big","verified":true,"extraBytes":17238}
+{"arm":"before","workflow":"drawing","name":"null coordinate","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":17260}
+{"arm":"before","workflow":"drawing","name":"short stroke","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":17262}
+{"arm":"before","workflow":"drawing","name":"unknown property","wireValid":false,"rejected":"unrecognized_keys","verified":true,"extraBytes":17184}
+{"arm":"before","workflow":"drawing","name":"required null","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":17086}
+{"arm":"before","workflow":"drawing","name":"unsupported action","wireValid":false,"rejected":"invalid_union","verified":true,"extraBytes":17196}
+{"arm":"before","workflow":"drawing","name":"unchecked prefix","wireValid":true,"rejected":"missing_check","verified":true,"extraBytes":17228}
+{"arm":"before","workflow":"drawing","name":"outside frame","wireValid":true,"rejected":"coordinates","verified":true,"extraBytes":17170}
+{"arm":"before","workflow":"drawing","name":"coincident points","wireValid":true,"rejected":"distinct_points","verified":true,"extraBytes":17100}
+{"arm":"before","workflow":"drawing","name":"unsupported shortcut","wireValid":true,"rejected":"shortcut","verified":true,"extraBytes":17274}
+{"arm":"before","workflow":"document","clean":{"requests":6,"dispatches":5,"verified":true,"bytes":158507,"tools":56598,"instructions":44934,"args":564,"valid":[true,true,true,true,true],"validation":["accepted","accepted","accepted","accepted","accepted"]}}
+{"arm":"before","workflow":"document","name":"empty root","wireValid":true,"rejected":"custom","verified":true,"extraBytes":22277}
+{"arm":"before","workflow":"document","name":"mixed arrays","wireValid":true,"rejected":"custom","verified":true,"extraBytes":22277}
+{"arm":"before","workflow":"document","name":"empty actions","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":22283}
+{"arm":"before","workflow":"document","name":"empty strokes","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":22283}
+{"arm":"before","workflow":"document","name":"fifth stroke","wireValid":false,"rejected":"too_big","verified":true,"extraBytes":22283}
+{"arm":"before","workflow":"document","name":"null coordinate","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":22305}
+{"arm":"before","workflow":"document","name":"short stroke","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":22307}
+{"arm":"before","workflow":"document","name":"unknown property","wireValid":false,"rejected":"unrecognized_keys","verified":true,"extraBytes":22229}
+{"arm":"before","workflow":"document","name":"required null","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":22131}
+{"arm":"before","workflow":"document","name":"unsupported action","wireValid":false,"rejected":"invalid_union","verified":true,"extraBytes":22241}
+{"arm":"before","workflow":"document","name":"unchecked prefix","wireValid":true,"rejected":"missing_check","verified":true,"extraBytes":22273}
+{"arm":"before","workflow":"document","name":"outside frame","wireValid":true,"rejected":"coordinates","verified":true,"extraBytes":22215}
+{"arm":"before","workflow":"document","name":"coincident points","wireValid":true,"rejected":"distinct_points","verified":true,"extraBytes":22145}
+{"arm":"before","workflow":"document","name":"unsupported shortcut","wireValid":true,"rejected":"shortcut","verified":true,"extraBytes":22319}
+{"arm":"strict","keyboard":{"mode":"ordinary","requests":3,"verified":true,"bytes":57892,"tools":25071,"instructions":20823,"args":266,"valid":[true,true],"validation":[]}}
+{"arm":"strict","keyboard":{"mode":"minimal","requests":2,"verified":true,"bytes":43883,"tools":15772,"instructions":15682,"args":274,"valid":[true],"validation":[]}}
+{"arm":"strict","keyboard":{"mode":"planned","requests":3,"verified":true,"bytes":79582,"tools":27978,"instructions":29661,"args":447,"valid":[true,true,true],"validation":[]}}
+{"arm":"strict","keyboard":{"mode":"combined","requests":2,"verified":true,"bytes":67775,"tools":31534,"instructions":23220,"args":530,"valid":[true,true],"validation":[]}}
+{"arm":"strict","workflow":"drawing","clean":{"requests":5,"dispatches":6,"verified":true,"bytes":86865,"tools":28745,"instructions":30520,"args":422,"valid":[true,true,true,true],"validation":["accepted","accepted","accepted","accepted"]}}
+{"arm":"strict","workflow":"drawing","name":"empty root","wireValid":false,"rejected":"invalid_union","verified":true,"extraBytes":15948}
+{"arm":"strict","workflow":"drawing","name":"mixed arrays","wireValid":false,"rejected":"unrecognized_keys","verified":true,"extraBytes":15972}
+{"arm":"strict","workflow":"drawing","name":"empty actions","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":15992}
+{"arm":"strict","workflow":"drawing","name":"empty strokes","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":15992}
+{"arm":"strict","workflow":"drawing","name":"fifth stroke","wireValid":false,"rejected":"too_big","verified":true,"extraBytes":15992}
+{"arm":"strict","workflow":"drawing","name":"null coordinate","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":16014}
+{"arm":"strict","workflow":"drawing","name":"short stroke","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":16016}
+{"arm":"strict","workflow":"drawing","name":"unknown property","wireValid":false,"rejected":"unrecognized_keys","verified":true,"extraBytes":15872}
+{"arm":"strict","workflow":"drawing","name":"required null","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":15774}
+{"arm":"strict","workflow":"drawing","name":"unsupported action","wireValid":false,"rejected":"invalid_union","verified":true,"extraBytes":15884}
+{"arm":"strict","workflow":"drawing","name":"unchecked prefix","wireValid":true,"rejected":"missing_check","verified":true,"extraBytes":15916}
+{"arm":"strict","workflow":"drawing","name":"outside frame","wireValid":true,"rejected":"coordinates","verified":true,"extraBytes":15858}
+{"arm":"strict","workflow":"drawing","name":"coincident points","wireValid":true,"rejected":"distinct_points","verified":true,"extraBytes":15788}
+{"arm":"strict","workflow":"drawing","name":"unsupported shortcut","wireValid":true,"rejected":"shortcut","verified":true,"extraBytes":15962}
+{"arm":"strict","workflow":"document","clean":{"requests":6,"dispatches":5,"verified":true,"bytes":151491,"tools":47316,"instructions":47046,"args":688,"valid":[true,true,true,true,true],"validation":["accepted","accepted","accepted","accepted","accepted"]}}
+{"arm":"strict","workflow":"document","name":"empty root","wireValid":false,"rejected":"invalid_union","verified":true,"extraBytes":21166}
+{"arm":"strict","workflow":"document","name":"mixed arrays","wireValid":false,"rejected":"unrecognized_keys","verified":true,"extraBytes":21190}
+{"arm":"strict","workflow":"document","name":"empty actions","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":21210}
+{"arm":"strict","workflow":"document","name":"empty strokes","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":21210}
+{"arm":"strict","workflow":"document","name":"fifth stroke","wireValid":false,"rejected":"too_big","verified":true,"extraBytes":21210}
+{"arm":"strict","workflow":"document","name":"null coordinate","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":21232}
+{"arm":"strict","workflow":"document","name":"short stroke","wireValid":false,"rejected":"too_small","verified":true,"extraBytes":21234}
+{"arm":"strict","workflow":"document","name":"unknown property","wireValid":false,"rejected":"unrecognized_keys","verified":true,"extraBytes":21090}
+{"arm":"strict","workflow":"document","name":"required null","wireValid":false,"rejected":"invalid_type","verified":true,"extraBytes":20992}
+{"arm":"strict","workflow":"document","name":"unsupported action","wireValid":false,"rejected":"invalid_union","verified":true,"extraBytes":21102}
+{"arm":"strict","workflow":"document","name":"unchecked prefix","wireValid":true,"rejected":"missing_check","verified":true,"extraBytes":21134}
+{"arm":"strict","workflow":"document","name":"outside frame","wireValid":true,"rejected":"coordinates","verified":true,"extraBytes":21076}
+{"arm":"strict","workflow":"document","name":"coincident points","wireValid":true,"rejected":"distinct_points","verified":true,"extraBytes":21006}
+{"arm":"strict","workflow":"document","name":"unsupported shortcut","wireValid":true,"rejected":"shortcut","verified":true,"extraBytes":21180}

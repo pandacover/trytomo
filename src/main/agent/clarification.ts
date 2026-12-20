@@ -18,7 +18,7 @@ Check for partial or already completed changes and preserve human edits. If the 
       : { behavior: 'deny', message: 'Supply only a nonempty question.' }
   },
   server: createSdkMcpServer({
-    name: 'task', preload: ['ask_user'],
+    name: 'task', strict: true, preload: ['ask_user'],
     tools: [
       tool('ask_user', 'Wait for the user to clarify the task.', clarificationInput.shape,
         async ({ question }) => {

@@ -521,7 +521,7 @@ test('losing scope during stroke verification pauses despite a successful same-w
   f.pill.stop()
 })
 
-const simpleStrokes = (...xs: number[]) => call(computer, { strokes: xs.map(x => [[x, 20], [x, 50]]) })
+const simpleStrokes = (...xs: number[]) => call(computer, { batch: { strokes: xs.map(x => [[x, 20], [x, 50]]) } })
 
 for (const minimal of [false, true]) for (const [interrupt, stage] of [
   ['correction', 'dispatch'], ['correction', 'wait'], ['correction', 'verify'],
@@ -732,15 +732,15 @@ test('minimal hands-free keeps working through drafts and discards obsolete ques
   const pending = Promise.withResolvers<Response>()
   const next = Promise.withResolvers<Response>()
   const f = fixture(() => pending.promise, () => next.promise,
-    call(computer, { actions: [{ ...type('first'), expect: { focused: true } }, type('obsolete tail')] }),
-    call(computer, { actions: [type('corrected')] }), text('Current reply'))
+    call(computer, { batch: { actions: [{ ...type('first'), expect: { focused: true } }, type('obsolete tail')] } }),
+    call(computer, { batch: { actions: [type('corrected')] } }), text('Current reply'))
   await withMinimalMode(async () => {
     f.pill.listen()
     f.say('Open draft')
     await until(() => f.requests.length === 1)
   })
   f.emit('partial', 'unconfirmed')
-  pending.resolve(call(computer, { actions: [type('open')] }))
+  pending.resolve(call(computer, { batch: { actions: [type('open')] } }))
   await until(() => f.requests.length === 2)
   expect(f.input).toEqual(['open'])
   f.say('Add heading')
@@ -766,7 +766,7 @@ test('minimal hands-free retains a versioned clarification across replies with c
   const log = await createDiagnostics('windows', tempDir())
   const ask = 'mcp__task__ask_user'
   const f = setup(log, call(ask, { question: 'private invalid', extra: 'private constraint' }),
-    call(ask, { question: 'private question?' }), call(computer, { actions: [type('private input')] }),
+    call(ask, { question: 'private question?' }), call(computer, { batch: { actions: [type('private input')] } }),
     text('private reply'), text('continued'))
   await withMinimalMode(async () => {
     f.pill.listen()

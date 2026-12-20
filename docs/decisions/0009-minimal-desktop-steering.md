@@ -2,6 +2,8 @@
 
 Accepted for opt-in evaluation · Implemented in memory 2026-12-19 · [Architecture](../architecture.md)
 
+[ADR 0010](0010-strict-desktop-tools.md) supersedes the empty argument objects below with explicit redaction and requires a single `batch` wrapper for minimal computer calls.
+
 ## Context
 
 The [three-arm comparison](0008-hands-free-steering.md#evolving-tasks-comparison--2026-12-19) favored C on median verified return and token use. It also required more document requests than A and had the longest individual stall. All 18 trials used synthetic fixtures. Their results apply to the frozen benchmark. A change to the default remains open.
@@ -18,6 +20,8 @@ Keep [ADR 0008](0008-hands-free-steering.md) as the default. Offer [minimal mode
 ## Consequences and checks
 
 In the [mid-decision comparison](../../scripts/desktop-bench/deferred/README.md), the host received a correction or an addition 500 ms into its first request. The [repeat without a redundant capture error](../../scripts/desktop-bench/deferred/results.md) measured 2.67 s median to the corrected B with immediate invalidation and 6.17 s with one deferred input. Three of six deferred corrections needed additional model calls. For additions, the first useful text appeared at 0.93 s with deferral and 2.70 s with current C. Each policy reached AB first in two pairs. All 40 live-model typing attempts across both passes verified. These are simulated field changes on a fixed target. Speech, native paint latency, drawing and subjective preferences remain unmeasured.
+
+On 60 synthetic updates, none of the local classifiers tested in WSL preserved at least 24 of 30 compatible edits while blocking all 30 unwanted edits. We retained immediate invalidation and removed the experimental classifiers.
 
 **Proposed only.** Selective deferral would require an explicit user choice to finish one identified, reversible edit before considering an addition. The host would still have to verify the exact operation, target and permissions. A new correction, uncertain match, pause, takeover or stop would revoke the allowance. The current host cannot establish that match from arbitrary speech and a pending model request. Immediate invalidation remains in force.
 

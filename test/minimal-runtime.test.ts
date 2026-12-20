@@ -7,7 +7,7 @@ import { call, calls, fakeApi, sse, text, textEvents, type Responder } from './f
 type Event = Parameters<Diagnostics['record']>[0]
 const computer = 'mcp__computer__computer'
 const write = 'mcp__computer__write_field'
-const args = { actions: [{ kind: 'type_text', text: 'private-input' }] }
+const args = { batch: { actions: [{ kind: 'type_text', text: 'private-input', expect: null }] } }
 const item = { type: 'function_call', name: computer, call_id: 'wire', arguments: JSON.stringify(args) }
 const output = (...items: unknown[]) => sse([{ type: 'response.completed', response: { output: items } }])
 
@@ -63,7 +63,7 @@ test('minimal history pairs each call with a receipt, dropping extra fields, int
   const results = history.filter(i => i.type === 'function_call_output')
   expect(proposed.map(i => i.call_id)).toEqual(['wire', 'missing', 'unknown', 'nested', 'extra', 'a', 'b', 'action'])
   expect(results.map(i => i.call_id)).toEqual(proposed.map(i => i.call_id))
-  expect(proposed.every(i => i.arguments === '{}')).toBe(true)
+  expect(proposed.every(i => i.arguments === JSON.stringify('[arguments withheld]'))).toBe(true)
   expect(JSON.stringify(history)).not.toMatch(/private-|update_plan|pending step|ToolSearch/)
   expect(results[0]!.output).toContain('either actions or strokes')
   expect(results[4]!.output).toContain('Tool denied.')

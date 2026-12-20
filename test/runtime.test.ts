@@ -119,7 +119,7 @@ describe('tools', () => {
 
     expect(asked).toEqual([{ name: 'mcp__srv__echo', input: { text: 'ping' }, id: 'call_a' }])
     expect(ran).toEqual(['ping'])
-    expect(toolNames(api.requests[0]!)).toContain('mcp__srv__echo')
+    expect(api.requests[0]!.body.tools).toContainEqual(expect.objectContaining({ name: 'mcp__srv__echo', strict: false }))
 
     const [first, last] = assistants(msgs)
     expect(first!.message.content).toEqual([{ type: 'tool_use', id: 'call_a', name: 'mcp__srv__echo', input: { text: 'ping' } }])
@@ -162,6 +162,7 @@ describe('tools', () => {
     const first = api.requests[0]!
     expect(toolNames(first)).toEqual(['ToolSearch'])
     const search = (first.body.tools as Array<{ name: string; description: string }>)[0]!
+    expect(search).toMatchObject({ strict: false })
     expect(search.description).toContain('Deferred tools: mcp__srv__echo')
 
     expect(toolNames(api.requests[1]!)).toEqual(['ToolSearch', 'mcp__srv__echo'])

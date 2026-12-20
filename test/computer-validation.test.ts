@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { z } from 'zod'
+import { strictInput } from '../src/main/agent/runtime/strict'
 import { inputSchema } from '../src/main/computer/inputs'
 import { schemaFeedback } from '../src/main/computer/validation'
 
@@ -36,7 +37,7 @@ test('missing paths and present non-arrays use distinct safe reasons and a compl
     expect(result.message).toContain((paths === undefined ? 'Missing' : 'Wrong type for') + ' actions[0].paths')
     expect(result.message).toContain('array')
     const correction = JSON.parse(result.message.slice(result.message.indexOf('{"actions"')))
-    expect(batch.parse(correction)).toMatchObject({ actions: [{ ...stroke, paths: [{ points: expect.any(Array) }] }] })
+    expect(batch.parse(strictInput(batch.shape).decode(correction))).toMatchObject({ actions: [{ ...stroke, paths: [{ points: expect.any(Array) }] }] })
   }
 })
 

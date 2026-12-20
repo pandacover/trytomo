@@ -4,7 +4,7 @@ import { scorePlans, scoreTransport } from '../scripts/desktop-bench/hands-free/
 import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { createComputerTask } from '../src/main/computer/run'
 import { call, calls, fakeApi, text, type Responder } from './fakeResponses'
-import { useTempDirs } from './kit'
+import { useTempDirs, wireParameters } from './kit'
 
 const { tempDir } = useTempDirs('tomo-plan-pilot-')
 const plan = 'mcp__plan__update_plan'
@@ -103,11 +103,11 @@ async function draw(strategy: 'separate' | 'pair' | 'nested', planReply: boolean
   ])
   expect(replies).toEqual([answer])
   const { body } = api.requests[0]!
-  const schema = (name: string) => body.tools.find((t: { name: string }) => t.name === name).parameters
+  const schema = (name: string) => wireParameters(body, name)
   const ordinary = schema(computer)
   expect(body.instructions.includes('independent_strokes')).toBe(strokeBatch)
   expect(Object.hasOwn(ordinary.properties, 'independent_strokes')).toBe(strokeBatch)
-  if (planAction) expect(schema(plan).properties.computer.properties).toEqual(ordinary.properties)
+  if (planAction) expect(schema(plan).properties.computer.anyOf[0].properties).toEqual(ordinary.properties)
   const final = api.requests[api.requests.length - (planReply ? 1 : 2)]!
   expect(JSON.stringify(final.body.input)).toContain(expected.toString('base64'))
   const file = join(diagnostics.directory, 'events.jsonl')

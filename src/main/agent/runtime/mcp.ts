@@ -3,6 +3,7 @@ import type { CallToolResult, ToolAnnotations } from '@modelcontextprotocol/sdk/
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
 import type { JsonSchemaType, jsonSchemaValidator } from '@modelcontextprotocol/sdk/validation'
 import type { z } from 'zod'
+import { strictInput } from './strict'
 import type { McpSdkServerConfigWithInstance } from './types'
 
 export interface ToolExtras {
@@ -37,8 +38,9 @@ export const lazyValidator = (): jsonSchemaValidator => {
   return { getValidator: <T>(schema: JsonSchemaType) => (ajv ??= new AjvJsonSchemaValidator()).getValidator<T>(schema) }
 }
 
-export const createSdkMcpServer = (o: { name: string; version?: string; tools?: ReadonlyArray<SdkTool<any>>; preload?: readonly string[] }): McpSdkServerConfigWithInstance => {
+export const createSdkMcpServer = (o: { name: string; version?: string; tools?: ReadonlyArray<SdkTool<any>>; preload?: readonly string[]; strict?: boolean }): McpSdkServerConfigWithInstance => {
   const server = new McpServer({ name: o.name, version: o.version ?? '1.0.0' }, { capabilities: { tools: {} }, jsonSchemaValidator: lazyValidator() })
+  const strictInputs = o.strict ? new Map(o.tools?.map(t => [t.name, strictInput(t.shape)])) : undefined
   for (const t of o.tools ?? [])
     server.registerTool(
       t.name,
@@ -50,5 +52,5 @@ export const createSdkMcpServer = (o: { name: string; version?: string; tools?: 
       },
       t.handler as never
     )
-  return { type: 'sdk', name: o.name, instance: server, ...(o.preload ? { preload: o.preload } : {}) }
+  return { type: 'sdk', name: o.name, instance: server, ...(strictInputs && { strictInputs }), ...(o.preload ? { preload: o.preload } : {}) }
 }

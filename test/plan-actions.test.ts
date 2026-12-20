@@ -5,7 +5,7 @@ import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { createComputerTask, type ComputerTaskRequest } from '../src/main/computer/run'
 import type { Action } from '../src/main/computer/desktop'
 import { call, calls, fakeApi, sse, text, type Responder } from './fakeResponses'
-import { useTempDirs } from './kit'
+import { useTempDirs, wireParameters } from './kit'
 
 const { tempDir } = useTempDirs('tomo-plan-actions-')
 const update = 'mcp__plan__update_plan'
@@ -121,19 +121,20 @@ for (const planAction of [false, true]) {
     expect(snapshot.plan?.version).toBe(1)
     expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
     const { body } = f.requests[0]!
-    const schema = (name: string) => body.tools.find((t: { name: string }) => t.name === name).parameters
+    const schema = (name: string) => wireParameters(body, name)
     const ordinary = schema(computer)
     const nested = schema(update).properties.computer
     if (planAction) {
-      expect(schema(update).required).not.toContain('computer')
-      expect(nested.required).toContain('actions')
-      expect(nested.properties.actions).toEqual(ordinary.properties.actions)
+      expect(schema(update).required).toContain('computer')
+      expect(nested.anyOf[1]).toEqual({ type: 'null' })
+      expect(nested.anyOf[0].required).toContain('actions')
+      expect(nested.anyOf[0].properties.actions).toEqual(ordinary.properties.actions)
     } else expect(nested).toBeUndefined()
-    const path = ordinary.properties.actions.items.oneOf.find(
-      (v: { properties: { kind: { const: string } } }) => v.properties.kind.const === 'pointer_path')
-    expect(path.required).toEqual(['kind', 'mode', 'paths'])
+    const path = ordinary.properties.actions.items.anyOf.find(
+      (v: { properties: { kind: { enum: string[] } } }) => v.properties.kind.enum[0] === 'pointer_path')
+    expect(path.required).toEqual(['kind', 'mode', 'paths', 'expect'])
     expect(path.properties.paths).toMatchObject({ type: 'array', minItems: 1, items: {
-      required: ['points'], properties: { points: { type: 'array', minItems: 2 } }
+      required: ['points', 'duration_ms'], properties: { points: { type: 'array', minItems: 2 } }
     } })
     const problem = { category: 'invalid_type', kind: 'pointer_path', path: 'actions[0].paths' }
     expect(validation).toMatchObject([
@@ -446,7 +447,7 @@ test('the combined example is one call with one output and the next decision can
 })
 
 test('malformed computer envelopes keep only the valid plan, mask nested values and recover with an ordinary call', async () => {
-  const f = experimental(...[null, 'privateString', [draw], { actions: [draw], privateKey: 1 },
+  const f = experimental(...[false, 'privateString', [draw], { actions: [draw], privateKey: 1 },
     { actions: [{ kind: 'type_text', text: 'privateText', expect: { focused: true } }, { ...draw, mode: 'privateMode' }] }
   ].map((computer, version) => call(update, { ...plan(version).args, computer })),
   call(computer, batch), text('Checking'))

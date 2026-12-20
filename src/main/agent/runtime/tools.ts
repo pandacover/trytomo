@@ -1,11 +1,13 @@
 // A deferred MCP tool joins the prompt after ToolSearch loads it and stays loaded on resume.
 import { createHash } from 'node:crypto'
+import type { StrictInput } from './strict'
 
 export interface ToolDef {
   /** The name the app knows it by: a built-in's name, or `mcp__<server>__<tool>`. */
   name: string
   description: string
   parameters: Record<string, unknown>
+  strictInput?: StrictInput
   kind: 'mcp' | 'toolsearch'
   server?: string
   mcpName?: string
@@ -102,6 +104,6 @@ export const apiTool = (t: ToolDef) => ({
   type: 'function',
   name: apiName(t.name),
   description: t.description,
-  parameters: t.parameters,
-  strict: false
+  parameters: t.strictInput?.parameters ?? t.parameters,
+  strict: !!t.strictInput
 })

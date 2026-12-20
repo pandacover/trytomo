@@ -123,12 +123,15 @@ export async function trial(scenario: Scenario, policy: Policy, source: Login | 
   function scripted(desired: string, before: string) {
     if (desired === before) return text('DONE')
     const repair = !desired.startsWith(before)
-    return call(computer, {
-      actions: [
-        ...(repair ? [{ kind: 'press_keys', combo: 'Backspace', expect: { mode: 'same', focused: true } }] : []),
-        { kind: 'type_text', text: repair ? desired : desired.slice(before.length) }
-      ]
-    })
+    const expect = {
+      mode: 'same', focused: true, application: null, window: null, focus: null,
+      value: null, role: null, editable: null, selected: null, enabled: null
+    }
+    const actions = [
+      ...(repair ? [{ kind: 'press_keys', combo: 'Backspace', expect }] : []),
+      { kind: 'type_text', text: repair ? desired : desired.slice(before.length), expect: null }
+    ]
+    return call(computer, { batch: { actions } })
   }
   start = performance.now()
   const deadline = setTimeout(() => stop('timeout'), 30000)

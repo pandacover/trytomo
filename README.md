@@ -22,7 +22,7 @@ Use a **disposable desktop**. Tomo sends the instruction, screenshots and tool r
 
 The runner reuses the sign-in across attempts. Use `bun run computer --login` to sign in separately or `bun run computer --logout` to sign out. Neither command enables desktop access. The encrypted account file lives in `~/.config/tomo-computer/` (or under `XDG_CONFIG_HOME`). Windows protects the sign-in with your user account through DPAPI. On macOS, Tomo encrypts it with a key stored in Keychain.
 
-Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-in never switches to API billing. The terminal and pill default to GPT-6 Luna (`gpt-6-luna`) with medium reasoning. To override the model, set `TOMO_MODEL` to a model available to your account that accepts images and tool calls. The runner ignores `OPENAI_BASE_URL`.
+Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-in never switches to API billing. The terminal and pill default to GPT-6 Luna (`gpt-6-luna`) with medium reasoning. To override the model, set `TOMO_MODEL` to a model available to your account that accepts images and strict function calls, such as `gpt-6.1-terra`. The runner ignores `OPENAI_BASE_URL`.
 
 A short typing chunk can finish after Stop. Synthetic or remote input may not trigger takeover.
 
@@ -31,6 +31,8 @@ Each attempt starts a fresh model session. The terminal runner limits attempts t
 On Windows, Tomo can inspect open windows with Win+Tab and search with Win+S. On macOS, it can switch apps with Cmd+Tab, cycle windows with Cmd+Backquote and search Spotlight with Cmd+Space. On both platforms, Tomo is prompted to prefer identifiable open apps, check search results by name before launching and confirm the relevant account or profile.
 
 The model chooses when to look, move, click, type, press a shortcut, scroll or drag. The terminal shows action names and model text. Check the actual result in the app.
+
+Tomo uses [strict function calling](docs/decisions/0010-strict-desktop-tools.md) for desktop actions, observations, field operations, clarification and plan updates. OpenAI constrains the arguments during generation. Tomo still checks permissions, values and execution order locally. A schema rejection never turns strict mode off. In the model-facing JSON, unused optional fields take `null`. For example, `{"actions":[{"kind":"press_keys","combo":"Tab","expect":null}]}` presses Tab once without a final focus check.
 
 For mouse and keyboard input the model sends a single ordered array of actions to the `computer` tool. Tomo returns one screenshot after the batch, even for a single input. If loading or a window animation leaves the target unclear, the model can request another screenshot with `look_at_screen`. Within a batch, Tomo runs actions in order and checks the expected state locally before sending the next input. A missing or failed check skips queued mouse and keyboard input. A final named field edit can sometimes proceed independently. Tomo needs a fresh image before choosing another pixel target. Stop and takeover cancel the run without a final capture.
 
@@ -93,15 +95,20 @@ For example, the model can put this `expect` on Cmd+Space before typing a search
 {
   "mode": "transition",
   "application": "Spotlight",
+  "window": null,
+  "focus": null,
+  "value": null,
   "role": "text_field",
   "editable": true,
-  "focused": true
+  "focused": true,
+  "selected": null,
+  "enabled": null
 }
 ```
 
 Tomo checks what the operating system exposes through accessibility. It can compare the exact window title (`window`), accessible control name (`focus`) and non-sensitive field contents (`value`). Use `value` with a control name or the `text_field` role. The boolean `focused` asks whether the control has keyboard focus. Tomo can also check `editable`, `selected` and `enabled`. A title alone cannot prove that the intended field has focus.
 
-Omitting `expect.mode` normally requires the same window. For compatibility, a check with just an exact window title and optional `focus` and `value` still allows the named window to become active. Specify `same` to require the original window even when two windows share a title.
+Setting `expect.mode` to `null` normally requires the same window. For compatibility, a check with just an exact window title and optional `focus` and `value` still allows the named window to become active. Specify `same` to require the original window even when two windows share a title.
 
 Only a **confirmed** check allows the next ordinary mouse or keyboard action. The target must be enabled, have keyboard focus and pass the password-field check. Tomo rechecks the target before delivering the next input. **Contradicted** means the observed state conflicts with the expectation. **Unknown** means Tomo lacks enough evidence, for example when a canvas does not expose its selected item. A contradiction ends the batch. An unknown result can still allow the independent field check below. Otherwise Tomo skips the remaining inputs and returns a screenshot for a new decision.
 
@@ -112,8 +119,8 @@ Try “In the Project A window, enter Café in the empty Find field. Leave Repla
 ```json
 {
   "actions": [
-    {"kind":"press_keys","combo":"Ctrl+F","expect":{"mode":"same","application":"Editor","focus":"Find"}},
-    {"kind":"fill_field","application":"Editor","window":"Project A","name":"Find","expected_value":"","text":"Café"}
+    {"kind":"press_keys","combo":"Ctrl+F","expect":{"mode":"same","application":"Editor","window":null,"focus":"Find","value":null,"role":null,"editable":null,"focused":null,"selected":null,"enabled":null}},
+    {"kind":"fill_field","application":"Editor","window":"Project A","name":"Find","section":null,"expected_value":"","text":"Café"}
   ]
 }
 ```
@@ -122,8 +129,8 @@ Skip the shortcut if the field is already open. Use this sequence when the edit 
 
 For separate inspection, pixel discovery or a decision between inspection and writing, the standalone tools remain available.
 
-1. After looking at the screen, call `inspect_field` with `{"application":"Editor","window":"Project A","name":"Find","expected_value":""}`. Use the exact process name without `.exe` on Windows or localized app name on macOS. Supply the complete current non-sensitive value. An empty string means the field must be empty.
-2. If the accessible name is unknown, use `inspect_field_at` instead, for example `{"x":90,"y":40,"window":"Project A","expected_value":""}`. Use a point inside the intended field in the latest screenshot. In macOS observation-only mode, request that screenshot with `look_at_screen` and `{"for_field":true}` to retain the window for comparison. The helper finds the underlying control without clicking. Include every known exact app, window and name constraint. Both inspections and `fill_field` accept an optional `section`, the exact accessible name of an enclosing group that can distinguish identical field labels. A wrong pixel can identify another valid field. Keep the original constraints if a check fails.
+1. After looking at the screen, call `inspect_field` with `{"application":"Editor","window":"Project A","name":"Find","section":null,"expected_value":""}`. Use the exact process name without `.exe` on Windows or localized app name on macOS. Supply the complete current non-sensitive value. An empty string means the field must be empty.
+2. If the accessible name is unknown, use `inspect_field_at` instead, for example `{"x":90,"y":40,"application":null,"window":"Project A","name":null,"section":null,"expected_value":""}`. Use a point inside the intended field in the latest screenshot. In macOS observation-only mode, request that screenshot with `look_at_screen` and `{"for_field":true}` to retain the window for comparison. The helper finds the underlying control without clicking. Include every known exact app, window and name constraint. Both inspections and `fill_field` accept an optional `section`, the exact accessible name of an enclosing group that can distinguish identical field labels. A wrong pixel can identify another valid field. Keep the original constraints if a check fails.
 3. A `ready` result confirms a unique, editable, unprotected match and the expected value. With input permission it includes a token. To intentionally replace the entire value, the next tool call can be `write_field` with `{"token":"<returned token>","text":"Café"}`. An empty replacement clears it. Another observation or input invalidates the token. A write attempt consumes it.
 4. Check the returned screenshot. `written` means the same field read back the requested text. It says nothing about saving the change. `uncertain` means delivery may have occurred. The helper automatically checks the same object again after inconclusive delivery. An `unchanged` readback means the old text was still present, and `changed` means a different value was observed. Neither authorizes a retry. The helper never repeats a possible delivery.
 
@@ -138,7 +145,7 @@ In the terminal runner, try “Draw six whiskers, three on each side, in one gro
 Every `pointer_path` requires its own `mode` and at least two distinct waypoints per path in screenshot pixels. For example, these `computer` arguments draw one stroke with the selected tool.
 
 ```json
-{"actions":[{"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120],[180,140]]}]}]}
+{"actions":[{"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120],[180,140]],"duration_ms":null}],"expect":null}]}
 ```
 
 A missing or invalid action mode rejects the whole batch even if `expect.mode` is present. Tomo also accepts `{"x":100,"y":120}` points. The terminal runner places no cap on the number of strokes or waypoints in a `pointer_path` action. Hands-free plans default to one drag path per decision. The [independent stroke experiment](#try-interruptible-strokes) keeps one drag path per native dispatch.
@@ -272,7 +279,7 @@ Planned drawing defaults to one drag path per decision. A committed correction d
 - For hosts, `desktopMode` takes precedence over `planning`. Without it, `planning: true` still selects planned steering. Omitting both retains ordinary task behavior. Read `task.desktopMode` to identify the selected live mode.
 - C ignores `TOMO_PLAN_ACTION`, `TOMO_PLAN_REPLY`, `TOMO_PLAN_PROMPT`, `TOMO_STROKE_BATCH` and their corresponding host options. Simple strokes are always available in C. The separate `TOMO_WS_RECONNECT_IDLE=1` transport experiment still applies to both steering modes.
 
-The model works from ordered instructions, answers, execution evidence and fresh observations. It can reply or make one tool call, including asking a question. The host checks the active attempt and current revision locally. There is no plan tool. Each computer call contains either ordered `actions` or one to four independent drags, for example `{"strokes":[[[100,120],[160,120]],[[100,150],[160,150]]]}`. Multiple strokes require preflight and same-window focus confirmation between drags. Each mark must make sense on its own. Check the actual marks after a correction or takeover.
+The model works from ordered instructions, answers, execution evidence and fresh observations. It can reply or make one tool call, including asking a question. The host checks the active attempt and current revision locally. There is no plan tool. Each computer call requires a `batch` containing exactly one of two options. Use `{"batch":{"actions":[{"kind":"press_keys","combo":"Tab","expect":null}]}}` for ordered actions or `{"batch":{"strokes":[[[100,120],[160,120]],[[100,150],[160,150]]]}}` for one to four independent drags. Multiple strokes require preflight and same-window focus confirmation between drags. Each mark must make sense on its own. Check the actual marks after a correction or takeover.
 
 **Diagnostics.** Look for `run.start.desktopMode` set to `minimal`. Match local call IDs across `computer.validation`, `tool.start`, `desktop.verify` and `tool.result`. Use `desktop.action` for delivery evidence. Minimal task logs omit screenshots, user submissions, model text, raw arguments and result content. Other tasks in the same launch can still save sensitive files. Use `--no-diagnostics` to disable launch logging. Authorized images and confirmed user context still go to the model. See [ADR 0009](docs/decisions/0009-minimal-desktop-steering.md) for tradeoffs and evidence.
 
@@ -289,7 +296,7 @@ For example, in PowerShell use `$env:TOMO_PLAN_ACTION='1'` before `bun run pill 
 
 A host can use `createComputerTask(instruction, { planning: true, planAction: true, planReply: false })`. Explicit booleans override the corresponding environment settings for the life of that task, including Resume. With diagnostics enabled, check `run.start.planAction` and `run.start.planReply` for the active settings.
 
-The two optional fields are mutually exclusive in a single call. The model can still update the plan alone, act on a current plan, observe again or ask a question. A plan marked done never triggers an automatic reply. Verify the result independently.
+Set unused enabled fields to `null`. Only one of `computer` and `reply` can have a non-null value per call. The model can still update the plan alone, act on a current plan, observe again or ask a question. A plan marked done never triggers an automatic reply. Verify the result independently.
 
 #### Try interruptible strokes
 
@@ -299,12 +306,12 @@ For two to four independent strokes in one pending step, the model can send thes
 
 ```json
 {"independent_strokes":true,"actions":[
-  {"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120]]}],"expect":{"mode":"same","focused":true}},
-  {"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,150],[160,150]]}]}
+  {"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120]],"duration_ms":null}],"expect":{"mode":"same","application":null,"window":null,"focus":null,"value":null,"role":null,"editable":null,"focused":true,"selected":null,"enabled":null}},
+  {"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,150],[160,150]],"duration_ms":null}],"expect":null}
 ]}
 ```
 
-Only use this on one stable foreground canvas with a persistent drawing tool. Each stroke must make sense even if an earlier one leaves no mark. The host checks every path and the original window before input. Each drag has its own release and dispatch. Every intermediate action requires an explicit `same` check. Omit the last check or use `same` again. Missing evidence, contradictions or lost authority block further strokes. A fresh image lets the model inspect the marks when observation remains authorized. A window check cannot establish the tool, document or pixels. Use separate decisions for dependencies or uncertainty.
+Only use this on one stable foreground canvas with a persistent drawing tool. Each stroke must make sense even if an earlier one leaves no mark. The host checks every path and the original window before input. Each drag has its own release and dispatch. Every intermediate action requires an explicit `same` check. Use `expect: null` on the last stroke or check `same` again. Missing evidence, contradictions or lost authority block further strokes. A fresh image lets the model inspect the marks when observation remains authorized. A window check cannot establish the tool, document or pixels. Use separate decisions for dependencies or uncertainty.
 
 Check `run.start.strokeBatch` and `computer.strokes` in a private timeline. Proposed and accepted counts describe validation. Compare execution evidence and the visible result separately. See the [offline tests and host contract](scripts/desktop-bench/hands-free/README.md#compare-interruptible-strokes).
 

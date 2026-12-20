@@ -7,6 +7,7 @@ import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-steering-')
 const batch = (...actions: object[]) => call('mcp__computer__computer', { actions })
+const minimalBatch = (...actions: object[]) => call('mcp__computer__computer', { batch: { actions } })
 const type = (text: string) => ({ kind: 'type_text', text, expect: { focus: 'Draft' } })
 const look = () => call('mcp__computer__look_at_screen', {})
 const ask = 'mcp__task__ask_user'
@@ -186,8 +187,8 @@ test('minimal binds both initial and refreshed decisions to a view taken under t
   const f = setup({ desktopMode: 'minimal', planning: true, planAction: true, planReply: true, strokeBatch: false },
     () => {
       f.task.enqueue('Replace the last edit')
-      return batch(type('obsolete'))
-    }, batch(type('current')), text('obsolete answer'), text('current answer'))
+      return minimalBatch(type('obsolete'))
+    }, minimalBatch(type('current')), text('obsolete answer'), text('current answer'))
   f.editor.onCapture = () => {
     if (f.views.length === 1 || f.views.length === 3) {
       f.editor.value += 'x'
@@ -224,7 +225,7 @@ test('minimal binds both initial and refreshed decisions to a view taken under t
 
 test('minimal resume rechecks authority, refuses stale answers and never grants input through clarification', async () => {
   const f = setup({ desktopMode: 'minimal' }, call(ask, { question: 'Keep the draft?' }),
-    batch(type('unauthorized')), text('Cannot edit'))
+    minimalBatch(type('unauthorized')), text('Cannot edit'))
   const first = await f.task.start(f.request)
   expect(first.status).toBe('waiting')
   f.task.answer(first.question!, 'Yes')

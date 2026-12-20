@@ -225,6 +225,7 @@ const connectServer = (name: string, config: McpServerConfig, deferred: boolean,
       kind: 'mcp' as const,
       description: t.description ?? '',
       parameters: { type: 'object', ...t.inputSchema },
+      strictInput: config.type === 'sdk' ? config.strictInputs?.get(t.name) : undefined,
       ...(typeof t._meta?.[SEARCH_HINT] === 'string' ? { searchHint: t._meta[SEARCH_HINT] as string } : {}),
       readOnly: t.annotations?.readOnlyHint === true,
       deferred: deferred && !(config.type === 'sdk' && config.preload?.includes(t.name))
@@ -339,12 +340,17 @@ function reportedUsage(raw?: Record<string, unknown>) {
   }
 }
 
-function pairing(items: Item[]) {
+const toolArgs = (raw: unknown, def?: ToolDef) => {
+  const args = parseArgs(raw)
+  return def?.strictInput ? def.strictInput.decode(args) : args
+}
+
+function pairing(items: Item[], tools: ReadonlyMap<string, ToolDef>) {
   const calls = items.filter(i => i?.type === 'function_call')
   if (calls[0]?.name === 'mcp__plan__update_plan') {
     if (calls.length === 1) {
       try {
-        const proposal = parseArgs(calls[0].arguments)
+        const proposal = toolArgs(calls[0].arguments, tools.get(calls[0].name))
         if (Object.hasOwn(proposal, 'computer')) return 'plan-action'
         if (Object.hasOwn(proposal, 'reply')) return 'plan-reply'
       } catch { return 'other' }
@@ -715,7 +721,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       o.onDiagnostic?.({
         event: 'model.end', outcome, durationMs: Math.round(performance.now() - requestAt),
         firstOutputMs, usage: reported,
-        pairing: outcome === 'completed' || outcome === 'incomplete' ? (minimal ? 'other' : pairing(items)) : null
+        pairing: outcome === 'completed' || outcome === 'incomplete' ? (minimal ? 'other' : pairing(items, byApiName)) : null
       })
       requestAt = undefined
     }
@@ -891,11 +897,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const ids = minimal ? { call_id: randomUUID(), providerCallId: String(i.call_id) } : { call_id: String(i.call_id) }
         let input: Record<string, unknown>
         try {
-          input = parseArgs(i.arguments)
+          input = toolArgs(i.arguments, def)
         } catch (error) {
           if (minimal) return { ...ids, name, input: {}, def: undefined,
             invalid: name === 'mcp__computer__computer'
-              ? 'Expected a valid JSON object with either actions or strokes. No inputs sent.'
+              ? 'Expected a valid JSON object with a batch containing either actions or strokes. No inputs sent.'
               : 'Expected a valid JSON object. No tool was run.' }
           // A leading plan is independently useful. Keep the bad call in
           // history with a safe placeholder and a non-dispatchable error.

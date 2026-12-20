@@ -5,6 +5,7 @@ import { Task } from '../src/main/agent/task'
 import type { QueryDiagnostic } from '../src/main/agent/runtime'
 import { IMAGE_OMITTED, KEEP_IMAGES, type Item } from '../src/main/agent/runtime/sessions'
 import { computerTools } from '../src/main/computer/tools'
+import { wireParameters } from './kit'
 import { run, sse } from './fakeResponses'
 
 const idleAfter = 7
@@ -17,14 +18,14 @@ function decision(turn: number, script: Script): Item {
   })
   if (turn === 1 || turn === 6) return call('mcp__plan__update_plan', {
     version: turn === 1 ? 0 : 1,
-    steps: [{ id: 'line', goal: script === 'drawing' ? 'Draw five lines' : turn === 1 ? 'Draw line' : 'Check line', status: 'pending' }]
+    steps: [{ id: 'line', goal: script === 'drawing' ? 'Draw five lines' : turn === 1 ? 'Draw line' : 'Check line', status: 'pending', dependsOn: null }]
   })
   if (turn >= turns[script]) return { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Finished' }] }
   if (script === 'observations' && turn !== 2 && turn !== 5) return call('mcp__computer__look_at_screen', {})
   const missing = turn === 4 || turn === 7
   const y = (missing ? turn + 1 : turn) * 8
   return call('mcp__computer__computer', {
-    actions: [{ kind: 'pointer_path', mode: missing ? undefined : 'drag', paths: [{ points: [[5, y], [40, y]] }] }]
+    actions: [{ kind: 'pointer_path', mode: missing ? undefined : 'drag', paths: [{ points: [[5, y], [40, y]], duration_ms: null }], expect: null }]
   })
 }
 
@@ -61,11 +62,11 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect', 
     const turn = contexts.push(context)
     if (stress && turn === 5) guide('Leave the line alone')
     const output = [decision(turn, script)]
-    if (planAction && turn === 1) {
+    if (planAction && (turn === 1 || turn === 6)) {
       // An invalid nested proposal leaves the accepted plan current. Its
       // private argument must never reappear through previous_response_id.
       const args = JSON.parse(String(output[0]!.arguments))
-      args.computer = { actions: [{ kind: 'pointer_path', mode: 'drag', paths: 'hidden-value' }] }
+      args.computer = turn === 1 ? { actions: [{ kind: 'pointer_path', mode: 'drag', paths: 'hidden-value', expect: null }] } : null
       output[0]!.arguments = JSON.stringify(args)
     }
     prefix = [...context, ...output]
@@ -154,12 +155,12 @@ test('the WebSocket request carries the same required paths in both tools and an
   expect(JSON.stringify(contexts)).not.toContain('hidden-value')
   expect(contexts[1]!.at(-1)!.output).toContain('Wrong type for actions[0].paths')
   expect(body.type).toBe('response.create')
-  const schema = (name: string) => body.tools.find((t: { name: string }) => t.name === name).parameters
+  const schema = (name: string) => wireParameters(body, name)
   const actions = schema('mcp__computer__computer').properties.actions
-  expect(schema('mcp__plan__update_plan').properties.computer.properties.actions).toEqual(actions)
-  const stroke = actions.items.oneOf.find((v: { properties: { kind: { const: string } } }) =>
-    v.properties.kind.const === 'pointer_path')
-  expect(stroke.required).toEqual(['kind', 'mode', 'paths'])
+  expect(schema('mcp__plan__update_plan').properties.computer.anyOf[0].properties.actions).toEqual(actions)
+  const stroke = actions.items.anyOf.find((v: { properties: { kind: { enum: string[] } } }) =>
+    v.properties.kind.enum[0] === 'pointer_path')
+  expect(stroke.required).toEqual(['kind', 'mode', 'paths', 'expect'])
   const example = body.instructions.match(/^\{.*"pointer_path".*\}$/m)?.[0]
   expect(JSON.parse(example).actions[0]).toMatchObject({ mode: 'drag', paths: [{ points: expect.any(Array) }] })
 })

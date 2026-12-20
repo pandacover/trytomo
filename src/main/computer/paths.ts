@@ -5,7 +5,7 @@ export const pointShape = { x: pixel, y: pixel }
 const waypoint = z.union([z.array(pixel).length(2), z.strictObject(pointShape)])
 const path = z.strictObject({
   points: z.array(waypoint).min(2).describe('Use [x,y] pairs in screenshot pixels.'),
-  duration_ms: z.number().int().positive().optional().describe('Omit for automatic pacing. Set only for a specific duration.')
+  duration_ms: z.number().int().positive().optional().describe('Use null for automatic pacing. Set only for a specific duration.')
 })
 
 export const pointerPathSchema = z.strictObject({
@@ -15,7 +15,10 @@ export const pointerPathSchema = z.strictObject({
 })
 
 // A fixed example for instructions and corrections, never a previously submitted stroke.
-export const strokeExample = '{"actions":[{"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120],[180,140]]}]}]}'
+export const strokeExample = (strokeBatch: boolean) => JSON.stringify({
+  actions: [{ kind: 'pointer_path', mode: 'drag', paths: [{ points: [[100, 120], [160, 120], [180, 140]], duration_ms: null }], expect: null }],
+  ...(strokeBatch && { independent_strokes: null })
+})
 
 type Point = { x: number; y: number }
 const distance = (a: Point, b: Point) => Math.hypot(b.x - a.x, b.y - a.y)

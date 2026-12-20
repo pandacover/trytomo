@@ -7,7 +7,7 @@ const actions = new Map(inputSchema().options.map(({ shape }) => [shape.kind.val
 const checks = Object.keys(expectation.shape)
 const fields = new Set(['actions', 'strokes', 'independent_strokes', ...[...actions.values()].flat(), ...checks, 'points', 'duration_ms'])
 const waypoint = 'Use [x,y] or {x,y} with nonnegative integer pixel coordinates.'
-const batch = 'Supply a JSON object with only an actions array containing at least one action object.'
+const batch = 'Supply a JSON object with an actions array containing at least one action object.'
 const fallback = 'Check the computer action against the tool schema.'
 
 const reasons = {
@@ -21,23 +21,23 @@ const reasons = {
   custom: 'Invalid'
 } as const
 
-function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.core.$ZodIssue, value: unknown, minimal: boolean) {
+function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.core.$ZodIssue, value: unknown, minimal: boolean, strokeBatch: boolean) {
   const field = path.at(-1)
   if (minimal && (path.length < 2 || path[0] === 'strokes'))
-    return 'Supply only actions or strokes. For strokes use one to four independent lists of at least two integer [x,y] points each.'
-  if (field === 'independent_strokes') return 'Set true only for independent strokes. Otherwise omit this field.'
-  if (path.length < 2) return batch
+    return 'Supply one batch object containing only actions or only strokes. For strokes use one to four independent lists of at least two integer [x,y] points each.'
+  if (field === 'independent_strokes') return 'Set true only for independent strokes. Otherwise use null.'
+  if (path.length < 2) return batch + (strokeBatch ? ' Use independent_strokes:null for ordinary actions.' : '')
   if (path.length === 2) return kind && issue.code === 'unrecognized_keys'
     ? `Supported fields are ${actions.get(kind)!.join(', ')}. Keep all required constraints.`
     : 'Supply an action object with a supported kind and its required fields.'
 
   if (path[2] === 'paths') {
     if (path.length >= 6) return waypoint
-    if (field === 'duration_ms') return 'Use a positive integer in milliseconds or omit for automatic timing.'
+    if (field === 'duration_ms') return 'Use a positive integer in milliseconds or null for automatic timing.'
     if (field === 'points') return 'Supply an array of at least two waypoints. ' + waypoint
-    if (typeof field === 'number') return 'Supply a path object with points and optional duration_ms.'
+    if (typeof field === 'number') return 'Supply a path object with points and duration_ms (null for automatic timing).'
     return 'Past pointer_path calls can hide paths. Supply paths as a nonempty array, even for one stroke. Put points inside each path object. ' +
-      'Choose pixels from the latest screenshot. This example shows one drag. ' + strokeExample
+      'Choose pixels from the latest screenshot. This example shows one drag. ' + strokeExample(strokeBatch)
   }
   if (path[2] === 'expect') {
     switch (field) {
@@ -93,8 +93,19 @@ export interface ValidationFeedback {
 
 // Error messages, unknown keys and received values may contain private data.
 // Return only schema names, array indices and fixed guidance for the first issue.
-export function schemaFeedback(input: unknown, error: z.ZodError, minimal = false): ValidationFeedback {
-  const issue = error.issues[0]
+export function schemaFeedback(input: unknown, error: z.ZodError, minimal = false, strokeBatch = false): ValidationFeedback {
+  let issue = error.issues[0]
+  // Zod can report a nested failure either directly or inside the union.
+  // Select only the submitted branch so a bad point never asks for actions.
+  if (minimal && issue?.path[0] === 'batch') {
+    input = input && typeof input === 'object' && 'batch' in input ? input.batch : undefined
+    issue = { ...issue, path: issue.path.slice(1) }
+    if (issue.code === 'invalid_union' && issue.path.length === 0 && input && typeof input === 'object' &&
+        ('strokes' in input) !== ('actions' in input)) {
+      const branch = 'strokes' in input ? 'strokes' : 'actions'
+      issue = issue.errors.flat().find(e => e.path[0] === branch) ?? issue
+    }
+  }
   if (!issue || !Object.hasOwn(reasons, issue.code)) return { category: 'schema', message: fallback }
   const category = issue.code as keyof typeof reasons
   const path = [...issue.path]
@@ -109,7 +120,7 @@ export function schemaFeedback(input: unknown, error: z.ZodError, minimal = fals
     }
   }
   let value = input
-  let name = ''
+  let name = minimal ? 'batch' : ''
   let kind: Input['kind'] | undefined
   let actionIndex: number | undefined
   for (const [i, key] of path.entries()) {
@@ -128,6 +139,6 @@ export function schemaFeedback(input: unknown, error: z.ZodError, minimal = fals
   const label = actionIndex ? `Input ${actionIndex}${kind ? ' (' + kind + ')' : ''}. ` : ''
   const missing = value === undefined
   const reason = category === 'invalid_type' ? (missing ? 'missing' : 'wrong_type') : undefined
-  const message = `${label}${missing ? 'Missing' : explanation} ${name || 'computer arguments'}. ${advice(path, kind, issue, value, minimal)}`
+  const message = `${label}${missing ? 'Missing' : explanation} ${name || 'computer arguments'}. ${advice(path, kind, issue, value, minimal, strokeBatch)}`
   return { category, reason, actionIndex, kind, path: name || undefined, message }
 }

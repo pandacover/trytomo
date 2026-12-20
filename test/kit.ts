@@ -15,3 +15,12 @@ export const useTempDirs = (prefix: string) => {
   }
   return { tempDir }
 }
+
+// Compare nested tool schemas independently of Zod's generated definition names.
+export function wireParameters(body: Record<string, any>, name: string) {
+  const tool = body.tools.find((t: { name: string }) => t.name === name)
+  if (tool?.strict !== true) throw new Error('Expected strict tool ' + name)
+  const { $defs, ...parameters } = tool.parameters
+  return JSON.parse(JSON.stringify(parameters, (_, value) =>
+    value?.$ref ? $defs[value.$ref.slice('#/$defs/'.length)] : value))
+}

@@ -5,6 +5,7 @@ import type { Diagnostics } from '../src/main/computer/diagnostics'
 import { call, fakeApi, text, type Responder } from './fakeResponses'
 
 const computer = 'mcp__computer__computer'
+const propose = (batch: object) => call(computer, { batch })
 const screenshot = 'mcp__computer__look_at_screen'
 const privateValue = 'private-value-231'
 const line = [[1, 2], [3, 4]]
@@ -56,8 +57,8 @@ function fixture(...script: Responder[]) {
 }
 
 test('minimal advertises only ordinary actions and strokes, and its example executes with same-window checks', async () => {
-  const f = fixture(({ body }) => call(computer, JSON.parse(body.instructions.match(/^\{"strokes":.*\}$/m)?.[0] ?? '{}')),
-    call(computer, { strokes: [line] }), call(computer, { actions: [{ kind: 'drag', from_x: 2, from_y: 3, x: 4, y: 5 }] }))
+  const f = fixture(({ body }) => call(computer, JSON.parse(body.instructions.match(/^\{"batch":\{"strokes":.*\}$/m)?.[0] ?? '{}')),
+    propose({ strokes: [line] }), propose({ actions: [{ kind: 'drag', from_x: 2, from_y: 3, x: 4, y: 5 }] }))
   const { state } = await f.run()
   const { tools, instructions } = f.requests[0]!.body
   expect(JSON.stringify(tools)).toContain('"strokes"')
@@ -79,7 +80,7 @@ test('minimal prevalidates the entire batch before any preflight or dispatch and
     { actions: [{ ...enter, expect: same }, { kind: 'click', x: 1, y: 1 }] },
     { actions: [{ ...enter, expect: same }, { kind: 'press_keys', combo: privateValue }] }
   ]
-  const f = fixture(...invalid.map(input => call(computer, input)), call(screenshot, { [privateValue]: true }))
+  const f = fixture(...invalid.map(input => propose(input)), call(screenshot, { [privateValue]: true }))
   const { state, history } = await f.run()
   expect(f.events).toEqual(['look_at_screen'])
   expect(state.progress).toEqual([])
@@ -89,7 +90,7 @@ test('minimal prevalidates the entire batch before any preflight or dispatch and
 
 test('minimal blocks the tail without affirmative same-window proof, and refuses unsupported or revoked preflight', async () => {
   for (const fault of ['unknown', 'mismatch', 'unsupported', 'permission', 'revision']) {
-    const f = fixture(call(computer, { strokes }))
+    const f = fixture(propose({ strokes }))
     if (fault === 'unknown') f.desktop.verify = async () => ({ outcome: 'unknown', reason: 'unavailable', verified: false })
     if (fault === 'mismatch') f.desktop.verify = async () => ({ ...confirmed, sameWindow: false })
     if (fault === 'unsupported') delete f.desktop.preflightStrokes
@@ -104,7 +105,7 @@ test('minimal blocks the tail without affirmative same-window proof, and refuses
 test('minimal reconciles corrections at dispatch, update and verification boundaries, including inside fill_field', async () => {
   for (const boundary of ['dispatch', 'wait', 'verify', 'inspection', 'write']) {
     const field = boundary === 'inspection' || boundary === 'write'
-    const f = fixture(call(computer, { actions: field ? [fill] : [{ ...enter, expect: same }, enter] }))
+    const f = fixture(propose({ actions: field ? [fill] : [{ ...enter, expect: same }, enter] }))
     const revise = () => f.task.enqueue('Changed direction')
     if (boundary === 'dispatch' || boundary === 'write') f.diagnostics.record = event => {
       if (event.event === 'desktop.action' && event.outcome === 'dispatched') revise()
@@ -125,7 +126,7 @@ test('minimal reconciles corrections at dispatch, update and verification bounda
 
 test('minimal preserves the independent field exception for inconclusive transitions only', async () => {
   for (const eligible of [false, true]) {
-    const f = fixture(call(computer, { actions: [{ ...enter, expect: { mode: 'same', focus: 'Label' } }, fill] }))
+    const f = fixture(propose({ actions: [{ ...enter, expect: { mode: 'same', focus: 'Label' } }, fill] }))
     f.desktop.verify = async () => eligible
       ? { verified: false, outcome: 'unknown', reason: 'unavailable', stage: 'baseline_window' }
       : { verified: false, outcome: 'contradicted', reason: 'window_changed' }
@@ -136,7 +137,7 @@ test('minimal preserves the independent field exception for inconclusive transit
 })
 
 test('minimal withholds helper exceptions on a failed drag and a failed standalone screenshot', async () => {
-  const f = fixture(call(computer, { strokes }), call(screenshot, {}))
+  const f = fixture(propose({ strokes }), call(screenshot, {}))
   const perform = f.desktop.perform
   f.desktop.perform = async (...args) => {
     const result = await perform(...args)
@@ -150,7 +151,7 @@ test('minimal withholds helper exceptions on a failed drag and a failed standalo
 })
 
 test('minimal read-only macOS tasks keep field observation without permitting any input', async () => {
-  const f = fixture(call(computer, { strokes }), call(computer, { actions: [enter] }),
+  const f = fixture(propose({ strokes }), propose({ actions: [enter] }),
     call(screenshot, { for_field: true }), call('mcp__computer__inspect_field_at', { x: 8, y: 7, expected_value: '' }),
     call('mcp__computer__write_field', { token: 'unused', text: privateValue }))
   f.permissions.input = false
@@ -161,7 +162,7 @@ test('minimal read-only macOS tasks keep field observation without permitting an
 })
 
 test('minimal passes only masked comparison values to host diagnostics', async () => {
-  const f = fixture(call(computer, { actions: [{ ...enter, expect: { focus: privateValue, value: privateValue } }] }))
+  const f = fixture(propose({ actions: [{ ...enter, expect: { focus: privateValue, value: privateValue } }] }))
   const expected: unknown[] = []
   f.diagnostics.recordVerification = (_id, _index, check) => { expected.push(check) }
   await f.run()

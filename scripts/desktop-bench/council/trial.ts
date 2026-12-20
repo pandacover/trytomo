@@ -17,10 +17,17 @@ function scripted(arm: Arm, batch: Record<string, unknown>, version: number, id:
   const computer = arm !== 'A' && batch.independent_strokes
     ? { strokes: (batch.actions as {paths:{points:number[][]}[]}[]).map(a => a.paths[0]!.points) }
     : batch
-  return arm === 'C' ? call('mcp__computer__computer', computer, id)
-    : call('mcp__plan__update_plan', {
-      version, steps: [{ id: 'work', goal: 'Complete requested edits', status: 'pending' }], computer
-    }, id)
+  if (arm === 'C') {
+    // Adapt the shared historical fixtures to the current strict tool.
+    const proposal = 'strokes' in computer ? computer : {
+      actions: (batch.actions as { kind: string }[]).map(action =>
+        action.kind === 'fill_field' ? { section: null, ...action } : { expect: null, ...action })
+    }
+    return call('mcp__computer__computer', { batch: proposal }, id)
+  }
+  return call('mcp__plan__update_plan', {
+    version, steps: [{ id: 'work', goal: 'Complete requested edits', status: 'pending' }], computer
+  }, id)
 }
 
 export async function trial(arm: Arm, workflow: Workflow, mode: Mode, account?: Login) {

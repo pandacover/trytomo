@@ -1,4 +1,5 @@
 // The runtime maps Responses API items to the content blocks consumed by the app.
+import type { StrictInput } from './strict'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Effort } from '@shared/models'
 export type { Effort }
@@ -144,6 +145,8 @@ export interface McpSdkServerConfigWithInstance {
   type: 'sdk'
   name: string
   instance: McpServer
+  /** Responses-only contracts for opted-in, in-process tools. */
+  strictInputs?: ReadonlyMap<string, StrictInput>
   /** Local tool names to offer immediately, even with ToolSearch enabled. */
   preload?: readonly string[]
 }

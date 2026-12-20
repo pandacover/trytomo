@@ -20,7 +20,11 @@ export function minimalHistory(items: Item[], calls: PlannedCall[]) {
     }
     if (item.type === 'function_call') {
       const call = calls[index++]!
-      history.push({ type: 'function_call', call_id: call.providerCallId, name: call.name, arguments: '{}' })
+      // A non-object marker cannot be mistaken for a successful empty batch.
+      history.push({
+        type: 'function_call', call_id: call.providerCallId, name: call.name,
+        arguments: JSON.stringify('[arguments withheld]')
+      })
     }
   }
   return history

@@ -40,12 +40,16 @@ interface Experiments {
   strokeBatch?: boolean
 }
 
-function example(combined: boolean) {
+function example(options?: Experiments) {
+  const combined = options?.planAction
   const plan = { version: 1, steps: [
-    { id: 'box', goal: 'Draw rectangle', status: 'pending' },
+    { id: 'box', goal: 'Draw rectangle', status: 'pending', dependsOn: null },
     { id: 'circle', goal: 'Add adjacent circle', status: 'pending', dependsOn: ['box'] }
-  ] }
-  const computer = { actions: [{ kind: 'drag', from_x: 120, from_y: 100, x: 240, y: 180 }] }
+  ], ...(options?.planReply && { reply: null }) }
+  const computer = {
+    actions: [{ kind: 'drag', from_x: 120, from_y: 100, x: 240, y: 180, expect: null }],
+    ...(options?.strokeBatch && { independent_strokes: null })
+  }
   const calls = combined ? JSON.stringify({ ...plan, computer })
     : JSON.stringify(plan) + '\nmcp__computer__computer ' + JSON.stringify(computer)
   return `
@@ -63,17 +67,17 @@ Call update_plan before the first desktop input, after a new instruction or resu
   ? 'include computer with its complete actions array inside update_plan. Send this tool call alone. The host accepts the plan first, then checks the actions independently. With a current plan, use the ordinary computer tool alone.'
   : 'include update_plan followed by one computer call in the same response. The host runs them in order.'} Otherwise update the plan alone.${options?.planReply ? `
 Only immediately after inspecting a successful fresh result screenshot that verifies the requested outcome, you may mark the sole remaining pending step done and include a nonempty reply to the user inside update_plan. Change nothing else. Send this call alone without any action. If uncertain, observe again or explain the uncertainty in a separate reply. Never infer success from a plan or receipt.` : ''}
-Use the current plan version, initially 0. Supply the entire plan in execution order. Keep goals short and omit private screen contents, field values and raw inputs.
+Use null for unused optional fields, including dependsOn when there are no dependencies. Use the current plan version, initially 0. Supply the entire plan in execution order. Keep goals short and omit private screen contents, field values and raw inputs.
 Keep IDs stable when revising a goal. Reopen done steps as pending if needed. Keep replaced steps as superseded and use new IDs for replacements. List dependencies before consumers and update references when replacing a dependency.
-Work on the first pending step only. Take a small useful action as soon as safe. Avoid repeatedly planning unchanged work. Check outcomes against fresh evidence before marking done. A plan grants no permissions and records no proof of execution.${withExample ? example(!!options?.planAction) : ''}`,
+Work on the first pending step only. Take a small useful action as soon as safe. Avoid repeatedly planning unchanged work. Check outcomes against fresh evidence before marking done. A plan grants no permissions and records no proof of execution.${withExample ? example(options) : ''}`,
   async canUseTool(name, input) {
     if (name !== 'mcp__plan__update_plan') return null
     return revision.safeParse(input).success
       ? { behavior: 'allow' }
-      : { behavior: 'deny', message: 'Invalid plan. Supply only version and the complete ordered steps with id, goal, status and optional dependsOn.' }
+      : { behavior: 'deny', message: 'Invalid plan. Supply only version and the complete ordered steps with id, goal, status and dependsOn (null if unused).' }
   },
   server: createSdkMcpServer({
-    name: 'plan', preload: ['update_plan'],
+    name: 'plan', strict: true, preload: ['update_plan'],
     tools: [
       tool('update_plan', 'Reconcile the ordered plan with current instructions and observations.', {
         ...revision.shape,
