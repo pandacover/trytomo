@@ -1,5 +1,6 @@
 const endpoint = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime' +
-  '?model_id=scribe_v3_live&audio_format=pcm_16000&commit_strategy=manual&enable_logging=false'
+  '?model_id=scribe_v3_live&language_code=en&multilang_mode=false' +
+  '&audio_format=pcm_16000&commit_strategy=manual&enable_logging=false'
 const bytesPerSecond = 16000 * 2
 const connectionError = 'Could not connect to ElevenLabs. Check your network and the key in Accounts, or type instead.'
 

@@ -47,7 +47,8 @@ test('Bun authenticates on upgrade and streams a held utterance to a loopback Sc
     const url = new URL(requests[0]!.url)
     expect(url.pathname).toBe('/v1/speech-to-text/realtime')
     expect(Object.fromEntries(url.searchParams)).toEqual({
-      model_id: 'scribe_v3_live', commit_strategy: 'manual', audio_format: 'pcm_16000', enable_logging: 'false'
+      model_id: 'scribe_v3_live', language_code: 'en', multilang_mode: 'false',
+      commit_strategy: 'manual', audio_format: 'pcm_16000', enable_logging: 'false'
     })
     expect(chunks).toEqual([frame, Buffer.concat([frame, tail])].map((data, i) => ({
       message_type: 'input_audio_chunk', sample_rate: 16000, audio_base_64: Buffer.from(data).toString('base64'),
@@ -85,7 +86,8 @@ test('hands-free streams every frame and only independent committed turns become
   let ready = 0
   const f = fixture({ keyterms: ['Excalidraw'], continuous: true, onReady: () => ready++ })
   expect(Object.fromEntries(new URL(f.endpoint).searchParams)).toEqual({
-    model_id: 'scribe_v3_live', commit_strategy: 'turn_prediction', audio_format: 'pcm_16000',
+    model_id: 'scribe_v3_live', language_code: 'en', multilang_mode: 'false',
+    commit_strategy: 'turn_prediction', audio_format: 'pcm_16000',
     enable_logging: 'false', filter_background_audio: 'true', keepalive_interval_ms: '2000', keyterms: 'Excalidraw'
   })
   f.client.audio(frame)
