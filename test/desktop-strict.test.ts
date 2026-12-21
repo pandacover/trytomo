@@ -114,11 +114,11 @@ test('minimal computer requires exactly one nonempty variant and rejects unknown
     { batch: { actions: [{ ...click, expect: { ...check, extra: null } }] } }, { ...line, extra: null }
   ]
   const f = fixture(...invalid.map(args => call(computer, args)), call(computer, edit), call(computer, line))
-  f.request.model = 'gpt-6.1-terra'
+  f.request.model = 'gpt-6-luna'
   await createComputerTask('Edit then draw', { desktopMode: 'minimal' }).start(f.request)
   const validate = schemas(f, ask)
   validate(computer, [edit, line], [...invalid, { batch: { actions: [{ kind: 'type_text', text: 'x' }] } }])
-  expect(f.requests[0]!.body).toMatchObject({ model: 'gpt-6.1-terra', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
+  expect(f.requests[0]!.body).toMatchObject({ model: 'gpt-6-luna', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
   expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'click', 'type_text', 'look_at_screen', 'pointer_path', 'look_at_screen'])
   expect(f.actions[1]).toEqual({ kind: 'click', x: 0, y: 5, button: 'left', count: 1 })
   expect(f.checks).toEqual([{ mode: 'same', focused: true, selected: false }])

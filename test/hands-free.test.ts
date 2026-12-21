@@ -795,7 +795,7 @@ test('minimal hands-free keeps working through drafts and discards obsolete ques
   expect(f.events.filter(e => e === 'open')).toHaveLength(1)
   expect(JSON.stringify(f.requests.map(r => r.body))).not.toMatch(/update_plan|working plan|pending step|unconfirmed|obsolete/i)
   for (const { body } of f.requests)
-    expect(body).toMatchObject({ model: 'gpt-6-luna', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
+    expect(body).toMatchObject({ model: 'gpt-6.1-terra', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
   f.say('pause')
   expect(f.state).toMatchObject({ phase: 'paused', canListen: true, handsFree: false })
   f.pill.stop()

@@ -9,7 +9,7 @@ import type { Desktop, Frame } from './desktop'
 import { message, type Diagnostics } from './diagnostics'
 import { computerTools, type DesktopOperation, type Permissions } from './tools'
 
-export const COMPUTER_MODEL = 'gpt-6-luna'
+export const COMPUTER_MODEL = 'gpt-6.1-terra'
 export const COMPUTER_EFFORT = 'medium'
 
 export interface ComputerRequest {

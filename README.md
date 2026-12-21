@@ -22,7 +22,7 @@ Use a **disposable desktop**. Tomo sends the instruction, screenshots and tool r
 
 The runner reuses the sign-in across attempts. Use `bun run computer --login` to sign in separately or `bun run computer --logout` to sign out. Neither command enables desktop access. The encrypted account file lives in `~/.config/tomo-computer/` (or under `XDG_CONFIG_HOME`). Windows protects the sign-in with your user account through DPAPI. On macOS, Tomo encrypts it with a key stored in Keychain.
 
-Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-in never switches to API billing. The terminal and pill default to GPT-6 Luna (`gpt-6-luna`) with medium reasoning. To override the model, set `TOMO_MODEL` to a model available to your account that accepts images and strict function calls, such as `gpt-6.1-terra`. The runner ignores `OPENAI_BASE_URL`.
+Only `bun run computer --api-key` uses `OPENAI_API_KEY`. A failed ChatGPT sign-in never switches to API billing. The terminal and pill default to GPT-6.1 Terra (`gpt-6.1-terra`) with medium reasoning. To override the model, set `TOMO_MODEL` to a model available to your account that accepts images and strict function calls, such as `gpt-6-luna`. The runner ignores `OPENAI_BASE_URL`.
 
 A short typing chunk can finish after Stop. Synthetic or remote input may not trigger takeover.
 

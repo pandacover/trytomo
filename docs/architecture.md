@@ -2,7 +2,7 @@
 
 **One assistant, one ongoing conversation.** You can ask a question, watch Tomo work, correct it and come back later. Changing the model, switching apps or asking about something else should leave unfinished work intact.
 
-**Today** the desktop model defaults to GPT-6 Luna (`gpt-6-luna`) with medium reasoning for both the terminal and the pill. The [model override](../README.md#try-computer-use) still takes precedence. Earlier Terra timings apply to those trials only. The terminal runner handles one instruction on a visible Windows or macOS desktop. An [optional pill](../README.md#try-the-optional-floating-pill) accepts typing, push-to-talk and [hands-free steering](../README.md#hands-free-steering) on both platforms. A [programmatic host](../README.md#steer-a-desktop-task-from-a-host) can also steer a task across attempts in memory. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
+**Today** the desktop model defaults to GPT-6.1 Terra (`gpt-6.1-terra`) with medium reasoning for both the terminal and the pill. The [model override](../README.md#try-computer-use) still takes precedence. Earlier Terra timings apply to those trials only. The terminal runner handles one instruction on a visible Windows or macOS desktop. An [optional pill](../README.md#try-the-optional-floating-pill) accepts typing, push-to-talk and [hands-free steering](../README.md#hands-free-steering) on both platforms. A [programmatic host](../README.md#steer-a-desktop-task-from-a-host) can also steer a task across attempts in memory. The [18 December desktop handoff](handoffs/2026-12-18-desktop.md) records the Resolve attempts, clicking benchmarks and open questions.
 
 ## Decision register
 

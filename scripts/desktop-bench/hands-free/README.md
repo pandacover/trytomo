@@ -125,7 +125,7 @@ Recovery delay includes intervening work and generation of repeat failures. Addi
 
 ## Matched desktop trials
 
-The person running Tomo performs these trials. Use disposable canvases and the default desktop model and effort (Luna Medium) with desktop input enabled. Keep the foreground window, app version, zoom, selected tool, color, viewport, language, microphone, network and timing as consistent as possible. Use a new launch and blank canvas per trial. Log one task per file, including any continuation. Leave diagnostics enabled. Follow the [voice consent and privacy instructions](../../../README.md#hands-free-steering). Local logs can include private screenshots and replies. Never upload logs, transcripts, credentials or images.
+The person running Tomo performs these trials. Use disposable canvases and the default desktop model and effort (Terra Medium) with desktop input enabled. Keep the foreground window, app version, zoom, selected tool, color, viewport, language, microphone, network and timing as consistent as possible. Use a new launch and blank canvas per trial. Log one task per file, including any continuation. Leave diagnostics enabled. Follow the [voice consent and privacy instructions](../../../README.md#hands-free-steering). Local logs can include private screenshots and replies. Never upload logs, transcripts, credentials or images.
 
 Generate a private UTF-8 score sheet outside the repository. The 36 slots cover three scenarios × three repeats × two prompts × two platforms. Within each platform the order alternates by pair, and the second platform starts in the opposite order. Run only the appropriate platform's slots on each machine. Score locally.
 

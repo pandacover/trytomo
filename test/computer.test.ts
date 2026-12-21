@@ -308,7 +308,7 @@ test('single inputs return an automatic frame, and look_at_screen still refreshe
   expect(first.tools.map((t: { name: string }) => t.name).sort()).toEqual(
     ['mcp__computer__computer', 'mcp__computer__look_at_screen'])
   for (const { body } of f.api.requests) {
-    expect(body).toMatchObject({ model: 'gpt-6-luna', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
+    expect(body).toMatchObject({ model: 'gpt-6.1-terra', reasoning: { effort: 'medium' }, parallel_tool_calls: false })
   }
   expect(first.tools.find((t: { name: string }) => t.name === 'mcp__computer__computer')
     .parameters.properties.actions).toMatchObject({ type: 'array', minItems: 1 })
