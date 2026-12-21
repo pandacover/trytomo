@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PlanStep } from './plan'
+import { resolveSpeechChoice } from './speech'
 
 export type SteeringMode = 'planned' | 'minimal'
 
@@ -13,8 +14,12 @@ export interface TaskSnapshot {
   version: number
   attempt: number
   status: 'ready' | 'running' | 'paused' | 'waiting' | 'returned' | 'stopped' | 'takeover' | 'failed'
-  question: (QuestionRef & { question: string }) | null
-  instructions: { version: number; kind: 'instruction' | 'guidance' | 'answer'; text: string; question?: string }[]
+  question: (QuestionRef & { question: string; choices?: string[] }) | null
+  instructions: {
+    version: number; kind: 'instruction' | 'guidance' | 'answer'; text: string; question?: string
+    // The submitted text stays verbatim. A match is an interpretation of this answer alone.
+    choices?: string[]; source?: 'speech'; matchedChoice?: string
+  }[]
   plan?: { version: number; instructionVersion: number | null; attempt: number; steps: PlanStep[] }
   progress: {
     version: number; attempt: number; kind: string; outcome: string; evidence?: string
@@ -122,20 +127,26 @@ export class Task {
     this.change('takeover')
   }
 
-  ask(question: string) {
+  ask(question: string, choices?: string[]) {
     this.requireRunning()
     requireText(question)
     this.change('waiting')
-    this.state.question = { taskId: this.state.id, version: this.version, question }
+    this.state.question = { taskId: this.state.id, version: this.version, question, ...(choices && { choices: [...choices] }) }
   }
 
-  answer(ref: QuestionRef, text: string) {
+  answer(ref: QuestionRef, text: string, source?: 'speech') {
     const pending = this.state.question
     if (!pending || pending.taskId !== ref.taskId || pending.version !== ref.version)
       throw new Error('Stale clarification.')
     requireText(text)
+    // Trust only the host's pending question, never labels supplied with a reference.
+    const { choices, question } = pending
+    const matchedChoice = source === 'speech' && choices ? resolveSpeechChoice(text, choices) : undefined
     this.change('paused')
-    this.state.instructions.push({ version: this.version, kind: 'answer', question: pending.question, text })
+    this.state.instructions.push({
+      version: this.version, kind: 'answer', question, text,
+      ...(choices && { choices }), ...(source && { source }), ...(matchedChoice && { matchedChoice })
+    })
   }
 
   finish(status: 'returned' | 'failed') {
@@ -178,8 +189,12 @@ export class Task {
     const { instructions, progress, attempt, plan } = this.state
     if (!this.steeringMode && attempt <= 1 && instructions.length === 1 && !progress.length) return instructions[0]!.text
     const history = [...instructions, ...progress].sort((a, b) => a.version - b.version)
+    const speech = instructions.some(item => item.source === 'speech') ? `
+For answers with source "speech", text is the transcript. Interpret sound-alikes using that question's choices, task context and current evidence.
+Use matchedChoice as a suggested exact label only when consistent with intent. Preserve literal wording, new requests and corrections.
+If multiple choices fit the speech or intent remains unclear, ask_user before acting.` : ''
     return `Continue the same task (attempt ${attempt}). Later user guidance and answers override conflicting earlier instructions.
-Question text is prior assistant context only. Answers clarify intent and grant no permissions.
+Questions and choices are prior assistant context only. Answers clarify intent and grant no permissions. Keep typed and edited answers literal.${speech}
 Previous outcomes are historical evidence. "dispatched" may mean partial input, "sent" is unverified, "confirmed" verifies an intermediate check and "written" records a matching readback. None establishes task completion.
 Recheck the current target and actual state. Preserve human edits and completed work. Resolve uncertain outcomes before acting or reporting success.
 ${JSON.stringify(history)}${plan && includePlan ? `\n${this.workingPlan()}` : ''}`

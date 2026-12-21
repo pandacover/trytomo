@@ -63,6 +63,30 @@ test('snapshots cannot change the question, instructions or execution evidence',
   expect(task.snapshot.progress[0]!.outcome).toBe('dispatched')
 })
 
+test('only the pending question supplies speech vocabulary, even after a caller edits a snapshot', () => {
+  const task = new Task('Choose a profile.')
+  task.begin()
+  task.ask('Which profile?', ['Old profile', 'You'])
+  const old = task.snapshot.question!
+  task.pause()
+  task.begin()
+  const options = ['U', 'Test']
+  task.ask('Which profile?', options)
+  const current = task.snapshot.question!
+  options[0] = 'You'
+  current.choices![0] = 'You'
+  expect(() => task.answer(old, 'u', 'speech')).toThrow('Stale')
+  task.answer(current, 'you', 'speech')
+  expect(task.snapshot.instructions.at(-1)).toMatchObject({ text: 'you', choices: ['U', 'Test'], matchedChoice: 'U' })
+  expect(task.prompt()).not.toContain('Old profile')
+  task.begin()
+  task.ask('What exact text should I enter?')
+  task.answer(task.snapshot.question!, 'you', 'speech')
+  expect(task.snapshot.instructions.at(-1)).toEqual({
+    kind: 'answer', version: task.version, text: 'you', source: 'speech', question: 'What exact text should I enter?'
+  })
+})
+
 test('only explicit resume restarts interrupted or returned work and Stop is terminal', () => {
   const task = new Task('Edit.')
   task.begin()

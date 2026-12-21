@@ -41,7 +41,7 @@ interface Steering {
   invalidated(): AbortSignal
   answer?: string
   checkTarget: ComputerTaskRequest['checkTarget']
-  ask(question: string): void
+  ask(question: string, choices?: string[]): void
   pause(): void
   takeover(): void
 }
@@ -99,9 +99,9 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
           const steering: Steering = {
             task, planAction, planReply, strokeBatch, continuing, version: task.version, checkTarget: request.checkTarget, pause,
             invalidated: () => revision.signal,
-            ask(question) {
+            ask(question, choices) {
               reply.signal.throwIfAborted()
-              task.ask(question)
+              task.ask(question, choices)
               reply.abort()
             },
             takeover() {
@@ -154,7 +154,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
       current?.abort()
     },
     pause, stop: () => stop(),
-    answer: (ref: QuestionRef, text: string) => task.answer(ref, text)
+    answer: (ref: QuestionRef, text: string, source?: 'speech') => task.answer(ref, text, source)
   }
 }
 
@@ -355,9 +355,9 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       ? 'You are Tomo. Work from all confirmed instructions in order. Add compatible requests and revise only conflicting work. Resolve uncertain or partial effects before acting again. Preserve manual edits. Check dependencies and verify every requested outcome against fresh evidence before reporting success. Send only one tool call per decision.'
       : 'You are Tomo.',
     prompt, modules: steering ? [
-      clarification(question => {
+      clarification((question, choices) => {
         if (live) checkDecision()
-        steering.ask(question)
+        steering.ask(question, choices)
       }),
       ...(planned ? [planTool(planned.task, checkDecision, example, {
         platform: desktop.platform, planAction: planned.planAction, planReply: planned.planReply, strokeBatch: planned.strokeBatch

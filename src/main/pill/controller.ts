@@ -62,6 +62,7 @@ interface Listening {
   id: number
   voiceTurn: number
   detectedAt?: number
+  questionVersion?: number
   pending: { text: string; voiceTurn: number }[]
   checking: boolean
   caption?: ReturnType<typeof setTimeout>
@@ -114,7 +115,8 @@ export class Pill {
   render() {
     const s = this.snapshot
     const v = this.view
-    v.question = s?.question?.question ?? ''
+    const pending = s?.question
+    v.question = pending?.choices ? pending.question + ' ' + pending.choices.join(' / ') : pending?.question ?? ''
     v.active = !!s && s.status !== 'stopped'
     v.busy = this.resuming || !!this.attempt || !!this.entry?.submitting || !!this.listening?.checking
     v.handsFree = !!this.listening
@@ -314,7 +316,7 @@ export class Pill {
     if (!resume) this.task = createComputerTask(first.text, {
       desktopMode: process.env.TOMO_DESKTOP_MODE === 'minimal' ? 'minimal' : 'planned'
     })
-    else if (s.question) this.task!.answer(s.question, first.text)
+    else if (s.question) this.task!.answer(s.question, first.text, 'speech')
     else this.task!.guide(first.text)
     this.submitted(session, first.voiceTurn)
     for (const addition of session.pending.splice(0)) {
@@ -328,7 +330,11 @@ export class Pill {
   // serialize confirmation of the foreground without losing arriving turns.
   private async accept(session: Listening, voiceTurn: number, text: string) {
     this.notice()
-    const status = this.snapshot?.status
+    const { status, question } = this.snapshot ?? {}
+    if (question && question.version !== session.questionVersion) {
+      this.notice('A question appeared while you were speaking. Please answer again.')
+      return this.render()
+    }
     if (status === 'running') {
       this.task!.enqueue(text)
     } else if (status === 'paused' || status === 'takeover') {
@@ -449,6 +455,10 @@ export class Pill {
       const text = value.trim()
       if (!text) return
       const { voiceTurn } = session
+      // Only a question already visible at the first transcript event can
+      // receive this turn. Some recognizers deliver a final without a draft.
+      if (session.detectedAt === undefined)
+        session.questionVersion = this.view.question ? this.snapshot?.question?.version : undefined
       // Only the recognizer's first nonempty partial is observable here.
       // Never infer an acoustic onset from PCM energy, silence or final text.
       if (kind === 'partial' && session.detectedAt === undefined) {
@@ -539,7 +549,8 @@ export class Pill {
     this.clearEntry('submit')
     const question = this.snapshot?.question
     if (question) {
-      this.task!.answer(question, value)
+      const spoken = e.voice || (reviewing && value === e.final)
+      this.task!.answer(question, value, spoken ? 'speech' : undefined)
       this.recordSubmission(e)
       this.run(true)
     } else if (this.task && this.snapshot?.status !== 'stopped') {
@@ -559,11 +570,11 @@ export class Pill {
   private recordSubmission(entry: Entry) {
     if (!this.record) return
     const { id, instructions } = this.task!.snapshot
-    const { version, kind, text } = instructions.at(-1)!
+    const { version, kind, text, choices } = instructions.at(-1)!
     this.record({
       event: 'entry.submit', entryId: entry.id, source: entry.voice || entry.review ? 'voice' : 'typed',
       edited: entry.review ? text !== entry.final : undefined, taskId: id, version, kind,
-      text: this.task!.desktopMode === 'minimal' ? '[hidden]' : text
+      text: this.task!.desktopMode || choices ? '[hidden]' : text
     })
   }
 
@@ -608,7 +619,8 @@ export class Pill {
     this.attempt = (resume ? task.resume(request) : task.start(request))
       .then(result => {
         if (result.question) this.record?.({
-          event: 'task.question', taskId: result.id, version: result.version, text: task.desktopMode ? '[hidden]' : result.question.question
+          event: 'task.question', taskId: result.id, version: result.version,
+          text: task.desktopMode || result.question.choices ? '[hidden]' : result.question.question
         })
         if (result.status === 'paused') this.closeMic('pause')
         if (result.status === 'takeover') this.closeMic('takeover')

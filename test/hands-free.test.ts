@@ -352,6 +352,79 @@ test('turns during desktop close wait for exclusive access and obsolete text sta
   f.pill.stop()
 })
 
+for (const backend of ['moonshine', 'elevenlabs'] as const) {
+  for (const mode of ['minimal', 'planned'] as const) {
+    test(`${backend} ${mode} hands-free uses the current profile choices in the next decision`, async () => {
+      const log = await createDiagnostics('windows', tempDir())
+      const choices = ['Singularity', 'Test', 'You']
+      const question = 'Which profile?'
+      const f = listeningSession(backend, log, call('mcp__task__ask_user', { question, choices }), ({ body }) => {
+        // Simulate the model selecting the suggested profile only with the original transcript present.
+        const prompt: string = body.input[0].content[0].text
+        if (!prompt.includes('"text":"u."') || !prompt.includes('"matchedChoice":"You"')) return text('Missing context')
+        return mode === 'minimal' ? call(computer, { batch: { actions: [type('You')] } })
+          : decision(0, [step('select', 'Choose profile')], type('You'))
+      }, text('Selected.'), text('Updated.'))
+      const start = async () => {
+        f.pill.reviewVoice(false)
+        f.pill.listen()
+        f.say('Open a profile')
+        await f.settled()
+      }
+      if (mode === 'minimal') await withMinimalMode(start)
+      else await start()
+      expect(f.state.question).toBe(question + ' Singularity / Test / You')
+      if (backend === 'elevenlabs') f.emit('partial', 'unfinished')
+      expect(f.requests).toHaveLength(1)
+      f.say('u.')
+      await f.settled()
+      expect(f.pill.snapshot!.instructions.at(-1)).toMatchObject({
+        kind: 'answer', text: 'u.', question, source: 'speech', choices, matchedChoice: 'You'
+      })
+      expect(f.input).toEqual(['You'])
+      expect(f.requests).toHaveLength(3)
+      expect(f.events.filter(event => event === 'listen')).toHaveLength(1)
+      expect(JSON.stringify(f.requests[1]!.body.input)).not.toContain('unfinished')
+      f.say('type u literally')
+      await f.settled()
+      const next = f.pill.snapshot!.instructions.at(-1)!
+      expect(next).toMatchObject({ kind: 'guidance', text: 'type u literally' })
+      expect(next).not.toHaveProperty('source')
+      f.pill.endListening()
+      expect(JSON.stringify(await rows(log))).not.toMatch(/Singularity|matchedChoice|unfinished|type u literally/)
+    })
+  }
+}
+
+test('competing homophones leave the selection open, and later guidance overrides a spoken answer', async () => {
+  const choices = ['You', 'U', 'Test']
+  const ask = 'mcp__task__ask_user'
+  const f = fixture(call(ask, { question: 'Which profile?', choices }),
+    call(ask, { question: 'Which spelling?', choices }), text('Understood.'))
+  f.pill.listen()
+  f.say('Open a profile')
+  await f.settled()
+  expect(f.state.question).toContain('You / U / Test')
+  f.say('u')
+  await f.settled()
+  const ambiguous = f.pill.snapshot!.instructions.at(-1)!
+  expect(ambiguous).toMatchObject({ choices, source: 'speech', text: 'u' })
+  expect(ambiguous).not.toHaveProperty('matchedChoice')
+  const prompt = f.requests[1]!.body.input[0].content[0].text
+  expect(prompt).toContain('ask_user before acting')
+  expect(prompt).toContain(JSON.stringify(choices))
+  f.say('test!')
+  f.say('Actually cancel that')
+  await f.settled()
+  expect(f.pill.snapshot!.instructions.slice(-2)).toMatchObject([
+    { kind: 'answer', text: 'test!', source: 'speech', matchedChoice: 'Test' },
+    { kind: 'guidance', text: 'Actually cancel that' }
+  ])
+  expect(f.requests[2]!.body.input[0].content[0].text).toMatch(/matchedChoice.*Test.*Actually cancel that/)
+  expect(f.input).toEqual([])
+  f.pill.stop()
+})
+
 test('answering a question rechecks access, and loss of scope blocks the next queued decision', async () => {
   const pending = Promise.withResolvers<Response>()
   const f = fixture(call('mcp__task__ask_user', { question: 'Which shape?' }), () => pending.promise)

@@ -224,11 +224,12 @@ test('minimal binds both initial and refreshed decisions to a view taken under t
 })
 
 test('minimal resume rechecks authority, refuses stale answers and never grants input through clarification', async () => {
-  const f = setup({ desktopMode: 'minimal' }, call(ask, { question: 'Keep the draft?' }),
+  const f = setup({ desktopMode: 'minimal' }, call(ask, { question: 'Keep the draft?', choices: ['Yes', 'No'] }),
     minimalBatch(type('unauthorized')), text('Cannot edit'))
   const first = await f.task.start(f.request)
   expect(first.status).toBe('waiting')
-  f.task.answer(first.question!, 'Yes')
+  f.task.answer(first.question!, 'yes.', 'speech')
+  expect(f.task.snapshot.instructions.at(-1)?.matchedChoice).toBe('Yes')
   expect(() => f.task.answer(first.question!, 'No')).toThrow('Stale')
   f.editor.active = false
   expect((await f.task.resume(f.request)).status).toBe('paused')

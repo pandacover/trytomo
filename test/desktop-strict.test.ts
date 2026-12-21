@@ -128,20 +128,36 @@ test('field constraints distinguish unknown identifiers, empty values and requir
   const named = { application: 'Editor', window: 'Sample', name: 'Label', section: null, expected_value: '' }
   const pixel = { ...named, application: null, name: null, x: 2, y: 3 }
   const question = { question: 'Which label?' }
+  const freeForm = { ...question, choices: null }
   const f = fixture(call(inspect, { ...named, application: null }), call(inspectAt, { ...pixel, extra: null }),
-    call(inspect, named), call(inspectAt, pixel), call(ask, { ...question, extra: null }), call(ask, question))
+    call(inspect, named), call(inspectAt, pixel), call(ask, { ...freeForm, extra: null }), call(ask, freeForm))
   const state = await createComputerTask('Inspect a field', { desktopMode: 'minimal' }).start(f.request)
   const validate = schemas(f, ask)
   validate(inspect, [named], [{ ...named, application: null }, { ...named, expected_value: null }])
   validate(inspectAt, [pixel], [{ ...pixel, x: null }, { ...pixel, extra: null }])
   validate(write, [{ token: 'ready', text: '' }], [{ token: 'ready', text: null }, { token: null, text: '' }])
-  validate(ask, [question], [{ ...question, extra: null }, { question: null }])
+  validate(ask, [freeForm], [question, { ...freeForm, extra: null }, { ...freeForm, question: null }])
   expect(f.fields.map(({ token, ...request }) => request)).toEqual([
     { kind: 'inspect_field', application: 'Editor', window: 'Sample', name: 'Label', expected_value: '' },
     { kind: 'inspect_field_at', window: 'Sample', expected_value: '', x: 2, y: 3 }
   ])
   expect(state).toMatchObject({ status: 'waiting', question })
+  expect(state.question).not.toHaveProperty('choices')
   expect(f.requests).toHaveLength(6)
+})
+
+test('clarification choices preserve exact alternatives and reject malformed labels without echoing them', async () => {
+  const offered = { question: 'Which profile, Singularity, Test or You?', choices: ['Singularity', 'Test', 'You'] }
+  const secret = 'private-label'
+  const invalid = [[], [secret], [secret, '  '], [secret, null], [secret, 1], secret]
+    .map(choices => ({ ...offered, choices }))
+  const local = [secret, ' trailing ', 'two\nlines', 'a\0b'].map(label => ({ ...offered, choices: [secret, label] }))
+  const f = fixture(...[...invalid, ...local].map(args => call(ask, args)), call(ask, offered))
+  const state = await createComputerTask('Open a profile').start(f.request)
+  schemas(f, ask)(ask, [offered], invalid)
+  expect(f.requests).toHaveLength(invalid.length + local.length + 1)
+  for (const { body } of f.requests) expect(JSON.stringify(body.input)).not.toContain(secret)
+  expect(state).toMatchObject({ status: 'waiting', question: offered })
 })
 
 test('CLI uses strict tools and decodes optional observation and path arguments', async () => {

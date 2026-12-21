@@ -2,12 +2,16 @@ import { expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
 import { Pill, type PillState } from '../src/main/pill/controller'
+import type { VoiceBackend } from '../src/main/pill/voice'
 import { fakeApi, call, text, hanging, textEvents, type Responder } from './fakeResponses'
 import { useTempDirs } from './kit'
 
 const { tempDir } = useTempDirs('tomo-pill-')
 const waiting = () => hanging(textEvents(['obsolete'], { complete: false }))
 const question = () => call('mcp__task__ask_user', { question: 'Keep the original?' })
+const profiles = () => call('mcp__task__ask_user', {
+  question: 'Which profile?', choices: ['Singularity', 'Test', 'You']
+})
 
 async function until(condition: () => boolean) {
   for (let i = 0; i < 500 && !condition(); i++) await Bun.sleep(2)
@@ -19,6 +23,10 @@ function fixture(...replies: Responder[]) {
 }
 
 function setup(diagnostics: Diagnostics | undefined, ...replies: Responder[]) {
+  return voiceFixture('elevenlabs', diagnostics, ...replies)
+}
+
+function voiceFixture(backend: VoiceBackend, diagnostics: Diagnostics | undefined, ...replies: Responder[]) {
   const api = fakeApi(...replies)
   const events: string[] = []
   let state!: PillState
@@ -27,7 +35,7 @@ function setup(diagnostics: Diagnostics | undefined, ...replies: Responder[]) {
   let views = 0
   const gates = { check: async () => true, review: async () => true, restore: true, confirm: true }
   const pill = new Pill({
-    diagnostics,
+    backend, diagnostics,
     request: () => ({
       auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir: tempDir(),
       signal: new AbortController().signal, permissions: { input: true, screenshots: true },
@@ -292,6 +300,107 @@ test('voice awaits final and all modifiers in either order and submits each turn
   expect(f.state.reply).toBe('Finished')
   expect(f.events.filter(e => e === 'end')).toHaveLength(2)
   expect(f.requests).toHaveLength(2)
+})
+
+for (const backend of ['elevenlabs', 'moonshine'] as const) {
+  test(backend + ' push-to-talk matches only unedited speech against the offered profiles', async () => {
+    const log = await createDiagnostics('windows', tempDir())
+    const f = voiceFixture(backend, log, profiles(), question())
+    await f.type('Open a profile')
+    await f.settled()
+    expect(f.state.question).toMatch(/Singularity.*Test.*You/)
+    f.pill.begin(true, '3')
+    f.say('u.')
+    if (backend === 'moonshine') {
+      await until(() => f.state.editing)
+      expect(f.state.transcript).toBe('u.')
+      expect(f.requests).toHaveLength(1)
+      f.pill.submit('u.')
+    }
+    await f.settled()
+    expect(f.requests).toHaveLength(2)
+    expect(f.pill.snapshot!.instructions.at(-1)).toMatchObject({
+      kind: 'answer', text: 'u.', source: 'speech', matchedChoice: 'You'
+    })
+    expect(JSON.stringify(f.requests[1]!.body.input)).toContain('matchedChoice')
+    const rows = await readEvents(log)
+    expect(rows.find(row => row.event === 'task.question').text).toBe('[hidden]')
+    expect(rows.find(row => row.event === 'entry.submit' && row.kind === 'answer').text).toBe('[hidden]')
+    expect(JSON.stringify(rows)).not.toMatch(/Singularity|matchedChoice/)
+  })
+}
+
+test('typed and edited profile answers remain literal and discard the original draft', async () => {
+  const f = fixture(profiles(), profiles(), question())
+  await f.type('Open a profile')
+  await f.settled()
+  await f.type('u')
+  await f.settled()
+  f.pill.reviewVoice(true)
+  f.pill.begin(true, '3')
+  f.say('private recognition')
+  await until(() => f.state.editing)
+  f.pill.draft('u')
+  f.pill.submit('u')
+  await f.settled()
+  expect(f.requests).toHaveLength(3)
+  for (const answer of f.pill.snapshot!.instructions.slice(1)) {
+    expect(answer).toMatchObject({ kind: 'answer', text: 'u' })
+    expect(answer).not.toHaveProperty('source')
+  }
+  expect(JSON.stringify(f.requests[2]!.body.input)).not.toMatch(/private recognition|matchedChoice/)
+})
+
+test('speech predating a hands-free question cannot select a newly offered profile', async () => {
+  const pending = Promise.withResolvers<Response>()
+  const f = fixture(() => pending.promise, question())
+  f.pill.listen()
+  f.pill.speech(f.token, 'final', 'Open a profile')
+  await until(() => f.requests.length === 1)
+  f.pill.speech(f.token, 'partial', 'u')
+  pending.resolve(profiles())
+  await f.settled()
+  f.pill.speech(f.token, 'final', 'u')
+  await f.settled()
+  expect(f.state.phase).toBe('waiting')
+  expect(f.state.error).toContain('answer again')
+  expect(f.pill.snapshot!.instructions).toHaveLength(1)
+  expect(f.requests).toHaveLength(1)
+  f.pill.speech(f.token, 'partial', 'test')
+  f.pill.speech(f.token, 'final', 'test')
+  await f.settled()
+  expect(f.pill.snapshot!.instructions.at(-1)).toMatchObject({ text: 'test', source: 'speech', matchedChoice: 'Test' })
+  f.pill.stop()
+})
+
+test('push-to-talk control words pause before matching even if offered as choices', async () => {
+  for (const control of ['stop!', 'Pause.']) {
+    const f = fixture(call('mcp__task__ask_user', { question: 'Which label?', choices: ['Stop', 'Pause'] }))
+    await f.type('Find a label')
+    await f.settled()
+    f.pill.begin(true, '3')
+    f.say(control)
+    await f.settled()
+    expect(f.state).toMatchObject({ phase: 'paused', question: '' })
+    expect(f.pill.snapshot!.instructions).toHaveLength(1)
+    expect(f.requests).toHaveLength(1)
+  }
+})
+
+test('ending hands-free keeps push-to-talk answers hidden in task diagnostics', async () => {
+  const log = await createDiagnostics('windows', tempDir())
+  const f = setup(log, profiles(), question())
+  f.pill.listen()
+  f.pill.speech(f.token, 'final', 'Open a profile')
+  await f.settled()
+  f.pill.endListening()
+  f.pill.begin(true, '3')
+  f.say('u')
+  await f.settled()
+  expect(f.pill.snapshot!.instructions.at(-1)).toMatchObject({ text: 'u', source: 'speech', matchedChoice: 'You' })
+  const rows = await readEvents(log)
+  expect(rows.find(row => row.event === 'entry.submit')).toMatchObject({ kind: 'answer', text: '[hidden]' })
+  expect(JSON.stringify(rows)).not.toContain('matchedChoice')
 })
 
 test('review is per hold and only edited text reaches a new task and its clarification', async () => {
