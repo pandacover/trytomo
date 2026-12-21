@@ -8,8 +8,8 @@ const { tempDir } = useTempDirs('tomo-moonshine-')
 
 // Exercise real child pipes without installing Python, opening a microphone or
 // connecting to any provider. Simulate a worker that exits on malformed input.
-function worker(body: string, timeout?: number) {
-  return moonshine(['Café'], [process.execPath, '--no-env-file', '-e', `
+function worker(body: string, timeoutMs?: number, apps?: string[]) {
+  return moonshine(['Café'], { timeoutMs, apps, command: [process.execPath, '--no-env-file', '-e', `
     import { createInterface } from 'node:readline'
     const send = event => console.log(JSON.stringify(event))
     let config
@@ -22,7 +22,7 @@ function worker(body: string, timeout?: number) {
         return
       }
       ${body}
-    })`], timeout)
+    })`] })
 }
 
 test('ElevenLabs stays the default and a typo cannot select a cloud backend', () => {
@@ -110,4 +110,25 @@ test('an unresponsive process cannot queue unbounded microphone audio', () => {
   for (let i = 0; i < 105; i++) stream.audio(Buffer.alloc(3200))
   stream.end()
   expect(events).toEqual(['error'])
+})
+
+test('app names travel in the local pipe separately from ordinary keyterms', async () => {
+  const done = Promise.withResolvers<string>()
+  const apps = ['Excalidraw', 'Editor Plus']
+  const stream = worker(`
+    if (config.apps.some(app => process.argv.includes(app))) process.exit(3)
+    if (msg.audio) send({ack:true})
+    if (msg.end) send({final:JSON.stringify(config.apps)})
+  `, undefined, apps)((_, text) => done.resolve(text))
+  stream.audio(Uint8Array.of(0, 1))
+  stream.end()
+  expect(await done.promise).toBe(JSON.stringify(apps))
+})
+
+test('indexing cannot be enabled for a cloud backend', async () => {
+  const child = Bun.spawn([process.execPath, '--no-env-file', 'src/main/pill/cli.ts', '--index-apps'], {
+    cwd: join(import.meta.dir, '..'), stderr: 'pipe', stdout: 'ignore'
+  })
+  expect(await child.exited).toBe(1)
+  expect(await new Response(child.stderr).text()).toContain('--index-apps requires --voice-backend moonshine')
 })

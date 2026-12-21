@@ -1,0 +1,71 @@
+Use Inkscape to trace this logo.
+No, trim the beginning instead.
+Change the title to The Premiere.
+Wait, put it under the previous heading.
+Show the open issues on GitHub.
+Check the PostgreSQL connection settings.
+Copy the link to this Slack thread.
+Keep the console open.
+Leave the background alone.
+Find the bug report in Trello.
+Extend the canvas to the left.
+Convert this function to TypeScript.
+Filter the Airtable records by date.
+Open the thumbnail design in Canva.
+Add subtitles to this clip in CapCut.
+Drop the sketch into my Notion page.
+Bring the footage into Premiere Pro.
+Sort the rows alphabetically.
+Create a new composition in After Effects.
+Play the sound effects after the credits.
+Type the script into the terminal.
+Zoom out until the entire Miro board fits.
+Switch back to the Premiere Pro timeline.
+Do not mute the music.
+Open a blank board in Excalidraw.
+Find the export settings in DaVinci Resolve.
+Create a new section in OneNote.
+Find the voiceover script in OneNote.
+Import the logo into After Effects.
+Open the project folder in PyCharm.
+Switch to the calendar view in Notion.
+Actually, rename the folder instead.
+Stop.
+Bring the FigJam window to the front.
+Move the playhead to the next cut.
+In Figma, align the icons along the bottom.
+Scroll to the last warning.
+Open the media browser in Final Cut Pro.
+Add a checklist to this Notion page.
+Move the dock to the right edge.
+Insert a table under the summary.
+Show the running containers in Docker.
+Compare the page against the Figma mockup.
+Copy the GitHub link for this branch.
+Pause.
+Restart the Docker container.
+Duplicate the selected frame in Figma.
+Label the sword Excalibur.
+Disable JavaScript for this tab.
+Select the heading above the list.
+Round the corners of both boxes.
+Copy the Excalidraw sketch to the clipboard.
+Actually, put the arrow on the other side.
+Move the Trello card to review.
+Check the latest release on GitHub.
+Open the daily note in Obsidian.
+Leave just one note at the top.
+Use Audacity to trim the silence.
+In DaVinci Resolve, show the color wheels.
+Do not overwrite the existing file.
+Please do not archive that message.
+Paste the meeting agenda into FigJam.
+Show me the poster templates in Canva.
+Search Slack for the release announcement.
+Excalidraw.
+Open Excalidraw.
+Go to Excalidraw.
+I said Excalidraw.
+No, Excalidraw.
+Open Excalidraw in Chrome.
+Open Excel.

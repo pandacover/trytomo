@@ -34,7 +34,43 @@ def run(model, *values):
     return model.run(None, {f"args_{i}": value for i, value in enumerate(values)})
 
 
-def bias(scores, tokens, patterns):
+class LaunchCommands:
+    """A soft grammar for [please] open|launch|start <indexed app>."""
+
+    def __init__(self, tokenizer, names):
+        limit = tokenizer.get_vocab_size(with_added_tokens=False)
+
+        def ids(text):
+            value = tuple(tokenizer.encode(text, add_special_tokens=False).ids)
+            return value if value and min(value) > 2 and max(value) < limit else ()
+
+        self.verbs = {ids(prefix + verb)
+                      for prefix in ("", "Please ", "please ")
+                      for word in ("open", "launch", "start")
+                      for verb in (word, word.title(), word.upper())} - {()}
+        self.lengths = sorted({len(v) for v in self.verbs}, reverse=True)
+        self.following = {}
+        self.max_length = 0
+        for name in names:
+            app = ids(name)
+            if len(app) > 24:
+                continue
+            self.max_length = max(self.max_length, len(app))
+            for i, token in enumerate(app):
+                self.following.setdefault(app[:i], set()).add(token)
+
+    def apply(self, boosts, tokens):
+        # Anchor at the beginning. A quoted command inside dictation must not
+        # activate this grammar. Let unrelated words win on acoustic evidence.
+        for size in self.lengths:
+            if size <= len(tokens) < size + self.max_length and tuple(tokens[:size]) in self.verbs:
+                prefix = tuple(tokens[size:])
+                for token in self.following.get(prefix, ()):
+                    boosts[token] = 5.5 if prefix else 3.5
+                return
+
+
+def bias(scores, tokens, patterns, commands=None):
     # Favor a possible term onset or the longest matching continuation.
     # Shared prefixes and duplicate hints never add up.
     boosts = {}
@@ -44,17 +80,20 @@ def bias(scores, tokens, patterns):
             if tokens[-size:] == pattern[:size]:
                 boosts[pattern[size]] = 3.5
                 break
+    if commands:
+        commands.apply(boosts, tokens)
     for token, amount in boosts.items():
         scores[token] += amount
 
 
 class Moonshine:
-    def __init__(self, directory, keyterms):
+    def __init__(self, directory, keyterms, apps=()):
         self.preprocess = load(directory / "preprocess.onnx")
         self.encode = load(directory / "encode.int8.onnx")
         self.decode = load(directory / "uncached_decode.int8.onnx")
         self.cached = load(directory / "cached_decode.int8.onnx")
         self.tokenizer = Tokenizer.from_file(str(directory / "tokenizer.json"))
+        self.commands = LaunchCommands(self.tokenizer, apps) if apps else None
         vocabulary_size = self.tokenizer.get_vocab_size(with_added_tokens=False)
         self.patterns = []
         for term in VOCABULARY + keyterms:
@@ -75,7 +114,10 @@ class Moonshine:
                 np.array([[token]], np.int32), encoded, np.array([index + 1], np.int32), *states,
             )
             scores = logits[0, -1]
-            bias(scores, tokens, self.patterns)
+            if self.commands:
+                bias(scores, tokens, self.patterns, self.commands)
+            else:
+                bias(scores, tokens, self.patterns)
             token = int(scores.argmax())
             if token == 2:
                 break
@@ -162,7 +204,7 @@ def send(**fields):
 def main(directory):
     stream = sys.stdin.buffer
     config = json.loads(stream.readline())
-    model = Moonshine(directory, config["keyterms"])
+    model = Moonshine(directory, config["keyterms"], config.get("apps", []))
     vad = Silero(directory)
     session = Session(config["continuous"], vad.probability, model.transcribe)
     listen(stream, session)

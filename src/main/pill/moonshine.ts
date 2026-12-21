@@ -17,8 +17,11 @@ function worker() {
 
 // Each hold or listening session owns its process and pipes. Only the setup
 // script installs dependencies. Python receives no credentials or text context.
-export function moonshine(keyterms: readonly string[], command: readonly [string, ...string[]] = worker(),
-  timeoutMs = 10_000): Recognize {
+export function moonshine(keyterms: readonly string[], {
+  command = worker(), timeoutMs = 10_000, apps = []
+}: {
+  command?: readonly [string, ...string[]], timeoutMs?: number, apps?: readonly string[]
+} = {}): Recognize {
   return (emit, continuous = false, onReady) => {
     const [python, ...args] = command
     const env: NodeJS.ProcessEnv = {}
@@ -80,7 +83,7 @@ export function moonshine(keyterms: readonly string[], command: readonly [string
       child.stdin.on('error', () => fail())
       child.stdout.on('error', () => fail())
       createInterface({ input: child.stdout }).on('line', receive).on('error', () => fail())
-      send({ continuous, keyterms })
+      send({ continuous, keyterms, apps })
     } catch {
       queueMicrotask(() => fail())
     }

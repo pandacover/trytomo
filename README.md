@@ -304,6 +304,8 @@ Enable voice again, turn off review (this also enables sending on push-to-talk r
 
 **Vocabulary.** The decoder favors a [small shared vocabulary](scripts/moonshine/worker.py). Add explicit names with `TOMO_VOICE_KEYTERMS` (comma-separated, up to 100 terms and 1,000 characters). From WSL prefix the launch command with `TOMO_VOICE_KEYTERMS="Acme,Project Ember" WSLENV="TOMO_VOICE_KEYTERMS/w${WSLENV:+:$WSLENV}"`. Hints can introduce errors. No screen-derived terms or spelling replacement are used.
 
+**Automatic app indexing for local voice.** Add `--index-apps` alongside `--voice-backend moonshine`. On each pill launch Tomo reads app names from Windows Start or the system, shared and user Applications folders on macOS. Restart the pill to refresh. Apps outside those locations and websites without an installed shortcut or bundle may be missing. The local decoder gives these names extra weight after an initial “open,” “launch” or “start,” optionally preceded by “please.” If discovery fails, ordinary vocabulary still works. The index stays in memory and is never sent to a speech service. A recognized name can appear in a submitted instruction and its diagnostics. [Synthetic results](scripts/asr-benchmark/app-index/README.md) show both improvements and mistakes. This option does not launch apps on partial speech.
+
 **Switch back** by quitting and omitting `--voice-backend moonshine`. Clear any persistent keyterms first. ElevenLabs sends them in request URLs and charges extra. To uninstall local speech, quit and delete only `%USERPROFILE%\.tomo\moonshine` (or `~/.tomo/moonshine` on POSIX).
 
 ### Hands-free steering

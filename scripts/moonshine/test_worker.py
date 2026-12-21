@@ -7,6 +7,7 @@ import runpy
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -28,6 +29,26 @@ class WorkerTests(unittest.TestCase):
         scores = np.zeros(10)
         worker["bias"](scores, [1, 2], [[1, 2, 3], [1, 2, 3], [1, 2, 4], [3, 5]])
         self.assertEqual(scores.tolist(), [0, 1.5, 0, 3.5, 3.5, 0, 0, 0, 0, 0])
+
+    def test_index_only_affects_the_leading_launch_command(self):
+        ids = {"Open": [3], "Please launch": [4, 5], "Start": [6],
+               "Excalidraw": [7, 8], "Excel": [7, 9], "Invalid": [2], "Outside": [10]}
+        tokenizer = SimpleNamespace(
+            get_vocab_size=lambda **_: 10,
+            encode=lambda text, **_: SimpleNamespace(ids=ids.get(text, [])),
+        )
+        commands = worker["LaunchCommands"](tokenizer, ["Excalidraw", "Excel", "Excel", "Invalid", "Outside"])
+
+        def boosted(tokens, patterns=()):
+            scores = np.zeros(10)
+            worker["bias"](scores, tokens, patterns, commands)
+            return {i: s for i, s in enumerate(scores) if s}
+
+        self.assertEqual(boosted([3], [[7, 8]]), {7: 3.5})
+        self.assertEqual(boosted([4, 5, 7], [[7, 8]]), {7: 1.5, 8: 5.5, 9: 5.5})
+        self.assertEqual(boosted([6]), {7: 3.5})
+        for tokens in ([], [4], [8, 3], [3, 7, 8], [3, 8], [3, 7, 9, 3]):
+            self.assertEqual(boosted(tokens), {})
 
     def setUp(self):
         self.decoded = []

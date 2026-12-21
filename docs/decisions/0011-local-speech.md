@@ -30,6 +30,12 @@ Native Windows Python ran the baseline (`e002f82`), edited worker, edited worker
 
 In a separate replay, both versions produced identical final text lists for all 128 synthetic clips in each mode, including empty results. A Windows Python subprocess also completed a synthetic turn over the worker protocol in both modes. Microphone accuracy and interruption latency remain open.
 
+### Automatic app vocabulary · 2026-12-21
+
+For opt-in evaluation, `--index-apps` extends local vocabulary without changing the default backend or the committed-turn rule. On each pill launch, read current-user Windows Start display names or macOS application bundle names from shared, system and user Applications folders. Keep up to 512 distinct names in memory. A missing or inaccessible source can yield an incomplete or empty list. No persistent cache, app identifiers, paths or desktop observations enter recognition. The list travels only over the local worker pipe, separately from ordinary keyterms. Submitted instructions still follow the existing data policy.
+
+The decoder checks a leading “open,” “launch” or “start” with an optional “please.” An indexed app onset receives a 3.5 token bonus and continuations receive 5.5 while the prefix matches. Duplicate boosts never stack. Unlisted words remain possible. No transcript rewriting or early dispatch. The [headless tests](../../scripts/asr-benchmark/app-index/README.md) use synthetic inventories and speech. Live OS discovery and user speech remain unverified.
+
 ## Checks
 
 Run `bun --no-env-file test test/pill-moonshine.test.ts test/pill-accounts.test.ts test/pill-ipc.test.ts test/hands-free.test.ts` for headless host checks. After setup run the environment's Python with `-I scripts/moonshine/test_worker.py` for decoder and segmentation tests. The shipping Bun adapter and Python worker also transcribed synthetic audio together in WSL. Windows x64 wheels resolved for Python 3.12 and 3.13. Native startup, microphone quality, load latency and interruption timing still need hands-on testing. Start in review with observation-only access.

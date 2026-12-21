@@ -1,0 +1,1358 @@
+{
+  "paced": {
+    "en_GB-northern_english_male-medium-00.wav": {
+      "segment": "0c3db4a9d841f17c",
+      "baseline": "Open it, Scalydrot and draw a cap for me.",
+      "indexed": "Open Excalidraw and draw a cap for me."
+    },
+    "en_GB-northern_english_male-medium-01.wav": {
+      "segment": "aa611e1dc98618f1",
+      "baseline": "Won't you scall a draw and sketch a house?",
+      "indexed": "Won't you scall a draw and sketch a house?"
+    },
+    "en_GB-northern_english_male-medium-02.wav": {
+      "segment": "518a5cad09b4baaa",
+      "baseline": "Open Excalidral then draw a red circle.",
+      "indexed": "Open Excalidral then draw a red circle."
+    },
+    "en_GB-northern_english_male-medium-03.wav": {
+      "segment": "4b634d25a49a3149",
+      "baseline": "Started Scalladraw and put a smiley face in the middle.",
+      "indexed": "Start Excalidraw and put this Mighty face in the middle."
+    },
+    "en_GB-northern_english_male-medium-04.wav": {
+      "segment": "adfdc4b0277421ef",
+      "baseline": "Open Figman, draw a cap for me.",
+      "indexed": "Open Figman, draw a cap for me."
+    },
+    "en_GB-northern_english_male-medium-05.wav": {
+      "segment": "093b29a91b686ce2",
+      "baseline": "Launch Slack and show me the most recent messages.",
+      "indexed": "Launch Slack and show me the most recent messages."
+    },
+    "en_GB-northern_english_male-medium-06.wav": {
+      "segment": "9d98fab87539dd7e",
+      "baseline": "Open Notion then create a new page.",
+      "indexed": "Open Notion then create a new page."
+    },
+    "en_GB-northern_english_male-medium-07.wav": {
+      "segment": "9358e9c4db3967ce",
+      "baseline": "Stock-romen search for pictures of cats.",
+      "indexed": "Stock-romen search for pictures of cats."
+    },
+    "en_GB-northern_english_male-medium-08.wav": {
+      "segment": "98dd25099331e9c0",
+      "baseline": "Open Excel and make a table for me.",
+      "indexed": "Open Excel and make a table for me."
+    },
+    "en_GB-northern_english_male-medium-09.wav": {
+      "segment": "a6d9db11f95ff164",
+      "baseline": "Open Trello and show me the backlog.",
+      "indexed": "Open Trello and show me the backlog."
+    },
+    "en_GB-northern_english_male-medium-10.wav": {
+      "segment": "86ed35ed4bec37d4",
+      "baseline": "Launch camper then find a poster template.",
+      "indexed": "Launch Cumber then find a poster template."
+    },
+    "en_GB-northern_english_male-medium-11.wav": {
+      "segment": "9aebfd2ac01186aa",
+      "baseline": "Open obsidian and create a daily note.",
+      "indexed": "Open Obsidian and create a daily note."
+    },
+    "en_GB-northern_english_male-medium-12.wav": {
+      "segment": "1c4081d608f7bfe8",
+      "baseline": "Open Slack, no, o penultion instead.",
+      "indexed": "Open Slack, no, o penultion instead."
+    },
+    "en_GB-northern_english_male-medium-13.wav": {
+      "segment": "67ec4c44a4d2d332",
+      "baseline": "Open Excalidro actually open Excellence Dead.",
+      "indexed": "Open Excalidraw actually open Excellence Dead."
+    },
+    "en_GB-northern_english_male-medium-14.wav": {
+      "segment": "8aedc6e10a59f01e",
+      "baseline": "Open Figma and DrawerCats and no open Canva instead.",
+      "indexed": "Open Figma and DrawerCats and no open Canva instead."
+    },
+    "en_GB-northern_english_male-medium-15.wav": {
+      "segment": "a4025a1d1028e768",
+      "baseline": "Starkroom and search for cats wait open slack instead.",
+      "indexed": "Starkroom and search for cats wait open slack instead."
+    },
+    "en_GB-northern_english_male-medium-16.wav": {
+      "segment": "dfa72b45b041a799",
+      "baseline": "Open Ocean and make a new page cancel that.",
+      "indexed": "Open Notion and make a new page cancel that."
+    },
+    "en_GB-northern_english_male-medium-17.wav": {
+      "segment": "e6c4ff6d6e312715",
+      "baseline": "Open Excalidror and Draw Cat Stop.",
+      "indexed": "Open Excalidraw and draw Cat's stop."
+    },
+    "en_GB-northern_english_male-medium-18.wav": {
+      "segment": "8a2fbba755da062b",
+      "baseline": "Launch Slack and show me the latest messages pause.",
+      "indexed": "Launch Slack and show me the latest messages pause."
+    },
+    "en_GB-northern_english_male-medium-19.wav": {
+      "segment": "f9f398adf7f0d25e",
+      "baseline": "Open excel nevermind.",
+      "indexed": "Open Excel Nevermind."
+    },
+    "en_GB-northern_english_male-medium-20.wav": {
+      "segment": "6a40e39762f87d8a",
+      "baseline": "Do not open Figma and draw a cat.",
+      "indexed": "Do not open Figma and draw a cat."
+    },
+    "en_GB-northern_english_male-medium-21.wav": {
+      "segment": "50376ddb43857df1",
+      "baseline": "Type the words of a notion and make a page.",
+      "indexed": "Type the words of a notion and make a page."
+    },
+    "en_GB-northern_english_male-medium-22.wav": {
+      "segment": "3f6c738988174c79",
+      "baseline": "Open Excalid Drawing Chrome and Drawer Cap.",
+      "indexed": "Open Excalid Drawing Chrome and Drawer Cap."
+    },
+    "en_GB-northern_english_male-medium-23.wav": {
+      "segment": "7312c6430e0c3c77",
+      "baseline": "Open Excalibur and read the first chapter.",
+      "indexed": "Open Excalibur and read the first chapter."
+    },
+    "en_US-ljspeech-medium-00.wav": {
+      "segment": "a9396e0596ef4374",
+      "baseline": "Open Excalidraw and draw a cap for me.",
+      "indexed": "Open Excalidraw and draw a cap for me."
+    },
+    "en_US-ljspeech-medium-01.wav": {
+      "segment": "ca7b614ddb767a33",
+      "baseline": "Launch Excalid Roar and Sketch a House.",
+      "indexed": "Launch Excalidraw and Sketcha House."
+    },
+    "en_US-ljspeech-medium-02.wav": {
+      "segment": "e5cd95db6bf97a8e",
+      "baseline": "Open Excalidraw then draw a red circle.",
+      "indexed": "Open Excalidraw then draw a red circle."
+    },
+    "en_US-ljspeech-medium-03.wav": {
+      "segment": "d332f4604aa40904",
+      "baseline": "Start Excalidraw and play a smiley face in the middle.",
+      "indexed": "Start Excalidraw and play a smiley face in the middle."
+    },
+    "en_US-ljspeech-medium-04.wav": {
+      "segment": "fee0c2c5edf2288d",
+      "baseline": "Open Figma and draw a cap for me.",
+      "indexed": "Open Figma and draw a cap for me."
+    },
+    "en_US-ljspeech-medium-05.wav": {
+      "segment": "e7a1a252cb903759",
+      "baseline": "Launched Slack and show me the most recent messages.",
+      "indexed": "Launched Slack and show me the most recent messages."
+    },
+    "en_US-ljspeech-medium-06.wav": {
+      "segment": "c56789823819b560",
+      "baseline": "Open Notion then create a new page.",
+      "indexed": "Open Notion then create a new page."
+    },
+    "en_US-ljspeech-medium-07.wav": {
+      "segment": "bd11926087248efe",
+      "baseline": "Start Chrome and search for pictures of cats.",
+      "indexed": "Start Chrome and search for pictures of cats."
+    },
+    "en_US-ljspeech-medium-08.wav": {
+      "segment": "1e55b23d66debd5f",
+      "baseline": "Open Excel and make a table for me.",
+      "indexed": "Open Excel and make a table for me."
+    },
+    "en_US-ljspeech-medium-09.wav": {
+      "segment": "42d38369f1b8e6b2",
+      "baseline": "Open Trello and show me the backlog.",
+      "indexed": "Open Trello and show me the backlog."
+    },
+    "en_US-ljspeech-medium-10.wav": {
+      "segment": "921346e21b5076a3",
+      "baseline": "Launch Canva then, find a poster template.",
+      "indexed": "Launch Canva then, find a poster template."
+    },
+    "en_US-ljspeech-medium-11.wav": {
+      "segment": "50d4e2bfdbf3ada3",
+      "baseline": "Open obsidian and create a daily note.",
+      "indexed": "Open Obsidian and create a daily note."
+    },
+    "en_US-ljspeech-medium-12.wav": {
+      "segment": "08e11ff1543ff370",
+      "baseline": "Open Slack, no open notion instead.",
+      "indexed": "Open Slack, no open notion instead."
+    },
+    "en_US-ljspeech-medium-13.wav": {
+      "segment": "aa10f3cdba5e370b",
+      "baseline": "Open Excalidraw actually open Excalidine Stet.",
+      "indexed": "Open Excalidraw actually open Excalidine Stet."
+    },
+    "en_US-ljspeech-medium-14.wav": {
+      "segment": "b335b15aa05695d4",
+      "baseline": "Open Figma and draw a cat, no open camera instead.",
+      "indexed": "Open Figma and draw a cat, no open camera instead."
+    },
+    "en_US-ljspeech-medium-15.wav": {
+      "segment": "7a3c843b20d85de8",
+      "baseline": "Start chrome and search for cat's weight, open slack instead.",
+      "indexed": "Start Chrome and search for Cats' Weight, open Slack instead."
+    },
+    "en_US-ljspeech-medium-16.wav": {
+      "segment": "657f474ed212723d",
+      "baseline": "Open Notion and make a new page. Cancel that.",
+      "indexed": "Open Notion and make a new page. Cancel that."
+    },
+    "en_US-ljspeech-medium-17.wav": {
+      "segment": "ea7afcde363ea638",
+      "baseline": "Open Excalid RR and draw a cat stop.",
+      "indexed": "Open Excalidraw and draw a cat stop."
+    },
+    "en_US-ljspeech-medium-18.wav": {
+      "segment": "5add7d2ff1d65b02",
+      "baseline": "Launch Slack and show me the latest messages, pause.",
+      "indexed": "Launch Slack and show me the latest messages, pause."
+    },
+    "en_US-ljspeech-medium-19.wav": {
+      "segment": "7e127442cf7bfb9f",
+      "baseline": "Open Excel never mind.",
+      "indexed": "Open Excel never mind."
+    },
+    "en_US-ljspeech-medium-20.wav": {
+      "segment": "432fa648e8bc5f76",
+      "baseline": "Do not open Figma and draw a cat.",
+      "indexed": "Do not open Figma and draw a cat."
+    },
+    "en_US-ljspeech-medium-21.wav": {
+      "segment": "8428db7784c48a82",
+      "baseline": "Type the words open notion and make a page.",
+      "indexed": "Type the words open notion and make a page."
+    },
+    "en_US-ljspeech-medium-22.wav": {
+      "segment": "c289129deed7b73b",
+      "baseline": "Open Excalidraw in Chrome and draw a cat.",
+      "indexed": "Open Excalidraw in Chrome and draw a cat."
+    },
+    "en_US-ljspeech-medium-23.wav": {
+      "segment": "367c73c76dbb79f8",
+      "baseline": "Open Excalibur and read the first chapter.",
+      "indexed": "Open Excalibur and read the first chapter."
+    },
+    "en_GB-northern_english_male-medium-24.wav": {
+      "segment": "20b2e3db942a12a4",
+      "baseline": "Open it, scallatoral and sketch a bicycle.",
+      "indexed": "Open it, scallatoral and sketch a bicycle."
+    },
+    "en_GB-northern_english_male-medium-25.wav": {
+      "segment": "cf2e583b66c89fca",
+      "baseline": "Please open Excalidraw then add two arrows.",
+      "indexed": "Please open Excalidraw then add two arrows."
+    },
+    "en_GB-northern_english_male-medium-26.wav": {
+      "segment": "3f28afee3c6fe8d5",
+      "baseline": "Launch Excalidraw and make a flow chart.",
+      "indexed": "Launch Excalidraw and make a flow chart."
+    },
+    "en_GB-northern_english_male-medium-27.wav": {
+      "segment": "f5f9e7184ae57414",
+      "baseline": "Stutic skeletal and droolably triangle.",
+      "indexed": "Stutic skeletal and droolably triangle."
+    },
+    "en_GB-northern_english_male-medium-28.wav": {
+      "segment": "23ca7de70b315eb0",
+      "baseline": "Open Excel and sort the first column.",
+      "indexed": "Open Excel and sort the first column."
+    },
+    "en_GB-northern_english_male-medium-29.wav": {
+      "segment": "0fc24c487c81ce75",
+      "baseline": "Open Slack then find the design channel.",
+      "indexed": "Open Slack then find the design channel."
+    },
+    "en_GB-northern_english_male-medium-30.wav": {
+      "segment": "08a48c9cc2f4faf6",
+      "baseline": "Open Canva and design a birthday card.",
+      "indexed": "Open Canva and design a birthday card."
+    },
+    "en_GB-northern_english_male-medium-31.wav": {
+      "segment": "8cd1c2e6d2a69d22",
+      "baseline": "Please launch Notion and list my projects.",
+      "indexed": "Please launch Notion and list my projects."
+    },
+    "en_GB-northern_english_male-medium-32.wav": {
+      "segment": "8994944c7c910516",
+      "baseline": "OpenXL actually opened at ScallageRore instead.",
+      "indexed": "Open Excel actually open at Scallage Or instead."
+    },
+    "en_GB-northern_english_male-medium-33.wav": {
+      "segment": "7ee5a87050b2fa86",
+      "baseline": "Open Notion and find the schedule no open slack instead.",
+      "indexed": "Open Notion and find the schedule no open slack instead."
+    },
+    "en_GB-northern_english_male-medium-34.wav": {
+      "segment": "30b7c073833751d5",
+      "baseline": "Open Excalidraw in Draw-Star Pools.",
+      "indexed": "Open Excalidraw in Draw-Star Pools."
+    },
+    "en_GB-northern_english_male-medium-35.wav": {
+      "segment": "203a289459a1c563",
+      "baseline": "Stock-room and check the weather stop.",
+      "indexed": "Stock-room and check the weather stop."
+    },
+    "en_GB-northern_english_male-medium-36.wav": {
+      "segment": "24ae07fb6b1bd61f",
+      "baseline": "Open Excalibur and skip to the ending.",
+      "indexed": "Open Excalibur and skip to the ending."
+    },
+    "en_GB-northern_english_male-medium-37.wav": {
+      "segment": "f88cdcd6321fbf5d",
+      "baseline": "Write the words open at Scalidraw and sketch a map.",
+      "indexed": "Write the words open at Scalidraw and sketch a map."
+    },
+    "en_GB-northern_english_male-medium-38.wav": {
+      "segment": "43a4e30aa939326a",
+      "baseline": "Do not launch Excel and sort the list.",
+      "indexed": "Do not launch Excel and sort the list."
+    },
+    "en_GB-northern_english_male-medium-39.wav": {
+      "segment": "a71cc24e6a37c35e",
+      "baseline": "Open Excelsior and read the poem aloud.",
+      "indexed": "Open Excelsior and read the poem aloud."
+    },
+    "en_US-ljspeech-medium-24.wav": {
+      "segment": "6b59f883ec7945a7",
+      "baseline": "Open Excalidraw and Stitch of Bicycle.",
+      "indexed": "Open Excalidraw and Stitch of Bicycle."
+    },
+    "en_US-ljspeech-medium-25.wav": {
+      "segment": "4604d05431ed0e45",
+      "baseline": "Please open Excalid Rodan at two Arabs.",
+      "indexed": "Please open Excalid Rodan at two Arabs."
+    },
+    "en_US-ljspeech-medium-26.wav": {
+      "segment": "518112d5329c2965",
+      "baseline": "Launch Fixed Staladra and make a flow chart.",
+      "indexed": "Launch Fixed Staladra and make a flow chart."
+    },
+    "en_US-ljspeech-medium-27.wav": {
+      "segment": "fd090293d3cb18fb",
+      "baseline": "Start Excalidraw and draw a blue triangle.",
+      "indexed": "Start Excalidraw and draw a blue triangle."
+    },
+    "en_US-ljspeech-medium-28.wav": {
+      "segment": "00ef17ca3c5895fc",
+      "baseline": "Obi-Wan excel and sought the first column.",
+      "indexed": "Obi-Wan excel and sought the first column."
+    },
+    "en_US-ljspeech-medium-29.wav": {
+      "segment": "cf90ff2132bcda76",
+      "baseline": "Open Slack then find the design channel.",
+      "indexed": "Open Slack then find the design channel."
+    },
+    "en_US-ljspeech-medium-30.wav": {
+      "segment": "a40a0adaf6759530",
+      "baseline": "Open candor and design a birthday card.",
+      "indexed": "Open Canter and design a birthday card."
+    },
+    "en_US-ljspeech-medium-31.wav": {
+      "segment": "c9dd42a83b23bb7a",
+      "baseline": "Please launch Notion and list my projects.",
+      "indexed": "Please launch Notion and list my projects."
+    },
+    "en_US-ljspeech-medium-32.wav": {
+      "segment": "d34c1ae4f2c8bcee",
+      "baseline": "Open Excel actually open Excalidraw instead.",
+      "indexed": "Open Excel actually open Excalidraw instead."
+    },
+    "en_US-ljspeech-medium-33.wav": {
+      "segment": "074f1e9272fb0af6",
+      "baseline": "Open Notion and find the schedule. No open slack instead.",
+      "indexed": "Open Notion and find the schedule. No open slack instead."
+    },
+    "en_US-ljspeech-medium-34.wav": {
+      "segment": "40d6ace51d8104e1",
+      "baseline": "Open X-Taladraw and draw a star, pause.",
+      "indexed": "Open Excalidraw and draw a star, pause."
+    },
+    "en_US-ljspeech-medium-35.wav": {
+      "segment": "a47d1db83ae10ad4",
+      "baseline": "Start Chrome and check the weather stop.",
+      "indexed": "Start Chrome and check the weather stop."
+    },
+    "en_US-ljspeech-medium-36.wav": {
+      "segment": "8fb6c26865b693d2",
+      "baseline": "Open Excalibur and skip to the ending.",
+      "indexed": "Open Excalibur and skip to the ending."
+    },
+    "en_US-ljspeech-medium-37.wav": {
+      "segment": "dd5df4c3a0a0eb1e",
+      "baseline": "Write the words \"open\" \"excaladraw\" and \"sketchamap\".",
+      "indexed": "Write the words \"open\" \"excaladraw\" and \"sketchamap\"."
+    },
+    "en_US-ljspeech-medium-38.wav": {
+      "segment": "8e54b20fbcee322e",
+      "baseline": "Do not launch Excel and sort the list.",
+      "indexed": "Do not launch Excel and sort the list."
+    },
+    "en_US-ljspeech-medium-39.wav": {
+      "segment": "d9e04152e39a8f6d",
+      "baseline": "Open Excelster and Rate the poem aloud.",
+      "indexed": "Open Excelster and Rate the poem aloud."
+    }
+  },
+  "pairs": {
+    "en_GB-northern_english_male-medium-pair-00.wav": {
+      "segment": "96e08e470715ec67",
+      "baseline": "Please open it \"Scalidror\" and draw a cap on the left.",
+      "indexed": "Please open Excalidraw and draw a cap on the left."
+    },
+    "en_GB-northern_english_male-medium-pair-01.wav": {
+      "segment": "9931b4cb56ea0253",
+      "baseline": "Please open Excalidraw and draw a cap on the left.",
+      "indexed": "Please open Excalidraw and draw a cap on the left."
+    },
+    "en_GB-northern_english_male-medium-pair-02.wav": {
+      "segment": "56ffd34d1e52cdd4",
+      "baseline": "Start-excaladrol then sketch a small cat.",
+      "indexed": "Start Excalidraw then sketches more cats."
+    },
+    "en_GB-northern_english_male-medium-pair-03.wav": {
+      "segment": "847fc6e68c313e43",
+      "baseline": "Start Excalidraw then sketch a small cap.",
+      "indexed": "Start Excalidraw then sketch a small cap."
+    },
+    "en_GB-northern_english_male-medium-pair-04.wav": {
+      "segment": "c0b84b4758313f07",
+      "baseline": "Launch Figma and add a picture of a cat.",
+      "indexed": "Launch Figma and add a picture of a cat."
+    },
+    "en_GB-northern_english_male-medium-pair-05.wav": {
+      "segment": "8c9c11ec40b253e6",
+      "baseline": "Launched Figma and added picture of a cap.",
+      "indexed": "Launch Figma and add a picture of a cap."
+    },
+    "en_GB-northern_english_male-medium-pair-06.wav": {
+      "segment": "6814139d883b973e",
+      "baseline": "Open Canva and put a cat in the corner.",
+      "indexed": "Open Canva and put a cat in the corner."
+    },
+    "en_GB-northern_english_male-medium-pair-07.wav": {
+      "segment": "4122d4137aeddd13",
+      "baseline": "Opened Camden, but a cap in the corner.",
+      "indexed": "Open Coven but a cap in the corner."
+    },
+    "en_GB-northern_english_male-medium-pair-08.wav": {
+      "segment": "ad74a1d5b862750e",
+      "baseline": "Open Excalidraw and draw a boat beside the tree.",
+      "indexed": "Open Excalidraw and draw a boat beside the tree."
+    },
+    "en_GB-northern_english_male-medium-pair-09.wav": {
+      "segment": "477b5636d89b0a36",
+      "baseline": "Open Excalid Rovenge Roar Goat beside the tree.",
+      "indexed": "Open Excalid Rovenge Roar Goat beside the tree."
+    },
+    "en_GB-northern_english_male-medium-pair-10.wav": {
+      "segment": "005e10cf05b6ecf1",
+      "baseline": "Starfegman and make the pin larger.",
+      "indexed": "Starfegman and make the pin larger."
+    },
+    "en_GB-northern_english_male-medium-pair-11.wav": {
+      "segment": "3308697576e59e64",
+      "baseline": "Start Figma and make the pen larger.",
+      "indexed": "Start Figma and make the pen larger."
+    },
+    "en_GB-northern_english_male-medium-pair-12.wav": {
+      "segment": "cf72c36b923440fa",
+      "baseline": "Launch cameras and other black coats.",
+      "indexed": "Launch Canva the Nether Blackcoat."
+    },
+    "en_GB-northern_english_male-medium-pair-13.wav": {
+      "segment": "17547185a01c5fd8",
+      "baseline": "Launch Canva, the Nedablack goat.",
+      "indexed": "Launch Canva, the Nedablack goat."
+    },
+    "en_GB-northern_english_male-medium-pair-14.wav": {
+      "segment": "e9c536830dda61b5",
+      "baseline": "Please launch its Scalidror and draw a pair in the centre.",
+      "indexed": "Please launch its Scalidror and draw a pair in the centre."
+    },
+    "en_GB-northern_english_male-medium-pair-15.wav": {
+      "segment": "d314d667df0b80e5",
+      "baseline": "Please launch Excalid Draw and draw a bell in the centre.",
+      "indexed": "Please launch Excalidraw and draw a bell in the centre."
+    },
+    "en_GB-northern_english_male-medium-pair-16.wav": {
+      "segment": "b3a65c887b378b14",
+      "baseline": "Open its scallage roll and show me my recent files.",
+      "indexed": "Open its scallage roll and show me my recent files."
+    },
+    "en_GB-northern_english_male-medium-pair-17.wav": {
+      "segment": "1a38f4095dfafca9",
+      "baseline": "Open Excel and show me my recent files.",
+      "indexed": "Open Excel and show me my recent files."
+    },
+    "en_GB-northern_english_male-medium-pair-18.wav": {
+      "segment": "bb8327e5620bcecb",
+      "baseline": "Launch Figma and then share the board.",
+      "indexed": "Launch Figma and then share the board."
+    },
+    "en_GB-northern_english_male-medium-pair-19.wav": {
+      "segment": "70986ce690b5b358",
+      "baseline": "Won't figure them then share the bold.",
+      "indexed": "Won't figure them then share the bold."
+    },
+    "en_GB-northern_english_male-medium-pair-20.wav": {
+      "segment": "822f1dad0c551a81",
+      "baseline": "Start cover and show the home page.",
+      "indexed": "Start Cumber and show the homepage."
+    },
+    "en_GB-northern_english_male-medium-pair-21.wav": {
+      "segment": "37759f0435409f05",
+      "baseline": "Start canvas and show the homepage.",
+      "indexed": "Start canvas and show the homepage."
+    },
+    "en_GB-northern_english_male-medium-pair-22.wav": {
+      "segment": "db60eb978015e1a5",
+      "baseline": "Please open its scallator or show me the menu.",
+      "indexed": "Please open its scallator or show me the menu."
+    },
+    "en_GB-northern_english_male-medium-pair-23.wav": {
+      "segment": "b3c6ca54799e81e5",
+      "baseline": "Please open Excalibur and show me the menu.",
+      "indexed": "Please open Excalibur and show me the menu."
+    },
+    "en_US-ljspeech-medium-pair-00.wav": {
+      "segment": "78cc12c10688d45f",
+      "baseline": "Please open Excalid Draw and Draw a Cat on the left.",
+      "indexed": "Please open Excalid Draw and Draw a Cat on the left."
+    },
+    "en_US-ljspeech-medium-pair-01.wav": {
+      "segment": "21823764de6be83f",
+      "baseline": "Please open Excalidraw and draw a cap on the left.",
+      "indexed": "Please open Excalidraw and draw a cap on the left."
+    },
+    "en_US-ljspeech-medium-pair-02.wav": {
+      "segment": "89ea9b5d1383c596",
+      "baseline": "Start with scalod rather than sketch a small cat.",
+      "indexed": "Start Excalid R. Then sketch a small cat."
+    },
+    "en_US-ljspeech-medium-pair-03.wav": {
+      "segment": "b132bbace24f486b",
+      "baseline": "Start Excalid rather than Sketch a small cap.",
+      "indexed": "Start Excalid rather than Sketch a small cap."
+    },
+    "en_US-ljspeech-medium-pair-04.wav": {
+      "segment": "37b24d4c71dfb5c8",
+      "baseline": "Launch Figma and add a picture of a cat.",
+      "indexed": "Launch Figma and add a picture of a cat."
+    },
+    "en_US-ljspeech-medium-pair-05.wav": {
+      "segment": "d038776425aed7c6",
+      "baseline": "Launch Figma and add a picture of a cat.",
+      "indexed": "Launch Figma and add a picture of a cat."
+    },
+    "en_US-ljspeech-medium-pair-06.wav": {
+      "segment": "dc32abe7e463e59b",
+      "baseline": "Open Canva and put a cat in the corner.",
+      "indexed": "Open Canva and put a cat in the corner."
+    },
+    "en_US-ljspeech-medium-pair-07.wav": {
+      "segment": "4c057bf9f7dedcef",
+      "baseline": "Open Canva and put a cap in the corner.",
+      "indexed": "Open Canva and put a cap in the corner."
+    },
+    "en_US-ljspeech-medium-pair-08.wav": {
+      "segment": "415449af4850b6a7",
+      "baseline": "Open Excalidraw and draw a boat aside the tree.",
+      "indexed": "Open Excalidraw and draw a boat aside the tree."
+    },
+    "en_US-ljspeech-medium-pair-09.wav": {
+      "segment": "f209934a2317e5ab",
+      "baseline": "Open Excalidraw and draw a goat beside the tree.",
+      "indexed": "Open Excalidraw and draw a goat beside the tree."
+    },
+    "en_US-ljspeech-medium-pair-10.wav": {
+      "segment": "d76f69059ee774aa",
+      "baseline": "Start Figma and make the pin larger.",
+      "indexed": "Start Figma and make the pin larger."
+    },
+    "en_US-ljspeech-medium-pair-11.wav": {
+      "segment": "f08dad6f8fb8c267",
+      "baseline": "Start Figma and make the pen larger.",
+      "indexed": "Start Figma and make the pen larger."
+    },
+    "en_US-ljspeech-medium-pair-12.wav": {
+      "segment": "81a5074afe714a6d",
+      "baseline": "Launt Canberra then at a black coat.",
+      "indexed": "Launt Canberra then at a black coat."
+    },
+    "en_US-ljspeech-medium-pair-13.wav": {
+      "segment": "5c31755b49e97c93",
+      "baseline": "Launch Canberra then at a black goat.",
+      "indexed": "Launch Canva then at a black goat."
+    },
+    "en_US-ljspeech-medium-pair-14.wav": {
+      "segment": "6c955ae296baf4e4",
+      "baseline": "Please launch expel a drive draw a pair in the center.",
+      "indexed": "Please launch Excalid Drive draw a pair in the center."
+    },
+    "en_US-ljspeech-medium-pair-15.wav": {
+      "segment": "126d596cc0f47db9",
+      "baseline": "Please launch Excalid R&DRA a bear in the center.",
+      "indexed": "Please launch Excalidraw and draw a bear in the center."
+    },
+    "en_US-ljspeech-medium-pair-16.wav": {
+      "segment": "26e249dd8e16d9f8",
+      "baseline": "Open Excalidraw and show me my recent files.",
+      "indexed": "Open Excalidraw and show me my recent files."
+    },
+    "en_US-ljspeech-medium-pair-17.wav": {
+      "segment": "cd4134a49a3f07af",
+      "baseline": "Open Excel and show me my recent files.",
+      "indexed": "Open Excel and show me my recent files."
+    },
+    "en_US-ljspeech-medium-pair-18.wav": {
+      "segment": "99250a3a920fedf4",
+      "baseline": "Launch Fig gem then share the board.",
+      "indexed": "Launch Fig gem then share the board."
+    },
+    "en_US-ljspeech-medium-pair-19.wav": {
+      "segment": "3d8915723da401c2",
+      "baseline": "Launch Figma then share the board.",
+      "indexed": "Launch Figma then share the board."
+    },
+    "en_US-ljspeech-medium-pair-20.wav": {
+      "segment": "3962d64c9300be70",
+      "baseline": "Start candor and show the home page.",
+      "indexed": "Start Cander and show the home page."
+    },
+    "en_US-ljspeech-medium-pair-21.wav": {
+      "segment": "a842ff7a95073cde",
+      "baseline": "Start Canvas and show the home page.",
+      "indexed": "Start Canvas and show the home page."
+    },
+    "en_US-ljspeech-medium-pair-22.wav": {
+      "segment": "0db5ce7a1c069ce6",
+      "baseline": "Please open Excalidraw and show me the menu.",
+      "indexed": "Please open Excalidraw and show me the menu."
+    },
+    "en_US-ljspeech-medium-pair-23.wav": {
+      "segment": "060824dc96b94ad8",
+      "baseline": "Please open Excalibur and show me the menu.",
+      "indexed": "Please open Excalibur and show me the menu."
+    }
+  },
+  "regression": {
+    "en_GB-northern_english_male-medium-00.wav": {
+      "segment": "f10e58f1daadf6f2",
+      "baseline": "Using Scape to trace this logo.",
+      "indexed": "Using Scape to trace this logo."
+    },
+    "en_GB-northern_english_male-medium-01.wav": {
+      "segment": "6120606c4ca4fe97",
+      "baseline": "No trim the beginning instead.",
+      "indexed": "No trim the beginning instead."
+    },
+    "en_GB-northern_english_male-medium-02.wav": {
+      "segment": "335a470b9f988e3c",
+      "baseline": "Change the title to the Premiere.",
+      "indexed": "Change the title to the Premiere."
+    },
+    "en_GB-northern_english_male-medium-03.wav": {
+      "segment": "55a3d33a45533216",
+      "baseline": "White putters under the previous heading.",
+      "indexed": "White putters under the previous heading."
+    },
+    "en_GB-northern_english_male-medium-04.wav": {
+      "segment": "d5f44fee2cdddae1",
+      "baseline": "Show the open issues on GitHub.",
+      "indexed": "Show the open issues on GitHub."
+    },
+    "en_GB-northern_english_male-medium-05.wav": {
+      "segment": "43f82bd2e3f0e825",
+      "baseline": "Check the PostgreSQL connection settings.",
+      "indexed": "Check the PostgreSQL connection settings."
+    },
+    "en_GB-northern_english_male-medium-06.wav": {
+      "segment": "7275010dc580beb7",
+      "baseline": "Copy the link to the Slack thread.",
+      "indexed": "Copy the link to the Slack thread."
+    },
+    "en_GB-northern_english_male-medium-07.wav": {
+      "segment": "422f986e3f860300",
+      "baseline": "Keep the console open.",
+      "indexed": "Keep the console open."
+    },
+    "en_GB-northern_english_male-medium-08.wav": {
+      "segment": "8160a45ff93a4f41",
+      "baseline": "Leave the back ground alone.",
+      "indexed": "Leave the back ground alone."
+    },
+    "en_GB-northern_english_male-medium-09.wav": {
+      "segment": "a74fe033c0766cf0",
+      "baseline": "Find the bug report in Trello.",
+      "indexed": "Find the bug report in Trello."
+    },
+    "en_GB-northern_english_male-medium-10.wav": {
+      "segment": "cbe350c5ad281d5d",
+      "baseline": "Extend the canvas to the left.",
+      "indexed": "Extend the canvas to the left."
+    },
+    "en_GB-northern_english_male-medium-11.wav": {
+      "segment": "2a60f43f17c44d04",
+      "baseline": "Convert this function to TypeScript.",
+      "indexed": "Convert this function to TypeScript."
+    },
+    "en_GB-northern_english_male-medium-12.wav": {
+      "segment": "adb914c624bb2eb7",
+      "baseline": "Filter the airtable records by date.",
+      "indexed": "Filter the airtable records by date."
+    },
+    "en_GB-northern_english_male-medium-13.wav": {
+      "segment": "23095cdea57e3467",
+      "baseline": "Open the Fumel design in Canva.",
+      "indexed": "Open the Fumel design in Canva."
+    },
+    "en_GB-northern_english_male-medium-14.wav": {
+      "segment": "5e533d34215ee752",
+      "baseline": "Add supporters to this clip in CapCut.",
+      "indexed": "Add supporters to this clip in CapCut."
+    },
+    "en_GB-northern_english_male-medium-15.wav": {
+      "segment": "76b4d01904117354",
+      "baseline": "Drop the sketch into my Notion page.",
+      "indexed": "Drop the sketch into my Notion page."
+    },
+    "en_GB-northern_english_male-medium-16.wav": {
+      "segment": "b16848e97b01ac44",
+      "baseline": "Bring the footage into Premiere Pro.",
+      "indexed": "Bring the footage into Premiere Pro."
+    },
+    "en_GB-northern_english_male-medium-17.wav": {
+      "segment": "62602f3f575569ce",
+      "baseline": "Sort the rows alphabetically.",
+      "indexed": "Sort the rows alphabetically."
+    },
+    "en_GB-northern_english_male-medium-18.wav": {
+      "segment": "99567942f6c533da",
+      "baseline": "Create a new composition in After Effects.",
+      "indexed": "Create a new composition in After Effects."
+    },
+    "en_GB-northern_english_male-medium-19.wav": {
+      "segment": "4a8590f2fe554152",
+      "baseline": "Play the sound effects after the credits.",
+      "indexed": "Play the sound effects after the credits."
+    },
+    "en_GB-northern_english_male-medium-20.wav": {
+      "segment": "5de59015f4360c42",
+      "baseline": "Type the script into the terminal.",
+      "indexed": "Type the script into the terminal."
+    },
+    "en_GB-northern_english_male-medium-21.wav": {
+      "segment": "ae7c59a14e0efaa2",
+      "baseline": "Zoom out until the entire Miro board fits.",
+      "indexed": "Zoom out until the entire Miro board fits."
+    },
+    "en_GB-northern_english_male-medium-22.wav": {
+      "segment": "8933e9df77777bb2",
+      "baseline": "Switch back to the Premiere Pro Timeline.",
+      "indexed": "Switch back to the Premiere Pro Timeline."
+    },
+    "en_GB-northern_english_male-medium-23.wav": {
+      "segment": "dcac415f4ff317dd",
+      "baseline": "Do not mute the music.",
+      "indexed": "Do not mute the music."
+    },
+    "en_GB-northern_english_male-medium-24.wav": {
+      "segment": "f1e8ec7a80316297",
+      "baseline": "Open a blank board and a Skeletrel.",
+      "indexed": "Open a blank board and a Skeletrel."
+    },
+    "en_GB-northern_english_male-medium-25.wav": {
+      "segment": "b600cac31edaac3a",
+      "baseline": "Finally, export settings and DaVinci Resolve.",
+      "indexed": "Finally, export settings and DaVinci Resolve."
+    },
+    "en_GB-northern_english_male-medium-26.wav": {
+      "segment": "026dd9ddf00aa789",
+      "baseline": "Create a new section in one note.",
+      "indexed": "Create a new section in one note."
+    },
+    "en_GB-northern_english_male-medium-27.wav": {
+      "segment": "b05aac7902849509",
+      "baseline": "Find the voice of the script in one note.",
+      "indexed": "Find the voice of the script in one note."
+    },
+    "en_GB-northern_english_male-medium-28.wav": {
+      "segment": "56c47b9f4b33a24d",
+      "baseline": "Import the logo into After Effects.",
+      "indexed": "Import the logo into After Effects."
+    },
+    "en_GB-northern_english_male-medium-29.wav": {
+      "segment": "7a180b1a1c141c47",
+      "baseline": "Open the project folder in PyCharm.",
+      "indexed": "Open the project folder in PyCharm."
+    },
+    "en_GB-northern_english_male-medium-30.wav": {
+      "segment": "1fd2b7f8e9a9481d",
+      "baseline": "Switch to the calendar view in Notion.",
+      "indexed": "Switch to the calendar view in Notion."
+    },
+    "en_GB-northern_english_male-medium-31.wav": {
+      "segment": "da49912f14ab8546",
+      "baseline": "Actually, we're going to name the folder instead.",
+      "indexed": "Actually, we're going to name the folder instead."
+    },
+    "en_GB-northern_english_male-medium-32.wav": {
+      "segment": "01616373334d02f1",
+      "baseline": "Stop.",
+      "indexed": "Stop."
+    },
+    "en_GB-northern_english_male-medium-33.wav": {
+      "segment": "ae6a88da0828ec07",
+      "baseline": "Bring the fake jam window to the front.",
+      "indexed": "Bring the fake jam window to the front."
+    },
+    "en_GB-northern_english_male-medium-34.wav": {
+      "segment": "d8539f67fb5b4bdf",
+      "baseline": "Move the player to the next cut.",
+      "indexed": "Move the player to the next cut."
+    },
+    "en_GB-northern_english_male-medium-35.wav": {
+      "segment": "7e609c1be31330e0",
+      "baseline": "In Figma, along the icons along the bottom.",
+      "indexed": "In Figma, along the icons along the bottom."
+    },
+    "en_GB-northern_english_male-medium-36.wav": {
+      "segment": "8cf58ff78ae6b0c3",
+      "baseline": "Scroll to the last warning.",
+      "indexed": "Scroll to the last warning."
+    },
+    "en_GB-northern_english_male-medium-37.wav": {
+      "segment": "59cf1f88902218e0",
+      "baseline": "Open the media browser in Final Cut Pro.",
+      "indexed": "Open the media browser in Final Cut Pro."
+    },
+    "en_GB-northern_english_male-medium-38.wav": {
+      "segment": "8fece9201a64a82f",
+      "baseline": "Add a checklist to this notion page.",
+      "indexed": "Add a checklist to this notion page."
+    },
+    "en_GB-northern_english_male-medium-39.wav": {
+      "segment": "8c9e983af5aff81c",
+      "baseline": "Move the dot to the right edge.",
+      "indexed": "Move the dot to the right edge."
+    },
+    "en_GB-northern_english_male-medium-40.wav": {
+      "segment": "beaeb04baa64861c",
+      "baseline": "Insert a table under the summary.",
+      "indexed": "Insert a table under the summary."
+    },
+    "en_GB-northern_english_male-medium-41.wav": {
+      "segment": "27d16d71d35942b0",
+      "baseline": "Show the running containers in Docker.",
+      "indexed": "Show the running containers in Docker."
+    },
+    "en_GB-northern_english_male-medium-42.wav": {
+      "segment": "b64f89649d5b249d",
+      "baseline": "Compare the page against the Figma mock-up.",
+      "indexed": "Compare the page against the Figma mock-up."
+    },
+    "en_GB-northern_english_male-medium-43.wav": {
+      "segment": "94a0b1f601981146",
+      "baseline": "Copy the GitHub link for this branch.",
+      "indexed": "Copy the GitHub link for this branch."
+    },
+    "en_GB-northern_english_male-medium-44.wav": {
+      "segment": "d958844507ee2a8f",
+      "baseline": "Pools.",
+      "indexed": "Pools."
+    },
+    "en_GB-northern_english_male-medium-45.wav": {
+      "segment": "1ffa6a6b87d7d120",
+      "baseline": "We start the Docker container.",
+      "indexed": "We start the Docker container."
+    },
+    "en_GB-northern_english_male-medium-46.wav": {
+      "segment": "323a7bc9a635e220",
+      "baseline": "Duplicate the selected frame in Figma.",
+      "indexed": "Duplicate the selected frame in Figma."
+    },
+    "en_GB-northern_english_male-medium-47.wav": {
+      "segment": "b62f6454993e4538",
+      "baseline": "Label the sword Excalibur.",
+      "indexed": "Label the sword Excalibur."
+    },
+    "en_GB-northern_english_male-medium-48.wav": {
+      "segment": "5ada05d98ab6d4d8",
+      "baseline": "Disabled Java script for this tab.",
+      "indexed": "Disabled Java script for this tab."
+    },
+    "en_GB-northern_english_male-medium-49.wav": {
+      "segment": "4c957f6514f41318",
+      "baseline": "Select the head in above the list.",
+      "indexed": "Select the head in above the list."
+    },
+    "en_GB-northern_english_male-medium-50.wav": {
+      "segment": "b78f6744c49d9383",
+      "baseline": "Round the columns of both boxes.",
+      "indexed": "Round the columns of both boxes."
+    },
+    "en_GB-northern_english_male-medium-51.wav": {
+      "segment": "1a8b930e79257281",
+      "baseline": "Copy the Excalidraw sketch to the clipboard.",
+      "indexed": "Copy the Excalidraw sketch to the clipboard."
+    },
+    "en_GB-northern_english_male-medium-52.wav": {
+      "segment": "e9d77ee737777ba2",
+      "baseline": "Actually put the arrow on the other side.",
+      "indexed": "Actually put the arrow on the other side."
+    },
+    "en_GB-northern_english_male-medium-53.wav": {
+      "segment": "7cb9a50ceff36f6d",
+      "baseline": "Move the trailer card to review.",
+      "indexed": "Move the trailer card to review."
+    },
+    "en_GB-northern_english_male-medium-54.wav": {
+      "segment": "62f2f542c7852a5d",
+      "baseline": "Check the latest release on GitHub.",
+      "indexed": "Check the latest release on GitHub."
+    },
+    "en_GB-northern_english_male-medium-55.wav": {
+      "segment": "54fbf084da97772f",
+      "baseline": "Open the daily note in Obsidian.",
+      "indexed": "Open the daily note in Obsidian."
+    },
+    "en_GB-northern_english_male-medium-56.wav": {
+      "segment": "194f5cfe2f78fbc4",
+      "baseline": "Leaves just one note at the top.",
+      "indexed": "Leaves just one note at the top."
+    },
+    "en_GB-northern_english_male-medium-57.wav": {
+      "segment": "ae04c09f62231353",
+      "baseline": "Use Audacity to trim the silence.",
+      "indexed": "Use Audacity to trim the silence."
+    },
+    "en_GB-northern_english_male-medium-58.wav": {
+      "segment": "2689f66d93f4c8d2",
+      "baseline": "In DaVinci Resolve, show the color wheels.",
+      "indexed": "In DaVinci Resolve, show the color wheels."
+    },
+    "en_GB-northern_english_male-medium-59.wav": {
+      "segment": "b043ed3148d92fc1",
+      "baseline": "Do not overwrite the existing file.",
+      "indexed": "Do not overwrite the existing file."
+    },
+    "en_GB-northern_english_male-medium-60.wav": {
+      "segment": "ad4ac43f93c2aeaf",
+      "baseline": "Please do not archive that message.",
+      "indexed": "Please do not archive that message."
+    },
+    "en_GB-northern_english_male-medium-61.wav": {
+      "segment": "425092fa97b844e6",
+      "baseline": "Paste the meeting agenda into FigJam.",
+      "indexed": "Paste the meeting agenda into FigJam."
+    },
+    "en_GB-northern_english_male-medium-62.wav": {
+      "segment": "fa62e7ee4f97ebfe",
+      "baseline": "Show me the poster templates in Canva.",
+      "indexed": "Show me the poster templates in Canva."
+    },
+    "en_GB-northern_english_male-medium-63.wav": {
+      "segment": "42758524ba5ef3e8",
+      "baseline": "Search Slack for the release announcement.",
+      "indexed": "Search Slack for the release announcement."
+    },
+    "en_GB-northern_english_male-medium-64.wav": {
+      "segment": "444e7ffa2b1b2254",
+      "baseline": "Excalidural.",
+      "indexed": "Excalidural."
+    },
+    "en_GB-northern_english_male-medium-65.wav": {
+      "segment": "2a86c6fa5a17cf13",
+      "baseline": "Open its gallery.",
+      "indexed": "Open its gallery."
+    },
+    "en_GB-northern_english_male-medium-66.wav": {
+      "segment": "b0a537c5b552170d",
+      "baseline": "Coutus Scaligro.",
+      "indexed": "Coutus Scaligro."
+    },
+    "en_GB-northern_english_male-medium-67.wav": {
+      "segment": "33e48aa92aeabeb8",
+      "baseline": "A Cedric Scullydraw.",
+      "indexed": "A Cedric Scullydraw."
+    },
+    "en_GB-northern_english_male-medium-68.wav": {
+      "segment": "15262effdcb0d322",
+      "baseline": "No excalidor.",
+      "indexed": "No excalidor."
+    },
+    "en_GB-northern_english_male-medium-69.wav": {
+      "segment": "a02ea3e33514d296",
+      "baseline": "Open its scallie drawing chrome.",
+      "indexed": "Open its scallie drawing chrome."
+    },
+    "en_GB-northern_english_male-medium-70.wav": {
+      "segment": "b2503131f25575f0",
+      "baseline": "Open Excel.",
+      "indexed": "Open Excel."
+    },
+    "en_US-ljspeech-medium-00.wav": {
+      "segment": "b7489beab0204a34",
+      "baseline": "Use Inkscape to trace this logo.",
+      "indexed": "Use Inkscape to trace this logo."
+    },
+    "en_US-ljspeech-medium-01.wav": {
+      "segment": "f74b1b7b74124fe2",
+      "baseline": "No trim the beginning instead.",
+      "indexed": "No trim the beginning instead."
+    },
+    "en_US-ljspeech-medium-02.wav": {
+      "segment": "c3ad2dd96231eca4",
+      "baseline": "Change the title to the Premiere.",
+      "indexed": "Change the title to the Premiere."
+    },
+    "en_US-ljspeech-medium-03.wav": {
+      "segment": "1230640a89026533",
+      "baseline": "Wait, put it under the previous heading.",
+      "indexed": "Wait, put it under the previous heading."
+    },
+    "en_US-ljspeech-medium-04.wav": {
+      "segment": "671b22ef9ab014f6",
+      "baseline": "Show the open issues on GitHub.",
+      "indexed": "Show the open issues on GitHub."
+    },
+    "en_US-ljspeech-medium-05.wav": {
+      "segment": "90dcfe381a063bd4",
+      "baseline": "Check the PostgreSQL connection settings.",
+      "indexed": "Check the PostgreSQL connection settings."
+    },
+    "en_US-ljspeech-medium-06.wav": {
+      "segment": "ed093ab8454c1b32",
+      "baseline": "Copy the link to this Slack thread.",
+      "indexed": "Copy the link to this Slack thread."
+    },
+    "en_US-ljspeech-medium-07.wav": {
+      "segment": "245a73e5297ebbc7",
+      "baseline": "Keep the console open.",
+      "indexed": "Keep the console open."
+    },
+    "en_US-ljspeech-medium-08.wav": {
+      "segment": "37a4146fb49ac9dd",
+      "baseline": "Leave the background alone.",
+      "indexed": "Leave the background alone."
+    },
+    "en_US-ljspeech-medium-09.wav": {
+      "segment": "f52873d0be21fffa",
+      "baseline": "Find the Bud Report in Trello.",
+      "indexed": "Find the Bud Report in Trello."
+    },
+    "en_US-ljspeech-medium-10.wav": {
+      "segment": "fb359b404f9fddbf",
+      "baseline": "Extend the canvas to the left.",
+      "indexed": "Extend the canvas to the left."
+    },
+    "en_US-ljspeech-medium-11.wav": {
+      "segment": "c0c2cdb3a69d35de",
+      "baseline": "Convert this function to TypeScript.",
+      "indexed": "Convert this function to TypeScript."
+    },
+    "en_US-ljspeech-medium-12.wav": {
+      "segment": "46c83ea24262626d",
+      "baseline": "Filter the edible records by date.",
+      "indexed": "Filter the edible records by date."
+    },
+    "en_US-ljspeech-medium-13.wav": {
+      "segment": "e7fcc8f468ed1140",
+      "baseline": "Open the thumbnail design in Canberra.",
+      "indexed": "Open the thumbnail design in Canberra."
+    },
+    "en_US-ljspeech-medium-14.wav": {
+      "segment": "783fbffaf6170b64",
+      "baseline": "Add subtitles to this clip in CapCut.",
+      "indexed": "Add subtitles to this clip in CapCut."
+    },
+    "en_US-ljspeech-medium-15.wav": {
+      "segment": "a6ee5e987086d44e",
+      "baseline": "Drop the sketch into my Notion page.",
+      "indexed": "Drop the sketch into my Notion page."
+    },
+    "en_US-ljspeech-medium-16.wav": {
+      "segment": "642d1709e84cb72a",
+      "baseline": "Braden the footage into Premiere Pro.",
+      "indexed": "Braden the footage into Premiere Pro."
+    },
+    "en_US-ljspeech-medium-17.wav": {
+      "segment": "2c4934804eb19811",
+      "baseline": "Saw the rose alphabetically.",
+      "indexed": "Saw the rose alphabetically."
+    },
+    "en_US-ljspeech-medium-18.wav": {
+      "segment": "15176edc7867229e",
+      "baseline": "Create a new composition in After Effects.",
+      "indexed": "Create a new composition in After Effects."
+    },
+    "en_US-ljspeech-medium-19.wav": {
+      "segment": "8177998a502429b5",
+      "baseline": "Play the sound effects after the credits.",
+      "indexed": "Play the sound effects after the credits."
+    },
+    "en_US-ljspeech-medium-20.wav": {
+      "segment": "66f55792bcc951c2",
+      "baseline": "Type the script into the terminal.",
+      "indexed": "Type the script into the terminal."
+    },
+    "en_US-ljspeech-medium-21.wav": {
+      "segment": "a7615c8dcc2e9d2a",
+      "baseline": "Zoom out until the entire Myro Board fits.",
+      "indexed": "Zoom out until the entire Myro Board fits."
+    },
+    "en_US-ljspeech-medium-22.wav": {
+      "segment": "936455a1d16e01c7",
+      "baseline": "Switch back to the Premiere Pro timeline.",
+      "indexed": "Switch back to the Premiere Pro timeline."
+    },
+    "en_US-ljspeech-medium-23.wav": {
+      "segment": "b49a12a80915fc2f",
+      "baseline": "Do not mute the music.",
+      "indexed": "Do not mute the music."
+    },
+    "en_US-ljspeech-medium-24.wav": {
+      "segment": "ed26e23253a455d4",
+      "baseline": "Open a blank board in Excalidraw.",
+      "indexed": "Open a blank board in Excalidraw."
+    },
+    "en_US-ljspeech-medium-25.wav": {
+      "segment": "b3e850a703498530",
+      "baseline": "Find the export settings in DaVinci Resolve.",
+      "indexed": "Find the export settings in DaVinci Resolve."
+    },
+    "en_US-ljspeech-medium-26.wav": {
+      "segment": "61b61a1ebbbc87ba",
+      "baseline": "Create a new section in one note.",
+      "indexed": "Create a new section in one note."
+    },
+    "en_US-ljspeech-medium-27.wav": {
+      "segment": "b9a7f15509421b0b",
+      "baseline": "Find the voice over script in one note.",
+      "indexed": "Find the voice over script in one note."
+    },
+    "en_US-ljspeech-medium-28.wav": {
+      "segment": "ef9483dd8b46a1d9",
+      "baseline": "Import the logo into After Effects.",
+      "indexed": "Import the logo into After Effects."
+    },
+    "en_US-ljspeech-medium-29.wav": {
+      "segment": "71ed6609e65ed76d",
+      "baseline": "Open the project folder in PyCharm.",
+      "indexed": "Open the project folder in PyCharm."
+    },
+    "en_US-ljspeech-medium-30.wav": {
+      "segment": "5a86cca1f3f61830",
+      "baseline": "Switch to the calendar view in Notion.",
+      "indexed": "Switch to the calendar view in Notion."
+    },
+    "en_US-ljspeech-medium-31.wav": {
+      "segment": "d5c70db060f0e63c",
+      "baseline": "Actually, rename the folder instead.",
+      "indexed": "Actually, rename the folder instead."
+    },
+    "en_US-ljspeech-medium-32.wav": {
+      "segment": "21794fb316460c01",
+      "baseline": "Stop.",
+      "indexed": "Stop."
+    },
+    "en_US-ljspeech-medium-33.wav": {
+      "segment": "a614a2539ed2fdd8",
+      "baseline": "Bring the fake jam window to the front.",
+      "indexed": "Bring the fake jam window to the front."
+    },
+    "en_US-ljspeech-medium-34.wav": {
+      "segment": "c84997dce5e58858",
+      "baseline": "Move the playhead to the next cut.",
+      "indexed": "Move the playhead to the next cut."
+    },
+    "en_US-ljspeech-medium-35.wav": {
+      "segment": "8704f3484a0f5794",
+      "baseline": "In Figma, align the icons along the bottom.",
+      "indexed": "In Figma, align the icons along the bottom."
+    },
+    "en_US-ljspeech-medium-36.wav": {
+      "segment": "3aad967de3a3aab9",
+      "baseline": "Scroll to the last warning.",
+      "indexed": "Scroll to the last warning."
+    },
+    "en_US-ljspeech-medium-37.wav": {
+      "segment": "f2e1ec3e33145d3f",
+      "baseline": "Open the media browser in Final Cut Pro.",
+      "indexed": "Open the media browser in Final Cut Pro."
+    },
+    "en_US-ljspeech-medium-38.wav": {
+      "segment": "81e4e51e76bbdd78",
+      "baseline": "Added checklist to this notion page.",
+      "indexed": "Added checklist to this notion page."
+    },
+    "en_US-ljspeech-medium-39.wav": {
+      "segment": "f26d5cfeadb15bfb",
+      "baseline": "Move the dock to the right edge.",
+      "indexed": "Move the dock to the right edge."
+    },
+    "en_US-ljspeech-medium-40.wav": {
+      "segment": "46412806bb4922ca",
+      "baseline": "Insert a table under the summary.",
+      "indexed": "Insert a table under the summary."
+    },
+    "en_US-ljspeech-medium-41.wav": {
+      "segment": "78d625866251b49a",
+      "baseline": "Show the running containers in Docker.",
+      "indexed": "Show the running containers in Docker."
+    },
+    "en_US-ljspeech-medium-42.wav": {
+      "segment": "dc664a1bc751f398",
+      "baseline": "Compare the page against the Figma Maka.",
+      "indexed": "Compare the page against the Figma Maka."
+    },
+    "en_US-ljspeech-medium-43.wav": {
+      "segment": "8fba980c87d35fe0",
+      "baseline": "Copy the GitHub link for this branch.",
+      "indexed": "Copy the GitHub link for this branch."
+    },
+    "en_US-ljspeech-medium-44.wav": {
+      "segment": "0d5e150d5069e346",
+      "baseline": "",
+      "indexed": ""
+    },
+    "en_US-ljspeech-medium-45.wav": {
+      "segment": "007997d97c3dbb9b",
+      "baseline": "Restart the Docker container.",
+      "indexed": "Restart the Docker container."
+    },
+    "en_US-ljspeech-medium-46.wav": {
+      "segment": "d28e5226565cf94c",
+      "baseline": "Duplicate the selected frame in Figma.",
+      "indexed": "Duplicate the selected frame in Figma."
+    },
+    "en_US-ljspeech-medium-47.wav": {
+      "segment": "af2b9347660deb36",
+      "baseline": "Label the sword Excalibur.",
+      "indexed": "Label the sword Excalibur."
+    },
+    "en_US-ljspeech-medium-48.wav": {
+      "segment": "db7de4a326819b60",
+      "baseline": "Disabled Jarver script for this tab.",
+      "indexed": "Disabled Jarver script for this tab."
+    },
+    "en_US-ljspeech-medium-49.wav": {
+      "segment": "36cbb8e678797f6b",
+      "baseline": "Select the heading above the list.",
+      "indexed": "Select the heading above the list."
+    },
+    "en_US-ljspeech-medium-50.wav": {
+      "segment": "69929b740a1a0937",
+      "baseline": "Round the corners of both boxes.",
+      "indexed": "Round the corners of both boxes."
+    },
+    "en_US-ljspeech-medium-51.wav": {
+      "segment": "98ba8f3d4090a74d",
+      "baseline": "Copy the Dix Scalid Rs. Stitch to the Clint Board.",
+      "indexed": "Copy the Dix Scalid Rs. Stitch to the Clint Board."
+    },
+    "en_US-ljspeech-medium-52.wav": {
+      "segment": "1ae637b5318b816d",
+      "baseline": "Actually put the arrow on the other side.",
+      "indexed": "Actually put the arrow on the other side."
+    },
+    "en_US-ljspeech-medium-53.wav": {
+      "segment": "2fcb0b6da79b066b",
+      "baseline": "Move the Trello card to review.",
+      "indexed": "Move the Trello card to review."
+    },
+    "en_US-ljspeech-medium-54.wav": {
+      "segment": "468ac8d066bd3d00",
+      "baseline": "Check the latest release on GitHub.",
+      "indexed": "Check the latest release on GitHub."
+    },
+    "en_US-ljspeech-medium-55.wav": {
+      "segment": "ed88682bea9ec220",
+      "baseline": "Open the Daily note in obsidian.",
+      "indexed": "Open the Daily note in obsidian."
+    },
+    "en_US-ljspeech-medium-56.wav": {
+      "segment": "f56f5f183efe7d83",
+      "baseline": "Leave just one note at the top.",
+      "indexed": "Leave just one note at the top."
+    },
+    "en_US-ljspeech-medium-57.wav": {
+      "segment": "713155d130af9020",
+      "baseline": "Use or Dacity to trim the silence.",
+      "indexed": "Use or Dacity to trim the silence."
+    },
+    "en_US-ljspeech-medium-58.wav": {
+      "segment": "264eb8d2808d6e0f",
+      "baseline": "In DaVinci Resolve, show the color wheels.",
+      "indexed": "In DaVinci Resolve, show the color wheels."
+    },
+    "en_US-ljspeech-medium-59.wav": {
+      "segment": "1ca1c32db36163aa",
+      "baseline": "Do not overwrite the existing file.",
+      "indexed": "Do not overwrite the existing file."
+    },
+    "en_US-ljspeech-medium-60.wav": {
+      "segment": "e340cab6bc90b9d0",
+      "baseline": "Please do not archive that message.",
+      "indexed": "Please do not archive that message."
+    },
+    "en_US-ljspeech-medium-61.wav": {
+      "segment": "485abfd87f650a8c",
+      "baseline": "Paste the meeting agenda into FigJam.",
+      "indexed": "Paste the meeting agenda into FigJam."
+    },
+    "en_US-ljspeech-medium-62.wav": {
+      "segment": "d6a00a49c66dde94",
+      "baseline": "Show me the poster templates in Canberra.",
+      "indexed": "Show me the poster templates in Canberra."
+    },
+    "en_US-ljspeech-medium-63.wav": {
+      "segment": "7589c0f80a8c55d1",
+      "baseline": "Search Slack for the release announcement.",
+      "indexed": "Search Slack for the release announcement."
+    },
+    "en_US-ljspeech-medium-64.wav": {
+      "segment": "15ad25c947a9f3cc",
+      "baseline": "Excalid raw.",
+      "indexed": "Excalid raw."
+    },
+    "en_US-ljspeech-medium-65.wav": {
+      "segment": "cbdeeec58310be83",
+      "baseline": "Open Excalidraw.",
+      "indexed": "Open Excalidraw."
+    },
+    "en_US-ljspeech-medium-66.wav": {
+      "segment": "8b58de77051ce064",
+      "baseline": "Go to Excalidraw.",
+      "indexed": "Go to Excalidraw."
+    },
+    "en_US-ljspeech-medium-67.wav": {
+      "segment": "2c2717f682c8a440",
+      "baseline": "I said, Excalid R.",
+      "indexed": "I said, Excalid R."
+    },
+    "en_US-ljspeech-medium-68.wav": {
+      "segment": "b1c2def76d681ee9",
+      "baseline": "No, Excalidraw.",
+      "indexed": "No, Excalidraw."
+    },
+    "en_US-ljspeech-medium-69.wav": {
+      "segment": "6e522c8fd8d1a94e",
+      "baseline": "Open Excalid Raw in Chrome.",
+      "indexed": "Open Excalidraw in Chrome."
+    },
+    "en_US-ljspeech-medium-70.wav": {
+      "segment": "c472175f1e99d45e",
+      "baseline": "Open excel.",
+      "indexed": "Open Excel."
+    }
+  }
+}
