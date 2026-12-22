@@ -689,6 +689,43 @@ for (const end of ['scope', 'takeover', 'spoken pause', 'terminal stop']) {
   })
 }
 
+for (const end of ['takeover', 'spoken stop', 'terminal stop']) {
+  test(end + ' interrupts an accepted steer before the successor starts', async () => {
+    const log = await createDiagnostics('windows', tempDir())
+    let accepted = false
+    const f = setup({ ...log, record(event) {
+      log.record(event)
+      if (event.event === 'model.steer' && event.phase === 'accepted') accepted = true
+    } })
+    f.control.websocket = true
+    const wire: string[] = []
+    await withResponsesSocket((send, body) => {
+      wire.push(body.type)
+      if (body.type === 'response.create') {
+        send({ type: 'response.created', response: { id: 'original' } })
+        f.say('Select blue instead')
+      } else send({ type: 'response.steer.accepted', steer: { id: 'queued', previous_response_id: 'original' } })
+    }, async () => {
+      try {
+        f.pill.listen()
+        f.say('Select red')
+        await until(() => accepted)
+        if (end === 'takeover') f.take()
+        else if (end === 'spoken stop') f.say('Stop!')
+        else f.pill.stop()
+        f.say('Late correction')
+        await f.settled()
+        expect(f.pill.snapshot?.status).toBe(end === 'takeover' ? 'takeover' : end === 'spoken stop' ? 'paused' : 'stopped')
+        expect(f.pill.snapshot?.instructions.map(i => i.text)).toEqual(['Select red', 'Select blue instead'])
+        expect(f.state.handsFree).toBeFalse()
+        expect(wire).toEqual(['response.create', 'response.steer'])
+        expect(f.input).toEqual([])
+        expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(2)
+      } finally { await f.pill.close(); await log.flush() }
+    })
+  })
+}
+
 for (const minimal of [false, true]) {
   test(`${minimal ? 'minimal' : 'planned'} pairs committed speech with pixels captured after the last change`, async () => {
     const run = async () => {
@@ -743,6 +780,71 @@ async function withClickChecks(run: () => Promise<void>) {
 }
 
 const clickAt = (x: number) => ({ kind: 'click', x, y: 20, button: null, count: null, expect: null })
+
+for (const minimal of [false, true]) {
+  test(`${minimal ? 'minimal' : 'planned'} pill steers consecutive decisions across a delivered click`, async () => {
+    const f = fixture()
+    f.control.websocket = true
+    const wire: Record<string, any>[] = []
+    const updates = ['Select blue instead', 'Now also select green']
+    const screens: string[] = []
+    let target = 10
+    f.control.view = () => Buffer.from(JSON.stringify({ target, clicks: f.input })).toString('base64')
+    await withResponsesSocket((send, body) => {
+      wire.push(body)
+      const index = f.input.length
+      const id = 'parent' + index
+      if (body.type === 'response.create') {
+        if (index >= 2 || wire.length > 4) return textEvents(['Both selected']).forEach(send)
+        send({ type: 'response.created', response: { id } })
+        f.emit('partial', 'unconfirmed')
+        target = index === 0 ? 50 : 75
+        screens.push(f.control.view())
+        f.say(updates[index]!)
+        return
+      }
+      send({ type: 'response.steer.accepted', steer: { id: 'update' + index, previous_response_id: id } })
+      send({ type: 'response.incomplete', response: { id, output: [], incomplete_details: { reason: 'steered' } } })
+      const successor = 'successor' + index
+      send({ type: 'response.created', response: { id: successor } })
+      const call = (name: string, args: object) => ({
+        type: 'function_call', name, call_id: name + index, arguments: JSON.stringify(args), status: 'completed'
+      })
+      const batch = { actions: [clickAt(target)] }
+      const blue = step('blue', 'Select blue', index ? 'done' : 'pending')
+      const steps = index ? [blue, step('green', 'Select green')] : [blue]
+      const output = minimal ? [call(computer, { batch })]
+        : [call(planName, { version: index, steps }), call(computer, batch)]
+      send({ type: 'response.completed', response: { id: successor, output } })
+    }, async () => {
+      try {
+        const start = async () => {
+          f.pill.listen()
+          f.say('Select red')
+          await f.settled()
+        }
+        await (minimal ? withMinimalMode(start) : start())
+        expect(wire.map(item => item.type)).toEqual([
+          'response.create', 'response.steer', 'response.create', 'response.steer', 'response.create'
+        ])
+        for (const [index, update] of updates.entries()) {
+          const steer = wire[index * 2 + 1]!
+          expect(steer.previous_response_id).toBe('parent' + index)
+          const input = JSON.stringify(steer.input)
+          expect(updates.filter(text => input.includes(text))).toEqual([update])
+          expect(input).toContain(screens[index]!)
+        }
+        expect(JSON.stringify(wire)).not.toContain('unconfirmed')
+        expect(JSON.stringify(wire.at(-1)!.input)).toContain(f.control.view())
+        expect(f.input).toEqual(['click 50', 'click 75'])
+        expect(f.pill.snapshot?.progress.map(p => [p.version, p.outcome])).toEqual([[2, 'sent'], [3, 'sent']])
+        expect(f.pill.snapshot).toMatchObject({ attempt: 1, status: 'returned' })
+        expect(f.state).toMatchObject({ handsFree: true, reply: 'Both selected' })
+      } finally { await f.pill.close() }
+    })
+  })
+}
+
 for (const minimal of [false, true]) for (const spoken of [false, true]) {
   test(`${minimal ? 'minimal' : 'planned'} replans a moving target ${spoken ? 'with' : 'without'} speech`, () => withClickChecks(async () => {
     const held = Promise.withResolvers<Response>()

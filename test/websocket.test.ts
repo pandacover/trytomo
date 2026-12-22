@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
+import { within } from '../src/main/bounded'
 import { createResponseStream, Superseded, type ClientOptions } from '../src/main/agent/runtime/client'
 import type { RequestReuse } from '../src/main/agent/runtime/types'
 import { createSdkMcpServer, tool } from '../src/main/agent/runtime'
@@ -518,3 +519,49 @@ test('a parent terminal during capture suppresses the late steer and drains capt
   expect(f.sockets.map(body => body.type)).toEqual(['response.create', 'response.create'])
   expect(f.sockets[1]).not.toHaveProperty('previous_response_id')
 })
+
+for (const blocked of [1, 2]) {
+  test(`stop during capture ${blocked} at the parent terminal retires the socket before capture returns`, async () => {
+    const stop = new AbortController()
+    const first = new AbortController()
+    const second = new AbortController()
+    const release = Promise.withResolvers<void>()
+    const terminal = Promise.withResolvers<void>()
+    let captures = 0
+    const f = fixture((ws, n) => {
+      if (n === 1) {
+        first.abort()
+        ws.send(created('a'))
+      } else {
+        second.abort()
+        ws.send(ack('a', 's'))
+      }
+      if (n === blocked) ws.send(completion('a'))
+    })
+    const stream = f.stream({ model: 'gpt-6.1-terra', input: [prompt] }, {
+      ...f.options, signal: stop.signal, superseded: first.signal,
+      async steer() {
+        if (++captures === blocked) await release.promise
+        return { input: [prompt], superseded: second.signal, beforeSend() {}, sent() {} }
+      },
+      onSuperseded() { terminal.resolve() }
+    })
+    const result = Array.fromAsync(stream, event => {
+      if (event.type === 'response.completed') terminal.resolve()
+    })
+    await terminal.promise
+    // Let the terminal handler start draining the capture before cancelling.
+    await Bun.sleep(1)
+    expect(captures).toBe(blocked)
+    stop.abort()
+    try {
+      await within(Promise.all([
+        expect(result).rejects.toMatchObject({ name: 'AbortError' }), f.closed
+      ]), 1000, 'Stopping the socket during capture')
+      expect(f.sockets.map(req => req.type)).toEqual(['response.create', 'response.steer'].slice(0, blocked))
+      expect(f.http).toHaveLength(0)
+    } finally {
+      release.resolve()
+    }
+  })
+}

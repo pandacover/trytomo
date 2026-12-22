@@ -11,9 +11,14 @@ const computer = 'mcp__computer__computer'
 const proposal = (call_id: string, name: string, args: object) =>
   ({ type: 'function_call', call_id, name, arguments: JSON.stringify(args), status: 'completed' })
 
-function fixture(desktopMode: 'minimal' | 'planned') {
+type DiagnosticEvent = Parameters<Diagnostics['record']>[0]
+
+function fixture(desktopMode: 'minimal' | 'planned', hooks?: {
+  observe?(index: number): Promise<void>
+  record?(event: DiagnosticEvent): void
+}) {
   const task = createComputerTask('Click the green circle', { desktopMode, planAction: false, planReply: false, strokeBatch: false })
-  const events: Parameters<Diagnostics['record']>[0][] = []
+  const events: DiagnosticEvent[] = []
   const actions: object[] = []
   const answers: string[] = []
   let captures = 0
@@ -22,7 +27,7 @@ function fixture(desktopMode: 'minimal' | 'planned') {
     sessionsDir: '', permissions: { screenshots: true, input: true }, signal: AbortSignal.timeout(3500),
     checkTarget: () => true, onText: text => answers.push(text),
     diagnostics: {
-      directory: '', desktop: 'synthetic', record(event) { events.push(event) },
+      directory: '', desktop: 'synthetic', record(event) { events.push(event); hooks?.record?.(event) },
       recordInteraction() {}, recordVerification() {}, async flush() {}
     },
     open: async () => ({
@@ -30,7 +35,9 @@ function fixture(desktopMode: 'minimal' | 'planned') {
       async perform(action) {
         if (action.kind !== 'look_at_screen') return void actions.push(action)
         // The final target is outside the initial frame.
-        return { width: ++captures >= 4 ? 400 : 100, height: 80, mimeType: 'image/png', data: pixels(captures) }
+        const n = ++captures
+        if (hooks?.observe) await hooks.observe(n)
+        return { width: n >= 4 ? 400 : 100, height: 80, mimeType: 'image/png', data: pixels(n) }
       }
     })
   })
@@ -120,6 +127,53 @@ for (const mode of ['minimal', 'planned'] as const) {
     expect(events.flatMap(e => e.event === 'model.end' ? [e.usage?.inputTokens] : [])).toEqual([100, 200, 300, 1000])
   })
 }
+
+test('a correction captured across the parent terminal steers the successor once with the latest pixels', async () => {
+  const release = Promise.withResolvers<void>()
+  const sent: Record<string, any>[] = []
+  let captures = 0
+  const { task, actions, answers, run } = fixture('minimal', {
+    async observe(n) {
+      captures = n
+      if (n === 3) await release.promise
+    },
+    record(event) {
+      if (event.event === 'model.discard' && captures === 3) {
+        task.enqueue('The tile moved again')
+        release.resolve()
+      }
+    }
+  })
+  const state = await withResponsesSocket((send, body) => {
+    switch (sent.push(body)) {
+      case 1:
+        send(created('first'))
+        task.enqueue('Use blue')
+        break
+      case 2:
+        send({ type: 'response.steer.accepted', steer: { id: 's1', previous_response_id: 'first' } })
+        task.enqueue('Use yellow instead')
+        send({ type: 'response.incomplete', response: { id: 'first', incomplete_details: { reason: 'steered' } } })
+        send(created('second'))
+        break
+      default:
+        send({ type: 'response.steer.accepted', steer: { id: 's2', previous_response_id: 'second' } })
+        send({ type: 'response.incomplete', response: { id: 'second', incomplete_details: { reason: 'steered' } } })
+        textEvents(['Yellow']).forEach(send)
+    }
+  }, run)
+  expect(sent.map(frame => frame.type)).toEqual(['response.create', 'response.steer', 'response.steer'])
+  expect(sent[2]!.previous_response_id).toBe('second')
+  const delta = JSON.stringify(sent[2]!.input)
+  expect(delta.match(/Use yellow instead|The tile moved again/g)).toEqual(['Use yellow instead', 'The tile moved again'])
+  expect(delta).not.toContain('Use blue')
+  expect(delta).toContain(pixels(4))
+  expect(JSON.stringify(sent)).not.toContain(pixels(3))
+  expect(captures).toBe(4)
+  expect(state.status).toBe('returned')
+  expect(actions).toEqual([])
+  expect(answers).toEqual(['Yellow'])
+})
 
 test('a failed accepted steer recovers from the current task without inheriting the stale response', async () => {
   const { task, actions, answers, events, run } = fixture('minimal')

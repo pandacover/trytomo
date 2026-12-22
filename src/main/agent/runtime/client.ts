@@ -481,7 +481,7 @@ export function createResponseStream() {
       if (error instanceof ApiError && error.status === 401 && o.superseded?.aborted) throw error
       if (error instanceof ApiError && error.code === 'previous_response_not_found') fallback = 'previous-not-found'
     } finally {
-      if (!reusable) close()
+      if (!reusable || o.signal.aborted) close()
     }
     checkCurrent(o)
     o.onRetry?.(1, 'WebSocket unavailable. Retrying over HTTP with full context.', 'fallback')

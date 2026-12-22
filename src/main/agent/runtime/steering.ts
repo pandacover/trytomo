@@ -74,6 +74,23 @@ export async function* steerResponses(
   function wake() {
     capture = update().catch(error => abort.abort(error))
   }
+  // A successor or a refresh needs the staged observation. A stopped task
+  // does not, even if the desktop has yet to finish an in-flight capture.
+  async function drainCapture() {
+    if (!capture) return
+    const active = capture
+    capture = undefined
+    o.signal.throwIfAborted()
+    const stopped = Promise.withResolvers<void>()
+    const cancel = () => stopped.resolve()
+    o.signal.addEventListener('abort', cancel, { once: true })
+    try {
+      await Promise.race([active, stopped.promise])
+      o.signal.throwIfAborted()
+    } finally {
+      o.signal.removeEventListener('abort', cancel)
+    }
+  }
   function stop() {
     revision.removeEventListener('abort', wake)
     parent = undefined
@@ -138,7 +155,7 @@ export async function* steerResponses(
             returnSkipped()
           }
         }
-        await capture
+        await drainCapture()
         abort.signal.throwIfAborted()
         continue
       } else if (terminal && event.type !== 'error' && event.type !== 'response.failed') {
@@ -151,7 +168,7 @@ export async function* steerResponses(
     }
   } finally {
     stop()
-    if (!o.signal.aborted) await capture
+    if (!o.signal.aborted) await drainCapture()
     if (sent) o.onSteer?.('failed')
   }
 }

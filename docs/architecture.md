@@ -24,7 +24,7 @@ An Architecture Decision Record (ADR) explains a choice and its consequences. Ac
 | [0012 · Interpret spoken choices in context](decisions/0012-spoken-choices.md) | Accepted | Versioned choices, local English matching and the existing model decision tested headlessly in WSL with scripted recognition and model responses. Live accuracy remains unmeasured. |
 | [0013 · Launch indexed apps locally](decisions/0013-direct-launch.md) | Opt-in evaluation | Local launch of a unique indexed app on submission, plus optional hands-free launch during speech. Synthetic controller and adapter tests. Native activation unverified. |
 | [0014 · Recheck a proposed click](decisions/0014-click-revalidation.md) | Opt-in evaluation | Planned and minimal tasks can withhold a changed target and replan with a fresh screenshot. Synthetic Windows helper and host checks. Native macOS and live performance unverified. |
-| [0015 · Steer an active desktop response](decisions/0015-native-steering.md) | Accepted scope | Planned and minimal tasks send confirmed updates and fresh observations over GPT-6 WebSockets. Headless WSL and Windows tests and signed-in WSL smoke checks with synthetic screens. Latency benefit unmeasured. |
+| [0015 · Steer an active desktop response](decisions/0015-native-steering.md) | Accepted scope | Planned and minimal tasks send confirmed updates and fresh observations over GPT-6 WebSockets. Headless WSL and Windows tests cover consecutive spoken updates and socket cancellation during capture. Signed-in WSL smoke checks used synthetic screens. Latency benefit unmeasured. |
 
 ## How the pieces fit
 
