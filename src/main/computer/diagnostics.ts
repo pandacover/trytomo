@@ -39,6 +39,8 @@ export type SessionQuit = {
 // Keep host events separate from the runner's turn counters and last event at Stop.
 type InteractionEvent = HandsFreeDiagnostic
   | SessionQuit
+  | { event: 'app.launch'; phase: 'early' | 'final'; outcome: 'dispatched' | 'sent' | 'failed' | 'aborted' | 'mismatch'
+      durationMs?: number; listenId?: number; voiceTurn?: number; entryId?: number }
   | { event: 'electron.exit' | 'electron.close'; code: number | null }
   | { event: 'electron.timeout'; killRequested: boolean }
   | { event: 'session.start'; desktop: string; input: boolean; client: 'pill' }

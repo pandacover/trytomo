@@ -2,6 +2,8 @@ import { createComputerTask, type ComputerTaskRequest } from '../computer/run'
 import type { Diagnostics } from '../computer/diagnostics'
 import type { DesktopOperation } from '../computer/tools'
 import type { VoiceBackend } from './voice'
+import { launchCommand, type LocalApps } from './apps/commands'
+import type { AppTarget } from './apps'
 
 const activities: Record<DesktopOperation, string> = {
   look_at_screen: 'Checking the screen', move_mouse: 'Moving the pointer', click: 'Clicking',
@@ -12,6 +14,7 @@ const activities: Record<DesktopOperation, string> = {
 
 export interface PillPorts {
   backend?: VoiceBackend
+  apps?: LocalApps
   diagnostics?: Diagnostics
   request(): Omit<ComputerTaskRequest, 'open'> & {
     open(takeover: (shortcut?: string) => void): ReturnType<ComputerTaskRequest['open']>
@@ -58,12 +61,20 @@ export type HandsFreeDiagnostic = { listenId: number } & (
   | { event: 'listen.end'; reason: ListenEnd; pending: number }
 )
 
+interface Launch {
+  target: AppTarget
+  done: Promise<boolean>
+}
+
 interface Listening {
   id: number
   voiceTurn: number
   detectedAt?: number
   questionVersion?: number
-  pending: { text: string; voiceTurn: number }[]
+  pending: { text: string; voiceTurn: number; launch?: Launch }[]
+  candidate?: AppTarget
+  probing?: symbol
+  early?: Launch
   checking: boolean
   caption?: ReturnType<typeof setTimeout>
 }
@@ -92,6 +103,7 @@ export class Pill {
   private attempt?: Promise<void>
   private entry?: Entry
   private listening?: Listening
+  private launching?: AbortController
   private serial = 0
   private resuming = false
   // The desktop and shortcut taps run in separate processes. Match their first
@@ -118,7 +130,8 @@ export class Pill {
     const pending = s?.question
     v.question = pending?.choices ? pending.question + ' ' + pending.choices.join(' / ') : pending?.question ?? ''
     v.active = !!s && s.status !== 'stopped'
-    v.busy = this.resuming || !!this.attempt || !!this.entry?.submitting || !!this.listening?.checking
+    v.busy = this.resuming || !!this.attempt || !!this.entry?.submitting || !!this.listening?.checking ||
+      !!this.listening?.probing || !!this.launching
     v.handsFree = !!this.listening
     v.canListen = this.canListen(s)
     v.resumeOnSubmit = !!(v.editing && this.entry && this.redirects(this.entry))
@@ -139,6 +152,7 @@ export class Pill {
   }
 
   private clearEntry(outcome: 'cancel' | 'submit' | 'error' = 'cancel', reason?: ListenEnd) {
+    this.launching?.abort()
     this.closeMic(reason ?? (outcome === 'error' ? 'error' : 'cancel'))
     clearTimeout(this.watchdog)
     this.serial++
@@ -181,7 +195,9 @@ export class Pill {
     })
     // Keep committed speech even if takeover beat the foreground check.
     // No permissions carry over from the interrupted check.
-    if (this.listening?.pending.length) this.admit(this.listening)
+    // A launch already handed to the OS must never become a fresh instruction on Resume.
+    if (session?.pending[0]?.launch) session.pending.shift()
+    if (session?.pending.length) this.admit(session)
     const status = this.snapshot?.status
     if (status === 'ready' || status === 'running' || status === 'waiting' || status === 'returned') this.pauseTask(origin)
     this.clearEntry('cancel', 'pause')
@@ -237,7 +253,7 @@ export class Pill {
   }
 
   private canListen(s = this.snapshot) {
-    return !this.resuming && !!this.view.shortcut && !this.view.reviewVoice && !this.entry && !this.listening && !this.attempt &&
+    return !this.resuming && !this.launching && !!this.view.shortcut && !this.view.reviewVoice && !this.entry && !this.listening && !this.attempt &&
       (!s || s.status === 'stopped' || !!this.task?.desktopMode && (s.status === 'paused' || s.status === 'takeover'))
   }
 
@@ -261,6 +277,7 @@ export class Pill {
   private closeMic(reason: ListenEnd) {
     const session = this.listening
     if (!session) return
+    this.launching?.abort()
     this.listening = undefined
     this.record?.({ event: 'listen.end', listenId: session.id, reason, pending: session.pending.length })
     session.pending.length = 0
@@ -309,7 +326,7 @@ export class Pill {
     })
   }
 
-  private admit(session: Listening) {
+  private admit(session: Listening, standalone = false) {
     const first = session.pending.shift()!
     const s = this.snapshot
     const resume = !!s && s.status !== 'stopped'
@@ -318,12 +335,72 @@ export class Pill {
     })
     else if (s.question) this.task!.answer(s.question, first.text, 'speech')
     else this.task!.guide(first.text)
+    if (first.launch) this.task!.launchRequested(standalone)
     this.submitted(session, first.voiceTurn)
     for (const addition of session.pending.splice(0)) {
       this.task!.guide(addition.text)
       this.submitted(session, addition.voiceTurn)
     }
     return resume
+  }
+
+  private dispatch(target: AppTarget, origin: { listenId: number; voiceTurn: number } | { entryId: number },
+    phase: 'early' | 'final'): Launch | undefined {
+    const apps = this.ports.apps
+    if (!apps || this.ports.backend !== 'moonshine' || this.launching) return
+    const access = this.ports.request()
+    if (!access.permissions.input || access.signal.aborted) return
+    const controller = this.launching = new AbortController()
+    const signal = AbortSignal.any([controller.signal, access.signal])
+    const start = performance.now()
+    const event = { event: 'app.launch' as const, phase, ...origin }
+    const done = async () => {
+      this.record?.({ ...event, outcome: 'dispatched' })
+      let sent = false
+      try {
+        await apps.launch(target, signal)
+        sent = !signal.aborted
+      } catch {
+        // A native error can contain a private path. Never retry an uncertain dispatch.
+      } finally {
+        this.record?.({ ...event, outcome: signal.aborted ? 'aborted' : sent ? 'sent' : 'failed',
+          durationMs: Math.round(performance.now() - start) })
+        this.launching = undefined
+        this.render()
+      }
+      return sent
+    }
+    return { target, done: done() }
+  }
+
+  private async prefix(session: Listening, text: string) {
+    const apps = this.ports.apps
+    if (!apps?.early || this.ports.backend !== 'moonshine' || session.early || session.checking ||
+      this.attempt || this.resuming || this.launching) return
+    const status = this.snapshot?.status
+    if (status && status !== 'stopped' && status !== 'returned') return
+    const match = launchCommand(text, apps)
+    const target = match?.linked ? match.target : undefined
+    if (target !== session.candidate) {
+      session.candidate = target
+      if (session.probing) {
+        session.probing = undefined
+        this.render()
+      }
+      return
+    }
+    if (!target || session.probing || !match?.remainder) return
+    const { voiceTurn } = session
+    const probe = session.probing = Symbol()
+    this.render()
+    const ok = await this.ports.window('check')
+    if (session.probing !== probe) return
+    session.probing = undefined
+    if (ok && this.listening === session && session.voiceTurn === voiceTurn &&
+      session.candidate === target && !session.checking && !this.attempt) {
+      session.early = this.dispatch(target, { listenId: session.id, voiceTurn }, 'early')
+    }
+    this.render()
   }
 
   // During execution the executor owns target checks. Between attempts,
@@ -341,7 +418,9 @@ export class Pill {
       this.task!.guide(text)
       this.notice('', 'Correction saved. Choose Resume to continue.')
     } else {
-      session.pending.push({ text, voiceTurn })
+      const first = { text, voiceTurn, launch: session.early }
+      session.early = undefined
+      session.pending.push(first)
       // Acknowledge receipt even while checking focus. This does not submit
       // the instruction or authorize execution before that check completes.
       if (session.checking) return this.acknowledge(session, voiceTurn, text)
@@ -349,10 +428,40 @@ export class Pill {
       this.acknowledge(session, voiceTurn, text)
       await this.attempt
       if (this.listening !== session) return
-      const ok = await this.ports.window('check')
+      const apps = this.ports.apps
+      const command = apps && !question ? launchCommand(text, apps) : undefined
+      if (first.launch && (first.launch.target !== command?.target || command.linked && !command.remainder)) {
+        this.record?.({ event: 'app.launch', phase: 'early', outcome: 'mismatch', listenId: session.id, voiceTurn })
+        return this.fail('target', 'The request changed after an early launch. Check the app and repeat the request.')
+      }
+      if (!first.launch) {
+        const ok = await this.ports.window('check')
+        if (this.listening !== session) return
+        if (!ok) return this.fail('target', 'Focus the app you want Tomo to use, then start listening again.')
+        if (command && (!command.linked || command.remainder) && session.pending.length === 1) {
+          first.launch = this.dispatch(command.target, { listenId: session.id, voiceTurn }, 'final')
+        }
+      }
+      if (first.launch) {
+        const sent = await first.launch.done
+        if (this.listening !== session) return
+        if (!sent) return this.fail('target', 'Could not confirm the launch request. Check the app before trying again.')
+        if (!command?.linked && session.pending.length === 1) {
+          // Keep the original request and receipt for "now draw a cat" in
+          // the next turn, without opening a desktop or starting a model.
+          this.admit(session, true)
+          session.checking = false
+          this.notice('', 'Launch requested.')
+          return this.render()
+        }
+        // The launch can intentionally move focus. Establish a fresh target
+        // before the ordinary desktop loop performs its own confirmation.
+        const ok = await this.ports.window('check')
+        if (this.listening !== session) return
+        if (!ok) return this.fail('target', 'Check the newly opened app before continuing.')
+      }
       if (this.listening !== session) return
       session.checking = false
-      if (!ok) return this.fail('target', 'Focus the app you want Tomo to use, then start listening again.')
       this.notice()
       const resume = this.admit(session)
       return this.run(resume)
@@ -370,7 +479,7 @@ export class Pill {
   }
 
   begin(voice: boolean, shortcut?: string) {
-    if (this.listening || this.entry || this.snapshot?.status === 'stopped' && this.attempt || voice && !this.view.shortcut) {
+    if (this.listening || this.launching || this.entry || this.snapshot?.status === 'stopped' && this.attempt || voice && !this.view.shortcut) {
       if (voice) void this.ports.window('done')
       return
     }
@@ -453,6 +562,17 @@ export class Pill {
     if (session?.id === id) {
       if (kind === 'error') return this.micError(value, origin)
       const text = value.trim()
+      if (kind === 'final' || !text) {
+        session.candidate = undefined
+        if (session.probing) {
+          session.probing = undefined
+          this.render()
+        }
+      }
+      if (kind === 'final' && !text) {
+        session.detectedAt = undefined
+        if (session.early) return this.fail('empty', 'Speech unclear after an early launch. Check the app before continuing.')
+      }
       if (!text) return
       const { voiceTurn } = session
       // Only a question already visible at the first transcript event can
@@ -472,6 +592,7 @@ export class Pill {
       })
       // A standalone stop can only remove authority, even on a partial.
       if (control) return this.pause(kind === 'partial' ? 'voice-partial' : 'voice-final')
+      if (kind === 'partial') void this.prefix(session, text)
       if (kind === 'final') {
         session.detectedAt = undefined
         session.voiceTurn++
@@ -546,6 +667,31 @@ export class Pill {
       return this.edit(e)
     }
     const redirect = this.redirects(e)
+    let launched = false
+    const status = this.snapshot?.status
+    if (this.ports.apps && (!status || status === 'stopped')) {
+      const command = launchCommand(value, this.ports.apps)
+      if (command && (!command.linked || command.remainder)) {
+        const launch = this.dispatch(command.target, { entryId: e.id }, 'final')
+        if (launch) {
+          const sent = await launch.done
+          if (this.entry !== e) return
+          if (!sent) return this.fail('target', 'Could not confirm the launch request. Check the app before trying again.')
+          if (!command.linked) {
+            this.clearEntry('submit')
+            this.notice('', 'Launch requested.')
+            return this.render()
+          }
+          // Release the held target before binding to the intentionally switched app.
+          if (e.voice) await this.ports.window('done')
+          if (this.entry !== e) return
+          const ok = await this.ports.window('check')
+          if (this.entry !== e) return
+          if (!ok) return this.fail('target', 'Check the newly opened app before continuing.')
+          launched = true
+        }
+      }
+    }
     this.clearEntry('submit')
     const question = this.snapshot?.question
     if (question) {
@@ -561,6 +707,7 @@ export class Pill {
       this.render()
     } else {
       this.task = createComputerTask(value)
+      if (launched) this.task.launchRequested(false)
       this.recordSubmission(e)
       this.run(false)
     }

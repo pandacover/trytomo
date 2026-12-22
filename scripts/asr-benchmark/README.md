@@ -1,6 +1,6 @@
 # Windows local English ASR benchmark
 
-[Original comparison](report.md) · [Original data](results.json) · [Streaming comparison](streaming.md) · [Streaming data](streaming.json) · [Acting while the user speaks](incremental/README.md) · [App recognition and recovery](accuracy/README.md) · [Local Parakeet and Tiny](parakeet/README.md) · [App indexing](app-index/README.md)
+[Original comparison](report.md) · [Original data](results.json) · [Streaming comparison](streaming.md) · [Streaming data](streaming.json) · [Acting while the user speaks](incremental/README.md) · [App recognition and recovery](accuracy/README.md) · [Local Parakeet and Tiny](parakeet/README.md) · [App indexing](app-index/README.md) · [Direct launch](direct/README.md)
 
 This is an offline benchmark of hands-free recognition, including tentative and final transcripts. Only setup fetches files. No desktop, microphone, playback, host, services, private examples or product settings are involved.
 

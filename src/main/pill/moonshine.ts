@@ -18,12 +18,13 @@ function worker() {
 // Each hold or listening session owns its process and pipes. Only the setup
 // script installs dependencies. Python receives no credentials or text context.
 export function moonshine(keyterms: readonly string[], {
-  command = worker(), timeoutMs = 10_000, apps = []
+  command = worker(), timeoutMs = 10_000, apps = [], earlyLaunch = false
 }: {
-  command?: readonly [string, ...string[]], timeoutMs?: number, apps?: readonly string[]
+  command?: readonly [string, ...string[]], timeoutMs?: number, apps?: readonly string[], earlyLaunch?: boolean
 } = {}): Recognize {
   return (emit, continuous = false, onReady) => {
     const [python, ...args] = command
+    const prefixes = earlyLaunch && continuous && apps.length > 0
     const env: NodeJS.ProcessEnv = {}
     for (const name of ['SystemRoot', 'WINDIR', 'USERPROFILE', 'TEMP', 'TMP', 'HOME', 'TMPDIR', 'PATH']) {
       if (process.env[name]) env[name] = process.env[name]
@@ -71,6 +72,10 @@ export function moonshine(keyterms: readonly string[], {
         timer.refresh()
       } else if (event.error === 'too-long') {
         fail('Moonshine needs shorter phrases. Try again with less than 30 seconds at a time.')
+      } else if (prefixes && frames.length && typeof event.partial === 'string') {
+        // Discard stale guesses while catching up after startup. An empty
+        // update also clears any previous agreement in the launch controller.
+        emit('partial', queued > 0.3 * 32000 ? '' : event.partial)
       } else if (typeof event.final === 'string' && (continuous ? frames.length > 0 : released && !frames.length)) {
         if (!continuous) cancel()
         emit('final', event.final)
@@ -83,7 +88,7 @@ export function moonshine(keyterms: readonly string[], {
       child.stdin.on('error', () => fail())
       child.stdout.on('error', () => fail())
       createInterface({ input: child.stdout }).on('line', receive).on('error', () => fail())
-      send({ continuous, keyterms, apps })
+      send({ continuous, keyterms, apps, earlyLaunch: prefixes })
     } catch {
       queueMicrotask(() => fail())
     }

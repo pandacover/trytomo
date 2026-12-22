@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { Accounts, type AccountOptions } from './accounts'
-import { discoverApps } from './apps'
+import { appIndex, discoverTargets, launchApp } from './apps'
 import { createDiagnostics, type Diagnostics, type SessionQuit } from '../computer/diagnostics'
 import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
@@ -16,7 +16,7 @@ import { Voice, type Recognize, type VoiceBackend } from './voice'
 
 const gui = resolve(import.meta.dir, '../../../gui')
 const help = `Usage: bun run pill (--look | --allow) [--voice] [--voice-backend elevenlabs|moonshine]
-                  [--index-apps] [--shortcut chord|f8] [--api-key] [--no-diagnostics]
+                  [--index-apps] [--early-launch] [--shortcut chord|f8] [--api-key] [--no-diagnostics]
 Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
 in ANY focused app. Submitted text, screenshots and results can go to OpenAI.
@@ -26,7 +26,10 @@ Right-click the logo to sign in and enable voice in Accounts, or opt in with --v
 ElevenLabs (default) streams audio with a saved key or ELEVENLABS_API_KEY. Usage
 may be billed. TOMO_VOICE_KEYTERMS adds comma-separated hints at extra cost there.
 --voice-backend moonshine uses local English transcription with review on by default.
---index-apps indexes app names at startup for local Moonshine launch commands only.
+--index-apps adds local app vocabulary to Moonshine. With --allow, exact launch
+commands open indexed apps directly, including typed and confirmed commands.
+--early-launch includes --index-apps and allows hands-free launches during speech.
+This can open an app before you correct or cancel. Requires Moonshine and --allow.
 Run scripts/moonshine/setup.py first. Selecting a backend alone leaves voice off.
 Hands-free includes silence and submits recognized turns automatically.
 Right-click for voice review or Quit, or press Ctrl+C here. See README for setup.`
@@ -69,21 +72,24 @@ export function voiceBackend(name = 'elevenlabs'): VoiceBackend {
 }
 
 export function recognizer(backend: VoiceBackend, keyterms: string[], key: () => string | undefined,
-  apps: readonly string[] = []): Recognize {
-  if (backend === 'moonshine') return moonshine(keyterms, { apps })
+  apps: readonly string[] = [], earlyLaunch = false): Recognize {
+  if (backend === 'moonshine') return moonshine(keyterms, { apps, earlyLaunch })
   // Read the current key on the first frame of each accepted capture.
   return (emit, continuous, onReady) => new Scribe(key()!, emit, { keyterms, continuous, onReady })
 }
 
 async function launch(options: AccountOptions, dir: string, input: boolean,
-  electron: string, keyterms: string[], mode: string, indexApps: boolean, diagnostics?: Diagnostics) {
+  electron: string, keyterms: string[], mode: string, indexApps: boolean, early: boolean, diagnostics?: Diagnostics) {
   const { signal } = options
   let accounts: Accounts
   const backend = options.backend ?? 'elevenlabs'
-  const apps = indexApps && backend === 'moonshine' && !options.voiceError ? await discoverApps() : []
+  const targets = indexApps && backend === 'moonshine' && !options.voiceError ? await discoverTargets() : []
+  const apps = appIndex(targets.map(target => target.name))
+  const direct = input && targets.length ? { targets, launch: launchApp, early } : undefined
   signal.throwIfAborted()
   if (indexApps && !apps.length) console.warn('No app names indexed. Using ordinary vocabulary.')
-  const recognize = recognizer(backend, keyterms, () => accounts.speechKey, apps)
+  if (direct) console.log(early ? 'Local launches enabled during speech.' : 'Local launches enabled on submission.')
+  const recognize = recognizer(backend, keyterms, () => accounts.speechKey, apps, early)
   if (backend === 'moonshine' && !options.voiceError) {
     console.log('Checking Moonshine Tiny locally. No microphone access.')
     options.voiceError = await checkMoonshine(recognize)
@@ -100,12 +106,12 @@ async function launch(options: AccountOptions, dir: string, input: boolean,
     permissions: { screenshots: true, input },
     checkTarget: () => !signal.aborted,
     open: mac ? take => openMac(take, input) : openWindows
-  }), changed => accounts = new Accounts(options, changed), keyterms.length, diagnostics)
+  }), changed => accounts = new Accounts(options, changed), keyterms.length, diagnostics, direct)
 }
 
 export async function connect(window: ChildProcess, recognize: Recognize | undefined,
   signal: AbortSignal, shortcut: string, request: PillPorts['request'],
-  setup?: (changed: () => void) => Accounts, keyterms = 0, diagnostics?: Diagnostics) {
+  setup?: (changed: () => void) => Accounts, keyterms = 0, diagnostics?: Diagnostics, apps?: PillPorts['apps']) {
   let count = 0
   let ready = false
   let closed = false
@@ -141,6 +147,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
   }
   const pill: Pill = new Pill({
     backend: accounts?.status.backend,
+    apps,
     shortcut: accounts ? '' : shortcut,
     diagnostics,
     request,
@@ -264,12 +271,14 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
 
 async function main() {
   const { values } = parseArgs({ args: process.argv.slice(2), options: {
-    'index-apps': { type: 'boolean' },
+    'index-apps': { type: 'boolean' }, 'early-launch': { type: 'boolean' },
     'no-diagnostics': { type: 'boolean' }, help: { type: 'boolean' }, 'api-key': { type: 'boolean' }, look: { type: 'boolean' },
     'voice-backend': { type: 'string' }, allow: { type: 'boolean' }, voice: { type: 'boolean' }, shortcut: { type: 'string', default: 'chord' }
   } })
   if (values.help) return console.log(help)
   const backend = voiceBackend(values['voice-backend'])
+  const early = !!values['early-launch']
+  if (early && (!values.allow || backend !== 'moonshine')) throw new Error('--early-launch requires --allow and --voice-backend moonshine.')
   if (values['index-apps'] && backend !== 'moonshine') throw new Error('--index-apps requires --voice-backend moonshine.')
   if (values.look === values.allow || !['chord', 'f8'].includes(values.shortcut)) throw new Error(help)
   if (!['win32', 'darwin'].includes(process.platform)) throw new Error('Run the pill from native Windows or macOS. The terminal runner also supports WSL.')
@@ -307,7 +316,7 @@ async function main() {
       log.recordInteraction({ event: 'session.start', client: 'pill', desktop, input: !!values.allow })
     }
     await launch({ backend, apiKey, speechKey, voiceError, voice: !!values.voice, signal: stop.signal },
-      dir, !!values.allow, electron, keyterms, values.shortcut, !!values['index-apps'], log)
+      dir, !!values.allow, electron, keyterms, values.shortcut, !!values['index-apps'] || early, early, log)
     outcome = 'closed'
   } finally {
     abort()

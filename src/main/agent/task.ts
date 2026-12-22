@@ -61,6 +61,16 @@ export class Task {
 
   get planReady() { return !this.planning || !!this.activeStep }
 
+  /** A host-only receipt for the opening clause of the latest instruction. */
+  launchRequested(standalone: boolean) {
+    if (this.status !== 'ready' && this.status !== 'returned') throw new Error('Cannot attach launch to active work.')
+    this.state.progress.push({
+      version: this.version, attempt: this.state.attempt, kind: 'open_app', outcome: 'sent',
+      evidence: 'The host already requested the opening app locally. Do not launch it again. Verify the intended app is ready before doing the remaining work.'
+    })
+    if (standalone) this.change('returned')
+  }
+
   /** A plan expresses model intent. Only record() can supply execution evidence. */
   updatePlan(version: number, steps: PlanStep[]) {
     this.requireRunning()

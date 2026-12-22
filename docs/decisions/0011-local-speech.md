@@ -2,6 +2,8 @@
 
 Accepted for opt-in evaluation · 2026-12-20 · [Architecture](../architecture.md)
 
+[ADR 0013](0013-direct-launch.md) extends this decision with opt-in direct launch of indexed apps and a separate hands-free mode that permits an early launch during speech. The original behavior below applies without those options.
+
 ## Context
 
 The user wants to try their own voice without sending microphone audio to a speech provider. The [pill](0007-floating-pill.md) already separates capture, recognition, review and submission. [Hands-free steering](0008-hands-free-steering.md) and [minimal mode](0009-minimal-desktop-steering.md) both consume committed turns. The choice of recognizer should leave task permissions and model behavior intact.

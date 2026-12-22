@@ -135,6 +135,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
   return {
     get desktopMode() { return task.steeringMode },
     get snapshot() { return task.snapshot },
+    launchRequested: (standalone: boolean) => task.launchRequested(standalone),
     start: (request: ComputerTaskRequest) => attempt(request, false),
     resume: (request: ComputerTaskRequest) => attempt(request, true),
     // No second model or desktop. The running query drains revisions at

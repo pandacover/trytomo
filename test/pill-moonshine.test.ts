@@ -8,8 +8,8 @@ const { tempDir } = useTempDirs('tomo-moonshine-')
 
 // Exercise real child pipes without installing Python, opening a microphone or
 // connecting to any provider. Simulate a worker that exits on malformed input.
-function worker(body: string, timeoutMs?: number, apps?: string[]) {
-  return moonshine(['Café'], { timeoutMs, apps, command: [process.execPath, '--no-env-file', '-e', `
+function worker(body: string, timeoutMs?: number, apps?: string[], earlyLaunch = false) {
+  return moonshine(['Café'], { timeoutMs, apps, earlyLaunch, command: [process.execPath, '--no-env-file', '-e', `
     import { createInterface } from 'node:readline'
     const send = event => console.log(JSON.stringify(event))
     let config
@@ -91,6 +91,46 @@ test('hands-free delivers distinct turns and cancellation discards events alread
   expect(events).toEqual(['final', 'AAA=', 'final', 'AQE='])
 })
 
+test('indexed hands-free prefixes reject stale guesses and preserve the empty final boundary', async () => {
+  const recognize = worker(`
+    if (!config.earlyLaunch) process.exit(2)
+    send({partial:'Open Figma and'})
+    config.count = (config.count || 0) + 1
+    if (config.count === 2) send({final:''})
+    send({ack:true})
+  `, undefined, ['Figma'], true)
+  const done = Promise.withResolvers<void>()
+  const events: string[] = []
+  const stream = recognize((kind, text) => {
+    events.push(kind, text)
+    if (kind !== 'partial') {
+      stream.cancel()
+      done.resolve()
+    }
+  }, true)
+  // Simulate a 400 ms queue during worker startup. Only the first guess is stale.
+  for (let i = 0; i < 4; i++) stream.audio(Buffer.alloc(3200))
+  await done.promise
+  expect(events).toEqual(['partial', '', 'partial', 'Open Figma and', 'final', ''])
+})
+
+test('unexpected partials fail closed for holds, ordinary listening and missing indexes', async () => {
+  for (const [continuous, earlyLaunch, apps] of [
+    [false, true, ['Figma']], [true, false, ['Figma']], [true, true, []]
+  ] as const) {
+    const recognize = worker(`
+      if (config.earlyLaunch) send({final:'unexpected'})
+      send({partial:'Open Figma and'})
+      send({ack:true})
+    `, undefined, [...apps], earlyLaunch)
+    const done = Promise.withResolvers<string>()
+    const stream = recognize(kind => done.resolve(kind), continuous)
+    stream.audio(Buffer.alloc(3200))
+    expect(await done.promise).toBe('error')
+    stream.cancel()
+  }
+})
+
 test('early finals, malformed replies, process loss and a stalled worker fail closed', async () => {
   for (const body of [
     "send({final:'private'})", "console.log('private')", "process.exit(3)", ''
@@ -131,4 +171,14 @@ test('indexing cannot be enabled for a cloud backend', async () => {
   })
   expect(await child.exited).toBe(1)
   expect(await new Response(child.stderr).text()).toContain('--index-apps requires --voice-backend moonshine')
+})
+
+test('early launch requires explicit input access and the local recognizer', async () => {
+  for (const args of [['--look', '--voice-backend', 'moonshine'], ['--allow']]) {
+    const child = Bun.spawn([process.execPath, '--no-env-file', 'src/main/pill/cli.ts', '--early-launch', ...args], {
+      cwd: join(import.meta.dir, '..'), stderr: 'pipe', stdout: 'ignore'
+    })
+    expect(await child.exited).toBe(1)
+    expect(await new Response(child.stderr).text()).toContain('--early-launch requires --allow and --voice-backend moonshine')
+  }
 })

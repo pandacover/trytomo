@@ -89,6 +89,66 @@ class WorkerTests(unittest.TestCase):
         np.testing.assert_array_equal(audio[:len(samples)], samples)
         self.assertEqual(len(audio), len(samples) + RATE // 2)
 
+    def test_prefixes_use_the_whole_start_and_a_silence_tail_then_stop(self):
+        partials = []
+
+        def decode(audio):
+            self.decoded.append(audio)
+            return "Please open Figma and"
+
+        session = Session(True, lambda w: w[0], decode, partials.append)
+        frame = np.ones(RATE // 10, np.float32)
+        checks = []
+        for i in range(1, 61):
+            before = len(partials)
+            self.assertEqual(list(session.feed(frame)), [])
+            if len(partials) > before:
+                checks.append(i)
+                buffered = i * len(frame) // WINDOW * WINDOW
+                audio = self.decoded[-1]
+                self.assertEqual(len(audio), buffered + RATE // 2)
+                self.assertTrue(np.all(audio[:buffered] == 1))
+                self.assertTrue(np.all(audio[buffered:] == 0))
+        self.assertEqual(checks, [8, 13, 16, 21, 24, 29, 32])
+        self.assertEqual(list(session.feed(np.zeros(17 * WINDOW, np.float32))), ["Please open Figma and"])
+        self.assertEqual(self.decoded[-1].sum(), 6 * RATE)
+
+    def test_skip_unrelated_speech_and_reset_on_next_turn(self):
+        partials = []
+        outputs = iter(["Write", "Write open", "Write open Figma.", "Open Slack", "Open Slack."])
+        session = Session(True, lambda w: w[0], lambda _: next(outputs), partials.append)
+        for _ in range(32):
+            self.assertEqual(list(session.feed(np.ones(RATE // 10, np.float32))), [])
+        self.assertEqual(partials, ["Write", "Write open"])
+        self.assertEqual(list(session.feed(self.silence)), ["Write open Figma."])
+        self.assertEqual(list(session.feed(np.ones(25 * WINDOW, np.float32))), [])
+        self.assertEqual(partials[-1], "Open Slack")
+        self.assertEqual(list(session.feed(self.silence)), ["Open Slack."])
+
+    def test_optional_pipe_prefixes_and_empty_turn_boundary(self):
+        def audio(count, level):
+            pcm = np.full(count * WINDOW, level, dtype="<i2").tobytes()
+            return json.dumps({"audio": base64.b64encode(pcm).decode()})
+
+        for continuous, enabled, apps in [(True, True, ["Excel"]), (True, False, ["Excel"]),
+                                          (True, True, []), (False, True, ["Excel"])]:
+            config = dict(continuous=continuous, earlyLaunch=enabled, keyterms=[], apps=apps)
+            # At 1.2 s the silence gate skips inference and withdraws the prefix.
+            lines = [json.dumps(config), audio(25, 32767), audio(13, 0), audio(3, 0)]
+            stream = SimpleNamespace(buffer=io.BytesIO("\n".join(lines).encode()))
+            prefixes = continuous and enabled and bool(apps)
+            replies = iter(["Open Excel", ""] if prefixes else [""])
+            model = SimpleNamespace(transcribe=lambda _: next(replies))
+            vad = SimpleNamespace(probability=lambda w: w[0])
+            with patch.object(worker["sys"], "stdin", stream), patch.dict(
+                    worker["main"].__globals__, Moonshine=lambda *_: model, Silero=lambda _: vad
+            ), redirect_stdout(io.StringIO()) as output:
+                worker["main"](Path("."))
+            ack = {"ack": True}
+            expected = [{"partial": "Open Excel"}, ack, {"partial": ""}, ack, {"final": ""}, ack]
+            self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],
+                             [{"ready": True}, *(expected if prefixes else [ack, ack, ack])])
+
     def test_long_commands_never_dispatch_a_prefix(self):
         for continuous in (False, True):
             session = self.session(continuous)

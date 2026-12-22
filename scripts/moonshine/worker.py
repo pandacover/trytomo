@@ -1,7 +1,8 @@
-"""One listening session. Read 16 kHz mono PCM16LE over JSONL, emit finals only."""
+"""One local PCM16LE session with optional indexed hands-free prefixes."""
 
 import base64
 import json
+import re
 import sys
 from collections import deque
 from pathlib import Path
@@ -13,6 +14,8 @@ from tokenizers import Tokenizer
 RATE = 16_000
 LIMIT = 30 * RATE
 WINDOW = 512  # Silero at 16 kHz, with 64 samples of context
+PREFIX_STEP = RATE * 400 // 1000
+LAUNCH = re.compile(r"^(?:please[\s,]+)?(?:open|launch|start)\b", re.I)
 VOCABULARY = [
     "Excalidraw", "Figma", "FigJam", "Miro", "Inkscape", "Canva",
     "DaVinci Resolve", "Premiere Pro", "After Effects", "CapCut", "Audacity", "Final Cut Pro",
@@ -146,7 +149,7 @@ class TooLong(Exception):
 
 
 class Session:
-    def __init__(self, continuous, probability, transcribe):
+    def __init__(self, continuous, probability, transcribe, partial=None):
         self.continuous = continuous
         self.probability = probability
         self.transcribe = transcribe
@@ -154,6 +157,29 @@ class Session:
         self.audio = deque()
         self.speech = self.silence = 0
         self.started = False
+        self.partial = partial if continuous else None
+        self.reset_prefix()
+
+    def reset_prefix(self):
+        self.next_prefix = 2  # Start at 800 ms of buffered speech and pre-roll.
+        self.unrelated = 0
+        self.sent_prefix = False
+
+    def check_prefix(self):
+        # At most one check per incoming frame, through 3.2 s. Keep the start
+        # of the turn so a quoted command cannot slide into the first position.
+        step = len(self.audio) * WINDOW // PREFIX_STEP
+        if not self.next_prefix <= step <= 8 or self.unrelated >= 2:
+            return
+        self.next_prefix = step + 1
+        text = ""
+        if self.silence < RATE // 5:
+            text = self.transcribe(np.concatenate([*self.audio, np.zeros(RATE // 2, np.float32)]))
+            self.unrelated = 0 if LAUNCH.match(text) else self.unrelated + 1
+        # Empty updates break agreement between otherwise matching prefixes.
+        if text or self.sent_prefix:
+            self.sent_prefix = True
+            self.partial(text)
 
     def feed(self, samples):
         data = np.concatenate((self.pending, samples))
@@ -181,11 +207,15 @@ class Session:
                 raise TooLong
             if self.continuous and self.silence >= RATE * 0.5:
                 text = self.transcribe(np.concatenate(self.audio))
+                emit_final = bool(text) or self.sent_prefix
                 self.audio.clear()
                 self.started = False
                 self.speech = self.silence = 0
-                if text:
+                self.reset_prefix()
+                if emit_final:
                     yield text
+        if self.partial and self.started:
+            self.check_prefix()
 
     def release(self):
         # A hold is a single instruction even if the speaker paused mid-sentence.
@@ -206,7 +236,10 @@ def main(directory):
     config = json.loads(stream.readline())
     model = Moonshine(directory, config["keyterms"], config.get("apps", []))
     vad = Silero(directory)
-    session = Session(config["continuous"], vad.probability, model.transcribe)
+    partial = None
+    if config.get("earlyLaunch") is True and config.get("apps") and config["continuous"]:
+        partial = lambda text: send(partial=text)
+    session = Session(config["continuous"], vad.probability, model.transcribe, partial)
     listen(stream, session)
 
 
