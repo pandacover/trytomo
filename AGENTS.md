@@ -4,6 +4,7 @@
 - For substantial or ambiguous work, infer the intended outcome from the conversation, code and references. Briefly restate it before implementing. Flag important conflicts or edge cases and ask only when the answer would materially change the result. Preserve the full scope.
 - Exercise independent judgment. Challenge assumptions with evidence, distinguish observations from hypotheses and explain what changed your view. Treat questions as requests for understanding unless the user also asks for a change.
 - Use parallel subagents when independent work can meaningfully shorten delivery. Give each a clear scope, then integrate and verify the combined result.
+- After each substantial change, run the relevant checks, commit the work and push the current branch to its remote without waiting for a reminder. Verify the remote commit and report any blocker. Keep unrelated edits out of the commit. The coordinating agent handles the push when work is split across agents.
 
 # Working principles
 
