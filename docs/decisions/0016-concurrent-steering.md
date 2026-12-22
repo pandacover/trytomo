@@ -2,6 +2,8 @@
 
 Implemented for opt-in use · 2026-12-22 · [Architecture](../architecture.md) · [Enable in the pill](../../README.md#replace-outdated-decisions-and-follow-screen-changes)
 
+> [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
+
 ## Why
 
 In [ADR 0015](0015-native-steering.md), the server acknowledged guidance quickly but still finished all 16 superseded decisions. A changed screen could go unnoticed until the next action. Both [planned](0008-hands-free-steering.md) and [minimal](0009-minimal-desktop-steering.md) tasks now support two independent switches. They preserve the existing sign-in, permissions, interruption controls and single executor.

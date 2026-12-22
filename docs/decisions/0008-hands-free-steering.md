@@ -2,6 +2,8 @@
 
 Accepted scope · Implemented in memory 2026-12-19 · [Architecture](../architecture.md)
 
+> [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
+
 [ADR 0009](0009-minimal-desktop-steering.md) adds an opt-in alternative to the plan requirement. This record describes the default hands-free mode. [ADR 0010](0010-strict-desktop-tools.md) adds strict generation and explicit nulls for unused optional fields, including nested computer calls.
 
 [ADR 0011](0011-local-speech.md) adds local Moonshine Tiny as an opt-in alternative to the default Scribe behavior described here.

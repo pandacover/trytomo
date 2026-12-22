@@ -2,6 +2,8 @@
 
 Accepted for opt-in evaluation · Implemented in memory 2026-12-19 · [Architecture](../architecture.md)
 
+> [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
+
 [ADR 0010](0010-strict-desktop-tools.md) supersedes the empty argument objects below with explicit redaction and requires a single `batch` wrapper for minimal computer calls.
 
 [ADR 0015](0015-native-steering.md) supersedes the wait for an outstanding response on supported WebSockets. Confirmed guidance still invalidates pending decisions immediately.

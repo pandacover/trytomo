@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { Accounts, type AccountOptions } from './accounts'
 import { appIndex, discoverTargets, launchApp } from './apps'
 import { createDiagnostics, type Diagnostics, type SessionQuit } from '../computer/diagnostics'
+import { handsFreeDefaults } from '../computer/run'
 import { openMac } from '../computer/macos'
 import { openWindows } from '../computer/windows'
 import { Pill, type PillPorts } from './controller'
@@ -16,7 +17,8 @@ import { Voice, type Recognize, type VoiceBackend } from './voice'
 
 const gui = resolve(import.meta.dir, '../../../gui')
 const help = `Usage: bun run pill (--look | --allow) [--voice] [--voice-backend elevenlabs|moonshine]
-                  [--index-apps] [--early-launch] [--shortcut chord|f8] [--api-key] [--no-diagnostics]
+                  [--index-apps | --no-index-apps] [--early-launch] [--shortcut chord|f8]
+                  [--api-key] [--no-diagnostics]
 Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
 in ANY focused app. Submitted text, screenshots and results can go to OpenAI.
@@ -26,15 +28,18 @@ Right-click the logo to sign in and enable voice in Accounts, or opt in with --v
 ElevenLabs (default) streams audio with a saved key or ELEVENLABS_API_KEY. Usage
 may be billed. TOMO_VOICE_KEYTERMS adds comma-separated hints at extra cost there.
 --voice-backend moonshine uses local English transcription with review on by default.
---index-apps adds local app vocabulary to Moonshine. With --allow, exact launch
-commands open indexed apps directly, including typed and confirmed commands.
---early-launch includes --index-apps and allows hands-free launches during speech.
+Moonshine indexes local app names by default. With --allow, exact launch commands
+open indexed apps directly on submission, including typed and confirmed commands.
+--no-index-apps disables this vocabulary and direct launch.
+--early-launch allows hands-free launches during speech with indexing enabled.
 This can open an app before you correct or cancel. Requires Moonshine and --allow.
 Run scripts/moonshine/setup.py first. Selecting a backend alone leaves voice off.
 Hands-free includes silence and submits recognized turns automatically.
-Set TOMO_CONCURRENT=1 to replace outdated requests on a second connection.
-TOMO_CONTINUOUS_OBSERVATION=1 samples the screen during hands-free decisions
-and can send a fresh screenshot when the view changes.
+Hands-free defaults to minimal mode. Set TOMO_DESKTOP_MODE=planned for a plan.
+By default, hands-free decisions sample the screen and can send a fresh view on change.
+Set TOMO_CONTINUOUS_OBSERVATION=0 to disable sampling. Set TOMO_CONCURRENT=0
+to disable replacement on a spare connection or TOMO_WS_RECONNECT_IDLE=0
+to disable reconnection after idle disconnects.
 Right-click for voice review or Quit, or press Ctrl+C here. See README for setup.`
 
 // Windows Electron can print a blank line before main runs and expose stdin
@@ -272,18 +277,27 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
   }
 }
 
-async function main() {
-  const { values } = parseArgs({ args: process.argv.slice(2), options: {
-    'index-apps': { type: 'boolean' }, 'early-launch': { type: 'boolean' },
+export function parsePillArgs(args: string[]) {
+  const { values } = parseArgs({ args, options: {
+    'index-apps': { type: 'boolean' }, 'no-index-apps': { type: 'boolean' }, 'early-launch': { type: 'boolean' },
     'no-diagnostics': { type: 'boolean' }, help: { type: 'boolean' }, 'api-key': { type: 'boolean' }, look: { type: 'boolean' },
     'voice-backend': { type: 'string' }, allow: { type: 'boolean' }, voice: { type: 'boolean' }, shortcut: { type: 'string', default: 'chord' }
   } })
-  if (values.help) return console.log(help)
+  if (values.help) return
   const backend = voiceBackend(values['voice-backend'])
   const early = !!values['early-launch']
   if (early && (!values.allow || backend !== 'moonshine')) throw new Error('--early-launch requires --allow and --voice-backend moonshine.')
   if (values['index-apps'] && backend !== 'moonshine') throw new Error('--index-apps requires --voice-backend moonshine.')
+  if (values['no-index-apps'] && (values['index-apps'] || early))
+    throw new Error('--no-index-apps conflicts with --index-apps and --early-launch.')
   if (values.look === values.allow || !['chord', 'f8'].includes(values.shortcut)) throw new Error(help)
+  return { values, backend, early, indexApps: backend === 'moonshine' && !values['no-index-apps'] }
+}
+
+async function main() {
+  const parsed = parsePillArgs(process.argv.slice(2))
+  if (!parsed) return console.log(help)
+  const { values, backend, early, indexApps } = parsed
   if (!['win32', 'darwin'].includes(process.platform)) throw new Error('Run the pill from native Windows or macOS. The terminal runner also supports WSL.')
   // Strip host secrets before spawning any helper, including the installer.
   const apiKey = values['api-key'] ? process.env.OPENAI_API_KEY?.trim() : undefined
@@ -301,9 +315,9 @@ async function main() {
   try { electron = require(join(gui, 'node_modules/electron')) }
   catch { throw new Error('Install the pill first with bun install --cwd gui --frozen-lockfile.') }
   console.log(help)
-  if (process.env.TOMO_CONTINUOUS_OBSERVATION === '1')
-    console.log('Screen sampling enabled during hands-free decisions.')
-  if (process.env.TOMO_CONCURRENT === '1')
+  const defaults = handsFreeDefaults()
+  console.log(`Hands-free uses ${defaults.desktopMode} mode. Screen sampling during decisions is ${defaults.continuousObservation ? 'on' : 'off'}.`)
+  if (defaults.concurrent)
     console.log('Concurrent replacement enabled. Discarded requests may still count toward usage.')
   const stop = new AbortController()
   const abort = () => stop.abort()
@@ -323,7 +337,7 @@ async function main() {
       log.recordInteraction({ event: 'session.start', client: 'pill', desktop, input: !!values.allow })
     }
     await launch({ backend, apiKey, speechKey, voiceError, voice: !!values.voice, signal: stop.signal },
-      dir, !!values.allow, electron, keyterms, values.shortcut, !!values['index-apps'] || early, early, log)
+      dir, !!values.allow, electron, keyterms, values.shortcut, indexApps, early, log)
     outcome = 'closed'
   } finally {
     abort()

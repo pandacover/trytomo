@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { voiceBackend } from '../src/main/pill/cli'
+import { parsePillArgs, voiceBackend } from '../src/main/pill/cli'
 import { checkMoonshine, moonshine } from '../src/main/pill/moonshine'
 import { useTempDirs } from './kit'
 
@@ -163,6 +163,22 @@ test('app names travel in the local pipe separately from ordinary keyterms', asy
   stream.audio(Uint8Array.of(0, 1))
   stream.end()
   expect(await done.promise).toBe(JSON.stringify(apps))
+})
+
+test('Moonshine indexes apps by default without enabling voice, input or early launch', () => {
+  const local = ['--voice-backend', 'moonshine']
+  const look = parsePillArgs([...local, '--look'])!
+  expect(look).toMatchObject({ indexApps: true, early: false })
+  expect(look.values.allow).toBeFalsy()
+  expect(look.values.voice).toBeFalsy()
+  const allow = (...args: string[]) => parsePillArgs([...local, '--allow', ...args])
+  expect(allow()).toMatchObject({ indexApps: true, early: false })
+  expect(allow('--index-apps')).toMatchObject({ indexApps: true, early: false })
+  expect(allow('--early-launch')).toMatchObject({ indexApps: true, early: true })
+  expect(allow('--no-index-apps')).toMatchObject({ indexApps: false, early: false })
+  expect(() => allow('--no-index-apps', '--index-apps')).toThrow('--no-index-apps')
+  expect(() => allow('--early-launch', '--no-index-apps')).toThrow('--no-index-apps')
+  expect(parsePillArgs(['--allow'])).toMatchObject({ backend: 'elevenlabs', indexApps: false, early: false })
 })
 
 test('indexing cannot be enabled for a cloud backend', async () => {

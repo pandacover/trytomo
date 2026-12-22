@@ -2,6 +2,8 @@
 
 Accepted scope · Implemented in memory 2026-12-22 · [Architecture](../architecture.md)
 
+> [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
+
 ## Context
 
 [Planned](0008-hands-free-steering.md) and [minimal](0009-minimal-desktop-steering.md) tasks revoke outstanding decisions as soon as the host receives a confirmed update. Previously the query waited for the old response to finish before taking another screenshot and sending the corrected task. This record supersedes that wait on supported connections. One model loop and one serial executor remain.

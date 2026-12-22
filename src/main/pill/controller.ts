@@ -1,4 +1,4 @@
-import { createComputerTask, type ComputerTaskRequest } from '../computer/run'
+import { createComputerTask, handsFreeDefaults, type ComputerTaskRequest } from '../computer/run'
 import type { Diagnostics } from '../computer/diagnostics'
 import type { DesktopOperation } from '../computer/tools'
 import type { VoiceBackend } from './voice'
@@ -28,6 +28,7 @@ export interface PillPorts {
 export interface PillState {
   phase: 'idle' | 'listening' | 'finishing' | 'thinking' | 'working' | 'waiting' | 'paused' | 'takeover'
   handsFree: boolean
+  screenSampling: boolean
   reviewVoice: boolean
   canListen: boolean
   editing: boolean
@@ -117,6 +118,7 @@ export class Pill {
   constructor(private readonly ports: PillPorts) {
     this.record = ports.diagnostics?.recordInteraction
     this.view = {
+      screenSampling: handsFreeDefaults().continuousObservation,
       reviewVoice: ports.backend === 'moonshine',
       phase: 'idle', handsFree: false, canListen: false, active: false, busy: false, editing: false, resumeOnSubmit: false, shortcut: ports.shortcut,
       activity: '', question: '', transcript: '', levels: [], reply: '', error: ''
@@ -331,7 +333,9 @@ export class Pill {
     const s = this.snapshot
     const resume = !!s && s.status !== 'stopped'
     if (!resume) this.task = createComputerTask(first.text, {
-      desktopMode: process.env.TOMO_DESKTOP_MODE === 'minimal' ? 'minimal' : 'planned'
+      desktopMode: handsFreeDefaults().desktopMode,
+      // Use the same sampling setting that was disclosed before listening.
+      continuousObservation: this.view.screenSampling
     })
     else if (s.question) this.task!.answer(s.question, first.text, 'speech')
     else this.task!.guide(first.text)

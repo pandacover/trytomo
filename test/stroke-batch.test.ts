@@ -51,12 +51,11 @@ function fixture(...responses: Responder[]) {
   return { run, events, desktop, permissions, task }
 }
 
-test('batching defaults off, an explicit override wins, and unplanned CLI grouping stays available', async () => {
+test('batching can be disabled by flag or override while unplanned CLI grouping stays available', async () => {
   const previous = process.env.TOMO_STROKE_BATCH
   try {
     for (const override of [false, true]) {
-      if (override) process.env.TOMO_STROKE_BATCH = '1'
-      else delete process.env.TOMO_STROKE_BATCH
+      process.env.TOMO_STROKE_BATCH = override ? '1' : '0'
       const api = fakeApi(call(plan, { ...revision, computer: two }), call(computer, two), text('Inspecting'))
       const f = fixture()
       const request = {

@@ -7,7 +7,7 @@ Use this vocabulary when discussing what Tomo knows, perceives and does. The ter
 - **One Tomo, one ongoing conversation.** The user can change subjects, interfaces or models and return years later without managing threads or projects.
 - **Continuity has several sources.** History preserves what happened. Memory carries forward what Tomo understands. A task tracks what Tomo owes the user. An artifact preserves what they can return to and change.
 - **Tomo exercises judgment.** It can explain, guide, demonstrate or act as the situation changes. Its judgment about what would help is separate from permission to act.
-- **V1 uses request-response models and observes on demand by default.** During an authorized hands-free task, [optional screen sampling](decisions/0016-concurrent-steering.md) can also refresh a decision while the model is working. An observation can change what Tomo knows without changing the user’s instructions. A hands-free listening session requires separate opt-in and may span several replies.
+- **V1 uses request-response models.** Ordinary tasks observe on demand. During authorized hands-free decisions, Tomo [samples the screen by default](decisions/0017-hands-free-defaults.md) and can refresh its view when the scene changes. An observation can change what Tomo knows without changing the user’s instructions. A hands-free listening session requires separate opt-in and may span several replies.
 
 ## Working definitions
 

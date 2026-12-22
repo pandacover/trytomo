@@ -35,6 +35,7 @@ export interface ComputerTaskRequest extends Omit<ComputerRequest, 'instruction'
 interface Steering {
   task: Task
   readonly checkClicks: boolean
+  readonly reconnectIdle: boolean
   readonly concurrent: boolean
   readonly continuousObservation: boolean
   sceneChanged(): void
@@ -57,6 +58,8 @@ export interface ComputerTaskOptions {
   planning?: boolean
   /** Opt in to an on-demand local check before steered clicks. */
   checkClicks?: boolean
+  /** Reopen a socket lost between decisions before falling back to HTTP. */
+  reconnectIdle?: boolean
   /** Replace superseded model requests during live steering. */
   concurrent?: boolean
   /** During model decisions only, compare authorized screenshots locally. */
@@ -67,17 +70,35 @@ export interface ComputerTaskOptions {
   strokeBatch?: boolean
 }
 
+/** Unset switches use the product defaults. Explicit switches keep the original '1' convention. */
+export function handsFreeDefaults() {
+  const env = process.env
+  const desktopMode: SteeringMode = env.TOMO_DESKTOP_MODE === 'planned' ? 'planned' : 'minimal'
+  const enabled = (value: string | undefined) => value === undefined || value === '1'
+  return {
+    desktopMode,
+    concurrent: enabled(env.TOMO_CONCURRENT),
+    continuousObservation: enabled(env.TOMO_CONTINUOUS_OBSERVATION),
+    reconnectIdle: enabled(env.TOMO_WS_RECONNECT_IDLE),
+    planAction: enabled(env.TOMO_PLAN_ACTION),
+    planReply: enabled(env.TOMO_PLAN_REPLY),
+    strokeBatch: enabled(env.TOMO_STROKE_BATCH)
+  }
+}
+
 /** One in-memory commitment. Every attempt gets fresh authority and owns its desktop until closed. */
 export function createComputerTask(instruction: string, options: ComputerTaskOptions = {}) {
   if (options.desktopMode !== undefined && options.desktopMode !== 'minimal' && options.desktopMode !== 'planned')
     throw new Error('Unknown desktop steering mode.')
   const task = new Task(instruction, options.desktopMode ?? options.planning)
+  const defaults = handsFreeDefaults()
+  const reconnectIdle = !!task.steeringMode && (options.reconnectIdle ?? defaults.reconnectIdle)
   const checkClicks = !!task.steeringMode && (options.checkClicks ?? process.env.TOMO_CHECK_CLICKS === '1')
-  const concurrent = !!task.steeringMode && (options.concurrent ?? process.env.TOMO_CONCURRENT === '1')
-  const continuousObservation = !!task.steeringMode && (options.continuousObservation ?? process.env.TOMO_CONTINUOUS_OBSERVATION === '1')
-  const planAction = task.planning && (options.planAction ?? process.env.TOMO_PLAN_ACTION === '1')
-  const planReply = task.planning && (options.planReply ?? process.env.TOMO_PLAN_REPLY === '1')
-  const strokeBatch = task.steeringMode === 'minimal' || task.planning && (options.strokeBatch ?? process.env.TOMO_STROKE_BATCH === '1')
+  const concurrent = !!task.steeringMode && (options.concurrent ?? defaults.concurrent)
+  const continuousObservation = !!task.steeringMode && (options.continuousObservation ?? defaults.continuousObservation)
+  const planAction = task.planning && (options.planAction ?? defaults.planAction)
+  const planReply = task.planning && (options.planReply ?? defaults.planReply)
+  const strokeBatch = task.steeringMode === 'minimal' || task.planning && (options.strokeBatch ?? defaults.strokeBatch)
   let current: AbortController | undefined
   let revision = new AbortController()
   let diagnostics: Diagnostics | undefined
@@ -122,7 +143,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
         try {
           const steering: Steering = {
             task, checkClicks, planAction, planReply, strokeBatch, continuing, version: task.version, checkTarget: request.checkTarget, pause,
-            concurrent, continuousObservation, sceneChanged: () => invalidate({ source: 'visual' }),
+            concurrent, continuousObservation, reconnectIdle, sceneChanged: () => invalidate({ source: 'visual' }),
             invalidated: () => revision.signal,
             ask(question, choices) {
               reply.signal.throwIfAborted()
@@ -199,11 +220,10 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const task = log && steering?.task.snapshot
   // Matched dogfooding runs vary only the worked example, never the safety checks.
   const example = !(log && process.env.TOMO_PLAN_PROMPT === 'baseline')
-  const reconnectIdle = !!steering?.task.steeringMode && process.env.TOMO_WS_RECONNECT_IDLE === '1'
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
     ...(steering?.task.steeringMode && { desktopMode: steering.task.steeringMode, checkClicks: steering.checkClicks,
-      reconnectIdle, strokeBatch: steering.strokeBatch, concurrent: steering.concurrent, continuousObservation: steering.continuousObservation }),
+      reconnectIdle: steering.reconnectIdle, strokeBatch: steering.strokeBatch, concurrent: steering.concurrent, continuousObservation: steering.continuousObservation }),
     ...(task?.plan && { planPrompt: example ? 'example' : 'baseline',
       planAction: steering?.planAction, planReply: steering?.planReply }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
@@ -222,7 +242,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
     let result
     try {
       signal.throwIfAborted()
-      result = await reply(request, desktop, model, signal, example, reconnectIdle, steering)
+      result = await reply(request, desktop, model, signal, example, steering)
     } finally {
       log?.record({ event: 'desktop.close' })
       closing = true
@@ -254,7 +274,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
   }
 }
 
-async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean, reconnectIdle: boolean, steering?: Steering) {
+async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean, steering?: Steering) {
   const { auth } = request
   const login = auth.kind === 'login' ? auth.account : undefined
   const check = () => {
@@ -393,7 +413,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
           // Allow the model to propose plan + action together. The steering
           // query still dispatches all calls serially.
           ...options, tools: [], websocket: true, parallelToolCalls: !!planned,
-          steering: updates, reconnectIdle,
+          steering: updates, reconnectIdle: live?.reconnectIdle,
           onDiagnostic: request.diagnostics && (event => { if (!signal.aborted) request.diagnostics?.record(event) })
         }
       })

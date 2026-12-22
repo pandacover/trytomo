@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { readdirSync } from 'node:fs'
 import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
 import type { Desktop } from '../src/main/computer/desktop'
@@ -11,6 +11,26 @@ import { withResponsesSocket } from './loopback'
 import { screen } from './visual-screen'
 
 const { tempDir } = useTempDirs('tomo-listening-')
+
+// Exercise the actual launch defaults independently of the developer's shell.
+const switches = [
+  'TOMO_DESKTOP_MODE', 'TOMO_CONCURRENT', 'TOMO_CONTINUOUS_OBSERVATION', 'TOMO_WS_RECONNECT_IDLE',
+  'TOMO_PLAN_ACTION', 'TOMO_PLAN_REPLY', 'TOMO_PLAN_PROMPT', 'TOMO_STROKE_BATCH', 'TOMO_CHECK_CLICKS'
+]
+const previous = new Map<string, string | undefined>()
+beforeEach(() => {
+  for (const key of switches) {
+    previous.set(key, process.env[key])
+    delete process.env[key]
+  }
+})
+afterEach(() => {
+  for (const [key, value] of previous) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+})
+
 async function until(predicate: () => boolean) {
   for (let i = 0; i < 500 && !predicate(); i++) await Bun.sleep(3)
   expect(predicate()).toBeTrue()
@@ -134,47 +154,62 @@ function decision(version: number, steps: ReturnType<typeof step>[], ...actions:
   ])
 }
 
-test('hands-free launch switches independently enable combined decisions without requiring diagnostics', async () => {
-  const setFlags = (action?: string, reply?: string) => {
-    if (action === undefined) delete process.env.TOMO_PLAN_ACTION
-    else process.env.TOMO_PLAN_ACTION = action
-    if (reply === undefined) delete process.env.TOMO_PLAN_REPLY
-    else process.env.TOMO_PLAN_REPLY = reply
-  }
-  const { TOMO_PLAN_ACTION, TOMO_PLAN_REPLY } = process.env
-  try {
-    for (const [a, r] of [[undefined, undefined], ['1', '0'], ['true', '1'], ['1', '1']] as const) {
-      setFlags(a, r)
-      const action = a === '1'
-      const reply = r === '1'
-      const mark = step('box', 'blue box')
-      const plan = { version: 0, steps: [mark] }
-      const done = { version: 1, steps: [{ ...mark, status: 'done' }] }
-      const draw = { actions: [type('blue box')] }
-      const f = fixture(
-        ...(action ? [call(planName, { ...plan, computer: draw })] : [call(planName, plan), call(computer, draw)]),
-        ...(reply ? [call(planName, { ...done, reply: 'Box visible.' })] : [call(planName, done), text('Box visible.')])
-      )
-      f.pill.listen()
-      f.say('Draw a blue box')
-      await f.settled()
-      const schema = f.requests[0]!.body.tools.find((t: { name: string }) => t.name === planName).parameters
-      expect('computer' in schema.properties).toBe(action)
-      expect('reply' in schema.properties).toBe(reply)
-      expect(f.input).toEqual(['blue box'])
-      expect(f.state.reply).toBe('Box visible.')
-      expect(f.pill.snapshot).toMatchObject({ status: 'returned', plan: { version: 2 } })
-      expect(f.requests).toHaveLength(4 - Number(action) - Number(reply))
-      f.pill.endListening()
+test('the screen disclosure and decision settings reflect the same launch options', async () => {
+  for (const enabled of [true, false]) {
+    if (!enabled) {
+      process.env.TOMO_CONTINUOUS_OBSERVATION = '0'
+      process.env.TOMO_CONCURRENT = '0'
+      process.env.TOMO_WS_RECONNECT_IDLE = '0'
     }
-  } finally {
-    setFlags(TOMO_PLAN_ACTION, TOMO_PLAN_REPLY)
+    const log = await createDiagnostics('windows', tempDir())
+    const f = setup(log, text('Ready'))
+    expect(f.state.screenSampling).toBe(enabled)
+    // A later environment change must not silently change the disclosed setting.
+    process.env.TOMO_CONTINUOUS_OBSERVATION = enabled ? '0' : '1'
+    f.pill.listen()
+    f.say('Describe the window')
+    await f.settled()
+    f.pill.endListening()
+    expect((await rows(log)).find(e => e.event === 'run.start')).toMatchObject({
+      desktopMode: 'minimal', concurrent: enabled, continuousObservation: enabled, reconnectIdle: enabled, checkClicks: false
+    })
+  }
+})
+
+test('hands-free launch switches independently disable combined decisions without requiring diagnostics', async () => {
+  process.env.TOMO_DESKTOP_MODE = 'planned'
+  for (const [a, r, action, reply] of [
+    [undefined, undefined, true, true], ['1', '0', true, false], ['0', '1', false, true],
+    ['0', '0', false, false], ['true', '1', false, true]
+  ] as const) {
+    if (a !== undefined) process.env.TOMO_PLAN_ACTION = a
+    if (r !== undefined) process.env.TOMO_PLAN_REPLY = r
+    const mark = step('box', 'blue box')
+    const plan = { version: 0, steps: [mark] }
+    const done = { version: 1, steps: [{ ...mark, status: 'done' }] }
+    const draw = { actions: [type('blue box')] }
+    const f = fixture(
+      ...(action ? [call(planName, { ...plan, computer: draw })] : [call(planName, plan), call(computer, draw)]),
+      ...(reply ? [call(planName, { ...done, reply: 'Box visible.' })] : [call(planName, done), text('Box visible.')])
+    )
+    f.pill.listen()
+    f.say('Draw a blue box')
+    await f.settled()
+    const schema = f.requests[0]!.body.tools.find((t: { name: string }) => t.name === planName).parameters
+    expect('computer' in schema.properties).toBe(action)
+    expect('reply' in schema.properties).toBe(reply)
+    expect(f.input).toEqual(['blue box'])
+    expect(f.state.reply).toBe('Box visible.')
+    expect(f.pill.snapshot).toMatchObject({ status: 'returned', plan: { version: 2 } })
+    expect(f.requests).toHaveLength(4 - Number(action) - Number(reply))
+    f.pill.endListening()
   }
 })
 
 // The scripted provider operates a tiny simulated drawing console. The real
 // runtime owns turn ordering, tool validation, permissions and delivery.
 test('related speech revises a drawing before dispatch, during a batch and after a reply', async () => {
+  process.env.TOMO_DESKTOP_MODE = 'planned'
   const open = step('open', 'Open Excalidraw')
   const opened = { ...open, status: 'done' }
   const blue = step('rect', 'blue rectangle', 'pending', 'open')
@@ -207,7 +242,7 @@ test('related speech revises a drawing before dispatch, during a batch and after
   f.say('draw a blue rectangle')
   f.say('put a circle next to it')
   expect(f.state.transcript).toBe('put a circle next to it')
-  expect(f.requests[1]!.signal?.aborted).toBeFalse()
+  expect(f.requests[1]!.signal?.aborted).toBeTrue()
   expect(f.state.handsFree).toBeTrue()
   expect(f.events.filter(e => e === 'open')).toHaveLength(1)
   const canvas: { left?: string; right?: string; arrow?: string } = {}
@@ -251,6 +286,7 @@ test('related speech revises a drawing before dispatch, during a batch and after
 
 for (const interruption of ['spoken stop', 'mouse', 'recognition error']) {
   test(interruption + ' pauses pending work, ignores late speech, and requires a fresh explicit resume', async () => {
+    process.env.TOMO_DESKTOP_MODE = 'planned'
     const old = Promise.withResolvers<Response>()
     const f = fixture(() => old.promise, decision(0, [step('a', 'append')], type('new')), text('Done.'))
     f.pill.listen()
@@ -303,6 +339,7 @@ test('review, preflight cancellation, and late speech cannot start a task', asyn
 })
 
 test('no stale completion after a burst and no dispatch without a current plan', async () => {
+  process.env.TOMO_DESKTOP_MODE = 'planned'
   const first = Promise.withResolvers<Response>()
   const f = fixture(() => first.promise, call(computer, { actions: [type('rejected')] }),
     decision(0, [step('a', 'latest')], type('only once')), text('Current'))
@@ -380,14 +417,11 @@ for (const backend of ['moonshine', 'elevenlabs'] as const) {
         return mode === 'minimal' ? call(computer, { batch: { actions: [type('You')] } })
           : decision(0, [step('select', 'Choose profile')], type('You'))
       }, text('Selected.'), text('Updated.'))
-      const start = async () => {
-        f.pill.reviewVoice(false)
-        f.pill.listen()
-        f.say('Open a profile')
-        await f.settled()
-      }
-      if (mode === 'minimal') await withMinimalMode(start)
-      else await start()
+      process.env.TOMO_DESKTOP_MODE = mode
+      f.pill.reviewVoice(false)
+      f.pill.listen()
+      f.say('Open a profile')
+      await f.settled()
       expect(f.state.question).toBe(question + ' Singularity / Test / You')
       if (backend === 'elevenlabs') f.emit('partial', 'unfinished')
       expect(f.requests).toHaveLength(1)
@@ -479,6 +513,7 @@ test('terminal Stop invalidates a pending decision and all future input for its 
 })
 
 test('hands-free diagnostics omit speech drafts, direct transcripts and plan arguments', async () => {
+  process.env.TOMO_DESKTOP_MODE = 'planned'
   const log = await createDiagnostics('windows', tempDir())
   const f = setup(log, call(planName, { version: 0, steps: [step('a', 'private goal')] }), text('Done'))
   f.pill.listen()
@@ -503,6 +538,7 @@ const rows = async (log: Diagnostics) => {
 
 for (const interrupt of ['correction', 'takeover', 'spoken pause', 'terminal stop']) {
   test(interrupt + ' mid-stroke keeps uncertain input and never replays a partial path', async () => {
+    process.env.TOMO_DESKTOP_MODE = 'planned'
     const log = await createDiagnostics('windows', tempDir())
     const first = step('a', 'first mark')
     const next = step('b', 'second mark')
@@ -563,19 +599,9 @@ for (const interrupt of ['correction', 'takeover', 'spoken pause', 'terminal sto
   })
 }
 
-async function withMinimalMode(run: () => Promise<void>) {
-  const previous = process.env.TOMO_DESKTOP_MODE
-  try {
-    process.env.TOMO_DESKTOP_MODE = 'minimal'
-    await run()
-  } finally {
-    if (previous === undefined) delete process.env.TOMO_DESKTOP_MODE
-    else process.env.TOMO_DESKTOP_MODE = previous
-  }
-}
-
 for (const minimal of [false, true]) {
   test(`${minimal ? 'minimal' : 'planned'} pill steers an active response with only confirmed additions and the latest permitted screen`, async () => {
+    process.env.TOMO_CONCURRENT = '0'
     const log = await createDiagnostics('windows', tempDir())
     const f = setup(log)
     f.control.websocket = true
@@ -588,12 +614,10 @@ for (const minimal of [false, true]) {
       textEvents(['Current reply']).forEach(send)
     }, async () => {
       try {
-        const start = async () => {
-          f.pill.listen()
-          f.say('Read the title')
-          await until(() => wire.length === 1)
-        }
-        await (minimal ? withMinimalMode(start) : start())
+        if (!minimal) process.env.TOMO_DESKTOP_MODE = 'planned'
+        f.pill.listen()
+        f.say('Read the title')
+        await until(() => wire.length === 1)
         f.emit('partial', 'private draft')
         expect(f.pill.snapshot?.version).toBe(1)
         let captures = 0
@@ -630,6 +654,7 @@ for (const minimal of [false, true]) {
 }
 
 test('a response that ends during capture leaves one fresh observation for the next full request', async () => {
+  process.env.TOMO_CONCURRENT = '0'
   const f = fixture()
   f.control.websocket = true
   const wire: Record<string, any>[] = []
@@ -662,6 +687,7 @@ test('a response that ends during capture leaves one fresh observation for the n
 
 for (const end of ['scope', 'takeover', 'spoken pause', 'terminal stop']) {
   test(end + ' during a WebSocket steering capture withholds the update and ends listening', async () => {
+    process.env.TOMO_CONCURRENT = '0'
     const f = fixture()
     f.control.websocket = true
     const wire: string[] = []
@@ -693,6 +719,7 @@ for (const end of ['scope', 'takeover', 'spoken pause', 'terminal stop']) {
 
 for (const end of ['takeover', 'spoken stop', 'terminal stop']) {
   test(end + ' interrupts an accepted steer before the successor starts', async () => {
+    process.env.TOMO_CONCURRENT = '0'
     const log = await createDiagnostics('windows', tempDir())
     let accepted = false
     const f = setup({ ...log, record(event) {
@@ -730,63 +757,49 @@ for (const end of ['takeover', 'spoken stop', 'terminal stop']) {
 
 for (const minimal of [false, true]) {
   test(`${minimal ? 'minimal' : 'planned'} pairs committed speech with pixels captured after the last change`, async () => {
-    const run = async () => {
-      const held = Promise.withResolvers<Response>()
-      const f = fixture(() => held.promise, ({ body }) => {
-        const context = JSON.stringify(body.input.findLast((item: { role?: string }) => item.role === 'user'))
-        const correct = context.includes('Actually type B') && context.includes('Use the other field') && context.includes(f.image())
-        const action = type(correct ? 'B' : 'wrong')
-        return minimal ? call(computer, { batch: { actions: [action] } }) : decision(0, [step('edit', 'edit field')], action)
-      }, text('Checked'))
-      let captures = 0
-      f.control.afterCapture = () => {
-        if (++captures === 1) {
-          f.input.push('field open')
-          f.say('Use this field')
-        } else if (captures === 3) {
-          f.input.push('field changed')
-          f.say('Use the other field')
-          f.emit('partial', 'unconfirmed')
-        }
+    if (!minimal) process.env.TOMO_DESKTOP_MODE = 'planned'
+    const held = Promise.withResolvers<Response>()
+    const f = fixture(() => held.promise, ({ body }) => {
+      const context = JSON.stringify(body.input.findLast((item: { role?: string }) => item.role === 'user'))
+      const correct = context.includes('Actually type B') && context.includes('Use the other field') && context.includes(f.image())
+      const action = type(correct ? 'B' : 'wrong')
+      return minimal ? call(computer, { batch: { actions: [action] } }) : decision(0, [step('edit', 'edit field')], action)
+    }, text('Checked'))
+    let captures = 0
+    f.control.afterCapture = () => {
+      if (++captures === 1) {
+        f.input.push('field open')
+        f.say('Use this field')
+      } else if (captures === 3) {
+        f.input.push('field changed')
+        f.say('Use the other field')
+        f.emit('partial', 'unconfirmed')
       }
-      f.pill.listen()
-      f.say('Type A')
-      await until(() => f.requests.length === 1)
-      expect(JSON.stringify(f.requests[0]!.body.input)).toContain(f.image())
-      f.say('Actually type B')
-      held.resolve(text('obsolete'))
-      await f.settled()
-      expect(f.input).toEqual(['field open', 'field changed', 'B'])
-      expect(f.requests).toHaveLength(3)
-      expect(captures).toBe(5)
-      expect(JSON.stringify(f.requests[1]!.body.input).match(/input_image/g)).toHaveLength(2)
-      expect(JSON.stringify(f.requests.map(r => r.body.input))).not.toMatch(/unconfirmed|obsolete/)
-      expect(f.pill.snapshot?.instructions.map(i => i.text)).toEqual([
-        'Type A', 'Use this field', 'Actually type B', 'Use the other field'
-      ])
-      f.pill.endListening()
     }
-    await (minimal ? withMinimalMode(run) : run())
+    f.pill.listen()
+    f.say('Type A')
+    await until(() => f.requests.length === 1)
+    expect(JSON.stringify(f.requests[0]!.body.input)).toContain(f.image())
+    f.say('Actually type B')
+    held.resolve(text('obsolete'))
+    await f.settled()
+    expect(f.input).toEqual(['field open', 'field changed', 'B'])
+    expect(f.requests).toHaveLength(3)
+    expect(captures).toBe(5)
+    expect(JSON.stringify(f.requests[1]!.body.input).match(/input_image/g)).toHaveLength(2)
+    expect(JSON.stringify(f.requests.map(r => r.body.input))).not.toMatch(/unconfirmed|obsolete/)
+    expect(f.pill.snapshot?.instructions.map(i => i.text)).toEqual([
+      'Type A', 'Use this field', 'Actually type B', 'Use the other field'
+    ])
+    f.pill.endListening()
   })
-}
-
-async function withClickChecks(run: () => Promise<void>) {
-  const previous = process.env.TOMO_CHECK_CLICKS
-  try {
-    process.env.TOMO_CHECK_CLICKS = '1'
-    await run()
-  } finally {
-    if (previous === undefined) delete process.env.TOMO_CHECK_CLICKS
-    else process.env.TOMO_CHECK_CLICKS = previous
-  }
 }
 
 const clickAt = (x: number) => ({ kind: 'click', x, y: 20, button: null, count: null, expect: null })
 
 for (const minimal of [false, true]) {
   test(`${minimal ? 'minimal' : 'planned'} pill replaces a decision on visual change, then coalesces speech before dispatch`, async () => {
-    const flags = ['TOMO_DESKTOP_MODE', 'TOMO_CONCURRENT', 'TOMO_CONTINUOUS_OBSERVATION']
-    const saved = flags.map(key => process.env[key])
+    if (!minimal) process.env.TOMO_DESKTOP_MODE = 'planned'
     const f = fixture()
     f.control.websocket = true
     const original = screen(10)
@@ -797,8 +810,6 @@ for (const minimal of [false, true]) {
     const guidance = ['Use the new position', 'Select it just once']
     f.control.view = () => (f.input.length ? selected : wire.length ? changed : original).data
     try {
-      process.env.TOMO_DESKTOP_MODE = minimal ? 'minimal' : 'planned'
-      process.env.TOMO_CONCURRENT = process.env.TOMO_CONTINUOUS_OBSERVATION = '1'
       await withResponsesSocket((send, body) => {
         const turn = wire.push(body)
         if (turn > 3) return textEvents(['Selected']).forEach(send)
@@ -835,10 +846,6 @@ for (const minimal of [false, true]) {
         expect(f.state.reply).toBe('Selected')
       })
     } finally {
-      flags.forEach((key, i) => {
-        if (saved[i] === undefined) delete process.env[key]
-        else process.env[key] = saved[i]
-      })
       await f.pill.close()
     }
   })
@@ -846,6 +853,7 @@ for (const minimal of [false, true]) {
 
 for (const minimal of [false, true]) {
   test(`${minimal ? 'minimal' : 'planned'} pill steers consecutive decisions across a delivered click`, async () => {
+    process.env.TOMO_CONCURRENT = '0'
     const f = fixture()
     f.control.websocket = true
     const wire: Record<string, any>[] = []
@@ -881,12 +889,10 @@ for (const minimal of [false, true]) {
       send({ type: 'response.completed', response: { id: successor, output } })
     }, async () => {
       try {
-        const start = async () => {
-          f.pill.listen()
-          f.say('Select red')
-          await f.settled()
-        }
-        await (minimal ? withMinimalMode(start) : start())
+        if (!minimal) process.env.TOMO_DESKTOP_MODE = 'planned'
+        f.pill.listen()
+        f.say('Select red')
+        await f.settled()
         expect(wire.map(item => item.type)).toEqual([
           'response.create', 'response.steer', 'response.create', 'response.steer', 'response.create'
         ])
@@ -909,7 +915,8 @@ for (const minimal of [false, true]) {
 }
 
 for (const minimal of [false, true]) for (const spoken of [false, true]) {
-  test(`${minimal ? 'minimal' : 'planned'} replans a moving target ${spoken ? 'with' : 'without'} speech`, () => withClickChecks(async () => {
+  test(`${minimal ? 'minimal' : 'planned'} replans a moving target ${spoken ? 'with' : 'without'} speech`, async () => {
+    process.env.TOMO_CHECK_CLICKS = '1'
     const held = Promise.withResolvers<Response>()
     const proposal = (x: number, version: number) => minimal
       ? call(computer, { batch: { actions: [clickAt(x)] } })
@@ -930,12 +937,10 @@ for (const minimal of [false, true]) for (const spoken of [false, true]) {
       }
       return x !== 10
     }
-    const start = async () => {
-      f.pill.listen()
-      f.say('Select red')
-      await until(() => f.requests.length === 1)
-    }
-    await (minimal ? withMinimalMode(start) : start())
+    if (!minimal) process.env.TOMO_DESKTOP_MODE = 'planned'
+    f.pill.listen()
+    f.say('Select red')
+    await until(() => f.requests.length === 1)
     screen = 'red at 50'
     held.resolve(proposal(10, 0))
     await f.settled()
@@ -950,28 +955,25 @@ for (const minimal of [false, true]) for (const spoken of [false, true]) {
     expect(revised).not.toContain('Screenshot failed')
     expect(JSON.stringify(f.requests[2]!.body.input)).toContain(f.control.view())
     f.pill.stop()
-  }))
+  })
 }
 
-test('ordinary hands-free clicks require no extra observation by default', async () => {
-  const previous = process.env.TOMO_CHECK_CLICKS
-  delete process.env.TOMO_CHECK_CLICKS
-  try {
-    const f = fixture(decision(0, [step('select', 'Select')], clickAt(10)), text('Checked'))
-    f.control.checkClick = async () => false
-    f.pill.listen()
-    f.say('Select red')
-    await f.settled()
-    expect(f.input).toEqual(['click 10'])
-    expect(f.events).not.toContain('click reference')
-    expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(2)
-    f.pill.stop()
-  } finally {
-    if (previous !== undefined) process.env.TOMO_CHECK_CLICKS = previous
-  }
+test('ordinary hands-free clicks need no pre-dispatch check by default', async () => {
+  process.env.TOMO_DESKTOP_MODE = 'planned'
+  const f = fixture(decision(0, [step('select', 'Select')], clickAt(10)), text('Checked'))
+  f.control.checkClick = async () => false
+  f.pill.listen()
+  f.say('Select red')
+  await f.settled()
+  expect(f.input).toEqual(['click 10'])
+  expect(f.events).not.toContain('click reference')
+  expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(2)
+  f.pill.stop()
 })
 
-test('an animated target yields a question after one fresh decision and never clicks blindly', () => withClickChecks(async () => {
+test('an animated target yields a question after one fresh decision and never clicks blindly', async () => {
+  process.env.TOMO_CHECK_CLICKS = '1'
+  process.env.TOMO_DESKTOP_MODE = 'planned'
   const f = fixture(decision(0, [step('select', 'Select')], clickAt(10)), call(computer, { actions: [clickAt(20)] }))
   f.control.checkClick = async () => false
   f.pill.listen()
@@ -982,10 +984,12 @@ test('an animated target yields a question after one fresh decision and never cl
   expect(f.requests).toHaveLength(2)
   expect(f.input).toEqual([])
   f.pill.stop()
-}))
+})
 
 for (const end of ['takeover', 'stop', 'scope'] as const) {
-  test(end + ' during a click check prevents input and further capture', () => withClickChecks(async () => {
+  test(end + ' during a click check prevents input and further capture', async () => {
+    process.env.TOMO_CHECK_CLICKS = '1'
+    process.env.TOMO_DESKTOP_MODE = 'planned'
     const f = fixture(decision(0, [step('select', 'Select')], clickAt(10)))
     f.control.checkClick = async () => {
       if (end === 'takeover') f.take()
@@ -1001,25 +1005,14 @@ for (const end of ['takeover', 'stop', 'scope'] as const) {
     expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(1)
     expect(f.pill.snapshot?.status).toBe(end === 'scope' ? 'paused' : end === 'stop' ? 'stopped' : 'takeover')
     f.pill.stop()
-  }))
+  })
 }
 
 async function startStrokeBatch(f: ReturnType<typeof setup>, minimal = false) {
-  if (minimal) return withMinimalMode(async () => {
-    f.pill.listen()
-    f.say('private request')
-    await until(() => f.requests.length > 0)
-  })
-  const previous = process.env.TOMO_STROKE_BATCH
-  try {
-    process.env.TOMO_STROKE_BATCH = '1'
-    f.pill.listen()
-    f.say('private request')
-    await until(() => f.requests.length > 0)
-  } finally {
-    if (previous === undefined) delete process.env.TOMO_STROKE_BATCH
-    else process.env.TOMO_STROKE_BATCH = previous
-  }
+  if (!minimal) process.env.TOMO_DESKTOP_MODE = 'planned'
+  f.pill.listen()
+  f.say('private request')
+  await until(() => f.requests.length > 0)
 }
 
 const checkedStroke = (x: number) => ({ ...stroke(x), expect: { mode: 'same', application: 'Paint' } })
@@ -1186,42 +1179,38 @@ test('native release telemetry never completes a drag or authorizes another inpu
 })
 
 test('new speech replaces pending input with both separate and paired plans', async () => {
-  const original = process.env.TOMO_PLAN_PROMPT
-  try {
-    for (const prompt of ['baseline', 'example']) for (const scenario of ['addition', 'correction', 'burst']) {
-      process.env.TOMO_PLAN_PROMPT = prompt
-      const log = await createDiagnostics('windows', tempDir())
-      const old = Promise.withResolvers<Response>()
-      const correction = scenario !== 'addition'
-      const addition = scenario !== 'correction'
-      const first = step('first', correction ? 'red box' : 'blue box')
-      const steps = addition ? [first, step('second', 'square')] : [first]
-      const changes = [correction ? 'red box' : 'blue box', ...(addition ? ['square'] : [])]
-      const responses: Responder[] = [() => old.promise]
-      for (const [version, mark] of changes.entries()) {
-        const plan = steps.map((s, i) => i < version ? { ...s, status: 'done' } : s)
-        if (prompt === 'example') responses.push(decision(version, plan, type(mark)))
-        else responses.push(call(planName, { version, steps: plan }), call(computer, { actions: [type(mark)] }))
-      }
-      responses.push(text('Done'))
-      const f = setup(log, ...responses)
-      f.pill.listen()
-      f.say('blue box')
-      await until(() => f.requests.length === 1)
-      if (addition) f.say('add a square')
-      if (correction) f.say('make the box red')
-      old.resolve(decision(0, [first], type('obsolete')))
-      await f.settled()
-      expect(f.input).toEqual(changes)
-      expect(f.requests[0]!.body.instructions.includes('Example only.')).toBe(prompt === 'example')
-      expect(f.requests[0]!.body.instructions).toContain('Draw one stroke per decision')
-      expect(JSON.stringify(f.requests.at(-1)!.body.input)).toContain(f.image())
-      f.pill.endListening()
-      await log.flush()
+  process.env.TOMO_STROKE_BATCH = '0'
+  process.env.TOMO_DESKTOP_MODE = 'planned'
+  for (const prompt of ['baseline', 'example']) for (const scenario of ['addition', 'correction', 'burst']) {
+    process.env.TOMO_PLAN_PROMPT = prompt
+    const log = await createDiagnostics('windows', tempDir())
+    const old = Promise.withResolvers<Response>()
+    const correction = scenario !== 'addition'
+    const addition = scenario !== 'correction'
+    const first = step('first', correction ? 'red box' : 'blue box')
+    const steps = addition ? [first, step('second', 'square')] : [first]
+    const changes = [correction ? 'red box' : 'blue box', ...(addition ? ['square'] : [])]
+    const responses: Responder[] = [() => old.promise]
+    for (const [version, mark] of changes.entries()) {
+      const plan = steps.map((s, i) => i < version ? { ...s, status: 'done' } : s)
+      if (prompt === 'example') responses.push(decision(version, plan, type(mark)))
+      else responses.push(call(planName, { version, steps: plan }), call(computer, { actions: [type(mark)] }))
     }
-  } finally {
-    if (original === undefined) delete process.env.TOMO_PLAN_PROMPT
-    else process.env.TOMO_PLAN_PROMPT = original
+    responses.push(text('Done'))
+    const f = setup(log, ...responses)
+    f.pill.listen()
+    f.say('blue box')
+    await until(() => f.requests.length === 1)
+    if (addition) f.say('add a square')
+    if (correction) f.say('make the box red')
+    old.resolve(decision(0, [first], type('obsolete')))
+    await f.settled()
+    expect(f.input).toEqual(changes)
+    expect(f.requests[0]!.body.instructions.includes('Example only.')).toBe(prompt === 'example')
+    expect(f.requests[0]!.body.instructions).toContain('Draw one stroke per decision')
+    expect(JSON.stringify(f.requests.at(-1)!.body.input)).toContain(f.image())
+    f.pill.endListening()
+    await log.flush()
   }
 })
 
@@ -1234,11 +1223,9 @@ test('Moonshine final turns respect minimal look-only access and a decoder failu
   expect(f.state.handsFree).toBeFalse()
   expect(f.events).not.toContain('listen')
   f.pill.reviewVoice(false)
-  await withMinimalMode(async () => {
-    f.pill.listen()
-    f.say('Describe the drawing')
-    await until(() => f.requests.length === 2)
-  })
+  f.pill.listen()
+  f.say('Describe the drawing')
+  await until(() => f.requests.length === 2)
   const { body } = f.requests[0]!
   expect(body.tools.map((tool: { name: string }) => tool.name)).not.toContain(planName)
   expect(body.parallel_tool_calls).toBeFalse()
@@ -1264,11 +1251,9 @@ test('minimal hands-free keeps working through drafts and discards obsolete ques
   const f = fixture(() => pending.promise, () => next.promise,
     call(computer, { batch: { actions: [{ ...type('first'), expect: { focused: true } }, type('obsolete tail')] } }),
     call(computer, { batch: { actions: [type('corrected')] } }), text('Current reply'))
-  await withMinimalMode(async () => {
-    f.pill.listen()
-    f.say('Open draft')
-    await until(() => f.requests.length === 1)
-  })
+  f.pill.listen()
+  f.say('Open draft')
+  await until(() => f.requests.length === 1)
   f.emit('partial', 'unconfirmed')
   pending.resolve(call(computer, { batch: { actions: [type('open')] } }))
   await until(() => f.requests.length === 2)
@@ -1303,11 +1288,9 @@ test('minimal hands-free retains a versioned clarification across replies with c
   const f = setup(log, call(ask, { question: 'private invalid', extra: 'private constraint' }),
     call(ask, { question: 'private question?' }), call(computer, { batch: { actions: [type('private input')] } }),
     text('private reply'), text('continued'))
-  await withMinimalMode(async () => {
-    f.pill.listen()
-    f.say('private instruction')
-    await f.settled()
-  })
+  f.pill.listen()
+  f.say('private instruction')
+  await f.settled()
   expect(f.state.question).toBe('private question?')
   expect(JSON.stringify(f.requests[1]!.body.input)).not.toContain('private invalid')
   const id = f.pill.snapshot!.id
@@ -1334,12 +1317,10 @@ test('minimal Pause during the first foreground check preserves speech and requi
   const gate = Promise.withResolvers<boolean>()
   const f = fixture(text('Resumed'))
   f.control.check = () => gate.promise
-  await withMinimalMode(async () => {
-    f.pill.listen()
-    f.say('Start')
-    await until(() => f.events.includes('check'))
-    f.emit('partial', 'stop')
-  })
+  f.pill.listen()
+  f.say('Start')
+  await until(() => f.events.includes('check'))
+  f.emit('partial', 'stop')
   gate.resolve(true)
   expect(f.pill.snapshot).toMatchObject({ status: 'paused', attempt: 0, instructions: [{ text: 'Start' }] })
   expect(f.requests).toHaveLength(0)

@@ -174,15 +174,15 @@ test('a tool waits for the last read and its returned screenshot becomes the nex
   expect(f.answers).toEqual(['Result observed'])
 })
 
-test('launch flags are opt-in, overridable, and inert outside live steering', async () => {
-  const flags = ['TOMO_CONTINUOUS_OBSERVATION', 'TOMO_CONCURRENT'] as const
+test('screen sampling and replacement default on, allow opt-out and stay inert outside live steering', async () => {
+  const flags = ['TOMO_CONTINUOUS_OBSERVATION', 'TOMO_CONCURRENT', 'TOMO_WS_RECONNECT_IDLE'] as const
   const original = flags.map(key => process.env[key])
   try {
-    for (const key of flags) process.env[key] = '1'
+    for (const key of flags) delete process.env[key]
     for (const desktopMode of ['planned', 'minimal'] as const) {
       const f = fixture({ desktopMode, concurrent: undefined, continuousObservation: undefined }, () => frame('same'))
       await f.task.start({ ...f.request, fetch: fakeApi(text('Ready')).fetch })
-      expect(f.events[0]).toMatchObject({ event: 'run.start', continuousObservation: true, concurrent: true })
+      expect(f.events[0]).toMatchObject({ event: 'run.start', continuousObservation: true, concurrent: true, reconnectIdle: true })
     }
     for (const options of [{ desktopMode: undefined }, { continuousObservation: false, concurrent: false }]) {
       let passiveReads = 0
@@ -194,10 +194,13 @@ test('launch flags are opt-in, overridable, and inert outside live steering', as
       expect((await f.task.start({ ...f.request, fetch: api.fetch })).status).toBe('returned')
       expect(passiveReads).toBe(0)
     }
-    for (const key of flags) delete process.env[key]
-    const ordinary = fixture({ concurrent: undefined, continuousObservation: undefined }, () => frame('same'))
-    await ordinary.task.start({ ...ordinary.request, fetch: fakeApi(text('Ready')).fetch })
-    expect(ordinary.events[0]).toMatchObject({ event: 'run.start', continuousObservation: false, concurrent: false })
+    for (const key of flags) process.env[key] = '0'
+    const disabled = fixture({ concurrent: undefined, continuousObservation: undefined }, () => frame('same'))
+    await disabled.task.start({ ...disabled.request, fetch: fakeApi(text('Ready')).fetch })
+    expect(disabled.events[0]).toMatchObject({ event: 'run.start', continuousObservation: false, concurrent: false, reconnectIdle: false })
+    const forced = fixture({ reconnectIdle: true, concurrent: true, continuousObservation: true }, () => frame('same'))
+    await forced.task.start({ ...forced.request, fetch: fakeApi(text('Ready')).fetch })
+    expect(forced.events[0]).toMatchObject({ event: 'run.start', continuousObservation: true, concurrent: true, reconnectIdle: true })
   } finally {
     flags.forEach((key, i) => {
       if (original[i] === undefined) delete process.env[key]

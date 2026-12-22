@@ -2,6 +2,8 @@
 
 Implemented for opt-in evaluation · 2026-12-21 · [Architecture](../architecture.md)
 
+> [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
+
 ## Context
 
 Opening one known application through the desktop agent can consume separate model decisions for a keyboard shortcut, typing, observation and selection. The [local recognizer](0011-local-speech.md) already has app vocabulary. The host can dispatch an explicit launch directly. Doing this during speech trades responsiveness against unwanted starts when a speaker changes their mind.

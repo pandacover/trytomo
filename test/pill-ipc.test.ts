@@ -141,6 +141,23 @@ test('only fresh native consent and host acceptance open hands-free, and End mic
   expect(actions.slice(-2)).toEqual(['listen', 'end-listening'])
 })
 
+test('hands-free discloses screen sampling and how to stop it only when enabled', async () => {
+  const { show, item, actions } = await electronHost()
+  for (const screenSampling of [true, false]) {
+    show('idle', { shortcut: 'F8', canListen: true, screenSampling })
+    const choices = item('Hands-free').submenu!
+    const notices = choices.filter(choice => choice.label?.includes('screen'))
+    if (screenSampling) {
+      expect(notices).toMatchObject([
+        { label: expect.stringMatching(/checks the screen.*OpenAI/), enabled: false },
+        { label: expect.stringMatching(/End mic stops audio.*Pause or Stop/), enabled: false }
+      ])
+    } else expect(notices).toHaveLength(0)
+    expect(choices.at(-1)?.label).toBe('Start listening')
+  }
+  expect(actions).toEqual([])
+})
+
 test('the Moonshine menu reflects review and discloses automatic model submission before listening', async () => {
   const { show, item, host, actions } = await electronHost()
   host.emit('message', { accounts: { backend: 'moonshine' } })

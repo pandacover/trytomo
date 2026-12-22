@@ -17,7 +17,9 @@ function fixture(desktopMode: 'minimal' | 'planned', hooks?: {
   observe?(index: number): Promise<void>
   record?(event: DiagnosticEvent): void
 }) {
-  const task = createComputerTask('Click the green circle', { desktopMode, planAction: false, planReply: false, strokeBatch: false })
+  const task = createComputerTask('Click the green circle', {
+    desktopMode, concurrent: false, continuousObservation: false, planAction: false, planReply: false, strokeBatch: false
+  })
   const events: DiagnosticEvent[] = []
   const actions: object[] = []
   const answers: string[] = []

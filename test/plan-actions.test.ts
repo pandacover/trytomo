@@ -74,16 +74,19 @@ test('planned task options override launch flags across attempts and leave ordin
   }
 })
 
-test('the worked example uses the actual tools, updates a prior plan and delivers only its first step', async () => {
+test('the separate-call example updates a prior plan and delivers only its first step', async () => {
   const box = { id: 'box', goal: 'Draw rectangle', status: 'pending' }
-  const result = await run(call(update, { version: 0, steps: [box] }), ({ body }) => {
+  const f = fixture(call(update, { version: 0, steps: [box] }), ({ body }) => {
     const example = [...body.instructions.matchAll(/^(mcp__\w+) (\{.*\})$/gm)]
+    expect(example).toHaveLength(2)
     return calls(example.map(([, name, args], i) => ({ id: 'example' + i, name: name!, args: JSON.parse(args!) })))
   }, text('Checking'))
-  expect(result.actions).toEqual(['look_at_screen', 'drag', 'look_at_screen'])
-  expect(result.snapshot).toMatchObject({ plan: { version: 2, steps: [box, { id: 'circle', dependsOn: ['box'] }] },
+  const task = createComputerTask('Draw one line', { planning: true, planAction: false, strokeBatch: false })
+  const snapshot = await task.start(f.request)
+  expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'drag', 'look_at_screen'])
+  expect(snapshot).toMatchObject({ plan: { version: 2, steps: [box, { id: 'circle', dependsOn: ['box'] }] },
     progress: [{ stepId: 'box', planVersion: 2, outcome: 'sent' }] })
-  const prompt = result.requests[0]!.body.instructions
+  const prompt = f.requests[0]!.body.instructions
   expect(prompt).toContain('Draw one stroke per decision')
   expect(prompt).not.toContain('Prefer one pointer_path with several paths')
 })
@@ -149,7 +152,7 @@ for (const planAction of [false, true]) {
   })
 }
 
-test('transport measurements stay local and opting into reconnect never enables diagnostics', async () => {
+test('transport measurements stay local and idle reconnect never enables diagnostics', async () => {
   const state = process.env.XDG_STATE_HOME
   const reconnect = process.env.TOMO_WS_RECONNECT_IDLE
   const root = tempDir()
@@ -468,7 +471,7 @@ test('stale, malformed, mixed and misordered combined calls cannot borrow author
   expect(JSON.stringify([rows, f.requests])).not.toMatch(/privateReply|privateQuestion/)
 })
 
-test('the default path rejects unadvertised extensions even if a model guesses them', async () => {
+test('disabled plan extensions are rejected even if a model guesses them', async () => {
   const f = experimental(call(update, nested), call(update, { ...final, version: 0 }), text('Checking'))
   f.task = createComputerTask('Draw one line', { planning: true, planAction: false, planReply: false })
   const snapshot = await f.task.start(f.request)

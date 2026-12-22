@@ -70,7 +70,7 @@ export function editCaptions(access: () => ComputerTaskRequest) {
 Use the same request fields as [runComputer](src/main/computer/run.ts) except for the instruction. Supply a fresh request on resume. The `open(takeover)` factory must be able to open a new helper on each call. Pass the current `permissions` object and keep it current during the attempt. Use the attempt's abort signal for cancellation. The required synchronous `checkTarget(desktop)` checks the host's authorized workspace, for example whether the selected disposable workspace is still active. Return true only when the target is in scope. A false or unavailable check pauses work. The generic desktop adapter cannot identify a logical document for you. The model still needs to check the app, document and edits in the fresh image.
 
 - Call `task.guide('Make captions smaller.')` while running to discard pending work and replan in the same attempt. Guidance while paused changes the instructions only. Restarting after guidance uses a fresh helper, model session and screenshot. Already dispatched input may still land.
-- To collect additions during a running attempt, choose `createComputerTask(instruction, { desktopMode: 'minimal' })` for [minimal steering](#try-minimal-hands-free-steering) or `{ desktopMode: 'planned' }` for a versioned plan before input. Call `task.enqueue(text)` for each confirmed turn. On supported WebSockets this steers the active response with a fresh observation. Otherwise the next decision incorporates all new instructions and fresh evidence. The host delivers only the current final answer to `onText`. See [the offline workflow](test/hands-free.test.ts).
+- To collect additions during a running attempt, choose `createComputerTask(instruction, { desktopMode: 'minimal' })` for [minimal steering](#try-minimal-hands-free-steering) or `{ desktopMode: 'planned' }` for a versioned plan before input. Call `task.enqueue(text)` for each confirmed turn. Both modes [replace outdated decisions and follow screen changes](#replace-outdated-decisions-and-follow-screen-changes) by default. A host can disable each behavior independently. The host delivers only the current final answer to `onText`. See [the offline workflow](test/hands-free.test.ts).
 - For clarification, keep the task handle. When `const state = await task.start(request)` yields `state.question`, present its text and any `state.question.choices` in order. Pass the original reference to `task.answer(state.question, answer)` for typed or edited replies. Use `task.answer(state.question, transcript, 'speech')` only for unedited final speech. Corrections invalidate pending questions. Stale or repeated answers throw. An answer leaves the task paused and grants no access. Resume explicitly when requested.
 - `task.stop()` or cancellation of a running request ends the task. Physical takeover ends the attempt with status `takeover`. It allows an explicit resume. Wait for the previous attempt to settle first. Failures reject the promise. A normal `returned` means the model replied, with no guarantee of task completion.
 - Read `task.snapshot` for the task ID, version, attempt number, instructions, question and operation outcomes. Treat streamed `onText` as provisional when work is redirected. The task retains user text and answered questions in memory. It carries no old frames, field handles or input payloads into a new attempt. Optional diagnostics can still contain private model text and screenshots.
@@ -148,7 +148,7 @@ Every `pointer_path` requires its own `mode` and at least two distinct waypoints
 {"actions":[{"kind":"pointer_path","mode":"drag","paths":[{"points":[[100,120],[160,120],[180,140]],"duration_ms":null}],"expect":null}]}
 ```
 
-A missing or invalid action mode rejects the whole batch even if `expect.mode` is present. Tomo also accepts `{"x":100,"y":120}` points. The terminal runner places no cap on the number of strokes or waypoints in a `pointer_path` action. Hands-free plans default to one drag path per decision. The [independent stroke experiment](#try-interruptible-strokes) keeps one drag path per native dispatch.
+A missing or invalid action mode rejects the whole batch even if `expect.mode` is present. Tomo also accepts `{"x":100,"y":120}` points. The terminal runner places no cap on the number of strokes or waypoints in a `pointer_path` action. Hands-free tasks can batch [independent strokes](#try-interruptible-strokes) while keeping one drag path per native dispatch.
 
 Tomo calculates timing locally from distance and changes of direction. It speeds up on straight sections and slows down near sharp corners. To specify a path’s duration, set `duration_ms` to a positive whole number of milliseconds. The time is then divided in proportion to segment length. There is no per-path or group duration cap. The overall five-minute attempt limit still applies.
 
@@ -214,7 +214,7 @@ bun gui/node_modules/electron/install.js
 bun run pill --look
 ```
 
-Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill uses the same ChatGPT profile as the terminal on that OS. It respects `TOMO_MODEL` and supports the explicit `--api-key` billing option. Submitted instructions, screenshots and tool results can go to OpenAI. Keep private apps off the test desktop. Window capture exclusion is best effort. The task lives in memory and cannot be resumed after quitting.
+Use a **disposable desktop**. Choose one access level at launch. `--look` permits screenshots of the primary display and local field checks. `--allow` also permits real mouse, keyboard and field input, including in any foreground app. This grant covers all tasks and resumptions **until you quit**. Restart to change it. The pill uses the same ChatGPT profile as the terminal on that OS. It respects `TOMO_MODEL` and supports the explicit `--api-key` billing option. Submitted instructions, screenshots and tool results can go to OpenAI. During hands-free decisions, Tomo [samples the screen by default](#replace-outdated-decisions-and-follow-screen-changes) and may send a fresh screenshot when the view changes. Keep private apps off the test desktop. Window capture exclusion is best effort. The task lives in memory and cannot be resumed after quitting.
 
 **Local diagnostics are on by default during dogfooding**, including in `--look` mode. The terminal prints one [diagnostics folder](#diagnose-a-stalled-run) per launch. On Windows the default location is `$HOME\.local\state\tomo-computer\runs` in PowerShell. To skip logging for one launch, use `bun run pill --look --no-diagnostics` or append `--no-diagnostics` to your usual command. If Tomo cannot save diagnostics it warns in the terminal and continues.
 
@@ -291,10 +291,10 @@ From a Windows checkout in PowerShell use `py -3.13 -I scripts/moonshine/setup.p
 2. Focus a disposable app and check **Review voice before sending** is on. It starts on for every Moonshine launch. Hold **left Ctrl + left Alt**, wait for the bars, say a short phrase, release both keys and keep the pointer still. Use `--shortcut f8` if the chord conflicts.
 3. Read the draft and press **Esc** to discard it. Nothing has been submitted. **Enter** sends the edited text. Even with `--look`, submission permits screen observation. Keep `--no-diagnostics` for a private test.
 
-**Hands-free sends turns automatically.** For [minimal mode C](#try-minimal-hands-free-steering), quit and relaunch as follows. Omit the environment settings for ordinary planned hands-free work.
+**Hands-free sends turns automatically.** New hands-free tasks use [minimal mode](#try-minimal-hands-free-steering) by default. To use a versioned plan from WSL, quit and relaunch with the override passed to Windows Bun.
 
 ```bash
-TOMO_DESKTOP_MODE=minimal WSLENV="TOMO_DESKTOP_MODE/w${WSLENV:+:$WSLENV}" \
+TOMO_DESKTOP_MODE=planned WSLENV="TOMO_DESKTOP_MODE/w${WSLENV:+:$WSLENV}" \
   bun.exe "$(wslpath -w "$PWD/src/main/pill/cli.ts")" --look --no-diagnostics --voice-backend moonshine
 ```
 
@@ -304,11 +304,11 @@ Enable voice again, turn off review (this also enables sending on push-to-talk r
 
 **Vocabulary.** The decoder favors a [small shared vocabulary](scripts/moonshine/worker.py). Add explicit names with `TOMO_VOICE_KEYTERMS` (comma-separated, up to 100 terms and 1,000 characters). From WSL prefix the launch command with `TOMO_VOICE_KEYTERMS="Acme,Project Ember" WSLENV="TOMO_VOICE_KEYTERMS/w${WSLENV:+:$WSLENV}"`. Hints can introduce errors. No screen-derived terms or spelling replacement are used.
 
-**Direct local app launch.** Use `bun run pill --allow --voice-backend moonshine --index-apps` from a native checkout. In WSL use the Windows Bun invocation above with `--allow` in place of `--look` and append `--index-apps`. Input permission applies across the desktop. With `--look`, the index only improves recognition. Start listening separately as described below.
+**Direct local app launch.** Moonshine indexes installed app names by default. With `--look` these names serve only as local vocabulary. With `--allow`, exact commands can also launch an app when submitted, including typed commands. Use `--no-index-apps` to disable both features. The older `--index-apps` flag still works. ElevenLabs does not use this index.
 
 - With input enabled, submit “Open Excalidraw” by typing, push-to-talk or hands-free voice. One exact indexed match goes straight to the OS. “Launch” and “start” also work. Voice review runs first. A launch request alone uses no desktop model. “Launch requested” confirms dispatch only.
 - For “Open Excalidraw and draw a cat,” Tomo requests the launch locally. It passes the complete instruction and dispatch receipt to the ordinary desktop model so it can verify the app and continue. The usual permissions, sign-in, model usage and diagnostics apply. Active work and clarification answers retain normal steering.
-- **Experimental during-speech launch.** Replace `--index-apps` with `--early-launch` to enable both indexing and early launches. In hands-free mode two agreeing partial transcripts with “and” or “then” can start the app while you continue speaking. A later correction can come too late. Tomo cannot undo an app opening. If the final changes the destination, check what opened before trying again.
+- **Experimental during-speech launch.** Add `--early-launch` to `--allow --voice-backend moonshine` to allow launches before submission. This requires indexing. In hands-free mode two agreeing partial transcripts with “and” or “then” can start the app while you continue speaking. A later correction can come too late. Tomo cannot undo an app opening. If the final changes the destination, check what opened before trying again.
 - Tomo indexes Windows Start entries and macOS system, shared and user Applications folders once per launch. Relaunch the pill to refresh. Web-only destinations need a registered app entry for direct launch. Missing, ambiguous and qualified destinations use ordinary handling. The in-memory inventory stays local. A recognized name may appear in submitted instructions and diagnostics.
 
 **Switch back** by quitting and omitting `--voice-backend moonshine`. Clear any persistent keyterms first. ElevenLabs sends them in request URLs and charges extra. To uninstall local speech, quit and delete only `%USERPROFILE%\.tomo\moonshine` (or `~/.tomo/moonshine` on POSIX).
@@ -323,31 +323,32 @@ To listen while Tomo works, launch the pill on a disposable desktop. Use `bun ru
 4. Say **“stop”** or **“pause”** by itself to pause the queue and close the mic. Moving the mouse during work also yields control. Review any partial changes, focus the target and explicitly choose **Resume**. To continue hands-free, choose **Start listening** again while paused, then Resume. While paused, speech can revise the task without starting it.
 5. **End mic** closes capture and discards unfinished speech. Submitted work can continue, although moving toward the button during work can itself pause Tomo. Use the separate **Stop** menu item to end the task. End listening before typing or using push-to-talk.
 
-Tomo uses one sequential model loop by default. Moonshine only recognizes controls on a final transcript. Scribe can also interrupt on a partial “stop” or “pause”, so a longer sentence starting with those words might pause early. Recognition can lag, miss words or merge turns. Use physical takeover when timing matters. Dispatched input may still land.
+Tomo can replace a model request while the old response is still running. Only the current decision can send desktop input. Moonshine only recognizes controls on a final transcript. Scribe can also interrupt on a partial “stop” or “pause”, so a longer sentence starting with those words might pause early. Recognition can lag, miss words or merge turns. Use physical takeover when timing matters. Dispatched input may still land.
 
-New instructions invalidate pending decisions and interrupt obsolete retry waits. By default in both hands-free modes, Tomo sends confirmed updates and a fresh permitted screenshot to the active GPT-6 Responses WebSocket. A correction during capture requires a new screenshot. The old response can still finish and count toward usage. Tomo skips its proposed actions and waits for a current decision. On HTTP, unsupported models or failed steering, Tomo supplies the updated task and observation in a new request. See [native steering](docs/decisions/0015-native-steering.md) and the [headless tests](test/native-steering.test.ts).
+New instructions invalidate pending decisions and interrupt obsolete retry waits. Both hands-free modes start a replacement with the latest authorized view by default. A correction during capture requires a new screenshot. With `TOMO_CONCURRENT=0`, supported GPT-6 sockets use [native steering](docs/decisions/0015-native-steering.md) and other transports refresh at the next decision boundary.
 
 When a planned batch fails validation, Tomo sends none of its inputs. The model receives local guidance on the first problem and can submit the corrected computer call alone if the plan is still current and input is authorized. Tomo never automatically resends the batch. Planned computer history keeps only the kind of each schema-valid action and the explicit `drag` or `move` mode for a valid pointer path. Invalid actions use a placeholder. Coordinates, typed text and plan arguments stay masked. The model receives the accepted working plan separately.
 
-Planned drawing defaults to one drag path per decision. A committed correction discards unsent work immediately. The current stroke can still finish. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Additions received during one capture can travel together. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
+Both modes can group independent strokes in one decision. A committed correction discards unsent work immediately. The current stroke can still finish. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Additions received during one capture can travel together. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
 
 #### Replace outdated decisions and follow screen changes
 
-Both switches work independently in planned and minimal hands-free tasks. Set them before launching the pill. Start listening as described above. The usual screenshot and input permissions apply.
+These settings are on by default for minimal and planned steering. To disable a feature, set its variable to `0` before launching. Unset it or set it to `1` and relaunch to restore it. Only the exact value `1` enables an explicitly set switch.
 
-```powershell
-$env:TOMO_CONCURRENT='1'
-$env:TOMO_CONTINUOUS_OBSERVATION='1'
-bun run pill --look
-```
+| To disable | Launch setting | Host override |
+| --- | --- | --- |
+| Concurrent replacement | `TOMO_CONCURRENT=0` | `concurrent: false` |
+| Screen sampling during inference | `TOMO_CONTINUOUS_OBSERVATION=0` | `continuousObservation: false` |
+| Reconnecting a socket lost between decisions | `TOMO_WS_RECONNECT_IDLE=0` | `reconnectIdle: false` |
 
-On macOS, use `TOMO_CONCURRENT=1 TOMO_CONTINUOUS_OBSERVATION=1 bun run pill --look`. Use `--allow` only when you want Tomo to act. Quit and clear the variables to restore the defaults. A host can override either setting per task with `createComputerTask(instruction, { desktopMode: 'planned', concurrent: true, continuousObservation: true })`.
+For example, to keep on-demand observation only, use `$env:TOMO_CONTINUOUS_OBSERVATION='0'` in PowerShell before `bun run pill --look`, or `TOMO_CONTINUOUS_OBSERVATION=0 bun run pill --look` on macOS. Use `--allow` only when you want Tomo to act. The launch flags never grant microphone or input access.
 
 - **Concurrent replacement** opens a spare connection. When the task changes, Tomo stops using the old reply immediately. It combines confirmed updates already queued or received during capture and sends the current task with a fresh view. Corrections arriving after send can start another request. Discarded work may count toward usage even when the service returns no token count.
 - **Continuous observation** samples the permitted screen locally during model decisions. A sustained change prompts a fresh screenshot that can go to the model and, in planned mode, local diagnostics. Passive samples stay out of diagnostics and model requests. Small changes may be missed. Moving content can delay or repeatedly trigger updates. Existing click checks remain independent.
+- **Idle reconnect** opens a fresh socket if the old one closed between decisions. The first request sends full context. An interrupted in-flight action is never automatically replayed.
 - **End mic** leaves submitted work running, including observation during its decisions. Pause, Stop or physical takeover interrupts observation. Input already dispatched can still land.
 
-See [how the two switches interact](docs/decisions/0016-concurrent-steering.md). To exercise them together without a real screen, microphone or account, run `bun --no-env-file test test/hands-free.test.ts -t 'replaces a decision'`.
+See [how replacement and observation interact](docs/decisions/0016-concurrent-steering.md) and the [default settings](docs/decisions/0017-hands-free-defaults.md). To exercise them together without a real screen, microphone or account, run `bun --no-env-file test test/hands-free.test.ts -t 'replaces a decision'`.
 
 #### Recheck a click before sending it
 
@@ -359,11 +360,11 @@ The helper takes an extra local screen capture to compare the pixels around a pr
 
 **Headless check.** Run `bun --no-env-file test test/hands-free.test.ts -t minimal` for synthetic speech and interruption with an in-memory desktop and scripted responses.
 
-**Pill opt-in.** Full planning remains the default. For a future live test on a disposable desktop, set `$env:TOMO_DESKTOP_MODE='minimal'` in PowerShell before `bun run pill --look`. On macOS use `TOMO_DESKTOP_MODE=minimal bun run pill --look`. Use `--allow` only to authorize input. Follow the [hands-free steps](#hands-free-steering) above. The setting neither starts listening nor changes the launch grant. Quit, clear the variable with `Remove-Item Env:TOMO_DESKTOP_MODE` or `unset TOMO_DESKTOP_MODE`, and relaunch to roll back.
+**Pill default.** New hands-free tasks use minimal mode. For planned steering, set `$env:TOMO_DESKTOP_MODE='planned'` before launch in PowerShell or use `TOMO_DESKTOP_MODE=planned bun run pill --look` on macOS. Clear the variable or set it to `minimal` and relaunch to switch back.
 
-- Only the exact value `minimal` selects C for a new hands-free task. The choice lasts through Resume. New typed and push-to-talk tasks, the terminal runner and programmatic hosts ignore this environment variable.
+- Only the exact value `planned` selects a versioned plan. The choice lasts through Resume. New typed and push-to-talk tasks, the terminal runner and programmatic hosts ignore this environment variable.
 - For hosts, `desktopMode` takes precedence over `planning`. Without it, `planning: true` still selects planned steering. Omitting both retains ordinary task behavior. Read `task.desktopMode` to identify the selected live mode.
-- C ignores `TOMO_PLAN_ACTION`, `TOMO_PLAN_REPLY`, `TOMO_PLAN_PROMPT`, `TOMO_STROKE_BATCH` and their corresponding host options. Simple strokes are always available in C. The separate `TOMO_WS_RECONNECT_IDLE=1` transport experiment still applies to both steering modes.
+- Minimal mode ignores `TOMO_PLAN_ACTION`, `TOMO_PLAN_REPLY`, `TOMO_PLAN_PROMPT`, `TOMO_STROKE_BATCH` and the corresponding host options. Simple strokes are always available in minimal mode.
 
 The model works from ordered instructions, answers, execution evidence and fresh observations. It can reply or make one tool call, including asking a question. The host checks the active attempt and current revision locally. There is no plan tool. Each computer call requires a `batch` containing exactly one of two options. Use `{"batch":{"actions":[{"kind":"press_keys","combo":"Tab","expect":null}]}}` for ordered actions or `{"batch":{"strokes":[[[100,120],[160,120]],[[100,150],[160,150]]]}}` for one to four independent drags. Multiple strokes require preflight and same-window focus confirmation between drags. Each mark must make sense on its own. Check the actual marks after a correction or takeover.
 
@@ -371,14 +372,14 @@ The model works from ordered instructions, answers, execution evidence and fresh
 
 #### Try combined decisions
 
-Both experiments are off by default. Set either environment variable to `1` before launching the pill, or set both. They affect only planned tasks. The usual voice and desktop permissions still apply.
+Planned tasks enable both options by default. Disable either independently before launching the pill. The usual voice and desktop permissions still apply.
 
-| Launch setting | Host option | What the model can propose in `update_plan` |
+| To disable | Host override | Default capability in `update_plan` |
 | --- | --- | --- |
-| `TOMO_PLAN_ACTION=1` | `planAction: true` | Include one `computer` batch for the first pending step. A valid plan can stand even if validation rejects the batch. |
-| `TOMO_PLAN_REPLY=1` | `planReply: true` | Include an explicit `reply` when fresh evidence after an action supports marking the last pending step done. |
+| `TOMO_PLAN_ACTION=0` | `planAction: false` | Include one `computer` batch for the first pending step. A valid plan can stand even if validation rejects the batch. |
+| `TOMO_PLAN_REPLY=0` | `planReply: false` | Include an explicit `reply` when fresh evidence after an action supports marking the last pending step done. |
 
-For example, in PowerShell use `$env:TOMO_PLAN_ACTION='1'` before `bun run pill --allow`. After quitting, run `Remove-Item Env:TOMO_PLAN_ACTION` to clear it. For an offline check with synthetic speech, run `bun test test/hands-free.test.ts -t "hands-free launch switches"`.
+For an offline check with synthetic speech, run `bun test test/hands-free.test.ts -t "hands-free launch switches"`.
 
 A host can use `createComputerTask(instruction, { planning: true, planAction: true, planReply: false })`. Explicit booleans override the corresponding environment settings for the life of that task, including Resume. With diagnostics enabled, check `run.start.planAction` and `run.start.planReply` for the active settings.
 
@@ -386,7 +387,7 @@ Set unused enabled fields to `null`. Only one of `computer` and `reply` can have
 
 #### Try interruptible strokes
 
-This planned-task experiment is **off by default** and independent of both combined decisions. In PowerShell set `$env:TOMO_STROKE_BATCH='1'` before `bun run pill --allow`. On macOS use `TOMO_STROKE_BATCH=1 bun run pill --allow`. The existing hands-free opt-in and desktop permissions apply. To roll back, quit, clear the setting (`Remove-Item Env:TOMO_STROKE_BATCH` in PowerShell) and relaunch. A host can use `createComputerTask(instruction, { planning: true, strokeBatch: true })` or explicitly set `strokeBatch: false` to override the environment for that task.
+Planned tasks can batch independent strokes by default, separately from both combined decisions. Set `TOMO_STROKE_BATCH=0` before launch or pass `strokeBatch: false` when creating a planned task to require one drag path per decision.
 
 For two to four independent strokes in one pending step, the model can send these `computer` arguments alone, after a plan, or inside an enabled plan action.
 
