@@ -142,7 +142,7 @@ async function trial(script: Script, policy: 'full' | 'baseline' | 'reconnect', 
     expect(previous).toEqual(requests.map((r, i) => r.incremental ? 'response-' + i : undefined))
     return {
       contexts, requests, firstRequest: firstRequest!,
-      summary: { script, policy, requests: requests.length, websocket: requests.filter(r => r.transport === 'websocket').length,
+      summary: { websocket: requests.filter(r => r.transport === 'websocket').length,
         incremental: requests.filter(r => r.incremental).length, bytes: wireBytes.reduce((a, b) => a + b, 0) }
     }
   } finally {
@@ -169,7 +169,6 @@ async function compare(script: Script) {
   const full = await trial(script, 'full')
   const baseline = await trial(script, 'baseline')
   const reconnect = await trial(script, 'reconnect')
-  if (process.env.TOMO_TRANSPORT_BENCH === '1') console.table([full.summary, baseline.summary, reconnect.summary])
   // On failure, print decision numbers instead of large synthetic image payloads.
   for (const { contexts } of [baseline, reconnect]) {
     expect(contexts).toHaveLength(full.contexts.length)

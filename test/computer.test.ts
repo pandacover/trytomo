@@ -1126,6 +1126,28 @@ test('conditional fill respects loss of permission, Stop and takeover between in
   }
 })
 
+test('after clarification a field edit checks the live target and records uncertain delivery without retrying', async () => {
+  for (const status of ['ambiguous', 'written', 'uncertain'] as const) {
+    const f = fixture(call('mcp__task__ask_user', { question: 'Which field?' }), batch(fill), text('Review the result.'))
+    const requests: string[] = []
+    f.desktop.field = async r => {
+      requests.push(r.kind)
+      if (r.kind !== 'write_field') return { status: status === 'ambiguous' ? 'ambiguous' : 'ready' }
+      return status === 'uncertain' ? { status, evidence: 'changed' } : { status }
+    }
+    const task = createComputerTask('Update the draft.')
+    const request = { ...f.request, checkTarget: () => true }
+    const { question } = await task.start(request)
+    task.answer(question!, 'Subject.')
+    const { progress } = await task.resume(request)
+    expect(f.kinds()[0]).toBe('look_at_screen')
+    expect(requests).toEqual(status === 'ambiguous' ? ['inspect_field'] : ['inspect_field', 'write_field'])
+    if (status === 'uncertain') expect(progress.at(-1)).toMatchObject({ outcome: status, evidence: 'changed' })
+    if (status === 'written') expect(progress.at(-1)?.outcome).toBe(status)
+    expect(JSON.stringify(task.snapshot)).not.toContain('Private')
+  }
+})
+
 test('fill returns refusal or uncertain readback without replay, leaking private details or issuing other actions', async () => {
   for (const status of ['ambiguous', 'protected', 'value_mismatch', 'unchanged', 'changed', 'invalid', 'exception'] as const) {
     const f = fixture(batch(fill), text('Stopped.'))

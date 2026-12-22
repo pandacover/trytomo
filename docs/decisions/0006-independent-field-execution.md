@@ -4,7 +4,7 @@ Accepted scope · Implemented 2026-12-18 · [Architecture](../architecture.md)
 
 ## Context
 
-The [earlier optimism experiment](../../scripts/desktop-bench/optimistic/README.md) saved decisions but increased wrong-window writes. The [original field comparison](../../scripts/desktop-bench/fields/README.md) found that exact names and direct edits avoided those wrong recipients, yet repeated discovery could stop work even after a unique match. A missing pre-input baseline can leave the preceding transition unknown while the intended field is independently identifiable now.
+The [earlier optimism experiment](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/optimistic/README.md) saved decisions but increased wrong-window writes. The [original field comparison](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/fields/README.md) found that exact names and direct edits avoided those wrong recipients, yet repeated discovery could stop work even after a unique match. A missing pre-input baseline can leave the preceding transition unknown while the intended field is independently identifiable now.
 
 This decision supersedes the confirmed-only rule in [ADR 0002](0002-desktop-verification.md) for one final named field edit and the repeated global search, separate decisions and exclusion of fallback in [ADR 0005](0005-desktop-fields.md). Keep ordinary input, separate inspection and single-use writes available.
 
@@ -24,7 +24,7 @@ No generic control API here can prove logical document identity if a provider si
 
 ## Evidence and checks
 
-The [matched replays](../../scripts/desktop-bench/fields/recovery.md) separate each change and the combination. Per simulated platform, the original 25 tasks went from six correct completions to eight and from five verified completions to eight. The two recovered tasks had incomplete or ambiguous global rechecks. Scripted decisions fell from 90 to 75, while provider requests rose from 82 to 92 because failed local inspections also returned frames. One late overwrite remained.
+The [matched replays](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/fields/recovery.md) separate each change and the combination. Per simulated platform, the original 25 tasks went from six correct completions to eight and from five verified completions to eight. The two recovered tasks had incomplete or ambiguous global rechecks. Scripted decisions fell from 90 to 75, while provider requests rose from 82 to 92 because failed local inspections also returned frames. One late overwrite remained.
 
 On 32 additional cases, correct completions rose from four to ten. Unintended writes fell from four to two, including a new keyboard race and a remaining invisible document change. A final comparison stopped an edit during preparation. The separate race inside a setter remained reproducible. The [scripted Find workflow](../../test/field-workflow.ts) simulates the shortcut and missing baseline, then runs the compiled field logic against synthetic [UIA](../../test/windows.test.ts) and [AX](../../test/macos-fields.test.ts) providers. No live apps or model calls were involved.
 

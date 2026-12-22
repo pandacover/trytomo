@@ -18,4 +18,4 @@ Extend [hands-free steering](0008-hands-free-steering.md) with one narrow except
 
 ## Evidence and limits
 
-[Headless replay](../../scripts/asr-benchmark/direct/README.md) uses synthetic speech, simulated application identities and a fake OS launch port. Controller tests include stale checks, dispatch races, cancellations and private diagnostics. The first visible effect and correct focus on native desktops remain unmeasured. Early launch remains experimental. The index cannot resolve a website that lacks an installed app entry.
+[Headless replay](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/direct/README.md) uses synthetic speech, simulated application identities and a fake OS launch port. Controller tests include stale checks, dispatch races, cancellations and private diagnostics. The first visible effect and correct focus on native desktops remain unmeasured. Early launch remains experimental. The index cannot resolve a website that lacks an installed app entry.

@@ -36,7 +36,7 @@ In a separate replay, both versions produced identical final text lists for all 
 
 For opt-in evaluation, `--index-apps` extends local vocabulary without changing the default backend or the committed-turn rule. On each pill launch, read current-user Windows Start display names or macOS application bundle names from shared, system and user Applications folders. Keep up to 512 distinct names in memory. A missing or inaccessible source can yield an incomplete or empty list. No persistent cache, app identifiers, paths or desktop observations enter recognition. The list travels only over the local worker pipe, separately from ordinary keyterms. Submitted instructions still follow the existing data policy.
 
-The decoder checks a leading “open,” “launch” or “start” with an optional “please.” An indexed app onset receives a 3.5 token bonus and continuations receive 5.5 while the prefix matches. Duplicate boosts never stack. Unlisted words remain possible. No transcript rewriting or early dispatch. The [headless tests](../../scripts/asr-benchmark/app-index/README.md) use synthetic inventories and speech. Live OS discovery and user speech remain unverified.
+The decoder checks a leading “open,” “launch” or “start” with an optional “please.” An indexed app onset receives a 3.5 token bonus and continuations receive 5.5 while the prefix matches. Duplicate boosts never stack. Unlisted words remain possible. No transcript rewriting or early dispatch. The [headless tests](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/app-index/README.md) use synthetic inventories and speech. Live OS discovery and user speech remain unverified.
 
 ## Checks
 

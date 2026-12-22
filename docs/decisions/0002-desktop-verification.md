@@ -88,7 +88,7 @@ The user reported perfect synchronization. The runner provided screenshots and n
 
 ### Offline optimistic continuation · 2026-12-18
 
-The [paired experiment](../../scripts/desktop-bench/optimistic/README.md) exercised the shared executor with 11 simulated macOS cases and 11 Windows cases per policy. Both policies kept the early-stop screenshot. The proposed alternative issued one local typing call for a preselected public query after a missing baseline or unsupported role, without waiting for a fresh model decision. It left the original check unknown. Contradiction, missing expectations, explicit observation, loss of input permission and takeover never triggered local continuation.
+The [paired experiment](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/optimistic/README.md) exercised the shared executor with 11 simulated macOS cases and 11 Windows cases per policy. Both policies kept the early-stop screenshot. The proposed alternative issued one local typing call for a preselected public query after a missing baseline or unsupported role, without waiting for a fresh model decision. It left the original check unknown. Contradiction, missing expectations, explicit observation, loss of input permission and takeover never triggered local continuation.
 
 Confirmed-only batching with scripted recovery completed 8 of 22 attempts with 9 wrong-target actions. Optimism completed 10 with 11 wrong-target actions. Both made five wrong clicks. Wrong writes rose from four to six. Scripted model calls fell from 72 to 68 and extra turns from eight to four. Assumed costs gave 157.76 versus 150.96 simulated seconds. These figures describe deliberately selected cases, with no live model or desktop timing.
 
@@ -96,7 +96,7 @@ On each platform an unclear view hid a correct target, where optimism helped. Th
 
 ### Offline destination verification · 2026-12-18
 
-**Proposal only.** When the preceding transition is unknown, check whether the next input depends solely on reaching an independently specified recipient. A current match cannot prove that the shortcut changed focus or a previous edit succeeded. The [offline comparison](../../scripts/desktop-bench/optimistic/destination.md) kept the original result unknown and the early-stop screenshot. For one eligible public query, it resolved a unique intended field, bound the live instance and rechecked identity and safety at simulated dispatch. It withheld typing if that evidence failed.
+**Proposal only.** When the preceding transition is unknown, check whether the next input depends solely on reaching an independently specified recipient. A current match cannot prove that the shortcut changed focus or a previous edit succeeded. The [offline comparison](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/optimistic/destination.md) kept the original result unknown and the early-stop screenshot. For one eligible public query, it resolved a unique intended field, bound the live instance and rechecked identity and safety at simulated dispatch. It withheld typing if that evidence failed.
 
 Each policy ran 25 macOS and 25 Windows simulations through the shared executor. Confirmed-only with scripted recovery, optimism and destination checks respectively completed 16, 18 and 12 attempts. Wrong-recipient writes were 14, 16 and four. Separate protected writes were four, four and zero. All three made 11 wrong clicks before recovery could help. Scripted calls were 180, 150 and 150, with assumed totals of 395.32, 336.52 and 332.08 seconds. Some savings came from stopping early.
 
@@ -104,7 +104,7 @@ The existing adapters can compare a focused instance and recheck a confirmed bin
 
 ### Independent inspection after a stopped batch · 2026-12-18
 
-[ADR 0005](0005-desktop-fields.md) adds on-demand inspection and replacement in a named foreground window. These calls leave the earlier result and skipped queue intact. An independent check can establish where the next edit would go without establishing how the app got there. The [new comparison](../../scripts/desktop-bench/fields/README.md) includes a missing baseline, a wrong same-app window, ambiguous siblings and a late edit. Its synthetic controls do not establish native coverage. Confirmed-only batching remains in force.
+[ADR 0005](0005-desktop-fields.md) adds on-demand inspection and replacement in a named foreground window. These calls leave the earlier result and skipped queue intact. An independent check can establish where the next edit would go without establishing how the app got there. The [new comparison](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/fields/README.md) includes a missing baseline, a wrong same-app window, ambiguous siblings and a late edit. Its synthetic controls do not establish native coverage. Confirmed-only batching remains in force.
 
 ## When to revisit
 

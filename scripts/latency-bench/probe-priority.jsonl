@@ -1,2 +1,0 @@
-{"block":0,"arm":"ws-priority","step":0,"status":"ok","model":"gpt-6.2-sol","tier":"default","requested":"priority","ms":1318,"actionMs":1292,"setupMs":353,"bytes":17724,"x":235,"y":303,"center":{"x":235,"y":302},"correct":true,"tokens":841}
-{"block":0,"arm":"terra-priority","step":0,"status":"ok","model":"gpt-6.1-terra","tier":"default","requested":"priority","ms":1315,"actionMs":1282,"setupMs":0,"bytes":17715,"x":235,"y":303,"center":{"x":235,"y":302},"correct":true,"tokens":831}

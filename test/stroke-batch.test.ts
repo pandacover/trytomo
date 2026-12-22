@@ -1,5 +1,4 @@
 import { expect, test } from 'bun:test'
-import { scorePlans } from '../scripts/desktop-bench/hands-free/pilot'
 import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { createComputerTask, runComputer } from '../src/main/computer/run'
 import { unknownVerification, type Desktop, type Verification } from '../src/main/computer/desktop'
@@ -43,10 +42,11 @@ function fixture(...responses: Responder[]) {
       permissions, signal: new AbortController().signal, open: async () => desktop, checkTarget: () => true
     })
     const path = diagnostics.directory + '/events.jsonl'
-    const score = await scorePlans(path)
+    const log = await Bun.file(path).text()
+    const rows = log.trim().split('\n').map(line => JSON.parse(line))
     const history = JSON.stringify(api.requests.map(r => r.body.input))
-    expect((await Bun.file(path).text()) + history).not.toContain('private-value')
-    return { snapshot, score, history }
+    expect(log + history).not.toContain('private-value')
+    return { snapshot, rows, history, requests: api.requests }
   }
   return { run, events, desktop, permissions, task }
 }
@@ -103,9 +103,9 @@ test('invalid later strokes, dependencies on observation, mixed actions and grou
     { ...two, independent_strokes: 'private-value' }, { actions: two.actions }
   ]
   const f = fixture(call(plan, { ...revision, computer: invalid[0] }), ...invalid.slice(1).map(args => call(computer, args)))
-  const { score, snapshot } = await f.run()
-  expect(score.validation.rejected).toBe(invalid.length)
-  expect(score.strokeBatches.accepted).toBe(0)
+  const { rows, snapshot } = await f.run()
+  expect(rows.filter(r => r.event === 'computer.validation' && r.status === 'rejected')).toHaveLength(invalid.length)
+  expect(rows.some(r => r.event === 'computer.strokes' && r.status === 'accepted')).toBeFalse()
   expect(snapshot.plan?.version).toBe(1)
   expect(snapshot.progress).toEqual([])
   expect(f.events).toEqual(['look_at_screen'])
@@ -131,9 +131,9 @@ test('no dispatch when verification or native preflight is unavailable, changes 
       if (fault === 'changed') throw new Error('private-value')
       if (fault === 'revised') f.task.enqueue('Change direction')
     }
-    const { snapshot, score } = await f.run()
+    const { snapshot, rows } = await f.run()
     expect(snapshot.progress).toEqual([])
-    expect(score.strokeBatches.accepted).toBe(0)
+    expect(rows.some(r => r.event === 'computer.strokes' && r.status === 'accepted')).toBeFalse()
     expect(f.events).toEqual(fault === 'unsupported' || fault === 'unverifiable' ? ['look_at_screen'] :
       fault === 'revised' ? ['look_at_screen', 'checking', 'look_at_screen'] : ['look_at_screen', 'checking'])
   }
@@ -144,12 +144,12 @@ test('unknown, inconsistent or contradictory proof stops before the next drag an
     { ...confirmed, password: true }, { verified: false, outcome: 'contradicted', reason: 'window_changed' } as const]) {
     const f = fixture(call(plan, { ...revision, computer: two }), call(plan, final))
     f.desktop.verify = async () => proof
-    const { score, snapshot, history } = await f.run()
+    const { rows, snapshot, history } = await f.run()
     expect(f.events).toEqual(['look_at_screen', 'preflight 2', 'first', 'look_at_screen'])
     expect(history).toContain('Skipped 1 input')
     expect(history).toContain(Buffer.from(f.events.join(',')).toString('base64'))
     expect(snapshot.progress.map(e => e.outcome)).toEqual([proof.outcome === 'contradicted' ? 'contradicted' : 'unknown'])
-    expect(score.repliesRejected).toBe(1)
+    expect(rows.filter(r => r.event === 'plan.reply')).toMatchObject([{ status: 'rejected' }])
   }
 })
 
@@ -161,10 +161,39 @@ test('a failed second dispatch leaves uncertain evidence, skips the tail and nev
     if (args[3] === 'next') throw new Error('private-value')
     return frame
   }
-  const { snapshot, score, history } = await f.run()
+  const { snapshot, rows, history } = await f.run()
   expect(f.events).toEqual(['look_at_screen', 'preflight 3', 'first', 'verify', 'next', 'look_at_screen'])
   expect(snapshot.progress.map(e => e.outcome)).toEqual(['confirmed', 'dispatched'])
   expect(history).toContain('partial stroke')
   expect(history).toContain('Skipped 1 input')
-  expect(score.repliesRejected).toBe(1)
+  expect(rows.filter(r => r.event === 'plan.reply')).toMatchObject([{ status: 'rejected' }])
+})
+
+test('the next decision sees the completed pixels of both strokes and no obsolete input', async () => {
+  const f = fixture(
+    () => {
+      f.task.enqueue('Draw two bars at rows 5 and 10 instead.')
+      return call(plan, { ...revision, computer: { actions: [bar(15)] } })
+    },
+    call(plan, { ...revision, computer: two }), call(plan, { ...final, reply: 'I see two bars.' })
+  )
+  const pixels = Buffer.alloc(40 * 20)
+  f.desktop.perform = async action => {
+    if (action.kind === 'look_at_screen')
+      return { width: 40, height: 20, mimeType: 'image/png', data: pixels.toString('base64') }
+    if (action.kind !== 'pointer_path' || action.mode !== 'drag') throw new Error('Expected a drag.')
+    for (const path of action.paths) {
+      const start = path.points[0]!
+      const end = path.points.at(-1)!
+      pixels.fill(1, start.y * 40 + start.x, end.y * 40 + end.x + 1)
+    }
+  }
+  const { rows, requests, snapshot } = await f.run()
+  const expected = Buffer.alloc(40 * 20)
+  for (const y of [5, 10]) expected.fill(1, y * 40 + 10, y * 40 + 31)
+  expect(pixels).toEqual(expected)
+  expect(JSON.stringify(requests.at(-1)!.body.input)).toContain(expected.toString('base64'))
+  expect(snapshot.progress.map(p => p.outcome)).toEqual(['confirmed', 'sent'])
+  expect(rows.filter(r => r.event === 'model.discard')).toHaveLength(1)
+  expect(rows.filter(r => r.event === 'plan.reply')).toMatchObject([{ status: 'accepted' }])
 })

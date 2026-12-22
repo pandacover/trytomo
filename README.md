@@ -136,7 +136,7 @@ For separate inspection, pixel discovery or a decision between inspection and wr
 
 Both inspections keep accessibility text local. They require a titled foreground window and a named text field on the primary display. A genuinely ambiguous, incomplete or unsafe initial match stops the edit. Once identified, Tomo checks the original field and its context directly. A new duplicate elsewhere cannot redirect the edit. A replacement, changed document identity, protected field or changed value blocks dispatch.
 
-Direct replacement works without keyboard focus. If unavailable before delivery, the helper can type printable text into a verified, editable, focused empty field. It never uses Select All to replace existing content. A focus change can still redirect a keystroke. An edit arriving between the last comparison and the setter can still be overwritten, even with matching readback. Avoid concurrent edits. See [the execution decision](docs/decisions/0006-independent-field-execution.md) and [matched offline evaluation](scripts/desktop-bench/fields/recovery.md).
+Direct replacement works without keyboard focus. If unavailable before delivery, the helper can type printable text into a verified, editable, focused empty field. It never uses Select All to replace existing content. A focus change can still redirect a keystroke. An edit arriving between the last comparison and the setter can still be overwritten, even with matching readback. Avoid concurrent edits. See [the execution decision](docs/decisions/0006-independent-field-execution.md).
 
 ### Pointer paths
 
@@ -309,13 +309,13 @@ Enable voice again, turn off review (this also enables sending on push-to-talk r
 - With input enabled, submit “Open Excalidraw” by typing, push-to-talk or hands-free voice. One exact indexed match goes straight to the OS. “Launch” and “start” also work. Voice review runs first. A launch request alone uses no desktop model. “Launch requested” confirms dispatch only.
 - For “Open Excalidraw and draw a cat,” Tomo requests the launch locally. It passes the complete instruction and dispatch receipt to the ordinary desktop model so it can verify the app and continue. The usual permissions, sign-in, model usage and diagnostics apply. Active work and clarification answers retain normal steering.
 - **Experimental during-speech launch.** Replace `--index-apps` with `--early-launch` to enable both indexing and early launches. In hands-free mode two agreeing partial transcripts with “and” or “then” can start the app while you continue speaking. A later correction can come too late. Tomo cannot undo an app opening. If the final changes the destination, check what opened before trying again.
-- Tomo indexes Windows Start entries and macOS system, shared and user Applications folders once per launch. Relaunch the pill to refresh. Web-only destinations need a registered app entry for direct launch. Missing, ambiguous and qualified destinations use ordinary handling. The in-memory inventory stays local. A recognized name may appear in submitted instructions and diagnostics. [Headless test results](scripts/asr-benchmark/direct/README.md).
+- Tomo indexes Windows Start entries and macOS system, shared and user Applications folders once per launch. Relaunch the pill to refresh. Web-only destinations need a registered app entry for direct launch. Missing, ambiguous and qualified destinations use ordinary handling. The in-memory inventory stays local. A recognized name may appear in submitted instructions and diagnostics.
 
 **Switch back** by quitting and omitting `--voice-backend moonshine`. Clear any persistent keyterms first. ElevenLabs sends them in request URLs and charges extra. To uninstall local speech, quit and delete only `%USERPROFILE%\.tomo\moonshine` (or `~/.tomo/moonshine` on POSIX).
 
 ### Hands-free steering
 
-To listen while Tomo works, launch the pill on a disposable desktop. Use `bun run pill --look` for observation only or `bun run pill --allow` for actual input. Keep [local diagnostics](#diagnose-a-stalled-run) on for the [matched hands-free pilot](scripts/desktop-bench/hands-free/README.md). Add `--no-diagnostics` to opt out on other runs. The launch controls the level of desktop access. The mic starts off.
+To listen while Tomo works, launch the pill on a disposable desktop. Use `bun run pill --look` for observation only or `bun run pill --allow` for actual input. Add `--no-diagnostics` to opt out of [local diagnostics](#diagnose-a-stalled-run). The launch controls the level of desktop access. The mic starts off.
 
 1. In **Accounts…**, sign in with ChatGPT, add a key if using ElevenLabs and enable **Voice this session**. Grant microphone access to Electron. Close Accounts and focus the target app.
 2. With **Review voice before sending** off, right-click the idle pill and choose **Hands-free → Start listening**. Wait for **Mic on**. Moonshine processes audio locally. With the default backend, audio streams to ElevenLabs until the session ends, including during work and silence. [All streamed audio can incur charges](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies). Use a quiet space. Background filtering cannot identify who spoke.
@@ -333,7 +333,7 @@ Planned drawing defaults to one drag path per decision. A committed correction d
 
 #### Try minimal hands-free steering
 
-**Headless check.** Run `bun --no-env-file test ./scripts/desktop-bench/council/product.test.ts` for both [scripted workflows](scripts/desktop-bench/council/README.md#check-the-current-application-offline). Run `bun --no-env-file test test/hands-free.test.ts -t minimal` for synthetic speech and interruption. Both use in-memory desktops and scripted responses.
+**Headless check.** Run `bun --no-env-file test test/hands-free.test.ts -t minimal` for synthetic speech and interruption with an in-memory desktop and scripted responses.
 
 **Pill opt-in.** Full planning remains the default. For a future live test on a disposable desktop, set `$env:TOMO_DESKTOP_MODE='minimal'` in PowerShell before `bun run pill --look`. On macOS use `TOMO_DESKTOP_MODE=minimal bun run pill --look`. Use `--allow` only to authorize input. Follow the [hands-free steps](#hands-free-steering) above. The setting neither starts listening nor changes the launch grant. Quit, clear the variable with `Remove-Item Env:TOMO_DESKTOP_MODE` or `unset TOMO_DESKTOP_MODE`, and relaunch to roll back.
 
@@ -347,7 +347,7 @@ The model works from ordered instructions, answers, execution evidence and fresh
 
 #### Try combined decisions
 
-Both [experiments](scripts/desktop-bench/hands-free/README.md) are off by default. Set either environment variable to `1` before launching the pill, or set both. They affect only planned tasks. The usual voice and desktop permissions still apply.
+Both experiments are off by default. Set either environment variable to `1` before launching the pill, or set both. They affect only planned tasks. The usual voice and desktop permissions still apply.
 
 | Launch setting | Host option | What the model can propose in `update_plan` |
 | --- | --- | --- |
@@ -375,7 +375,7 @@ For two to four independent strokes in one pending step, the model can send thes
 
 Only use this on one stable foreground canvas with a persistent drawing tool. Each stroke must make sense even if an earlier one leaves no mark. The host checks every path and the original window before input. Each drag has its own release and dispatch. Every intermediate action requires an explicit `same` check. Use `expect: null` on the last stroke or check `same` again. Missing evidence, contradictions or lost authority block further strokes. A fresh image lets the model inspect the marks when observation remains authorized. A window check cannot establish the tool, document or pixels. Use separate decisions for dependencies or uncertainty.
 
-Check `run.start.strokeBatch` and `computer.strokes` in a private timeline. Proposed and accepted counts describe validation. Compare execution evidence and the visible result separately. See the [offline tests and host contract](scripts/desktop-bench/hands-free/README.md#compare-interruptible-strokes).
+Check `run.start.strokeBatch` and `computer.strokes` in a private timeline. Proposed and accepted counts describe validation. Compare execution evidence and the visible result separately. See the [stroke tests](test/stroke-batch.test.ts).
 
 #### Read a hands-free timeline
 
@@ -383,12 +383,12 @@ Use `elapsedMs` within a single launch. Keep the unencrypted files private. The 
 
 - Match `listenId` and `voiceTurn`. `listen.audio` marks the first received frame. `listen.ready` marks the recognizer session. `listen.detected` marks the first nonempty partial. `listen.commit` records its delay from detection when available. Actual acoustic onset is unknown. `listen.ack` means the host sent a caption. `listen.submit` links an accepted turn to the task ID and version. An attempt can still be pending.
 - Follow `run.start` for the task, attempt, starting version and prompt. Match `run`, `turn` and `request` to `model.request`, `model.first_output` and `model.end`. The log distinguishes the first text or tool argument delta, total request time, transport, transmitted item and JSON byte counts, proposed plan pairing and usage. Count tokens once from `model.end`, including discarded requests. Input includes cached tokens. Missing measurements and unreported usage are null. `decision.invalidate`, `model.discard` and `model.refresh` show how a revision reached the next decision.
-- On a hands-free `model.request`, `socketReused` means an existing WebSocket was open. `incremental` means Tomo sent only new input with a previous response ID. A full request on the same socket can still have cached input tokens. `reuseReason` names the first difference or transport condition. Planned request metrics omit provider call IDs. Use the [transport report](scripts/desktop-bench/hands-free/README.md#compare-transport-and-prompt-caching) for per-request counts, timings and the opt-in idle reconnect test.
+- On a hands-free `model.request`, `socketReused` means an existing WebSocket was open. `incremental` means Tomo sent only new input with a previous response ID. A full request on the same socket can still have cached input tokens. `reuseReason` names the first difference or transport condition. Planned request metrics omit provider call IDs.
 - For planned computer calls, match `computer.validation` by run, attempt, turn, instruction version, request and call ID. A rejection gives a category and, when known, the one-based input number, action kind and zero-based schema path such as `actions[0].from_y`. Invalid JSON or tool order can prevent action identification. Use this event to count rejections. A tool denial can also mean missing permission. Acceptance can precede a failed check or uncertain delivery.
 - Check `desktop.action` and its version against the current instructions. A dispatch with no outcome might have landed partially. `sent` gives no proof of the requested effect. Inspect the actual canvas.
 - Compare `listen.pause`, task events and `run.stop` for the interruption source. During a drag, `desktop.release` reports native mouse-up submission or failure. Its optional `nativeStopToReleaseMs` starts when the helper detects cancellation. It excludes recognition and host-to-helper delay. Windows can report takeover after releasing. `desktop.closed` measures helper shutdown separately. Missing release evidence leaves delivery unknown.
 
-After a diagnostics-enabled launch, run `bun scripts/desktop-bench/hands-free/pilot.ts --validation "/path/to/events.jsonl"` locally with the printed log path. The [scoring guide](scripts/desktop-bench/hands-free/README.md#measure-validation-recovery) explains the denominators, interrupted attempts and missing data. Compare the time to generate rejected proposals with the delay from first rejection to acceptance. These intervals can overlap. Judge visible completion separately. With `--no-diagnostics`, feedback still works and no log is available to score.
+Compare the time to generate rejected proposals with the delay from first rejection to acceptance. These intervals can overlap. Judge visible completion separately. With `--no-diagnostics`, feedback still works and no log is available to score.
 
 ### Enable ElevenLabs push-to-talk
 
@@ -462,7 +462,7 @@ bun test
 
 The tests use scripted provider responses, local fixtures and temporary directories. No API key or desktop session is required. [The driver test](test/driver.test.ts) shows the retained pieces working together.
 
-When Windows PowerShell is available, the [Windows tests](test/windows.test.ts) compile the desktop helper and exercise it with simulated input and accessibility controls. On macOS, the [Mac tests](test/macos.test.ts) compile and run the Swift helper’s self-test for decoding, scaling, input permissions and simulated update timing. Neither test suite controls the live desktop. With Swift available, `bun test test/macos-fields.test.ts` also exercises the Swift resolver against synthetic controls on Linux or macOS. Run `bun scripts/desktop-bench/fields/run.ts` for the original comparison and `bun scripts/desktop-bench/fields/recovery.ts` to measure each improvement and the combination.
+When Windows PowerShell is available, the [Windows tests](test/windows.test.ts) compile the desktop helper and exercise it with simulated input and accessibility controls. On macOS, the [Mac tests](test/macos.test.ts) compile and run the Swift helper’s self-test for decoding, scaling, input permissions and simulated update timing. Neither test suite controls the live desktop. With Swift available, `bun test test/macos-fields.test.ts` also exercises the Swift resolver against synthetic controls on Linux or macOS.
 
 ## Runtime components
 

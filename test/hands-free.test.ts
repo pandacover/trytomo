@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
 import { readdirSync } from 'node:fs'
-import { schedule, score } from '../scripts/desktop-bench/hands-free/pilot'
 import { createDiagnostics, type Diagnostics } from '../src/main/computer/diagnostics'
 import type { Desktop } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
@@ -740,27 +739,22 @@ test('native release telemetry never completes a drag or authorizes another inpu
   } finally { await desktop.close() }
 })
 
-test('matched pilot alternates both orders and scores correct visible edits apart from scripted dispatches', async () => {
-  const trials = schedule()
-  expect(trials).toHaveLength(36)
-  expect(trials.slice(0, 4).map(t => t.prompt)).toEqual(['baseline', 'example', 'example', 'baseline'])
+test('new speech replaces pending input with both separate and paired plans', async () => {
   const original = process.env.TOMO_PLAN_PROMPT
   try {
-    // Deliberately give the scripted provider separate and paired responses.
-    // This tests achievable call counts, not a prediction about model behavior.
-    for (const trial of trials.slice(0, 6)) {
-      process.env.TOMO_PLAN_PROMPT = trial.prompt
-      const log = await createDiagnostics(trial.platform, tempDir())
+    for (const prompt of ['baseline', 'example']) for (const scenario of ['addition', 'correction', 'burst']) {
+      process.env.TOMO_PLAN_PROMPT = prompt
+      const log = await createDiagnostics('windows', tempDir())
       const old = Promise.withResolvers<Response>()
-      const correction = trial.scenario !== 'addition'
-      const addition = trial.scenario !== 'correction'
+      const correction = scenario !== 'addition'
+      const addition = scenario !== 'correction'
       const first = step('first', correction ? 'red box' : 'blue box')
       const steps = addition ? [first, step('second', 'square')] : [first]
       const changes = [correction ? 'red box' : 'blue box', ...(addition ? ['square'] : [])]
       const responses: Responder[] = [() => old.promise]
       for (const [version, mark] of changes.entries()) {
         const plan = steps.map((s, i) => i < version ? { ...s, status: 'done' } : s)
-        if (trial.prompt === 'example') responses.push(decision(version, plan, type(mark)))
+        if (prompt === 'example') responses.push(decision(version, plan, type(mark)))
         else responses.push(call(planName, { version, steps: plan }), call(computer, { actions: [type(mark)] }))
       }
       responses.push(text('Done'))
@@ -773,34 +767,12 @@ test('matched pilot alternates both orders and scores correct visible edits apar
       old.resolve(decision(0, [first], type('obsolete')))
       await f.settled()
       expect(f.input).toEqual(changes)
-      expect(f.requests[0]!.body.instructions.includes('Example only.')).toBe(trial.prompt === 'example')
+      expect(f.requests[0]!.body.instructions.includes('Example only.')).toBe(prompt === 'example')
       expect(f.requests[0]!.body.instructions).toContain('Draw one stroke per decision')
       expect(JSON.stringify(f.requests.at(-1)!.body.input)).toContain(f.image())
       f.pill.endListening()
       await log.flush()
-      trial.log = log.directory + '/events.jsonl'
-      trial.verified = true
-      // No stopwatch measurement for synthetic speech or visible changes.
     }
-    expect(await score(trials)).toMatchObject([
-      { prompt: 'baseline', trials: 3, verified: 3, requests: 16, discarded: 3, paired: 0, standalone: 5,
-        matchedEdits: 0, medianEditMs: null, tokensPerVerified: 5600 },
-      { prompt: 'example', trials: 3, verified: 3, requests: 11, discarded: 3, paired: 5, standalone: 0,
-        matchedEdits: 0, medianEditMs: null, tokensPerVerified: 3850 }
-    ])
-    const [a, b, c] = trials
-    a!.editMs = 1000
-    b!.editMs = 900
-    c!.editMs = 100
-    expect(await score(trials)).toMatchObject([
-      { matchedEdits: 1, medianEditMs: 1000 }, { matchedEdits: 1, medianEditMs: 900 }
-    ])
-    trials[6]!.verified = false
-    expect((await score(trials)).find(row => row.prompt === trials[6]!.prompt)).toMatchObject({
-      trials: 4, failed: 1, missingLogs: 1, tokensPerVerified: null
-    })
-    a!.log = b!.log
-    await expect(score(trials)).rejects.toThrow('Mismatched')
   } finally {
     if (original === undefined) delete process.env.TOMO_PLAN_PROMPT
     else process.env.TOMO_PLAN_PROMPT = original

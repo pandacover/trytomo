@@ -1,6 +1,5 @@
 import { expect, test } from 'bun:test'
 import { readdirSync } from 'node:fs'
-import { scoreTransport, scoreValidation } from '../scripts/desktop-bench/hands-free/pilot'
 import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { createComputerTask, type ComputerTaskRequest } from '../src/main/computer/run'
 import type { Action } from '../src/main/computer/desktop'
@@ -49,7 +48,7 @@ async function runLogged(f: ReturnType<typeof fixture>) {
   const path = log.directory + '/events.jsonl'
   const contents = await Bun.file(path).text()
   const rows = contents.trim().split('\n').map(line => JSON.parse(line))
-  return { snapshot, rows, validation: rows.filter(row => row.event === 'computer.validation'), score: await scoreValidation(path) }
+  return { snapshot, rows, validation: rows.filter(row => row.event === 'computer.validation') }
 }
 
 test('planned task options override launch flags across attempts and leave ordinary tasks unchanged', async () => {
@@ -165,10 +164,13 @@ test('transport measurements stay local and opting into reconnect never enables 
     const logged = fixture(call(look, {}, 'private-call-id'), text('Finished'))
     const { rows } = await runLogged(logged)
     expect(rows.find(r => r.event === 'run.start').reconnectIdle).toBe(true)
-    const report = await scoreTransport(logged.request.diagnostics!.directory + '/events.jsonl')
-    expect(report).toMatchObject({ requests: 2, incremental: 0, inputTokens: 2000, cachedTokens: 400 })
-    expect(report.details.map(r => r.payloadBytes)).toEqual(logged.requests.map(r => Buffer.byteLength(JSON.stringify(r.body))))
-    expect(JSON.stringify(report)).not.toMatch(/private-call-id|Draw one line|Finished/)
+    const requests = rows.filter(row => row.event === 'model.request')
+    const ends = rows.filter(row => row.event === 'model.end')
+    expect(requests).toMatchObject(logged.requests.map(({ body }) => ({
+      incremental: false, payloadBytes: Buffer.byteLength(JSON.stringify(body))
+    })))
+    expect(ends).toMatchObject(Array(2).fill({ usage: { inputTokens: 1000, cachedTokens: 200 } }))
+    expect(JSON.stringify([requests, ends])).not.toMatch(/Draw one line|Finished/)
   } finally {
     if (state === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = state
@@ -242,7 +244,7 @@ test('malformed JSON in a paired action keeps a valid plan and supplies a skippe
   }))
   const f = fixture(sse([{ type: 'response.completed', response: { id: 'bad', status: 'completed', output } }]),
     call(computer, { actions: [draw] }, 'corrected'), text('Finished'))
-  const { snapshot, validation, rows, score } = await runLogged(f)
+  const { snapshot, validation, rows } = await runLogged(f)
   expect(snapshot).toMatchObject({ plan: { version: 1, steps }, progress: [{ stepId: 'line', outcome: 'sent' }] })
   expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
   const history = f.requests[1]!.body.input
@@ -251,7 +253,6 @@ test('malformed JSON in a paired action keeps a valid plan and supplies a skippe
     { callId: 'candidate', status: 'rejected', category: expect.stringMatching(/json/i) },
     { callId: 'corrected', status: 'accepted' }
   ])
-  expect(score).toMatchObject({ evaluated: 2, rejected: 1, acceptedNextDecision: 1, recovered: 1 })
   expect(JSON.stringify([history, rows])).not.toContain('private')
 })
 
@@ -275,7 +276,7 @@ test('successive validation failures give local feedback and only the corrected 
   const f = fixture(calls([plan(), missingStart]),
     call(computer, { actions: [tab, { kind: 'click', x: 3, y: 2, button: 'privateButton' }] }, 'again'),
     call(computer, { actions: [drag] }, 'corrected'), text('Checking'))
-  const { snapshot, validation, rows, score } = await runLogged(f)
+  const { snapshot, validation, rows } = await runLogged(f)
   expect(f.requests).toHaveLength(4)
   const first = f.requests[1]!.body.input.at(-1).output
   expect(first).toMatch(/Input 1 \(drag\).*from_y.*start.*end/i)
@@ -295,11 +296,6 @@ test('successive validation failures give local feedback and only the corrected 
       actionIndex: 2, kind: 'click', path: 'actions[1].button' },
     { run: 1, turn: 3, request: 3, callId: 'corrected', status: 'accepted' }
   ])
-  expect(score).toMatchObject({
-    evaluated: 3, rejected: 2, acceptedNextDecision: 1, repeated: 1, bursts: 1, recovered: 1,
-    knownRecoveryMs: validation[2].elapsedMs - validation[0].elapsedMs,
-    knownGenerationMs: rows.filter(r => r.event === 'model.end' && r.turn <= 2).reduce((ms, r) => ms + r.durationMs, 0)
-  })
 })
 
 test('untrusted kinds, keys, tokens, plan goals and valid prefixes stay out of feedback, history and diagnostics', async () => {
@@ -328,7 +324,7 @@ test('guidance during correction discards the obsolete fix and requires a new ob
     return call(computer, { actions: [drag] }, 'obsolete')
   }, call(computer, { actions: [drag] }, 'oldPlan'),
     calls([plan(1), { ...input({ ...drag, x: 5 }), id: 'revised' }]), text('Checking'))
-  const { snapshot, rows, validation, score } = await runLogged(f)
+  const { snapshot, rows, validation } = await runLogged(f)
   expect(f.requests).toHaveLength(5)
   expect(f.requests[1]!.body.input.at(-1).output).toContain('from_y')
   const refreshed = f.requests[2]!.body.input.findLast((item: { role?: string }) => item.role === 'user')
@@ -337,7 +333,6 @@ test('guidance during correction discards the obsolete fix and requires a new ob
   expect(f.requests[3]!.body.input.at(-1).output).toContain('update_plan')
   expect(rows.find(row => row.event === 'model.discard')).toMatchObject({ turn: 2 })
   expect(validation.map(v => v.callId)).toEqual(['candidate', 'revised'])
-  expect(score).toMatchObject({ superseded: 1, recovered: 0 })
   expect(f.actions).toEqual([{ kind: 'look_at_screen' }, { kind: 'look_at_screen' }, { ...drag, x: 5 }, { kind: 'look_at_screen' }])
   expect(snapshot.progress).toMatchObject([{ kind: 'drag', outcome: 'sent', planVersion: 2, version: 2 }])
 })
@@ -347,15 +342,13 @@ test('pause during recovery leaves the rejection unresolved even after a fresh a
     f.task.pause()
     return call(computer, { actions: [drag] }, 'obsolete')
   }, calls([plan(1), { ...input(drag), id: 'resumed' }]), text('Checking'))
-  const { snapshot, score } = await runLogged(f)
+  const { snapshot, validation } = await runLogged(f)
   expect(snapshot).toMatchObject({ status: 'paused', progress: [] })
   expect(f.actions).toEqual([{ kind: 'look_at_screen' }])
-  expect(score).toMatchObject({ rejected: 1, interrupted: 1, recovered: 0 })
+  expect(validation).toMatchObject([{ status: 'rejected', attempt: 1 }])
   const resumed = await f.task.resume(f.request)
   expect(resumed.progress).toMatchObject([{ attempt: 2, kind: 'drag', outcome: 'sent', planVersion: 2 }])
   expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'look_at_screen', 'drag', 'look_at_screen'])
-  const combined = await scoreValidation(f.request.diagnostics!.directory + '/events.jsonl')
-  expect(combined).toMatchObject({ evaluated: 2, rejected: 1, interrupted: 1, recovered: 0 })
 })
 
 test('permission loss and a failed intermediate check are distinct from validation failures', async () => {
@@ -382,14 +375,14 @@ test('permission loss and a failed intermediate check are distinct from validati
 test('invalid order rejects both computer calls once per decision and preserves a valid leading plan', async () => {
   const f = fixture(calls([plan(), input(draw), { ...input(drag), id: 'extra' }]),
     call(computer, { actions: [drag] }, 'corrected'), text('Checking'))
-  const { snapshot, validation, score } = await runLogged(f)
+  const { snapshot, validation } = await runLogged(f)
   expect(validation).toMatchObject([
     { status: 'rejected', callId: 'candidate', category: 'tool_order' },
     { status: 'rejected', callId: 'extra', category: 'tool_order' },
     { status: 'accepted', callId: 'corrected' }
   ])
   expect(f.requests[1]!.body.input.at(-1).output).toMatch(/No inputs sent.*one computer call/)
-  expect(score).toMatchObject({ rejected: 2, rejectedDecisions: 1, acceptedNextDecision: 1 })
+  expect(validation.map(v => v.turn)).toEqual([1, 1, 2])
   expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'drag', 'look_at_screen'])
   expect(snapshot.plan?.version).toBe(1)
 })
@@ -407,9 +400,9 @@ test('a failed dispatch after correction stays uncertain and cannot expose a pri
     }
     return desktop
   }
-  const { snapshot, rows, score } = await runLogged(f)
+  const { snapshot, rows, validation } = await runLogged(f)
   expect(snapshot.progress).toMatchObject([{ kind: 'drag', outcome: 'dispatched' }])
-  expect(score).toMatchObject({ evaluated: 2, rejected: 1, acceptedNextDecision: 1 })
+  expect(validation.map(v => v.status)).toEqual(['rejected', 'accepted'])
   const receipt = JSON.stringify(f.requests[2]!.body.input.at(-1).output)
   expect(receipt).toContain('partial')
   expect(receipt).not.toContain('No inputs sent')
@@ -451,10 +444,10 @@ test('malformed computer envelopes keep only the valid plan, mask nested values 
     { actions: [{ kind: 'type_text', text: 'privateText', expect: { focused: true } }, { ...draw, mode: 'privateMode' }] }
   ].map((computer, version) => call(update, { ...plan(version).args, computer })),
   call(computer, batch), text('Checking'))
-  const { snapshot, rows, score } = await runLogged(f)
+  const { snapshot, rows, validation } = await runLogged(f)
   expect(snapshot).toMatchObject({ plan: { version: 5 }, progress: [{ planVersion: 5, stepId: 'line' }] })
   expect(f.actions.map(a => a.kind)).toEqual(['look_at_screen', 'pointer_path', 'look_at_screen'])
-  expect(score).toMatchObject({ evaluated: 6, rejected: 5, recovered: 1 })
+  expect(validation.map(v => v.status)).toEqual([...Array(5).fill('rejected'), 'accepted'])
   expect(JSON.stringify([rows, f.requests])).not.toMatch(/private(String|Key|Text|Mode)/)
   for (const { body } of f.requests.slice(1, 6)) expect(body.input.at(-1).output).toContain('No inputs sent')
 })

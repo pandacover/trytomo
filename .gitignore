@@ -11,3 +11,15 @@ site/build/
 !.env.example
 *.p12
 chat-v2-signing.password
+
+# Local benchmarks and experiments
+/scripts/*-bench/
+/scripts/*-benchmark/
+/scripts/experiments/
+/experiments/
+/test/*-pilot.test.ts
+/test/*-eval.test.ts
+/test/destination.test.ts
+/test/destination-guard.test.ts
+/test/optimistic.test.ts
+/test/optimistic-policy.test.ts

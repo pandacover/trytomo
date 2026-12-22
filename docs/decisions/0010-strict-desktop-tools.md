@@ -21,7 +21,7 @@ Request [strict function calling](https://developers.openai.com/api/docs/guides/
 
 The provider constrains structure. The host still checks values, current instructions, permissions, plan freshness, verification and interruption before continuing input. Correct structure cannot establish that a target is safe or a result is correct. Explicit nulls increase the size of detailed checks. No model, scheduling, permission or planning default changed.
 
-WSL [HTTP tests](../../test/desktop-strict.test.ts) validate the serialized schemas independently with Ajv and exercise decoding against simulated desktops. [Loopback WebSocket tests](../../test/context-reuse.test.ts) check nested and standalone actions, masking and recovery. The [current council controls and pinned replay](../../scripts/desktop-bench/council/README.md) passed offline, including the historical checksum and report comparison.
+WSL [HTTP tests](../../test/desktop-strict.test.ts) validate the serialized schemas independently with Ajv and exercise decoding against simulated desktops. [Loopback WebSocket tests](../../test/context-reuse.test.ts) check nested and standalone actions, masking and recovery. The [current council controls and pinned replay](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/council/README.md) passed offline, including the historical checksum and report comparison.
 
 Windows Bun also passed 35 offline checks against the WSL source across the strict tool, minimal computer, minimal runtime and council product tests.
 
@@ -40,4 +40,4 @@ Every completion echoed `strict: true` for every advertised tool, including the 
 
 ### Luna Medium comparison
 
-The [live pilot](../../scripts/desktop-bench/strict/README.md#live-luna-medium-pilot) stopped after the first baseline drawing on `a3be159`. All four computer proposals passed validation. The task returned DONE with an exact image after seven drags, including one prohibited retrace. The trajectory check caught a failure that final pixels alone could not reveal. No strict trial ran, leaving the comparative effect unmeasured.
+The [live pilot](https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/strict/README.md#live-luna-medium-pilot) stopped after the first baseline drawing on `a3be159`. All four computer proposals passed validation. The task returned DONE with an exact image after seven drags, including one prohibited retrace. The trajectory check caught a failure that final pixels alone could not reveal. No strict trial ran, leaving the comparative effect unmeasured.
