@@ -134,22 +134,29 @@ export const IMAGE_OMITTED = '[screenshot omitted — taken earlier]'
 export const hasImage = (i: Item) => i.type === 'function_call_output' && Array.isArray(i.output) && (i.output as Item[]).some((p) => p.type === 'input_image')
 
 // Remove old screenshots in batches to keep the prompt prefix cacheable. Preserve originals for export.
-export const withRecentImages = (items: Item[], keep = KEEP_IMAGES): Item[] => {
+export const withRecentImages = (items: Item[], keep = KEEP_IMAGES, userImages?: ReadonlySet<Item>): Item[] => {
+  // A user observation can move to a matching tool receipt during compaction.
+  // It still sits outside the rolling window of tool screenshots.
+  const counts = (part: Item) => part.type === 'input_image' && !userImages?.has(part)
   const at: number[] = []
-  for (let n = 0; n < items.length; n++) if (hasImage(items[n]!)) at.push(n)
+  for (const [n, item] of items.entries()) {
+    if (item.type === 'function_call_output' && Array.isArray(item.output) && item.output.some(counts)) at.push(n)
+  }
   const drop = Math.floor((at.length - keep) / keep) * keep
   if (drop <= 0) return items
   const out = items.slice()
   for (let n = 0; n < drop; n++) {
     const i = at[n]!
     const parts = items[i]!.output as Item[]
-    out[i] = { ...items[i]!, output: parts.map((p) => (p.type === 'input_image' ? { type: 'input_text', text: IMAGE_OMITTED } : p)) }
+    out[i] = { ...items[i]!, output: parts.map((p) => (counts(p) ? { type: 'input_text', text: IMAGE_OMITTED } : p)) }
   }
   return out
 }
 
 // Repair missing tool results and skip orphan outputs before replaying the session.
-export const inputOf = (chain: Entry[]): Item[] => {
+// A request may compact this list before the image cutoff. Its items still
+// belong to the journal and may be part of a live WebSocket prefix.
+export const inputOf = (chain: Entry[], compact?: (context: Item[], userImages: Set<Item>) => void): Item[] => {
   const started = new Set<string>()
   const outputs = new Set<string>()
   for (const e of chain) {
@@ -175,7 +182,10 @@ export const inputOf = (chain: Entry[]): Item[] => {
       outputs.add(id)
     }
   }
-  return withRecentImages(out)
+  if (!compact) return withRecentImages(out)
+  const userImages = new Set<Item>()
+  compact(out, userImages)
+  return withRecentImages(out, KEEP_IMAGES, userImages)
 }
 
 export const TURNS_LEFT_OUT = "Earlier turns of this conversation were left out here to fit the model's context window."

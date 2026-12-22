@@ -231,6 +231,10 @@ export interface Options {
   reconnectIdle?: boolean
   /** Refresh task context during or between serial decisions in a transient query. */
   steering?: {
+    /** Replace a revoked decision immediately on an independent connection. */
+    concurrent?: boolean
+    /** The model is deciding. Always cleared before any tool runs. */
+    onDecision?(active: boolean): void
     /** One call per decision, with executor receipts in place of proposed arguments. */
     minimal?: boolean
     takeEvidence?(): string

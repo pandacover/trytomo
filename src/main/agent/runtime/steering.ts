@@ -1,9 +1,32 @@
-// A steer queues input on this socket. Only a new response.created commits
-// it. Keep the predecessor's terminal for accounting, never for execution.
 import type { ClientOptions, ResponseEvent } from './client'
+import type { Options } from './types'
 
 type Item = Record<string, unknown>
 const invalid = () => new Error('The steering continuation could not be verified.')
+
+// A replacement needs the observation, but Stop and takeover must not wait
+// for a stalled capture. Keep observing late failures after cancellation.
+async function waitForCapture<T>(capture: Promise<T>, signal: AbortSignal): Promise<T> {
+  const stopped = Promise.withResolvers<never>()
+  const cancel = () => stopped.reject(signal.reason)
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    if (signal.aborted) cancel()
+    const result = await Promise.race([capture, stopped.promise])
+    signal.throwIfAborted()
+    return result
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+
+export async function refreshDecision(steering: NonNullable<Options['steering']>, signal: AbortSignal) {
+  // Let queued contributions finish this turn before starting a capture.
+  // The host snapshots all instructions and recaptures on a version change.
+  await new Promise<void>(resolve => setImmediate(resolve))
+  signal.throwIfAborted()
+  return waitForCapture(steering.refresh(), signal)
+}
 
 function callIds(calls: Item[]) {
   const ids = new Set<string>()
@@ -14,6 +37,8 @@ function callIds(calls: Item[]) {
   return ids
 }
 
+// A steer queues input on this socket. Only a new response.created commits
+// it. Keep the predecessor's terminal for accounting, never for execution.
 export async function* steerResponses(
   frames: AsyncIterable<ResponseEvent>, socket: WebSocket, body: Item, o: ClientOptions, abort: AbortController
 ): AsyncGenerator<ResponseEvent> {
@@ -44,7 +69,7 @@ export async function* steerResponses(
     if (!required?.size || returned || accepted.size !== sent) return
     const input = Array.from(required, call_id => ({
       type: 'function_call_output', call_id,
-      output: 'Skipped because the user updated the instructions. This call was not executed.'
+      output: 'Skipped because the decision was superseded. This call was not executed.'
     }))
     beforeSend!()
     send({ ...body, type: 'response.create', store: false, previous_response_id: parent, input })
@@ -80,16 +105,7 @@ export async function* steerResponses(
     if (!capture) return
     const active = capture
     capture = undefined
-    o.signal.throwIfAborted()
-    const stopped = Promise.withResolvers<void>()
-    const cancel = () => stopped.resolve()
-    o.signal.addEventListener('abort', cancel, { once: true })
-    try {
-      await Promise.race([active, stopped.promise])
-      o.signal.throwIfAborted()
-    } finally {
-      o.signal.removeEventListener('abort', cancel)
-    }
+    await waitForCapture(active, o.signal)
   }
   function stop() {
     revision.removeEventListener('abort', wake)

@@ -123,6 +123,12 @@ export class Task {
     this.state.instructions.push({ version: this.version, kind: 'guidance', text })
   }
 
+  /** Revoke the outstanding decision without changing user intent or executor evidence. */
+  sceneChanged() {
+    this.requireRunning()
+    this.change('running')
+  }
+
   pause() {
     if (this.status !== 'waiting' && !(this.steeringMode && (this.status === 'ready' || this.status === 'returned'))) this.requireRunning()
     this.change('paused')
@@ -198,6 +204,8 @@ export class Task {
   /** The active response already has every instruction through this version. */
   guidanceSince(version: number): string {
     const updates = this.state.instructions.filter(item => item.version > version)
+    if (!updates.length)
+      return 'The observed desktop changed. No new user instruction. Reconcile the latest view with confirmed instructions and prior execution evidence before acting.'
     return `Confirmed user updates in order. Keep compatible work and replace conflicting instructions. Recheck the current screenshot before acting.
 ${JSON.stringify(updates)}`
   }

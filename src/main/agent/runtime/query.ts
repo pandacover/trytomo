@@ -9,6 +9,8 @@ import { fieldHistory, minimalHistory, receipt, validDecisionItem } from './mini
 import { toolLogInput } from './toolLog'
 import { approvalRequest, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, createResponseStream, Superseded, waitForRetry, streamResponse, type ClientOptions, type ResponseEvent } from './client'
+import { compactDesktopContext, EARLIER_OBSERVATION } from './desktopContext'
+import { refreshDecision } from './steering'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
 import { modelEfforts, supportedEffort } from '@shared/models'
@@ -296,35 +298,6 @@ const blocksOfMcp = (r: CallToolResult): ContentBlock[] =>
 const outputOf = (blocks: ContentBlock[]): string | Item[] =>
   blocks.every((b) => b.type === 'text') ? textOf(blocks) : inputParts(blocks, 'tool')
 
-// A desktop refresh includes all confirmed instructions and a new capture.
-// Compact only the transient request, after normal screenshot eviction. Keep
-// distinct earlier views and all tool receipts, including uncertain delivery.
-function compactRefresh(context: Item[]) {
-  const latest = context.findLastIndex(item => item.role === 'user')
-  if (latest < 1) return
-  const parts = context[latest]!.content
-  if (!Array.isArray(parts)) return
-  const current = parts.find(p => p.type === 'input_image')
-  if (!current?.image_url) return
-  for (let i = 0; i < latest; i++) {
-    const item = context[i]!
-    const key = item.role === 'user' ? 'content' : item.type === 'function_call_output' ? 'output' : null
-    if (!key) continue
-    const prior = item[key]
-    if (!Array.isArray(prior)) continue
-    const index = prior.findIndex(p => p.type === 'input_image' && p.image_url === current.image_url)
-    if (index < 0) continue
-    if (latest === 1 && key === 'content' && prior.every((part, n) => n === index || part.type === 'input_text')) {
-      // A superseded first decision left no work between snapshots.
-      context.shift()
-      return
-    }
-    context[i] = { ...item, [key]: prior.with(index, {
-      type: 'input_text', text: '[Earlier screenshot identical to the refreshed user view below.]'
-    }) }
-  }
-}
-
 const parseArgs = (raw: unknown): Record<string, unknown> => {
   if (typeof raw === 'string') {
     try {
@@ -410,7 +383,8 @@ interface CallOutcome {
 export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): Query => {
   const out = new Channel<SDKMessage>()
   const minimal = o.steering?.minimal === true
-  const bufferReply = minimal || !!o.steering?.prepareSteer
+  const concurrent = o.steering?.concurrent === true
+  const bufferReply = minimal || concurrent || !!o.steering?.prepareSteer
   let nextField: Item | undefined
   let unsent: PreparedSteer | undefined
   const userAbort = o.abortController ?? new AbortController()
@@ -471,7 +445,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       if (o.steering?.prepareSteer && entry && previous && Array.isArray(previous.content) &&
           previous.content.some(part => part.type === 'input_image')) {
         // The socket may still compare against the original item by reference.
-        const content = [{ type: 'input_text', text: 'Earlier observation before the latest instructions.' },
+        const content = [{ type: 'input_text', text: EARLIER_OBSERVATION },
           ...previous.content.filter(part => part.type === 'input_image')]
         chain[0] = { ...entry, items: [{ ...previous, content }] }
       }
@@ -536,7 +510,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       ...extra
     })
     const obsolete = () => {
-      skip = 'New instructions arrived. Reconcile before continuing.'
+      skip = 'The decision was superseded. Reconcile before continuing.'
       return finish([{ type: 'text', text: `Skipped without running. ${skip}` }], true)
     }
     if (o.steering?.changed() || step.signal.aborted) return obsolete()
@@ -732,8 +706,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const modelCall = async (contextRefreshed: boolean, total: CallUsage, continued: (version: number) => void): Promise<CallResult> => {
     // Keep the accepted plan separate from masked proposals. Identify its
     // position by object identity even when fitting drops earlier turns.
-    const context = inputOf(chain)
-    if (o.steering && !persist) compactRefresh(context)
+    const context = inputOf(chain, o.steering && !persist ? compactDesktopContext : undefined)
     if (nextField && context.at(-1)?.call_id === nextField.call_id) context[context.length - 1] = nextField
     nextField = undefined
     const plan = !minimal && o.steering?.workingPlan?.()
@@ -786,7 +759,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     // The wire cursor advances on send. Host authority stays revoked until
     // the stream finishes with the corresponding successor. A failed steer
     // therefore follows the ordinary full refresh path, even after acceptance.
-    const prepare = o.steering?.prepareSteer
+    const prepare = concurrent ? undefined : o.steering?.prepareSteer
     const steer = prepare && version !== undefined ? async () => {
       // A second correction can finish capture as the parent gives way
       // to its successor. The unsent delta still starts at the same cursor.
@@ -829,6 +802,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           fetch: o.fetch,
           clientApp: o.clientApp,
           ...lifetime,
+          concurrent,
           steer,
           onSteer: phase => o.onDiagnostic?.({
             event: 'model.steer', phase, ...(phase === 'sent' && { version: staged?.version })
@@ -883,7 +857,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         pending = ''
         break
       } catch (err) {
-        endRequest(step.signal.aborted ? 'aborted' : 'failed')
+        endRequest(step.signal.aborted || (concurrent && err instanceof Superseded) ? 'aborted' : 'failed')
         if (step.signal.aborted || err instanceof Superseded) throw err
         const contextError = err instanceof ApiError && err.kind === 'invalid_request' && tooLong(err)
         // Permanent errors (especially authentication and billing) remain actionable.
@@ -1113,8 +1087,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         // That image is still usable after a fresh scope and version check.
         const ready = unsent
         unsent = undefined
-        const content = ready && !ready.invalidated.aborted && ready.commit()
-          ? ready.snapshot : await o.steering.refresh()
+        const content = concurrent ? await refreshDecision(o.steering, step.signal)
+          : ready && !ready.invalidated.aborted && ready.commit() ? ready.snapshot : await o.steering.refresh()
         contextRefreshed = true
         freshResult = false
         step.signal.throwIfAborted()
@@ -1126,6 +1100,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       o.onDiagnostic?.({ event: 'model.start', turn: turns, version: o.steering?.version?.() })
       let call: CallResult
       try {
+        o.steering?.onDecision?.(true)
         call = await modelCall(contextRefreshed, usage, version => {
           lastText = ''
           freshResult = false
@@ -1145,6 +1120,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         o.onDiagnostic?.({ event: 'model.error', kind, status: e instanceof ApiError ? e.status : null })
         const detail = e instanceof ApiError ? 'The model request failed.' : 'The model returned an invalid response.'
         return await failedCall(minimal ? detail : (e as Error)?.message ?? String(e), kind)
+      } finally {
+        o.steering?.onDecision?.(false)
       }
       // An obsolete reply cannot finish this turn, ask a question or supply
       // calls. Charge its usage but leave it out of the next request.
@@ -1245,6 +1222,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const main = async () => {
     try {
       if (setupError) throw setupError
+      if (concurrent && connection && o.credentials && !o.fetch) {
+        step.signal.addEventListener('abort', connection.close, { once: true })
+        connection.prewarm({
+          concurrent, credentials: o.credentials, baseURL: o.baseURL || undefined,
+          clientApp: o.clientApp, signal: step.signal
+        })
+      }
       if (o.loadEfforts && !step.signal.aborted) {
         // The catalog request is shared. Stop this worker without cancelling another worker's lookup.
         const stopped = Promise.withResolvers<undefined>()
@@ -1285,6 +1269,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const shutdown = () =>
     (shut ??= (async () => {
       closed = true
+      if (connection) step.signal.removeEventListener('abort', connection.close)
       connection?.close()
       userAbort.signal.removeEventListener('abort', onAbort)
       await Promise.allSettled(servers.map((s) => s.ready.then(() => s.close())))

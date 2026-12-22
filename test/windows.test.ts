@@ -241,6 +241,8 @@ function windowsProvider() {
         ExpectClick(0, 0, true);
         ExpectClick(959, 539, true);
         changedPixel = new Point(959, 539);
+        Dispatch(new Action { kind = "look_at_screen", passive = true });
+        ExpectClick(10, 20, true);
         ExpectClick(959, 539, false);
         changedPixel = new Point(6, 16);
         ExpectClick(10, 20, false);
@@ -731,6 +733,7 @@ function windowsProvider() {
         // Keep traversing after a unique-looking hit. Include protected and
         // disabled duplicates. Reject inaccessible siblings and cutoffs.
         Field(inspect, "ready");
+        Dispatch(new Action { kind = "look_at_screen", passive = true });
         other.Name = "Search";
         other.IsEnabled = false;
         other.IsPassword = true;
@@ -1095,7 +1098,7 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows readiness, verification, fiel
     Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing,System.Windows.Forms,System.Web.Extensions,UIAutomationClient,UIAutomationTypes,WindowsBase
     [Fixture.TomoDesktop]::Test()
   `], {
-    env, encoding: 'utf8', timeout: 15_000,
+    env, windowsHide: true, encoding: 'utf8', timeout: 15_000,
     input: Buffer.from(`${source}\nnamespace Fixture {\n${fixture}\n}`).toString('base64') + '\n'
   })
   expect(result.stderr).toBe('')

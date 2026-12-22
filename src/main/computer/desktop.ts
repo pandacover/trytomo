@@ -3,7 +3,8 @@ import type { FieldRequest, FieldResult } from './fields'
 import type { PointerPath } from './paths'
 
 export type Action =
-  | { kind: 'look_at_screen'; for_field?: boolean; checkClicks?: boolean }
+  /** Passive samples are host-only. Preserve the model's coordinate, click and field references. */
+  | { kind: 'look_at_screen'; for_field?: boolean; checkClicks?: boolean; passive?: boolean }
   | { kind: 'move_mouse'; x: number; y: number }
   | { kind: 'click'; x: number; y: number; button: 'left' | 'right' | 'middle'; count: number }
   | { kind: 'type_text'; text: string }

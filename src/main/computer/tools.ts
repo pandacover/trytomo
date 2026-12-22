@@ -19,6 +19,9 @@ export type DesktopOperation = Action['kind'] | FieldRequest['kind']
 
 export interface ExecutionChecks {
   initialFrame?: Pick<Frame, 'width' | 'height'>
+  /** Let a passive read finish before any operation on the serial desktop. */
+  beforeTool?(): Promise<void>
+  onFrame?(frame: Frame): void
   onRefresh?(replace: (frame: Pick<Frame, 'width' | 'height'>) => void): void
   /** Enables local click checks. Yield if a fresh decision also cannot establish the target. */
   onUnstableClick?(): void
@@ -205,6 +208,7 @@ export const computerTools = (
     }
     checkAccess('look_at_screen')
     if (!result) throw new Error('No screenshot returned.')
+    checks?.onFrame?.(result)
     const { width, height, mimeType, data } = result
     frame = { width, height }
     return { content: [
@@ -549,6 +553,7 @@ export const computerTools = (
     server: createSdkMcpServer({ name: 'computer', preload: names, tools, strict: true }),
     canUseTool: async (name, input, stop, toolUseID) => {
       const toolName = names.find(n => name === `mcp__computer__${n}`)
+      if (toolName && checks?.beforeTool) await checks.beforeTool()
       if (!toolName || signal.aborted || stop.aborted || !allowed(toolName)) {
         binding = undefined
         return { behavior: 'deny', message: 'Desktop permission unavailable.' }

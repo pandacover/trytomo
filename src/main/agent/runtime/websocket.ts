@@ -1,3 +1,93 @@
+// One current connection and one input-free spare. During handover the
+// previous generation may briefly overlap, but can never be promoted again.
+export class ResponseSockets {
+  current?: WebSocket
+  #spare?: WebSocket
+  #obsolete?: WebSocket
+  #open?: () => WebSocket
+  #timeoutMs = 0
+  #timers = new WeakMap<WebSocket, ReturnType<typeof setTimeout>>()
+
+  // Don't wait for a peer to acknowledge close on an obsolete generation.
+  #retire(socket?: WebSocket) {
+    if (!socket) return
+    clearTimeout(this.#timers.get(socket))
+    if (socket.readyState === WebSocket.CLOSED) return
+    if (socket.terminate) socket.terminate()
+    else socket.close()
+  }
+
+  #expire(socket: WebSocket) {
+    clearTimeout(this.#timers.get(socket))
+    const timer = setTimeout(() => this.#retire(socket), this.#timeoutMs)
+    this.#timers.set(socket, timer)
+    const clear = () => clearTimeout(timer)
+    if (socket.readyState === WebSocket.CONNECTING) socket.addEventListener('open', clear, { once: true })
+    socket.addEventListener('close', clear, { once: true })
+  }
+
+  connect(url: string, headers: Record<string, string>, concurrent: boolean, timeoutMs: number) {
+    if (this.current) return this.current
+    if (!concurrent) {
+      this.current = new WebSocket(url, { headers })
+      return this.current
+    }
+    this.#timeoutMs = timeoutMs
+    this.#open = () => {
+      const socket = new WebSocket(url, { headers })
+      // A prewarmed socket can be connecting before exchange owns its timeout.
+      this.#expire(socket)
+      return socket
+    }
+    this.current = this.#open()
+    this.#warm()
+    return this.current
+  }
+
+  #warm() {
+    // A failed speculative upgrade must not interrupt the active request.
+    try { this.#spare = this.#open?.() } catch { this.#spare = undefined }
+  }
+
+  replace() {
+    this.#retire(this.#obsolete)
+    this.#obsolete = this.current
+    // Limit overlap even when observation or the replacement stalls.
+    if (this.#obsolete) this.#expire(this.#obsolete)
+    this.current = this.#spare
+    this.#spare = undefined
+    if (this.current && this.current.readyState >= WebSocket.CLOSING) {
+      this.#retire(this.current)
+      this.current = undefined
+    }
+    // Start the next handshake during refresh, even before the successor
+    // sends a request. A cold reconnect opens its own spare in connect().
+    if (this.current) this.#warm()
+  }
+
+  // The first event proves the request reached the server. Retry a dropped
+  // spare once per request, never in an error or close handler.
+  ready() {
+    if (!this.#open) return
+    this.#retire(this.#obsolete)
+    this.#obsolete = undefined
+    if (this.#spare && this.#spare.readyState < WebSocket.CLOSING) return
+    this.#retire(this.#spare)
+    this.#warm()
+  }
+
+  close() {
+    this.#open = undefined
+    this.#retire(this.#obsolete)
+    this.#retire(this.#spare)
+    if (this.current) {
+      clearTimeout(this.#timers.get(this.current))
+      this.current.close()
+    }
+    this.#obsolete = this.#spare = this.current = undefined
+  }
+}
+
 // One in-flight response per socket. Leave the connection open between requests.
 export async function* exchange(
   socket: WebSocket, payload: string, signal: AbortSignal, connectMs: number, idleMs: number,
@@ -18,6 +108,7 @@ export async function* exchange(
         controller.error(error)
       }
       abort = () => fail(signal.reason)
+      if (signal.aborted) return abort()
       signal.addEventListener('abort', abort, { once: true })
       const arm = (ms: number) => {
         clearTimeout(timer)

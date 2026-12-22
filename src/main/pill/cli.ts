@@ -32,6 +32,9 @@ commands open indexed apps directly, including typed and confirmed commands.
 This can open an app before you correct or cancel. Requires Moonshine and --allow.
 Run scripts/moonshine/setup.py first. Selecting a backend alone leaves voice off.
 Hands-free includes silence and submits recognized turns automatically.
+Set TOMO_CONCURRENT=1 to replace outdated requests on a second connection.
+TOMO_CONTINUOUS_OBSERVATION=1 samples the screen during hands-free decisions
+and can send a fresh screenshot when the view changes.
 Right-click for voice review or Quit, or press Ctrl+C here. See README for setup.`
 
 // Windows Electron can print a blank line before main runs and expose stdin
@@ -298,6 +301,10 @@ async function main() {
   try { electron = require(join(gui, 'node_modules/electron')) }
   catch { throw new Error('Install the pill first with bun install --cwd gui --frozen-lockfile.') }
   console.log(help)
+  if (process.env.TOMO_CONTINUOUS_OBSERVATION === '1')
+    console.log('Screen sampling enabled during hands-free decisions.')
+  if (process.env.TOMO_CONCURRENT === '1')
+    console.log('Concurrent replacement enabled. Discarded requests may still count toward usage.')
   const stop = new AbortController()
   const abort = () => stop.abort()
   process.on('SIGINT', abort)

@@ -1,6 +1,6 @@
 // Retry connection failures here. Once streaming starts, query.ts handles continuation.
 import { isDeepStrictEqual } from 'node:util'
-import { exchange } from './websocket'
+import { exchange, ResponseSockets } from './websocket'
 import { steerResponses } from './steering'
 import type { Credentials, FetchFn, RequestReuse, SDKAssistantMessageError } from './types'
 import { ChatGptAuthError } from './chatgpt'
@@ -24,6 +24,8 @@ export interface ClientOptions {
   signal: AbortSignal
   /** Revokes unsent requests and retries. Also wakes steering on an active socket. */
   superseded?: AbortSignal
+  /** Stop reading a sent decision as soon as its authority is revoked. */
+  concurrent?: boolean
   /** Stage a new user message. Sending advances only the delta cursor, never dispatch authority. */
   steer?: () => Promise<{
     input: Record<string, unknown>[]
@@ -225,7 +227,7 @@ interface Opened {
 
 // Each attempt has its own timeout controller so a retry can reuse the parent signal.
 type HttpReason = 'http' | 'http-fallback' | 'previous-not-found' | 'idle-fallback'
-const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason: HttpReason): Promise<Opened> => {
+const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason: HttpReason, signal: AbortSignal): Promise<Opened> => {
   let started = performance.now()
   const f = o.fetch ?? fetch
   const url = apiBaseURL(o.baseURL) + '/responses'
@@ -239,10 +241,10 @@ const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason
     let failure: ApiError
     const request = new AbortController()
     const onAbort = () => request.abort()
-    o.signal.addEventListener('abort', onAbort, { once: true })
+    signal.addEventListener('abort', onAbort, { once: true })
     let timedOut = false
     const timer = setTimeout(() => ((timedOut = true), request.abort()), waitMs)
-    const close = () => (o.signal.removeEventListener('abort', onAbort), request.abort())
+    const close = () => (signal.removeEventListener('abort', onAbort), request.abort())
     let token = ''
     try {
       token = await bearer(o.credentials)
@@ -314,12 +316,19 @@ const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason
 }
 
 export async function* streamResponse(body: Record<string, unknown>, o: ClientOptions, reason: HttpReason = 'http'): AsyncGenerator<ResponseEvent> {
-  const opened = await open({ ...body, stream: true, store: false }, o, reason)
+  const signal = o.concurrent && o.superseded ? AbortSignal.any([o.signal, o.superseded]) : o.signal
+  let opened: Opened | undefined
   try {
+    opened = await open({ ...body, stream: true, store: false }, o, reason, signal)
     o.onOpen?.()
-    yield* events(sseEvents(opened.body, o.signal, o.idleTimeoutMs ?? idleTimeoutMs()))
+    yield* events(sseEvents(opened.body, signal, o.idleTimeoutMs ?? idleTimeoutMs()))
+  } catch (error) {
+    // Revocation cancels I/O. A definitive account or billing error that
+    // reached us concurrently still applies to the next decision.
+    if (signal.aborted && !(error instanceof ApiError && !error.retryable)) checkCurrent(o)
+    throw error
   } finally {
-    opened.close()
+    opened?.close()
   }
 }
 
@@ -371,17 +380,32 @@ function mismatch(a: Item, b: Item, plan: boolean): RequestReuse['reuseReason'] 
   return 'history-changed'
 }
 
-/** One query owns the connection, its authentication and its last completed response. */
+/** Only the current socket may inherit its last completed response. */
 export function createResponseStream() {
-  let socket: WebSocket | undefined
+  const sockets = new ResponseSockets()
+  let warming: Promise<WebSocket> | undefined
   let previous: Prefix | undefined
   let noPrefix: RequestReuse['reuseReason'] = 'initial'
   let http = false
   const close = () => {
     previous = undefined
-    socket?.close()
-    socket = undefined
+    sockets.close()
     http = true
+  }
+  async function connect(o: ClientOptions) {
+    const token = await bearer(o.credentials)
+    checkCurrent(o)
+    if (http) throw abortError()
+    const url = apiBaseURL(o.baseURL).replace(/^http/, 'ws') + '/responses'
+    return sockets.connect(url, authHeaders(token, o.clientApp), !!o.concurrent, o.headersTimeoutMs ?? 12_000)
+  }
+  // Overlap handshakes with prompt and tool setup. No input or inference
+  // until the normal request path has checked the decision's authority.
+  function prewarm(o: ClientOptions) {
+    if (!o.concurrent || o.fetch || http || warming || sockets.current || o.signal.aborted) return
+    warming = connect(o)
+    // The first request handles authentication errors and fallback normally.
+    void warming.catch(() => {})
   }
 
   const stream: typeof streamResponse = async function* (body, o) {
@@ -390,12 +414,13 @@ export function createResponseStream() {
     const started = performance.now()
     // Only replace a connection already known to be lost before the next
     // decision. Never resend an in-flight request or carry a response ID across.
-    const idleClosed = socket?.readyState === WebSocket.CLOSED || socket?.readyState === WebSocket.CLOSING
+    const idleClosed = sockets.current?.readyState === WebSocket.CLOSED || sockets.current?.readyState === WebSocket.CLOSING
     if (o.reconnectIdle && idleClosed) {
-      socket = previous = undefined
+      sockets.close()
+      warming = previous = undefined
       noPrefix = 'idle-reconnect'
     }
-    const socketReused = socket?.readyState === WebSocket.OPEN
+    const socketReused = sockets.current?.readyState === WebSocket.OPEN
     const full = body.input as Item[]
     const prefixItems = previous?.prefix.length ?? 0
     let reuseReason = noPrefix
@@ -414,20 +439,20 @@ export function createResponseStream() {
     } else if (previous) reuseReason = 'no-new-input'
     const input = prior ? full.slice(prior.prefix.length) : full
     const payload = JSON.stringify({ ...body, type: 'response.create', store: false, input, previous_response_id: prior?.id })
+    let sent = false
     let emitted = false
     let reusable = false
     let sawOutputItem = false
     let fallback: HttpReason = idleClosed && !o.reconnectIdle ? 'idle-fallback' : 'http-fallback'
     try {
-      if (!socket) {
-        const token = await bearer(o.credentials)
-        checkCurrent(o)
-        const url = apiBaseURL(o.baseURL).replace(/^http/, 'ws')
-        socket = new WebSocket(url + '/responses', { headers: authHeaders(token, o.clientApp) })
-      }
-      const steering = o.steer && o.superseded && /^gpt-6(?:[.-]|$)/.test(String(body.model))
+      const pending = warming
+      warming = undefined
+      const socket = sockets.current ?? await (pending ?? connect(o))
+      checkCurrent(o)
+      const steering = !o.concurrent && o.steer && o.superseded && /^gpt-6(?:[.-]|$)/.test(String(body.model))
         ? new AbortController() : undefined
-      const signal = steering ? AbortSignal.any([o.signal, steering.signal]) : o.signal
+      const revoked = o.concurrent ? o.superseded : steering?.signal
+      const signal = revoked ? AbortSignal.any([o.signal, revoked]) : o.signal
       const frames = exchange(socket, payload, signal, o.headersTimeoutMs ?? 12_000, o.idleTimeoutMs ?? idleTimeoutMs(),
         () => {
           checkCurrent(o)
@@ -436,10 +461,14 @@ export function createResponseStream() {
             prepareMs: Math.round(performance.now() - started), socketReused
           })
           checkCurrent(o)
+          sent = true
         })
       const source = steering ? steerResponses(frames, socket, body, o, steering) : frames
       for await (const e of events(source)) {
-        if (!emitted) o.onOpen?.()
+        if (!emitted) {
+          sockets.ready()
+          o.onOpen?.()
+        }
         emitted = true
         if (e.type === 'response.output_item.done') sawOutputItem = true
         if (e.type === 'response.completed' || e.type === 'response.incomplete') {
@@ -460,15 +489,27 @@ export function createResponseStream() {
       return
     } catch (error) {
       if (o.signal.aborted) throw abortError()
-      if (error instanceof Superseded) {
-        // A revision before send leaves no in-flight response to drain.
-        reusable = !emitted
-        throw error
-      }
       const signIn = signInFailure(error)
       if (signIn) throw signIn
       if (error instanceof ApiError && error.code === 'subscription_sharing_invalid_user') {
         if (o.credentials.kind === 'chatgpt') o.credentials.invalidate?.()
+        throw error
+      }
+      if (o.concurrent && o.superseded?.aborted && (!(error instanceof ApiError) ||
+          error.retryable || error.kind === 'invalid_request')) {
+        // The detached reader cannot return output, usage or a prefix. Let
+        // the fresh request reach the peer before retiring the old socket.
+        if (sent) {
+          previous = undefined
+          noPrefix = 'superseded'
+          sockets.replace()
+        }
+        reusable = true
+        throw new Superseded()
+      }
+      if (error instanceof Superseded) {
+        // A revision before send leaves no in-flight response to drain.
+        reusable = !emitted
         throw error
       }
       // A failed continuation leaves server-side context uncertain. Start
@@ -487,5 +528,5 @@ export function createResponseStream() {
     o.onRetry?.(1, 'WebSocket unavailable. Retrying over HTTP with full context.', 'fallback')
     yield* streamResponse(body, o, fallback)
   }
-  return { stream, close }
+  return { stream, close, prewarm }
 }

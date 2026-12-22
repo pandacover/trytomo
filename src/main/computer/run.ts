@@ -8,6 +8,7 @@ import type { ComputerAuth } from './auth'
 import type { Desktop, Frame } from './desktop'
 import { message, type Diagnostics } from './diagnostics'
 import { computerTools, type DesktopOperation, type Permissions } from './tools'
+import { createVisualSteering } from './visual-steering'
 
 export const COMPUTER_MODEL = 'gpt-6.1-terra'
 export const COMPUTER_EFFORT = 'medium'
@@ -34,6 +35,9 @@ export interface ComputerTaskRequest extends Omit<ComputerRequest, 'instruction'
 interface Steering {
   task: Task
   readonly checkClicks: boolean
+  readonly concurrent: boolean
+  readonly continuousObservation: boolean
+  sceneChanged(): void
   readonly planAction: boolean
   readonly planReply: boolean
   readonly strokeBatch: boolean
@@ -53,6 +57,10 @@ export interface ComputerTaskOptions {
   planning?: boolean
   /** Opt in to an on-demand local check before steered clicks. */
   checkClicks?: boolean
+  /** Replace superseded model requests during live steering. */
+  concurrent?: boolean
+  /** During model decisions only, compare authorized screenshots locally. */
+  continuousObservation?: boolean
   /** Planned tasks only. Explicit values override launch flags for the lifetime of the task. */
   planAction?: boolean
   planReply?: boolean
@@ -65,12 +73,24 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
     throw new Error('Unknown desktop steering mode.')
   const task = new Task(instruction, options.desktopMode ?? options.planning)
   const checkClicks = !!task.steeringMode && (options.checkClicks ?? process.env.TOMO_CHECK_CLICKS === '1')
+  const concurrent = !!task.steeringMode && (options.concurrent ?? process.env.TOMO_CONCURRENT === '1')
+  const continuousObservation = !!task.steeringMode && (options.continuousObservation ?? process.env.TOMO_CONTINUOUS_OBSERVATION === '1')
   const planAction = task.planning && (options.planAction ?? process.env.TOMO_PLAN_ACTION === '1')
   const planReply = task.planning && (options.planReply ?? process.env.TOMO_PLAN_REPLY === '1')
   const strokeBatch = task.steeringMode === 'minimal' || task.planning && (options.strokeBatch ?? process.env.TOMO_STROKE_BATCH === '1')
   let current: AbortController | undefined
   let revision = new AbortController()
   let diagnostics: Diagnostics | undefined
+  function invalidate(update: { source: 'visual' } | { source: 'guidance'; text: string }) {
+    const previous = task.version
+    if (update.source === 'visual') task.sceneChanged()
+    else task.guide(update.text)
+    const old = revision
+    revision = new AbortController()
+    diagnostics?.record({ event: 'decision.invalidate', source: update.source, previous, version: task.version })
+    // Wake the transport or retry wait without aborting the desktop.
+    old.abort()
+  }
   const pause = () => {
     task.pause()
     current?.abort()
@@ -102,6 +122,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
         try {
           const steering: Steering = {
             task, checkClicks, planAction, planReply, strokeBatch, continuing, version: task.version, checkTarget: request.checkTarget, pause,
+            concurrent, continuousObservation, sceneChanged: () => invalidate({ source: 'visual' }),
             invalidated: () => revision.signal,
             ask(question, choices) {
               reply.signal.throwIfAborted()
@@ -146,13 +167,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
     // revision in flight, otherwise the query refreshes at its next boundary.
     enqueue(text: string) {
       if (!task.steeringMode || task.status !== 'running') throw new Error('No active steering session.')
-      const previous = task.version
-      task.guide(text)
-      diagnostics?.record({ event: 'decision.invalidate', previous, version: task.version })
-      // Wake the transport or retry wait without aborting the desktop.
-      const old = revision
-      revision = new AbortController()
-      old.abort()
+      invalidate({ source: 'guidance', text })
     },
     guide(text: string) {
       task.guide(text)
@@ -187,7 +202,8 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const reconnectIdle = !!steering?.task.steeringMode && process.env.TOMO_WS_RECONNECT_IDLE === '1'
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
-    ...(steering?.task.steeringMode && { desktopMode: steering.task.steeringMode, checkClicks: steering.checkClicks, reconnectIdle, strokeBatch: steering.strokeBatch }),
+    ...(steering?.task.steeringMode && { desktopMode: steering.task.steeringMode, checkClicks: steering.checkClicks,
+      reconnectIdle, strokeBatch: steering.strokeBatch, concurrent: steering.concurrent, continuousObservation: steering.continuousObservation }),
     ...(task?.plan && { planPrompt: example ? 'example' : 'baseline',
       planAction: steering?.planAction, planReply: steering?.planReply }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
@@ -261,10 +277,11 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const checkClicks = live?.checkClicks && request.permissions.input
   const planned = live?.task.planning ? live : undefined
   const minimal = live?.task.steeringMode === 'minimal'
+  const visual = live?.continuousObservation ? createVisualSteering(desktop, signal, check, live) : undefined
   const changed = () => !!live && (live.task.status !== 'running' || live.task.version !== live.version)
   function checkDecision() {
     check()
-    if (changed()) throw new Error('Instructions changed. Reconcile the latest request before continuing.')
+    if (changed()) throw new Error('Decision superseded. Reconcile the latest request and view before continuing.')
   }
   let initialFrame: Pick<Frame, 'width' | 'height'> | undefined
   let replaceFrame: ((frame: Pick<Frame, 'width' | 'height'>) => void) | undefined
@@ -289,12 +306,15 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   // Taking a screenshot must never make the outstanding response current.
   // Bind the version and field/click references only for the new decision.
   async function prepare(current: Steering, afterVersion?: number) {
+    // Coalesce any further changes while the last passive read is finishing.
+    if (visual) await visual.beforeTool()
     for (;;) {
       const version = current.task.version
       const invalidated = current.invalidated()
       const frame = await observe(version)
       signal.throwIfAborted()
       if (version !== current.task.version) continue
+      visual?.onFrame(frame)
       const observation = pixels(frame)
       const snapshot: PromptBlock[] = [{ type: 'text', text: current.task.prompt(false) }, ...observation]
       const input: PromptBlock[] = afterVersion === undefined ? snapshot
@@ -329,6 +349,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   let recorded = live?.task.progressCount ?? 0
   const updates = live && {
     changed, minimal,
+    concurrent: live.concurrent, onDecision: visual?.onDecision,
     beforeRequest: check,
     planAction: live.planAction,
     canReply: live.planReply ? (revision: Record<string, unknown>) => finalRevision(live.task, revision) : undefined,
@@ -348,6 +369,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {
       initialFrame, minimal, changed, checkAccess: checkDecision, strokeBatch: live?.strokeBatch,
+      beforeTool: visual?.beforeTool, onFrame: visual?.onFrame,
       onUnstableClick: checkClicks ? () => {
         checkDecision()
         steering.ask('I couldn’t confirm the click target twice. What should I do next?')
@@ -407,5 +429,5 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     checkpoint() {},
     step: async () => {},
     attach: async () => {}
-  }, signal)
+  }, signal).finally(() => visual?.stop())
 }

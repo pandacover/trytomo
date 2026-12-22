@@ -25,7 +25,7 @@ public static class TomoDesktop
         public Expectation expect;
         public string baseline, stroke;
         public PointerPath[] paths;
-        public bool reportRelease, checkClicks;
+        public bool reportRelease, checkClicks, passive;
     }
 
     public class PointerPath { public Sample[] points; }
@@ -299,6 +299,16 @@ public static class TomoDesktop
 
     static object Dispatch(Action action)
     {
+        if (action.kind == "look_at_screen" && action.passive) {
+            stop.Token.ThrowIfCancellationRequested();
+            if (pillPid > 0) ExcludePill(GetForegroundWindow());
+            // A local read must not rebind pixels or consume a field token.
+            // The serial worker owns both geometry values throughout capture.
+            var originalScreen = screen;
+            var originalSize = frameSize;
+            try { return new { frame = Capture(false) }; }
+            finally { screen = originalScreen; frameSize = originalSize; }
+        }
         var binding = fieldBinding;
         fieldBinding = null;
         if (pillPid > 0) ExcludePill(GetForegroundWindow());

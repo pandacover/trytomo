@@ -40,7 +40,7 @@ struct Action: Decodable {
     let expect: Expectation?
     let baseline, stroke: String?
     let application, window, name, section, expected_value, token: String?
-    let for_field, reportRelease, checkClicks: Bool?
+    let for_field, reportRelease, checkClicks, passive: Bool?
 }
 
 typealias Object = [String: Any]
@@ -1297,7 +1297,30 @@ final class Desktop {
     let fields = FieldResolver()
     init(input: Bool) { self.input = input }
 
+    private func screenshot(_ a: Action) throws -> Object {
+        let passive = a.passive == true
+        let id = CGMainDisplayID()
+        // A passive sample never binds a window or changes a click reference.
+        let trackWindow = !passive && (input || (a.for_field == true && AXIsProcessTrusted()))
+        let current = Frame(screen: CGDisplayBounds(id), id: id, window: trackWindow ? try? frontWindow() : nil)
+        guard #available(macOS 14.0, *) else { throw Failure("Screen capture requires macOS 14 or newer.") }
+        let shot = try capture(current)
+        guard let data = NSBitmapImageRep(cgImage: shot).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+        else { throw Failure("Could not encode the screenshot.") }
+        if !passive {
+            if input && a.checkClicks == true { clickReference = shot }
+            frame = current
+        }
+        let image: Object = ["width": current.width, "height": current.height,
+                             "mimeType": "image/jpeg", "data": data.base64EncodedString()]
+        return ["frame": image]
+    }
+
     func perform(_ a: Action) throws -> Object {
+        if a.kind == "look_at_screen" && a.passive == true {
+            try checkStop()
+            return try screenshot(a)
+        }
         let previousFrame = strokeFrame
         if a.kind != "waitForUpdate" && a.kind != "verify" { strokeFrame = nil }
         if a.kind == "inspect_field" || a.kind == "inspect_field_at" || a.kind == "write_field" {
@@ -1317,20 +1340,7 @@ final class Desktop {
         if a.kind == "look_at_screen" {
             clickReference = nil
             verifier.reset()
-            let id = CGMainDisplayID()
-            // Input already needs the window for path checks. In observation
-            // mode only a requested field inspection needs that same guard.
-            let trackWindow = input || (a.for_field == true && AXIsProcessTrusted())
-            let current = Frame(screen: CGDisplayBounds(id), id: id, window: trackWindow ? try? frontWindow() : nil)
-            guard #available(macOS 14.0, *) else { throw Failure("Screen capture requires macOS 14 or newer.") }
-            let shot = try capture(current)
-            guard let data = NSBitmapImageRep(cgImage: shot).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
-            else { throw Failure("Could not encode the screenshot.") }
-            if input && a.checkClicks == true { clickReference = shot }
-            frame = current
-            let image: Object = ["width": current.width, "height": current.height,
-                                 "mimeType": "image/jpeg", "data": data.base64EncodedString()]
-            return ["frame": image]
+            return try screenshot(a)
         }
         guard input else { throw Failure("Input permission unavailable.") }
         if a.kind == "check_click" {

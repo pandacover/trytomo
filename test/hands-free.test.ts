@@ -8,6 +8,7 @@ import { Voice, type Recognize, type VoiceBackend } from '../src/main/pill/voice
 import { fakeApi, call, calls, text, textEvents, type Responder } from './fakeResponses'
 import { useTempDirs } from './kit'
 import { withResponsesSocket } from './loopback'
+import { screen } from './visual-screen'
 
 const { tempDir } = useTempDirs('tomo-listening-')
 async function until(predicate: () => boolean) {
@@ -44,6 +45,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
     afterCapture: (): void | Promise<void> => {},
     checkClick: async (_x: number, _y: number, _signal: AbortSignal) => true,
     view: () => image(),
+    size: { width: 100, height: 100 },
     close: async () => {}
   }
   const voice: Voice = new Voice((callback, continuous) => {
@@ -83,7 +85,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
               if (action.checkClicks) events.push('click reference')
               const data = control.view()
               await control.afterCapture()
-              return { width: 100, height: 100, mimeType: 'image/png', data }
+              return { ...control.size, mimeType: 'image/png', data }
             }
             if (action.kind === 'click') return void input.push('click ' + action.x)
             if (action.kind === 'pointer_path') {
@@ -780,6 +782,67 @@ async function withClickChecks(run: () => Promise<void>) {
 }
 
 const clickAt = (x: number) => ({ kind: 'click', x, y: 20, button: null, count: null, expect: null })
+
+for (const minimal of [false, true]) {
+  test(`${minimal ? 'minimal' : 'planned'} pill replaces a decision on visual change, then coalesces speech before dispatch`, async () => {
+    const flags = ['TOMO_DESKTOP_MODE', 'TOMO_CONCURRENT', 'TOMO_CONTINUOUS_OBSERVATION']
+    const saved = flags.map(key => process.env[key])
+    const f = fixture()
+    f.control.websocket = true
+    const original = screen(10)
+    const changed = screen(310)
+    const selected = screen(310, false, 210)
+    f.control.size = { width: original.width, height: original.height }
+    const wire: Record<string, any>[] = []
+    const guidance = ['Use the new position', 'Select it just once']
+    f.control.view = () => (f.input.length ? selected : wire.length ? changed : original).data
+    try {
+      process.env.TOMO_DESKTOP_MODE = minimal ? 'minimal' : 'planned'
+      process.env.TOMO_CONCURRENT = process.env.TOMO_CONTINUOUS_OBSERVATION = '1'
+      await withResponsesSocket((send, body) => {
+        const turn = wire.push(body)
+        if (turn > 3) return textEvents(['Selected']).forEach(send)
+        const id = 'decision' + turn
+        send({ type: 'response.created', response: { id } })
+        // Leave both obsolete responses open. Neither can be needed for progress.
+        if (turn === 1) return
+        if (turn === 2) {
+          f.emit('partial', 'unconfirmed')
+          for (const phrase of guidance) f.say(phrase)
+          return
+        }
+        const batch = { actions: [{ ...clickAt(332), y: 172 }] }
+        const output = [{ type: 'function_call', name: computer, call_id: 'click',
+          arguments: JSON.stringify(minimal ? { batch } : batch), status: 'completed' }]
+        if (!minimal) output.unshift({ type: 'function_call', name: planName, call_id: 'plan',
+          arguments: JSON.stringify({ version: 0, steps: [step('select', 'Select the blue control')] }), status: 'completed' })
+        send({ type: 'response.completed', response: { id, output } })
+      }, async () => {
+        f.pill.listen()
+        f.say('Select the blue control')
+        await f.settled()
+        expect(wire.map(body => body.type)).toEqual(Array(4).fill('response.create'))
+        expect(JSON.stringify(wire[0]!.input)).toContain(original.data)
+        expect(JSON.stringify(wire[1]!.input)).toContain(changed.data)
+        const corrected = JSON.stringify(wire[2]!.input)
+        expect(corrected.split(changed.data)).toHaveLength(2)
+        for (const phrase of guidance) expect(corrected.split(phrase)).toHaveLength(2)
+        expect(JSON.stringify(wire)).not.toContain('unconfirmed')
+        expect(f.input).toEqual(['click 332'])
+        expect(JSON.stringify(wire[3]!.input)).toContain(selected.data)
+        expect(f.pill.snapshot?.instructions.map(i => i.text)).toEqual(['Select the blue control', ...guidance])
+        expect(f.pill.snapshot?.progress.map(p => p.outcome)).toEqual(['sent'])
+        expect(f.state.reply).toBe('Selected')
+      })
+    } finally {
+      flags.forEach((key, i) => {
+        if (saved[i] === undefined) delete process.env[key]
+        else process.env[key] = saved[i]
+      })
+      await f.pill.close()
+    }
+  })
+}
 
 for (const minimal of [false, true]) {
   test(`${minimal ? 'minimal' : 'planned'} pill steers consecutive decisions across a delivered click`, async () => {
