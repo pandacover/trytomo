@@ -20,10 +20,13 @@ export type DesktopOperation = Action['kind'] | FieldRequest['kind']
 export interface ExecutionChecks {
   initialFrame?: Pick<Frame, 'width' | 'height'>
   onRefresh?(replace: (frame: Pick<Frame, 'width' | 'height'>) => void): void
+  /** Enables local click checks. Yield if a fresh decision also cannot establish the target. */
+  onUnstableClick?(): void
   onInvalidateField?(clear: () => void): void
   minimal?: boolean
   strokeBatch?: boolean
   checkPlan?(): void
+  changed?(): boolean
   checkAccess(): void
   /** Only fixed codes. A dispatch without a result may have partially succeeded. */
   record(kind: DesktopOperation, outcome: 'dispatched' | 'sent' | Verification['outcome'] | FieldResult['status'],
@@ -134,6 +137,7 @@ export const computerTools = (
   const steered = planning || minimal
   const strokeBatch = minimal || (planning && checks.strokeBatch === true)
   let frame = checks?.initialFrame
+  let clickWithheld = false
   // Desktop calls are dispatched serially after permission checks.
   let permittedCallId: string | undefined
   let binding: string | undefined
@@ -141,6 +145,7 @@ export const computerTools = (
   checks?.onRefresh?.(current => {
     binding = undefined
     frame = current
+    clickWithheld = false
   })
   const fieldSchemas = new Map<string, z.ZodType>([
     ['inspect_field', inspectField], ['inspect_field_at', inspectFieldAt], ['write_field', writeField]
@@ -174,9 +179,10 @@ export const computerTools = (
     checkAccess(tool)
     if (!checks) return
     checks.checkPlan?.()
+    clickWithheld = false
     checks.record(kind, 'dispatched')
     // Diagnostics hooks can steer synchronously, including during field writes.
-    if (minimal) checkAccess(tool)
+    if (steered) checkAccess(tool)
     else requireAccess(tool)
   }
 
@@ -188,9 +194,10 @@ export const computerTools = (
     checkAccess('look_at_screen')
     let result
     try {
-      result = await desktop.perform(forField
-        ? { kind: 'look_at_screen', for_field: true }
-        : { kind: 'look_at_screen' }, signal)
+      result = await desktop.perform({
+        kind: 'look_at_screen', ...(forField && { for_field: true }),
+        ...(checks?.onUnstableClick && { checkClicks: true })
+      }, signal)
     } catch (error) {
       signal.throwIfAborted()
       if (!minimal) throw error
@@ -207,11 +214,14 @@ export const computerTools = (
   }
 
   async function withScreenshot(result: CallToolResult) {
-    if (!permissions.screenshots) return result
+    // The pending revision supplies a fresh view. A superseded observation
+    // is neither a capture failure nor evidence for the new instruction.
+    if (!permissions.screenshots || checks?.changed?.()) return result
     try {
       result.content.push(...(await capture()).content)
     } catch {
       signal.throwIfAborted()
+      if (checks?.changed?.()) return result
       result.isError = true
       result.content.push({ type: 'text', text: 'Screenshot failed. Look again before retrying any input.' })
     }
@@ -366,6 +376,31 @@ export const computerTools = (
         diagnostics?.record({ event: 'computer.strokes', status: 'accepted', count: actions.length })
       }
       if (callId) diagnostics?.record({ event: 'computer.validation', callId, status: 'accepted' })
+      // Only the first input can be a click. Compare at the last decision
+      // boundary, never in a polling loop or after recording a dispatch.
+      const first = preparedInputs[0]
+      if (checks?.onUnstableClick && first?.kind === 'click') {
+        checkInputAccess()
+        requireAccess('look_at_screen')
+        const started = performance.now()
+        let matches = false
+        try {
+          matches = await desktop.checkClick?.(first.x, first.y, signal) === true
+        } catch {
+          signal.throwIfAborted()
+        }
+        diagnostics?.record({ event: 'desktop.click_check', matches, durationMs: Math.round(performance.now() - started) })
+        checkInputAccess()
+        if (!matches) {
+          frame = undefined
+          if (clickWithheld) checks.onUnstableClick()
+          clickWithheld = true
+          return withScreenshot({
+            content: [{ type: 'text', text: 'Click target changed or could not be checked. No inputs sent. Choose again from the latest screenshot.' }],
+            isError: true, _meta: { 'tomo/replan': true, 'tomo/skipped': true }
+          })
+        }
+      }
     }
     const content: CallToolResult['content'] = []
     const note = (text: string) => content.push({ type: 'text', text })
@@ -389,7 +424,6 @@ export const computerTools = (
         const stroke = !strokes ? undefined : index === 0 ? 'first' : index === plan.length - 1 ? 'last' : 'next'
         report(action.kind)
         beforeInput(action.kind)
-        if (strokes && !minimal) checkInputAccess()
         // Even a failed attempt may have changed the screen.
         frame = undefined
         attempted++

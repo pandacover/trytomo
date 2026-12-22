@@ -25,7 +25,7 @@ public static class TomoDesktop
         public Expectation expect;
         public string baseline, stroke;
         public PointerPath[] paths;
-        public bool reportRelease;
+        public bool reportRelease, checkClicks;
     }
 
     public class PointerPath { public Sample[] points; }
@@ -206,6 +206,7 @@ public static class TomoDesktop
         finally {
             ShutdownStatus("cleanup_start");
             Disarm();
+            ClearClickFrame();
             ShutdownStatus("cleanup_end");
         }
         if (takeover) Console.WriteLine(shortcutTime == null ? "{\"takeover\":true}" :
@@ -213,17 +214,16 @@ public static class TomoDesktop
     }
 
     static Size screen, frameSize;
-    static object Capture()
+    static Bitmap ReadFrame(bool measure)
     {
-        screen = new Size(GetSystemMetrics(0), GetSystemMetrics(1)); // primary display
-        double scale = Math.Min(1, Math.Min(1440.0 / screen.Width, 1080.0 / screen.Height));
-        frameSize = new Size((int)Math.Round(screen.Width * scale), (int)Math.Round(screen.Height * scale));
-        using (var full = new Bitmap(screen.Width, screen.Height))
-        using (var stream = new MemoryStream()) {
+        if (measure) {
+            screen = new Size(GetSystemMetrics(0), GetSystemMetrics(1)); // primary display
+            double scale = Math.Min(1, Math.Min(1440.0 / screen.Width, 1080.0 / screen.Height));
+            frameSize = new Size((int)Math.Round(screen.Width * scale), (int)Math.Round(screen.Height * scale));
+        }
+        using (var full = new Bitmap(screen.Width, screen.Height)) {
             using (var g = Graphics.FromImage(full)) g.CopyFromScreen(0, 0, 0, 0, screen);
-            using (var frame = new Bitmap(full, frameSize)) frame.Save(stream, ImageFormat.Jpeg);
-            return new { width = frameSize.Width, height = frameSize.Height, mimeType = "image/jpeg",
-                         data = Convert.ToBase64String(stream.ToArray()) };
+            return new Bitmap(full, frameSize);
         }
     }
 
@@ -238,6 +238,50 @@ public static class TomoDesktop
     static Target baseline, verifiedTarget;
     static IntPtr frameWindow;
     static WindowRect frameBounds;
+    static Bitmap clickFrame;
+
+    static void ClearClickFrame()
+    {
+        if (clickFrame != null) clickFrame.Dispose();
+        clickFrame = null;
+    }
+
+    static object Capture(bool checkClicks)
+    {
+        using (var stream = new MemoryStream()) {
+            var frame = ReadFrame(true);
+            try {
+                frame.Save(stream, ImageFormat.Jpeg);
+                var data = Convert.ToBase64String(stream.ToArray());
+                if (checkClicks) clickFrame = frame;
+                return new { width = frameSize.Width, height = frameSize.Height, mimeType = "image/jpeg", data };
+            } finally {
+                if (frame != clickFrame) frame.Dispose();
+            }
+        }
+    }
+
+    static bool SameFrameWindow()
+    {
+        WindowRect bounds;
+        return frameWindow != IntPtr.Zero && frameWindow == GetForegroundWindow() &&
+            GetWindowRect(frameWindow, out bounds) && bounds.Equals(frameBounds);
+    }
+
+    static bool ClickMatches(int x, int y)
+    {
+        stop.Token.ThrowIfCancellationRequested();
+        if (clickFrame == null || x < 0 || y < 0 || x >= frameSize.Width || y >= frameSize.Height ||
+            !SameDisplay() || !SameFrameWindow()) return false;
+        // Use the original resize and pixel grid, even at fractional scales.
+        // Compare just the target patch before JPEG loss. No image leaves here.
+        using (var current = ReadFrame(false)) {
+            for (int j = Math.Max(0, y - 4); j < Math.Min(frameSize.Height, y + 4); j++)
+                for (int i = Math.Max(0, x - 4); i < Math.Min(frameSize.Width, x + 4); i++)
+                    if (current.GetPixel(i, j) != clickFrame.GetPixel(i, j)) return false;
+        }
+        return SameDisplay() && SameFrameWindow();
+    }
 
     // Only the optional pill supplies this PID. Check the actual HWND here,
     // since focus can change after the host's handoff check.
@@ -264,7 +308,12 @@ public static class TomoDesktop
             return new { settled = true };
         }
         Disarm();
+        if (action.kind == "check_click") {
+            try { return new { matches = ClickMatches(action.x, action.y) }; }
+            catch (ExternalException) { return new { matches = false }; } // GDI or screen read unavailable
+        }
         if (action.kind == "inspect_field" || action.kind == "inspect_field_at" || action.kind == "write_field") {
+            if (action.kind == "write_field") ClearClickFrame();
             verifiedTarget = baseline = null;
             var report = new FieldReport();
             var status = FieldRequest(action, binding, report);
@@ -276,6 +325,7 @@ public static class TomoDesktop
             ValidatePaths(action.paths, true, true);
             return new { preflighted = true };
         }
+        ClearClickFrame();
         try {
             if (action.kind != "look_at_screen") Arm();
             return new { frame = Perform(action) };
@@ -1051,10 +1101,14 @@ public static class TomoDesktop
         return input;
     }
 
+    static bool SameDisplay()
+    {
+        return screen.Width == GetSystemMetrics(0) && screen.Height == GetSystemMetrics(1);
+    }
+
     static Input Move(int x, int y)
     {
-        if (x < 0 || y < 0 || x >= frameSize.Width || y >= frameSize.Height ||
-            screen.Width != GetSystemMetrics(0) || screen.Height != GetSystemMetrics(1))
+        if (x < 0 || y < 0 || x >= frameSize.Width || y >= frameSize.Height || !SameDisplay())
             throw new Exception("Point outside the current display. Look at the screen again.");
         // MOUSEEVENTF_ABSOLUTE maps the primary display to [0,65536).
         var input = Mouse(0x8001);
@@ -1172,9 +1226,7 @@ public static class TomoDesktop
     static void CheckPathWindow(Input move, bool drag)
     {
         stop.Token.ThrowIfCancellationRequested();
-        WindowRect bounds;
-        if (frameWindow == IntPtr.Zero || frameWindow != GetForegroundWindow() ||
-            !GetWindowRect(frameWindow, out bounds) || !bounds.Equals(frameBounds))
+        if (!SameFrameWindow())
             throw new Exception("The foreground window or its bounds changed since the screenshot.");
         if (drag && GetAncestor(WindowFromPoint(NativePoint(move)), 2) != frameWindow)
             throw new Exception("Another window covers the drag path.");
@@ -1271,7 +1323,7 @@ public static class TomoDesktop
             baseline = null;
             frameWindow = GetForegroundWindow();
             if (!GetWindowRect(frameWindow, out frameBounds)) frameWindow = IntPtr.Zero;
-            return Capture();
+            return Capture(a.checkClicks);
         }
         if (previous != null) Recheck(previous, false);
         baseline = null;

@@ -14,6 +14,82 @@ test.skipIf(process.platform !== 'darwin')('native macOS helper self-test requir
   expect(JSON.parse(result.stdout)).toEqual({ verified: true })
 }, 95_000)
 
+test.skipIf(process.platform !== 'darwin')('the Mac click check compares clipped pixels and rechecks geometry after capture', () => {
+  const output = runSwift(`
+import Foundation
+import CoreGraphics
+func image(_ x: Int, _ y: Int) -> CGImage {
+    var bytes = [UInt8](repeating: 255, count: 20 * 16 * 4)
+    bytes[(20 * y + x) * 4] = 0
+    return CGImage(width: 20, height: 16, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 80,
+                   space: CGColorSpaceCreateDeviceRGB(),
+                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                   provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil,
+                   shouldInterpolate: false, intent: .defaultIntent)!
+}
+enum Change: Error { case window, display }
+var change: Change?
+var captured = false
+struct Frame {
+    func point(_ x: Int, _ y: Int) throws -> CGPoint {
+        if captured && change == .display { throw Change.display }
+        return .zero
+    }
+    func checkWindow() throws { if captured && change == .window { throw Change.window } }
+}
+func checkStop() {}
+func capture(_ frame: Frame) -> CGImage {
+    captured = true
+    return image(19, 15)
+}
+${section('func clickPatch(', '// Field queries')}
+if #available(macOS 14.0, *) {
+    let screen = image(19, 15)
+    precondition(clickPatch(screen, x: 0, y: 0)?.count == 4 * 4 * 4)
+    precondition(clickPatch(screen, x: 19, y: 15)?.count == 5 * 5 * 4)
+    func matches(_ x: Int, _ y: Int) -> Bool? {
+        captured = false
+        return try? checkClick(Frame(), image(x, y), x: 8, y: 5)
+    }
+    precondition(matches(4, 1) == false && matches(11, 8) == false)
+    precondition(matches(3, 1) == true && matches(11, 9) == true)
+    change = .window
+    precondition(matches(19, 15) == nil)
+    change = .display
+    precondition(matches(19, 15) == nil)
+    print("ok")
+}
+`)
+  expect(output).toBe('ok')
+}, 95_000)
+
+test('native click checks send only proposed coordinates and require an explicit match', async () => {
+  const helper = `
+    import { createInterface } from 'node:readline'
+    let reference = false
+    createInterface({ input: process.stdin }).on('line', line => {
+      const a = JSON.parse(line)
+      if (a.input) return console.log('{"ready":true}')
+      if (a.kind === 'look_at_screen') {
+        reference = a.checkClicks === true
+        return console.log('{"frame":{"width":80,"height":60,"mimeType":"image/jpeg","data":"YWJj"}}')
+      }
+      if (a.kind !== 'check_click' || Object.keys(a).length !== 3) return console.log('{"error":"Unexpected command"}')
+      console.log(JSON.stringify({matches: reference && a.x === 10 && a.y === 25}))
+    })`
+  const signal = new AbortController().signal
+  const desktop = await openNative('macos', process.execPath, ['-e', helper], '{"input":true}', () => {})
+  try {
+    await desktop.perform({ kind: 'look_at_screen' }, signal)
+    expect(await desktop.checkClick!(10, 25, signal)).toBeFalse()
+    await desktop.perform({ kind: 'look_at_screen', checkClicks: true }, signal)
+    expect(await desktop.checkClick!(10, 25, signal)).toBeTrue()
+    expect(await desktop.checkClick!(25, 10, signal)).toBeFalse()
+  } finally {
+    await desktop.close()
+  }
+}, 15_000)
+
 test('the Mac helper protocol carries frames and verification and interrupts on takeover', async () => {
   const helper = `
     import { createInterface } from 'node:readline'

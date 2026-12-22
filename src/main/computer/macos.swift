@@ -40,7 +40,7 @@ struct Action: Decodable {
     let expect: Expectation?
     let baseline, stroke: String?
     let application, window, name, section, expected_value, token: String?
-    let for_field, reportRelease: Bool?
+    let for_field, reportRelease, checkClicks: Bool?
 }
 
 typealias Object = [String: Any]
@@ -340,7 +340,7 @@ struct Frame {
 
 // ScreenCaptureKit supplies pixels. Mouse coordinates are display points even on Retina.
 @available(macOS 14.0, *)
-func capture(_ frame: Frame) throws -> Object {
+func capture(_ frame: Frame) throws -> CGImage {
     let done = DispatchSemaphore(value: 0)
     var image: CGImage?
     SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, _ in
@@ -359,10 +359,38 @@ func capture(_ frame: Frame) throws -> Object {
         }
     }
     guard done.wait(timeout: .now() + 10) == .success, let shot = image,
-          shot.width == frame.width, shot.height == frame.height,
-          let data = NSBitmapImageRep(cgImage: shot).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+          shot.width == frame.width, shot.height == frame.height
     else { throw Failure("Could not capture the main display. Check Screen Recording permission.") }
-    return ["width": frame.width, "height": frame.height, "mimeType": "image/jpeg", "data": data.base64EncodedString()]
+    return shot
+}
+
+// Compare the same screenshot pixels before JPEG encoding. A cropped CGImage
+// may share storage with the full image, so render just the clipped patch.
+func clickPatch(_ image: CGImage, x: Int, y: Int) -> Data? {
+    let area = CGRect(x: x - 4, y: y - 4, width: 8, height: 8)
+        .intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    guard let patch = image.cropping(to: area),
+          let context = CGContext(data: nil, width: patch.width, height: patch.height, bitsPerComponent: 8,
+                                  bytesPerRow: patch.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    context.setBlendMode(.copy)
+    context.draw(patch, in: CGRect(origin: .zero, size: area.size))
+    return withExtendedLifetime(context) {
+        context.data.map { Data(bytes: $0, count: patch.width * patch.height * 4) }
+    }
+}
+
+@available(macOS 14.0, *)
+func checkClick(_ frame: Frame, _ original: CGImage, x: Int, y: Int) throws -> Bool {
+    _ = try frame.point(x, y)
+    try frame.checkWindow()
+    try checkStop()
+    let current = try capture(frame)
+    try checkStop()
+    _ = try frame.point(x, y)
+    try frame.checkWindow()
+    guard let expected = clickPatch(original, x: x, y: y) else { return false }
+    return clickPatch(current, x: x, y: y) == expected
 }
 
 // Field queries never export the strings they resolve, including hit-tested
@@ -1262,6 +1290,7 @@ final class Verifier {
 final class Desktop {
     let input: Bool
     var frame: Frame?
+    private var clickReference: CGImage?
     // Keep the original geometry only for the next verified stroke.
     private var strokeFrame: Frame?
     let verifier = Verifier()
@@ -1274,7 +1303,7 @@ final class Desktop {
         if a.kind == "inspect_field" || a.kind == "inspect_field_at" || a.kind == "write_field" {
             updates.disarm()
             verifier.reset()
-            if a.kind == "write_field" { frame = nil }
+            if a.kind == "write_field" { frame = nil; clickReference = nil }
             return fields.perform(a, frame: frame, input: input)
         }
         fields.reset()
@@ -1286,6 +1315,7 @@ final class Desktop {
         updates.disarm()
         try checkStop()
         if a.kind == "look_at_screen" {
+            clickReference = nil
             verifier.reset()
             let id = CGMainDisplayID()
             // Input already needs the window for path checks. In observation
@@ -1293,11 +1323,21 @@ final class Desktop {
             let trackWindow = input || (a.for_field == true && AXIsProcessTrusted())
             let current = Frame(screen: CGDisplayBounds(id), id: id, window: trackWindow ? try? frontWindow() : nil)
             guard #available(macOS 14.0, *) else { throw Failure("Screen capture requires macOS 14 or newer.") }
-            let image = try capture(current)
+            let shot = try capture(current)
+            guard let data = NSBitmapImageRep(cgImage: shot).representation(using: .jpeg, properties: [.compressionFactor: 0.8])
+            else { throw Failure("Could not encode the screenshot.") }
+            if input && a.checkClicks == true { clickReference = shot }
             frame = current
+            let image: Object = ["width": current.width, "height": current.height,
+                                 "mimeType": "image/jpeg", "data": data.base64EncodedString()]
             return ["frame": image]
         }
         guard input else { throw Failure("Input permission unavailable.") }
+        if a.kind == "check_click" {
+            guard #available(macOS 14.0, *), let f = frame, let original = clickReference,
+                  let x = a.x, let y = a.y else { return ["matches": false] }
+            return ["matches": (try? checkClick(f, original, x: x, y: y)) ?? false]
+        }
         if a.kind == "verify", let expected = a.expect { return verifier.verify(expected) }
         if a.kind == "preflight_strokes" {
             guard let f = frame, let paths = a.paths else { throw Failure("Missing drawing target.") }
@@ -1309,6 +1349,7 @@ final class Desktop {
             }
             return ["preflighted": true]
         }
+        clickReference = nil
         let actionFrame: Frame?
         if let stroke = a.stroke {
             guard a.kind == "pointer_path", a.mode == "drag", a.paths?.count == 1 else { throw Failure("Invalid stroke.") }

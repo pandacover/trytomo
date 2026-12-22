@@ -29,10 +29,20 @@ function windowsProvider() {
     static void Disarm() { armed = false; }
     static bool Busy() { return busyChecks-- > 0; }
     static Size screen = new Size(1920, 1080), frameSize = new Size(960, 540);
-    static object Capture() {
-        return new { width = 960, height = 540, mimeType = "image/png", data = "YWJj" };
+    static Point? changedPixel;
+    static int displayDelta, frameReads;
+    static bool switchDuringRead, readUnavailable;
+    static Bitmap ReadFrame(bool measure) {
+        frameReads++;
+        if (readUnavailable) throw new System.ComponentModel.Win32Exception(5);
+        var frame = new Bitmap(frameSize.Width, frameSize.Height);
+        using (var g = Graphics.FromImage(frame)) g.Clear(Color.Black);
+        if (changedPixel.HasValue)
+            frame.SetPixel(changedPixel.Value.X, changedPixel.Value.Y, Color.FromArgb(0, 0, 1));
+        if (switchDuringRead) foreground = new IntPtr(2);
+        return frame;
     }
-    static int GetSystemMetrics(int i) { return i == 0 ? screen.Width : screen.Height; }
+    static int GetSystemMetrics(int i) { return i == 0 ? screen.Width + displayDelta : screen.Height; }
     static IntPtr foreground = new IntPtr(1);
     static IntPtr GetForegroundWindow() { return foreground; }
     static WindowRect bounds = new WindowRect { right = 1500, bottom = 900 };
@@ -214,6 +224,61 @@ function windowsProvider() {
             return;
         }
         throw new Exception("Expected " + action.kind + " to fail with " + reason);
+    }
+    static void ExpectClick(int x, int y, bool matches) {
+        var response = Dispatch(new Action { kind = "check_click", x = x, y = y });
+        if (armed || json.Serialize(response) != json.Serialize(new { matches }))
+            throw new Exception("Unexpected click check at " + x + "," + y);
+        ExpectEvents();
+    }
+    static void TestClicks() {
+        captured = new List<Input>();
+        var look = json.Deserialize<Action>(@"{""kind"":""look_at_screen"",""checkClicks"":true}");
+        Dispatch(new Action { kind = "look_at_screen" });
+        ExpectClick(10, 20, false);
+        Dispatch(look);
+        ExpectClick(10, 20, true);
+        ExpectClick(0, 0, true);
+        ExpectClick(959, 539, true);
+        changedPixel = new Point(959, 539);
+        ExpectClick(959, 539, false);
+        changedPixel = new Point(6, 16);
+        ExpectClick(10, 20, false);
+        ExpectClick(11, 20, true);
+        changedPixel = new Point(13, 23);
+        ExpectClick(10, 20, false);
+        ExpectClick(10, 19, true);
+        Dispatch(look);
+        ExpectClick(10, 20, true);
+        int reads = frameReads;
+        ExpectClick(-1, 20, false);
+        ExpectClick(960, 20, false);
+        displayDelta++;
+        ExpectClick(10, 20, false);
+        displayDelta--;
+        bounds.left++;
+        ExpectClick(10, 20, false);
+        bounds.left--;
+        foreground = new IntPtr(2);
+        ExpectClick(10, 20, false);
+        foreground = new IntPtr(1);
+        if (reads != frameReads) throw new Exception("Captured after geometry or foreground changed");
+        readUnavailable = true;
+        ExpectClick(10, 20, false);
+        readUnavailable = false;
+        switchDuringRead = true;
+        ExpectClick(10, 20, false);
+        switchDuringRead = false;
+        foreground = new IntPtr(1);
+        Dispatch(new Action { kind = "look_at_screen" });
+        ExpectClick(10, 20, false);
+        Dispatch(look);
+        Dispatch(new Action { kind = "click", x = 10, y = 20, count = 1 });
+        ExpectEvents(0x8001, 2, 4);
+        Dispatch(new Action { kind = "waitForUpdate" });
+        ExpectClick(10, 20, false);
+        changedPixel = null;
+        captured = null;
     }
     static void TestStrokes() {
         captured = new List<Input>();
@@ -959,6 +1024,7 @@ function windowsProvider() {
         if (armed || busyChecks != -1) throw new Exception("Missing readiness check");
         TestTransitions();
         TestRecipient();
+        TestClicks();
         TestStrokes();
         TestPaths();
         TestFields();

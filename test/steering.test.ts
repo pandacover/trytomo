@@ -244,8 +244,8 @@ test('minimal resume rechecks authority, refuses stale answers and never grants 
   expect(JSON.stringify(f.requests.at(-1)!.body.input)).toMatch(/Keep the draft.*Yes.*Tool denied/)
 })
 
-test('minimal rechecks the host scope just before sharing a captured image', async () => {
-  const f = setup({ desktopMode: 'minimal' }, text('No access'))
+for (const desktopMode of ['minimal', 'planned'] as const) test(desktopMode + ' rechecks the host scope just before sharing a captured image', async () => {
+  const f = setup({ desktopMode }, text('No access'))
   const state = await f.task.start({
     ...f.request,
     diagnostics: {

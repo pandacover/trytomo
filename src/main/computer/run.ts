@@ -33,6 +33,7 @@ export interface ComputerTaskRequest extends Omit<ComputerRequest, 'instruction'
 
 interface Steering {
   task: Task
+  readonly checkClicks: boolean
   readonly planAction: boolean
   readonly planReply: boolean
   readonly strokeBatch: boolean
@@ -50,6 +51,8 @@ export interface ComputerTaskOptions {
   /** Enable live steering for this task. Takes precedence over the legacy planning switch. */
   desktopMode?: SteeringMode
   planning?: boolean
+  /** Opt in to an on-demand local check before steered clicks. */
+  checkClicks?: boolean
   /** Planned tasks only. Explicit values override launch flags for the lifetime of the task. */
   planAction?: boolean
   planReply?: boolean
@@ -61,6 +64,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
   if (options.desktopMode !== undefined && options.desktopMode !== 'minimal' && options.desktopMode !== 'planned')
     throw new Error('Unknown desktop steering mode.')
   const task = new Task(instruction, options.desktopMode ?? options.planning)
+  const checkClicks = !!task.steeringMode && (options.checkClicks ?? process.env.TOMO_CHECK_CLICKS === '1')
   const planAction = task.planning && (options.planAction ?? process.env.TOMO_PLAN_ACTION === '1')
   const planReply = task.planning && (options.planReply ?? process.env.TOMO_PLAN_REPLY === '1')
   const strokeBatch = task.steeringMode === 'minimal' || task.planning && (options.strokeBatch ?? process.env.TOMO_STROKE_BATCH === '1')
@@ -97,7 +101,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
         current = reply
         try {
           const steering: Steering = {
-            task, planAction, planReply, strokeBatch, continuing, version: task.version, checkTarget: request.checkTarget, pause,
+            task, checkClicks, planAction, planReply, strokeBatch, continuing, version: task.version, checkTarget: request.checkTarget, pause,
             invalidated: () => revision.signal,
             ask(question, choices) {
               reply.signal.throwIfAborted()
@@ -183,7 +187,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
   const reconnectIdle = !!steering?.task.steeringMode && process.env.TOMO_WS_RECONNECT_IDLE === '1'
   log?.record({
     event: 'run.start', instruction: steering ? '[task hidden]' : instruction, model, permissions, desktop: log.desktop,
-    ...(steering?.task.steeringMode && { desktopMode: steering.task.steeringMode, reconnectIdle, strokeBatch: steering.strokeBatch }),
+    ...(steering?.task.steeringMode && { desktopMode: steering.task.steeringMode, checkClicks: steering.checkClicks, reconnectIdle, strokeBatch: steering.strokeBatch }),
     ...(task?.plan && { planPrompt: example ? 'example' : 'baseline',
       planAction: steering?.planAction, planReply: steering?.planReply }),
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
@@ -254,6 +258,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     signal.throwIfAborted()
   }
   const live = steering?.task.steeringMode ? steering : undefined
+  const checkClicks = live?.checkClicks && request.permissions.input
   const planned = live?.task.planning ? live : undefined
   const minimal = live?.task.steeringMode === 'minimal'
   const changed = () => !!live && (live.task.status !== 'running' || live.task.version !== live.version)
@@ -267,9 +272,10 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     check()
     request.onAction?.('look_at_screen')
     check()
-    const frame = await desktop.perform({ kind: 'look_at_screen' }, signal)
+    const frame = await desktop.perform({ kind: 'look_at_screen', ...(checkClicks && { checkClicks }) }, signal)
     check()
     if (!frame) throw new Error('No screenshot returned.')
+    if (changed()) return [] // A newer revision will capture again. Never log or bind these pixels.
     if (!minimal) request.diagnostics?.record({ event: 'desktop.observe', frame })
     initialFrame = { width: frame.width, height: frame.height }
     replaceFrame?.(initialFrame)
@@ -284,8 +290,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       current.version = current.task.version
       observation = await observe()
       signal.throwIfAborted()
-    } while (minimal && changed())
-    current.version = current.task.version
+    } while (changed())
     current.answer = undefined
     return [{ type: 'text', text: current.task.prompt(false) }, ...observation]
   }
@@ -296,7 +301,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   let recorded = live?.task.progressCount ?? 0
   const updates = live && {
     changed, minimal,
-    beforeRequest: minimal ? check : undefined,
+    beforeRequest: check,
     planAction: live.planAction,
     canReply: live.planReply ? (revision: Record<string, unknown>) => finalRevision(live.task, revision) : undefined,
     invalidated: live.invalidated,
@@ -313,7 +318,11 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   }
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {
-      initialFrame, minimal, checkAccess: checkDecision, strokeBatch: live?.strokeBatch,
+      initialFrame, minimal, changed, checkAccess: checkDecision, strokeBatch: live?.strokeBatch,
+      onUnstableClick: checkClicks ? () => {
+        checkDecision()
+        steering.ask('I couldn’t confirm the click target twice. What should I do next?')
+      } : undefined,
       onInvalidateField(clear) { invalidateField = clear },
       onRefresh(replace) { replaceFrame = replace },
       checkPlan: planned ? () => {

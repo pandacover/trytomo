@@ -30,6 +30,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
   let takeover!: () => void
   let emit!: Parameters<Recognize>[0]
   let state!: PillState
+  const image = () => Buffer.from(JSON.stringify(input)).toString('base64')
   const control = {
     stroke: (_x: number, _signal: AbortSignal): void | Promise<void> => {},
     wait: undefined as Desktop['waitForUpdate'],
@@ -38,9 +39,11 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
     input: true,
     check: async () => true,
     afterInput: () => {},
+    afterCapture: () => {},
+    checkClick: async (_x: number, _y: number, _signal: AbortSignal) => true,
+    view: () => image(),
     close: async () => {}
   }
-  const image = () => Buffer.from(JSON.stringify(input)).toString('base64')
   const voice: Voice = new Voice((callback, continuous) => {
     if (!continuous) throw new Error('Expected continuous transcription')
     emit = callback
@@ -74,7 +77,13 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
           async perform(action, signal, baseline, position) {
             if (position) events.push(`stroke:${position}:${baseline}`)
             events.push(action.kind)
-            if (action.kind === 'look_at_screen') return { width: 100, height: 100, mimeType: 'image/png', data: image() }
+            if (action.kind === 'look_at_screen') {
+              if (action.checkClicks) events.push('click reference')
+              const data = control.view()
+              control.afterCapture()
+              return { width: 100, height: 100, mimeType: 'image/png', data }
+            }
+            if (action.kind === 'click') return void input.push('click ' + action.x)
             if (action.kind === 'pointer_path') {
               for (const path of action.paths) {
                 try { await control.stroke(path.points[0]!.x, signal) }
@@ -87,6 +96,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
             input.push(action.text)
             control.afterInput()
           },
+          checkClick: control.checkClick,
           waitForUpdate: control.wait,
           async verify(check, signal) {
             await control.verify(signal)
@@ -301,6 +311,8 @@ test('no stale completion after a burst and no dispatch without a current plan',
   expect(f.state.reply).toBe('Current')
   expect(f.requests).toHaveLength(4)
   expect(f.pill.snapshot!.instructions).toHaveLength(31)
+  expect(f.requests[1]!.body.input.filter((item: { role?: string }) => item.role === 'user')).toHaveLength(1)
+  expect(JSON.stringify(f.requests[1]!.body.input)).toMatch(/Start.*Addition 0.*Addition 29/)
   expect(f.events.filter(e => e === 'open')).toHaveLength(1)
   expect(f.input).toEqual(['only once'])
   f.pill.stop()
@@ -556,6 +568,156 @@ async function withMinimalMode(run: () => Promise<void>) {
     if (previous === undefined) delete process.env.TOMO_DESKTOP_MODE
     else process.env.TOMO_DESKTOP_MODE = previous
   }
+}
+
+for (const minimal of [false, true]) {
+  test(`${minimal ? 'minimal' : 'planned'} pairs committed speech with pixels captured after the last change`, async () => {
+    const run = async () => {
+      const held = Promise.withResolvers<Response>()
+      const f = fixture(() => held.promise, ({ body }) => {
+        const context = JSON.stringify(body.input.findLast((item: { role?: string }) => item.role === 'user'))
+        const correct = context.includes('Actually type B') && context.includes('Use the other field') && context.includes(f.image())
+        const action = type(correct ? 'B' : 'wrong')
+        return minimal ? call(computer, { batch: { actions: [action] } }) : decision(0, [step('edit', 'edit field')], action)
+      }, text('Checked'))
+      let captures = 0
+      f.control.afterCapture = () => {
+        if (++captures === 1) {
+          f.input.push('field open')
+          f.say('Use this field')
+        } else if (captures === 3) {
+          f.input.push('field changed')
+          f.say('Use the other field')
+          f.emit('partial', 'unconfirmed')
+        }
+      }
+      f.pill.listen()
+      f.say('Type A')
+      await until(() => f.requests.length === 1)
+      expect(JSON.stringify(f.requests[0]!.body.input)).toContain(f.image())
+      f.say('Actually type B')
+      held.resolve(text('obsolete'))
+      await f.settled()
+      expect(f.input).toEqual(['field open', 'field changed', 'B'])
+      expect(f.requests).toHaveLength(3)
+      expect(captures).toBe(5)
+      expect(JSON.stringify(f.requests[1]!.body.input).match(/input_image/g)).toHaveLength(2)
+      expect(JSON.stringify(f.requests.map(r => r.body.input))).not.toMatch(/unconfirmed|obsolete/)
+      expect(f.pill.snapshot?.instructions.map(i => i.text)).toEqual([
+        'Type A', 'Use this field', 'Actually type B', 'Use the other field'
+      ])
+      f.pill.endListening()
+    }
+    await (minimal ? withMinimalMode(run) : run())
+  })
+}
+
+async function withClickChecks(run: () => Promise<void>) {
+  const previous = process.env.TOMO_CHECK_CLICKS
+  try {
+    process.env.TOMO_CHECK_CLICKS = '1'
+    await run()
+  } finally {
+    if (previous === undefined) delete process.env.TOMO_CHECK_CLICKS
+    else process.env.TOMO_CHECK_CLICKS = previous
+  }
+}
+
+const clickAt = (x: number) => ({ kind: 'click', x, y: 20, button: null, count: null, expect: null })
+for (const minimal of [false, true]) for (const spoken of [false, true]) {
+  test(`${minimal ? 'minimal' : 'planned'} replans a moving target ${spoken ? 'with' : 'without'} speech`, () => withClickChecks(async () => {
+    const held = Promise.withResolvers<Response>()
+    const proposal = (x: number, version: number) => minimal
+      ? call(computer, { batch: { actions: [clickAt(x)] } })
+      : decision(version, [step('select', 'Select the target')], clickAt(x))
+    const f = fixture(() => held.promise, ({ body }) => {
+      const context = JSON.stringify(body.input)
+      const current = context.includes(f.control.view()) && context.includes(spoken ? 'Select blue instead' : 'Select red')
+      return proposal(current ? (spoken ? 75 : 50) : 10, 1)
+    }, text('Checked'))
+    let screen = 'red at 10'
+    const probes: number[] = []
+    f.control.view = () => Buffer.from(screen + JSON.stringify(f.input)).toString('base64')
+    f.control.checkClick = async x => {
+      probes.push(x)
+      if (spoken && x === 10) {
+        screen = 'red at 50, blue at 75'
+        f.say('Select blue instead')
+      }
+      return x !== 10
+    }
+    const start = async () => {
+      f.pill.listen()
+      f.say('Select red')
+      await until(() => f.requests.length === 1)
+    }
+    await (minimal ? withMinimalMode(start) : start())
+    screen = 'red at 50'
+    held.resolve(proposal(10, 0))
+    await f.settled()
+    const target = spoken ? 75 : 50
+    expect(probes).toEqual([10, target])
+    expect(f.input).toEqual(['click ' + target])
+    expect(f.pill.snapshot?.progress.map(p => p.outcome)).toEqual(['sent'])
+    expect(f.requests).toHaveLength(3)
+    expect(f.events.filter(e => e === 'click reference')).toHaveLength(3)
+    const revised = JSON.stringify(f.requests[1]!.body.input)
+    expect(revised).toContain(spoken ? 'Select blue instead' : 'No inputs sent')
+    expect(revised).not.toContain('Screenshot failed')
+    expect(JSON.stringify(f.requests[2]!.body.input)).toContain(f.control.view())
+    f.pill.stop()
+  }))
+}
+
+test('ordinary hands-free clicks require no extra observation by default', async () => {
+  const previous = process.env.TOMO_CHECK_CLICKS
+  delete process.env.TOMO_CHECK_CLICKS
+  try {
+    const f = fixture(decision(0, [step('select', 'Select')], clickAt(10)), text('Checked'))
+    f.control.checkClick = async () => false
+    f.pill.listen()
+    f.say('Select red')
+    await f.settled()
+    expect(f.input).toEqual(['click 10'])
+    expect(f.events).not.toContain('click reference')
+    expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(2)
+    f.pill.stop()
+  } finally {
+    if (previous !== undefined) process.env.TOMO_CHECK_CLICKS = previous
+  }
+})
+
+test('an animated target yields a question after one fresh decision and never clicks blindly', () => withClickChecks(async () => {
+  const f = fixture(decision(0, [step('select', 'Select')], clickAt(10)), call(computer, { actions: [clickAt(20)] }))
+  f.control.checkClick = async () => false
+  f.pill.listen()
+  f.say('Select red')
+  await f.settled()
+  expect(f.pill.snapshot).toMatchObject({ status: 'waiting', progress: [] })
+  expect(f.state.question).toContain('click target')
+  expect(f.requests).toHaveLength(2)
+  expect(f.input).toEqual([])
+  f.pill.stop()
+}))
+
+for (const end of ['takeover', 'stop', 'scope'] as const) {
+  test(end + ' during a click check prevents input and further capture', () => withClickChecks(async () => {
+    const f = fixture(decision(0, [step('select', 'Select')], clickAt(10)))
+    f.control.checkClick = async () => {
+      if (end === 'takeover') f.take()
+      else if (end === 'stop') f.pill.stop()
+      else f.control.target = false
+      return true
+    }
+    f.pill.listen()
+    f.say('Select red')
+    await f.settled()
+    expect(f.input).toEqual([])
+    expect(f.requests).toHaveLength(1)
+    expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(1)
+    expect(f.pill.snapshot?.status).toBe(end === 'scope' ? 'paused' : end === 'stop' ? 'stopped' : 'takeover')
+    f.pill.stop()
+  }))
 }
 
 async function startStrokeBatch(f: ReturnType<typeof setup>, minimal = false) {
@@ -833,6 +995,11 @@ test('minimal hands-free keeps working through drafts and discards obsolete ques
   f.control.afterInput = () => { if (f.input.at(-1) === 'first') f.say('Change body') }
   await f.settled()
   expect(f.input).toEqual(['open', 'first', 'corrected'])
+  const refreshed = f.requests[2]!.body.input
+  expect(JSON.stringify(refreshed).match(/input_image/g)).toHaveLength(2)
+  expect(JSON.stringify(refreshed.at(-1))).toContain(Buffer.from('["open"]').toString('base64'))
+  expect(JSON.stringify(refreshed)).toContain('Executor recorded v1 type_text sent')
+  expect(JSON.stringify(f.requests[3]!.body.input)).not.toContain('Screenshot failed')
   expect(f.state.reply).toBe('Current reply')
   expect(f.pill.snapshot).toMatchObject({ status: 'returned', question: null, attempt: 1 })
   expect(f.pill.snapshot).not.toHaveProperty('plan')

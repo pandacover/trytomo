@@ -325,11 +325,17 @@ To listen while Tomo works, launch the pill on a disposable desktop. Use `bun ru
 
 Tomo uses one sequential model loop by default. Moonshine only recognizes controls on a final transcript. Scribe can also interrupt on a partial “stop” or “pause”, so a longer sentence starting with those words might pause early. Recognition can lag, miss words or merge turns. Use physical takeover when timing matters. Dispatched input may still land.
 
-New instructions invalidate pending decisions and interrupt obsolete retry waits. An in-flight response can finish but its actions are discarded.
+New instructions invalidate pending decisions and interrupt obsolete retry waits. An in-flight response can finish but its actions are discarded. In both hands-free modes, a correction during capture requires a new screenshot. If that fresh image is byte-identical to an earlier one, Tomo can send the pixels once while keeping the latest guidance and execution evidence.
 
 When a planned batch fails validation, Tomo sends none of its inputs. The model receives local guidance on the first problem and can submit the corrected computer call alone if the plan is still current and input is authorized. Tomo never automatically resends the batch. Planned computer history keeps only the kind of each schema-valid action and the explicit `drag` or `move` mode for a valid pointer path. Invalid actions use a placeholder. Coordinates, typed text and plan arguments stay masked. The model receives the accepted working plan separately.
 
 Planned drawing defaults to one drag path per decision. A committed correction discards unsent work immediately. The current stroke can still finish. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Rapid additions are grouped. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
+
+#### Recheck a click before sending it
+
+This [optional check](docs/decisions/0014-click-revalidation.md) applies to clicks in planned and minimal hands-free tasks with input enabled. It is off by default. Set `$env:TOMO_CHECK_CLICKS='1'` in PowerShell before launching the pill, or use `TOMO_CHECK_CLICKS=1 bun run pill --allow` on macOS. Quit and clear the variable to turn it off. A host can set `checkClicks: true` or `false` when creating a steered task. Listening and desktop permissions are unchanged.
+
+The helper takes an extra local screen capture to compare the pixels around a proposed click. This adds work even when the target stays put. If Tomo cannot confirm the target, it withholds the whole batch and sends a fresh authorized screenshot for a new decision. A second failed check before input or new guidance yields a question. Animation can cause a false alarm. A matching patch cannot prove the right control is underneath. Check `desktop.click_check` for local duration and match status.
 
 #### Try minimal hands-free steering
 

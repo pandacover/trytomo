@@ -3,7 +3,7 @@ import type { FieldRequest, FieldResult } from './fields'
 import type { PointerPath } from './paths'
 
 export type Action =
-  | { kind: 'look_at_screen'; for_field?: boolean }
+  | { kind: 'look_at_screen'; for_field?: boolean; checkClicks?: boolean }
   | { kind: 'move_mouse'; x: number; y: number }
   | { kind: 'click'; x: number; y: number; button: 'left' | 'right' | 'middle'; count: number }
   | { kind: 'type_text'; text: string }
@@ -164,6 +164,8 @@ export interface NativeShutdown {
 
 export interface Desktop {
   readonly platform: DesktopPlatform
+  /** One local comparison with the last authorized screenshot. No input or new coordinate binding. */
+  checkClick?(x: number, y: number, signal: AbortSignal): Promise<boolean>
   /** Validate every sampled point against native window geometry without posting input. */
   preflightStrokes?(strokes: PointerPath[], signal: AbortSignal): Promise<void>
   /** Capture focus before input only when the check needs a comparison. */

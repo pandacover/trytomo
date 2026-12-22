@@ -1,5 +1,6 @@
 // Keep full replay history for HTTP and for restarting a WebSocket continuation.
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -290,6 +291,35 @@ const blocksOfMcp = (r: CallToolResult): ContentBlock[] =>
 /** Tool output for the API: plain text, or parts when it carries images or files. */
 const outputOf = (blocks: ContentBlock[]): string | Item[] =>
   blocks.every((b) => b.type === 'text') ? textOf(blocks) : inputParts(blocks, 'tool')
+
+// A desktop refresh includes all confirmed instructions and a new capture.
+// Compact only the transient request, after normal screenshot eviction. Keep
+// distinct earlier views and all tool receipts, including uncertain delivery.
+function compactRefresh(context: Item[]) {
+  const latest = context.findLastIndex(item => item.role === 'user')
+  if (latest < 1) return
+  const parts = context[latest]!.content
+  if (!Array.isArray(parts)) return
+  const current = parts.find(p => p.type === 'input_image')
+  if (!current?.image_url) return
+  for (let i = 0; i < latest; i++) {
+    const item = context[i]!
+    const key = item.role === 'user' ? 'content' : item.type === 'function_call_output' ? 'output' : null
+    if (!key) continue
+    const prior = item[key]
+    if (!Array.isArray(prior)) continue
+    const index = prior.findIndex(p => p.type === 'input_image' && p.image_url === current.image_url)
+    if (index < 0) continue
+    if (latest === 1 && key === 'content' && prior.every((part, n) => n === index || part.type === 'input_text')) {
+      // A superseded first decision left no work between snapshots.
+      context.shift()
+      return
+    }
+    context[i] = { ...item, [key]: prior.with(index, {
+      type: 'input_text', text: '[Earlier screenshot identical to the refreshed user view below.]'
+    }) }
+  }
+}
 
 const parseArgs = (raw: unknown): Record<string, unknown> => {
   if (typeof raw === 'string') {
@@ -679,6 +709,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     // Keep the accepted plan separate from masked proposals. Identify its
     // position by object identity even when fitting drops earlier turns.
     const context = inputOf(chain)
+    if (o.steering && !persist) compactRefresh(context)
     if (nextField && context.at(-1)?.call_id === nextField.call_id) context[context.length - 1] = nextField
     nextField = undefined
     const plan = !minimal && o.steering?.workingPlan?.()
@@ -913,10 +944,17 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
               : 'Expected a valid JSON object with version and the complete ordered steps. No inputs sent.' }
         }
         // The provider's items become both the journal and the next request.
-        // Retain the original arguments only on the in-memory dispatch plan.
         if (!minimal) {
           const logged = toolLogInput(name, input, !!o.steering)
-          if (logged !== input) i.arguments = JSON.stringify(logged)
+          if (logged !== input) {
+            // Strict decoding only removes declared optional nulls. Keep them
+            // in ordinary desktop history if masking changed nothing, so a
+            // click can reuse its response ID. Re-serialize even then, so
+            // duplicate keys and rounded literals still fail the wire check.
+            const keepNulls = !o.steering && name === 'mcp__computer__computer' &&
+              def?.strictInput && isDeepStrictEqual(logged, input)
+            i.arguments = JSON.stringify(keepNulls ? parseArgs(i.arguments) : logged)
+          }
         }
         return {
           ...ids,

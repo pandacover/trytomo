@@ -19,6 +19,7 @@ interface Response {
   error?: string
   frame?: Frame | null
   preflighted?: boolean
+  matches?: boolean
   verification?: Verification
   field?: FieldResult
 }
@@ -145,6 +146,7 @@ export async function openNative(
     throw error
   }
   type Request = FieldRequest | (Action & { baseline?: Baseline; stroke?: StrokePosition })
+    | { kind: 'check_click'; x: number; y: number }
     | { kind: 'preflight_strokes'; paths: PointerPath['paths'] }
     | { kind: 'waitForUpdate' } | { kind: 'verify'; expect: Expectation }
   async function send(action: Request, signal: AbortSignal) {
@@ -161,6 +163,9 @@ export async function openNative(
   return {
     platform,
     onDragRelease(report) { release = report },
+    async checkClick(x, y, signal) {
+      return (await send({ kind: 'check_click', x, y }, signal)).matches === true
+    },
     async preflightStrokes(strokes, signal) {
       const paths = strokes.flatMap(stroke => stroke.paths)
       const result = await send({ kind: 'preflight_strokes', paths }, signal)
