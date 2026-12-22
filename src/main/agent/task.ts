@@ -175,10 +175,13 @@ export class Task {
   }
 
   /** Use fixed operation and result codes only. Dispatched inputs may never report a result. */
-  record(kind: string, outcome: string, evidence?: string) {
+  record(kind: string, outcome: string, evidence?: string, resumedPlan?: number) {
     this.requireRunning()
     const { progress, version, attempt, plan } = this.state
-    const step = this.activeStep
+    // Preserve the source step of a resumed suffix without advancing the plan
+    // or treating it as current for any subsequent model proposal.
+    const step = plan && plan.attempt === attempt && plan.version === resumedPlan
+      ? plan.steps.find(s => s.status === 'pending') : this.activeStep
     const last = progress.at(-1)
     // The executor is serial. A new dispatch or correction leaves an unresolved input intact.
     if (outcome !== 'dispatched' && last?.outcome === 'dispatched' && last.kind === kind && last.version === version &&
@@ -188,6 +191,22 @@ export class Task {
       version, attempt, kind, outcome, ...(evidence ? { evidence } : {}),
       ...(step && { stepId: step.id, planVersion: plan?.version })
     })
+  }
+
+  /** A synchronous host hook revoked permission before the helper was called. */
+  cancelDispatch(version: number, kind: string) {
+    const last = this.state.progress.at(-1)
+    if (last?.version === version && last.attempt === this.state.attempt && last.kind === kind && last.outcome === 'dispatched')
+      this.state.progress.pop()
+  }
+
+  /** Only the outstanding native dispatch can settle after a revision. */
+  settle(version: number, kind: string, outcome: string, evidence: string) {
+    this.requireRunning()
+    const last = this.state.progress.at(-1)
+    if (last?.version !== version || last.attempt !== this.state.attempt || last.kind !== kind || last.outcome !== 'dispatched') return
+    last.outcome = outcome
+    last.evidence = evidence
   }
 
   get progressCount() { return this.state.progress.length }

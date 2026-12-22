@@ -2,6 +2,8 @@
 
 Accepted and implemented · 2026-12-22 · [Architecture](../architecture.md) · [Launch settings](../../README.md#hands-free-steering)
 
+> [ADR 0018](0018-resuming-compatible-batches.md) retains immediate revocation and allows a verified remainder to resume after a compatibility check during signed-in concurrent steering.
+
 ## Decision
 
 New hands-free tasks in the pill use [minimal steering](0009-minimal-desktop-steering.md). The model receives confirmed instructions, recent observations and execution evidence. Users can choose a versioned plan with `TOMO_DESKTOP_MODE=planned`. Hosts still select a steering mode explicitly. Ordinary tasks, including new push-to-talk and typed tasks, keep on-demand observation.

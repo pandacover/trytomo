@@ -41,6 +41,8 @@ export interface ClientOptions {
   workingPlanIndex?: number
   onRetry?: (attempt: number, why: string, reason: 'http' | 'refresh' | 'fallback') => void
   maxRetries?: number
+  /** A speculative request has no reason to try a second transport. */
+  httpFallback?: boolean
   /** Called once the response's stream has opened (every retry of the request is behind it). */
   onOpen?: () => void
   /** Credentials are ready and the request is about to be sent. */
@@ -402,7 +404,7 @@ export function createResponseStream() {
   // Overlap handshakes with prompt and tool setup. No input or inference
   // until the normal request path has checked the decision's authority.
   function prewarm(o: ClientOptions) {
-    if (!o.concurrent || o.fetch || http || warming || sockets.current || o.signal.aborted) return
+    if (o.fetch || http || warming || sockets.current || o.signal.aborted) return
     warming = connect(o)
     // The first request handles authentication errors and fallback normally.
     void warming.catch(() => {})
@@ -516,6 +518,7 @@ export function createResponseStream() {
       // the revised decision from local history on a clean transport.
       if (emitted && o.steer && o.superseded?.aborted && (!(error instanceof ApiError) ||
           error.retryable || error.kind === 'invalid_request')) throw new Superseded()
+      if (o.httpFallback === false) throw error
       // Never replay an exposed stream here. The query handles partial text and discards partial tool calls.
       if (emitted) throw error
       if (error instanceof ApiError && !error.retryable && error.code !== 'previous_response_not_found' && error.status !== 401) throw error

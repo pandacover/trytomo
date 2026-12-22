@@ -2,6 +2,7 @@ import { appendFile, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { HandsFreeDiagnostic, PauseOrigin } from '../pill/controller'
+import type { GuidanceEvent } from './guidance'
 import type { SteeringMode } from '../agent/task'
 import type { QueryDiagnostic } from '../agent/runtime'
 import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type NativeShutdown, type Verification } from './desktop'
@@ -11,7 +12,7 @@ import type { DesktopOperation, Permissions } from './tools'
 export const diagnosticsRoot = () =>
   join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'tomo-computer', 'runs')
 
-type RunEvent = QueryDiagnostic
+type RunEvent = QueryDiagnostic | GuidanceEvent
   | { event: 'computer.strokes'; status: 'proposed' | 'accepted'; count: number }
   | { event: 'computer.validation'; callId: string; status: 'accepted' }
   | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)

@@ -20,6 +20,12 @@ export interface Frame {
   data: string
 }
 
+/** Resuming suspended input requires exact agreement, including small target changes. */
+export function sameFrame(reference: Frame, current: Frame | void): boolean {
+  return !!current && !!current.data && current.width === reference.width && current.height === reference.height &&
+    current.mimeType === reference.mimeType && current.data === reference.data
+}
+
 const roles = [
   'text_field', 'button', 'checkbox', 'radio_button', 'combo_box',
   'list', 'list_item', 'menu', 'menu_item', 'tab', 'link'

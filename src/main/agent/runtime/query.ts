@@ -703,7 +703,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   let onModelRequest = o.onModelRequest
-  const modelCall = async (contextRefreshed: boolean, total: CallUsage, continued: (version: number) => void): Promise<CallResult> => {
+  const modelCall = async (contextRefreshed: boolean, total: CallUsage, continued: (version: number) => void, retired?: AbortSignal): Promise<CallResult> => {
     // Keep the accepted plan separate from masked proposals. Identify its
     // position by object identity even when fitting drops earlier turns.
     const context = inputOf(chain, o.steering && !persist ? compactDesktopContext : undefined)
@@ -740,7 +740,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let pending = ''
     let resumedBlock = false
     let shortened = false
-    const lifetime = { signal: step.signal, superseded: o.steering?.invalidated?.() }
+    const revision = o.steering?.invalidated?.()
+    // A competing request belongs to this exact view. Never steer it into a
+    // successor after the executor has started changing the desktop.
+    const supersession = retired && revision ? AbortSignal.any([retired, revision]) : retired ?? revision
+    const lifetime = { signal: step.signal, superseded: supersession }
     const version = o.steering?.version?.()
     let staged: PreparedSteer | undefined
     let inherited = (body.input as Item[]).length
@@ -756,6 +760,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       })
       requestAt = undefined
     }
+    // An abandoned transport can return headers after the following decision.
+    // Close its metrics at handoff and ignore all such late stream events.
+    retired?.addEventListener('abort', () => endRequest('aborted'), { once: true })
     // The wire cursor advances on send. Host authority stays revoked until
     // the stream finishes with the corresponding successor. A failed steer
     // therefore follows the ordinary full refresh path, even after acceptance.
@@ -828,6 +835,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
             retried(attempt, error, reason)
           },
           onOpen: () => {
+            if (retired?.aborted) throw new Superseded()
             opened = true
             o.onDiagnostic?.({ event: 'model.stream' })
             if (!reconnecting) return
@@ -1101,13 +1109,20 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       let call: CallResult
       try {
         o.steering?.onDecision?.(true)
-        call = await modelCall(contextRefreshed, usage, version => {
+        const start = (retired?: AbortSignal) => modelCall(contextRefreshed, usage, version => {
           lastText = ''
           freshResult = false
           o.onDiagnostic?.({ event: 'model.refresh', version })
           turns++
           o.onDiagnostic?.({ event: 'model.start', turn: turns, version })
-        })
+        }, retired)
+        const decision = o.steering?.decide ? await o.steering.decide(start) : await start()
+        if (!decision) {
+          lastText = ''
+          freshResult = false
+          continue
+        }
+        call = decision
       } catch (e) {
         if (userAbort.signal.aborted) throw abortError()
         if (interrupted) return interruptedEnd()

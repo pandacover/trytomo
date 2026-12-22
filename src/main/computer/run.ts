@@ -5,7 +5,9 @@ import { Task, type QuestionRef, type SteeringMode } from '../agent/task'
 import { makeAgent, type PromptBlock } from '../agent/driver'
 import { DEFAULT_BASE_URL, query, type FetchFn } from '../agent/runtime'
 import type { ComputerAuth } from './auth'
-import type { Desktop, Frame } from './desktop'
+import { createCompatibilityClassifier } from './compatibility'
+import { createGuidanceRace } from './guidance'
+import { sameFrame, type Desktop, type Frame } from './desktop'
 import { message, type Diagnostics } from './diagnostics'
 import { computerTools, type DesktopOperation, type Permissions } from './tools'
 import { createVisualSteering } from './visual-steering'
@@ -298,21 +300,23 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const planned = live?.task.planning ? live : undefined
   const minimal = live?.task.steeringMode === 'minimal'
   const visual = live?.continuousObservation ? createVisualSteering(desktop, signal, check, live) : undefined
-  const changed = () => !!live && (live.task.status !== 'running' || live.task.version !== live.version)
+  let recorded = live?.task.progressCount ?? 0
+  let resumeReceipt: string | undefined
+  const changed = () => !!live && (!!resumeReceipt || live.task.status !== 'running' || live.task.version !== live.version)
   function checkDecision() {
     check()
     if (changed()) throw new Error('Decision superseded. Reconcile the latest request and view before continuing.')
   }
   let initialFrame: Pick<Frame, 'width' | 'height'> | undefined
   let replaceFrame: ((frame: Pick<Frame, 'width' | 'height'>) => void) | undefined
-  async function observe(version?: number) {
+  async function observe(version?: number, passive = false) {
     check()
     request.onAction?.('look_at_screen')
     check()
-    const frame = await desktop.perform({ kind: 'look_at_screen', ...(checkClicks && { checkClicks }) }, signal)
+    const frame = await desktop.perform({ kind: 'look_at_screen', ...(passive ? { passive } : checkClicks && { checkClicks }) }, signal)
     check()
     if (!frame) throw new Error('No screenshot returned.')
-    if (!minimal && version === live?.task.version) request.diagnostics?.record({ event: 'desktop.observe', frame })
+    if (!passive && !minimal && version === live?.task.version) request.diagnostics?.record({ event: 'desktop.observe', frame })
     return frame
   }
   function bind(frame: Frame) {
@@ -323,6 +327,27 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     return [{ type: 'text', text: `Current screenshot (${frame.width} × ${frame.height} pixels).` },
       { type: 'image', source: { type: 'base64', media_type: frame.mimeType, data: frame.data } }]
   }
+  const race = live?.concurrent && login && request.permissions.input ? createGuidanceRace({
+    task: live.task, signal, invalidated: live.invalidated, changed, visual, diagnostics: request.diagnostics,
+    classifier: () => createCompatibilityClassifier(login, request.fetch, () => {
+      checkDecision()
+      if (!request.permissions.input) throw new Error('Input permission unavailable.')
+    }),
+    refresh(receipt) {
+      recorded = live.task.progressCount
+      resumeReceipt = receipt
+    },
+    async rebind(reference) {
+      // A passive view preserves the original native target for resumption.
+      // Bind a normal frame for the replacement, including click references.
+      // This candidate is consumed, so a mismatch costs at most one refresh.
+      const frame = await observe(live.version)
+      if (changed()) return
+      if (!sameFrame(reference, frame)) return live.sceneChanged()
+      bind(frame)
+      visual?.onFrame(frame)
+    }
+  }) : undefined
   // Taking a screenshot must never make the outstanding response current.
   // Bind the version and field/click references only for the new decision.
   async function prepare(current: Steering, afterVersion?: number) {
@@ -331,12 +356,24 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     for (;;) {
       const version = current.task.version
       const invalidated = current.invalidated()
-      const frame = await observe(version)
+      const candidate = race?.capture(version)
+      let frame: Frame
+      if (candidate) {
+        try {
+          frame = await observe(version, true)
+          candidate.frame = frame
+        } catch {
+          signal.throwIfAborted()
+          // The normal capture path can proceed without a continuation.
+          race?.discard()
+          continue
+        }
+      } else frame = await observe(version)
       signal.throwIfAborted()
       if (version !== current.task.version) continue
       visual?.onFrame(frame)
       const observation = pixels(frame)
-      const snapshot: PromptBlock[] = [{ type: 'text', text: current.task.prompt(false) }, ...observation]
+      const snapshot: PromptBlock[] = [{ type: 'text', text: current.task.prompt(false) + (resumeReceipt ? '\n' + resumeReceipt : '') }, ...observation]
       const input: PromptBlock[] = afterVersion === undefined ? snapshot
         : [{ type: 'text', text: current.task.guidanceSince(afterVersion) }, ...observation]
       return {
@@ -344,6 +381,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
         commit() {
           check()
           if (version !== current.task.version) return false
+          resumeReceipt = undefined
           current.version = version
           current.answer = undefined
           bind(frame)
@@ -366,9 +404,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   }
 
   let invalidateField: (() => void) | undefined
-  let recorded = live?.task.progressCount ?? 0
   const updates = live && {
-    changed, minimal,
+    changed, minimal, decide: race?.decide,
     concurrent: live.concurrent, onDecision: visual?.onDecision,
     beforeRequest: check,
     planAction: live.planAction,
@@ -390,6 +427,20 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     steering && {
       initialFrame, minimal, changed, checkAccess: checkDecision, strokeBatch: live?.strokeBatch,
       beforeTool: visual?.beforeTool, onFrame: visual?.onFrame,
+      ...(race && {
+        onBatch: race.onBatch,
+        suspend: batch => race.suspend(batch, steering.version),
+        checkSettlement: check,
+        cancelDispatch(kind) {
+          steering.task.cancelDispatch(steering.version, kind)
+          request.diagnostics?.record({ event: 'desktop.action', kind, version: steering.version, outcome: 'withheld' })
+        },
+        settled(kind, result) {
+          steering.task.settle(steering.version, kind, result.outcome, result.reason)
+          request.diagnostics?.record({ event: 'desktop.action', kind, version: steering.version,
+            outcome: result.outcome, evidence: result.reason })
+        }
+      }),
       onUnstableClick: checkClicks ? () => {
         checkDecision()
         steering.ask('I couldn’t confirm the click target twice. What should I do next?')
@@ -397,12 +448,12 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       onInvalidateField(clear) { invalidateField = clear },
       onRefresh(replace) { replaceFrame = replace },
       checkPlan: planned ? () => {
-        if (!planned.task.planReady) throw new Error('Call update_plan with a current pending step before sending input.')
+        if (!planned.task.planReady && race?.resumedPlan === undefined) throw new Error('Call update_plan with a current pending step before sending input.')
       } : undefined,
       record(kind, outcome, evidence) {
         // A revision during native delivery leaves the old dispatch uncertain.
         if (changed()) return
-        steering.task.record(kind, outcome, evidence)
+        steering.task.record(kind, outcome, evidence, race?.resumedPlan)
         request.diagnostics?.record({ event: 'desktop.action', kind, outcome, evidence, version: steering.version })
       }
     })
@@ -449,5 +500,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     checkpoint() {},
     step: async () => {},
     attach: async () => {}
-  }, signal).finally(() => visual?.stop())
+  }, signal).finally(() => {
+    race?.close()
+    visual?.stop()
+  })
 }

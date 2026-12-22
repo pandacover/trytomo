@@ -233,6 +233,9 @@ export interface Options {
   steering?: {
     /** Replace a revoked decision immediately on an independent connection. */
     concurrent?: boolean
+    /** The host can retire a competing decision after resuming a suspended batch.
+     * An empty result requires a new observation before deciding again. */
+    decide?<T>(start: (retired?: AbortSignal) => Promise<T>): Promise<T | undefined>
     /** The model is deciding. Always cleared before any tool runs. */
     onDecision?(active: boolean): void
     /** One call per decision, with executor receipts in place of proposed arguments. */

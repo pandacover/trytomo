@@ -2,6 +2,8 @@
 
 Accepted scope · Implemented in memory 2026-12-19 · [Architecture](../architecture.md)
 
+> [ADR 0018](0018-resuming-compatible-batches.md) retains immediate revocation and allows a verified remainder to resume after a compatibility check during signed-in concurrent steering.
+
 > [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
 
 [ADR 0009](0009-minimal-desktop-steering.md) adds an opt-in alternative to the plan requirement. This record describes the default hands-free mode. [ADR 0010](0010-strict-desktop-tools.md) adds strict generation and explicit nulls for unused optional fields, including nested computer calls.

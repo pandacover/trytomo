@@ -329,7 +329,11 @@ New instructions invalidate pending decisions and interrupt obsolete retry waits
 
 When a planned batch fails validation, Tomo sends none of its inputs. The model receives local guidance on the first problem and can submit the corrected computer call alone if the plan is still current and input is authorized. Tomo never automatically resends the batch. Planned computer history keeps only the kind of each schema-valid action and the explicit `drag` or `move` mode for a valid pointer path. Invalid actions use a placeholder. Coordinates, typed text and plan arguments stay masked. The model receives the accepted working plan separately.
 
-Both modes can group independent strokes in one decision. A committed correction discards unsent work immediately. The current stroke can still finish. The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Additions received during one capture can travel together. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
+**Guidance during a batch.** Both modes immediately suspend unsent input. A stroke already underway can finish. For example, while Tomo draws four bars, say “also add a fifth bar” or “actually, stop after three.” With ChatGPT sign-in and concurrent replacement enabled, a confirmed intermediate check and remaining actions let Tomo [check compatibility](docs/decisions/0018-resuming-compatible-batches.md) while the configured model prepares a replacement. GPT-6 Luna receives the current authorized screenshot, instructions, execution evidence and exact attempted and queued actions, which may include text and coordinates. This extra request can count toward subscription usage. Set `TOMO_CONCURRENT=0` and relaunch to opt out. Ordinary interactions and single inputs make no extra model request.
+
+If Luna confirms that every remaining action still fits before the replacement is ready, Tomo rechecks permission, target and screen, then resumes only the remaining actions. A changed screen, even a blinking caret, can prevent resumption. Tomo keeps every addition and checks a fresh view after acting. The `guidance.race` diagnostic records the outcome, revision, counts, elapsed time and any classification received. It omits instructions, images, action contents and provider text.
+
+The next decision considers the latest instructions, plan, fresh image and prior execution evidence. Additions received during one capture can travel together. If instructions change during every model response, input waits for a current response. The model can misinterpret a correction or repeat an edit. Check the result. A recognition failure pauses work and closes the mic. Losing the sign-in, quitting or reaching the attempt timeout can end it. [ADR 0008](docs/decisions/0008-hands-free-steering.md) describes the offline checks and limits.
 
 #### Replace outdated decisions and follow screen changes
 
@@ -337,14 +341,14 @@ These settings are on by default for minimal and planned steering. To disable a 
 
 | To disable | Launch setting | Host override |
 | --- | --- | --- |
-| Concurrent replacement | `TOMO_CONCURRENT=0` | `concurrent: false` |
+| Concurrent replacement and Luna compatibility checks | `TOMO_CONCURRENT=0` | `concurrent: false` |
 | Screen sampling during inference | `TOMO_CONTINUOUS_OBSERVATION=0` | `continuousObservation: false` |
 | Reconnecting a socket lost between decisions | `TOMO_WS_RECONNECT_IDLE=0` | `reconnectIdle: false` |
 
 For example, to keep on-demand observation only, use `$env:TOMO_CONTINUOUS_OBSERVATION='0'` in PowerShell before `bun run pill --look`, or `TOMO_CONTINUOUS_OBSERVATION=0 bun run pill --look` on macOS. Use `--allow` only when you want Tomo to act. The launch flags never grant microphone or input access.
 
 - **Concurrent replacement** opens a spare connection. When the task changes, Tomo stops using the old reply immediately. It combines confirmed updates already queued or received during capture and sends the current task with a fresh view. Corrections arriving after send can start another request. Discarded work may count toward usage even when the service returns no token count.
-- **Continuous observation** samples the permitted screen locally during model decisions. A sustained change prompts a fresh screenshot that can go to the model and, in planned mode, local diagnostics. Passive samples stay out of diagnostics and model requests. Small changes may be missed. Moving content can delay or repeatedly trigger updates. Existing click checks remain independent.
+- **Continuous observation** samples the permitted screen locally during model decisions. A sustained change prompts a fresh screenshot that can go to the model and, in planned mode, local diagnostics. Periodic samples stay out of diagnostics and model requests. Small changes may be missed. Moving content can delay or repeatedly trigger updates. Existing click checks remain independent.
 - **Idle reconnect** opens a fresh socket if the old one closed between decisions. The first request sends full context. An interrupted in-flight action is never automatically replayed.
 - **End mic** leaves submitted work running, including observation during its decisions. Pause, Stop or physical takeover interrupts observation. Input already dispatched can still land.
 

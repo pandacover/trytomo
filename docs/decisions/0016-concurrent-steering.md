@@ -2,6 +2,8 @@
 
 Implemented for opt-in use · 2026-12-22 · [Architecture](../architecture.md) · [Enable in the pill](../../README.md#replace-outdated-decisions-and-follow-screen-changes)
 
+> [ADR 0018](0018-resuming-compatible-batches.md) retains immediate revocation and allows a verified remainder to resume after a compatibility check during signed-in concurrent steering.
+
 > [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
 
 ## Why

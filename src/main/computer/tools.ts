@@ -5,7 +5,7 @@ import type { ToolModuleFactory } from '../agent/module'
 import { createSdkMcpServer, tool } from '../agent/runtime'
 import { TimedOut } from '../bounded'
 import {
-  baselineFor, normalizeVerification, unknownVerification,
+  baselineFor, normalizeVerification, sameFrame, unknownVerification,
   type Action, type Desktop, type DesktopPlatform, type Expectation, type Frame, type Verification
 } from './desktop'
 import { canResolveField, fieldResult, fillField, inspectField, inspectFieldAt, writeField, type FieldRequest, type FieldResult } from './fields'
@@ -17,7 +17,20 @@ import { schemaFeedback, type ValidationFeedback } from './validation'
 
 export type DesktopOperation = Action['kind'] | FieldRequest['kind']
 
+/** Attempt-local continuation. Only the executor holds prepared native actions. */
+export interface SuspendedBatch {
+  completed: Input[]
+  pending: Input[]
+  resume(reference: Frame, beforeResume: () => boolean): Promise<CallToolResult | undefined>
+}
+
 export interface ExecutionChecks {
+  /** Finish checking an already dispatched input after guidance, without granting new input. */
+  checkSettlement?(): void
+  settled?(kind: DesktopOperation, result: Verification): void
+  suspend?(batch: SuspendedBatch): void
+  cancelDispatch?(kind: DesktopOperation): void
+  onBatch?(): void
   initialFrame?: Pick<Frame, 'width' | 'height'>
   /** Let a passive read finish before any operation on the serial desktop. */
   beforeTool?(): Promise<void>
@@ -97,6 +110,14 @@ For a visible, named text field in the foreground window, inspect_field compares
 To replace the whole value intentionally, call write_field with the ready token as your very next tool call. Or use fill_field as the last computer action to inspect and replace a known field locally in one step. Give application, window, name, expected_value, text and any known section. For example, open Find with a shortcut and expect {mode:"same",application:"Editor",focus:"Find"}, then {kind:"fill_field",application:"Editor",window:"Project A",name:"Find",section:null,expected_value:"",text:"alpine"}. Omit the shortcut if already open.
 Use this sequence only if the named edit makes sense even when the previous transition is unknown. The field is checked independently. A contradiction or observe stops it. Direct replacement needs no focus. If unavailable, the helper may type into a verified focused empty field. Written confirms current text only. Check the requested effect. An uncertain write may have taken effect even if readback was unchanged. Never blindly retry or fall back to typing.` : ''}`
 
+interface PreparedBatch {
+  callId?: string
+  actions: Input[]
+  plan: ReturnType<typeof decode>[]
+  preparedInputs: Action[]
+  strokes: boolean
+}
+
 function decode(input: Input, platform: DesktopPlatform) {
   if (input.kind === 'fill_field') return { action: input, expect: undefined }
   const { expect, ...value } = input
@@ -163,11 +184,12 @@ export const computerTools = (
     if (!allowed(kind)) throw new Error('Desktop permission unavailable.')
   }
 
-  function checkAccess(tool: string) {
+  function checkAccess(tool: string, settling = false) {
     requireAccess(tool)
     if (!checks) return
     try {
-      checks.checkAccess()
+      if (settling && checks.checkSettlement) checks.checkSettlement()
+      else checks.checkAccess()
     } catch {
       signal.throwIfAborted()
       throw new Error('Check the current desktop target and permissions before continuing.')
@@ -185,8 +207,13 @@ export const computerTools = (
     clickWithheld = false
     checks.record(kind, 'dispatched')
     // Diagnostics hooks can steer synchronously, including during field writes.
-    if (steered) checkAccess(tool)
-    else requireAccess(tool)
+    try {
+      if (steered) checkAccess(tool)
+      else requireAccess(tool)
+    } catch (error) {
+      checks.cancelDispatch?.(kind)
+      throw error
+    }
   }
 
   const capture = async (forField = false): Promise<CallToolResult> => {
@@ -290,6 +317,12 @@ export const computerTools = (
     return requestField({ kind: 'write_field', text, token: id })
   }
 
+  function checkInputAccess(strokes: boolean) {
+    checkAccess('computer')
+    if (strokes && !permissions.screenshots) throw new Error('Screenshot permission unavailable.')
+    checks?.checkPlan?.()
+  }
+
   const execute = async (actions: Input[], strokes = false): Promise<CallToolResult> => {
     binding = undefined
     const callId = permittedCallId
@@ -348,13 +381,8 @@ export const computerTools = (
     // one observation. Sample every stroke before asking the adapter to check
     // the entire set against the original window. Never send them as one drag.
     const preparedInputs: Action[] = []
-    const checkInputAccess = () => {
-      checkAccess('computer')
-      if (strokes && !permissions.screenshots) throw new Error('Screenshot permission unavailable.')
-      checks?.checkPlan?.()
-    }
     if (steered) {
-      checkInputAccess()
+      checkInputAccess(strokes)
       for (const [index, { action }] of plan.entries()) {
         if (action.kind === 'fill_field') break
         try {
@@ -376,7 +404,7 @@ export const computerTools = (
           frame = undefined
           throw invalid(0, 'stroke_target', '', 'Could not establish a stable canvas for every stroke. Use look_at_screen before choosing new pixels.')
         }
-        checkInputAccess()
+        checkInputAccess(strokes)
         diagnostics?.record({ event: 'computer.strokes', status: 'accepted', count: actions.length })
       }
       if (callId) diagnostics?.record({ event: 'computer.validation', callId, status: 'accepted' })
@@ -384,7 +412,7 @@ export const computerTools = (
       // boundary, never in a polling loop or after recording a dispatch.
       const first = preparedInputs[0]
       if (checks?.onUnstableClick && first?.kind === 'click') {
-        checkInputAccess()
+        checkInputAccess(strokes)
         requireAccess('look_at_screen')
         const started = performance.now()
         let matches = false
@@ -394,7 +422,7 @@ export const computerTools = (
           signal.throwIfAborted()
         }
         diagnostics?.record({ event: 'desktop.click_check', matches, durationMs: Math.round(performance.now() - started) })
-        checkInputAccess()
+        checkInputAccess(strokes)
         if (!matches) {
           frame = undefined
           if (clickWithheld) checks.onUnstableClick()
@@ -406,11 +434,60 @@ export const computerTools = (
         }
       }
     }
+    if (steered && plan.length > 1 && desktop.verify && plan[0]!.expect?.mode !== 'observe')
+      checks?.onBatch?.()
+    return dispatch({ callId, actions, plan, preparedInputs, strokes }, 0)
+  }
+
+  // Keep the original native binding. A regular screenshot or another preflight
+  // would consume it on macOS. Both adapters recheck the bound target immediately
+  // before the next input, including a single remaining 'last' stroke.
+  function suspend(batch: PreparedBatch, start: number) {
+    let used = false
+    checks?.suspend?.({
+      completed: batch.actions.slice(0, start),
+      pending: batch.actions.slice(start),
+      async resume(reference, beforeResume) {
+        if (used) return
+        used = true
+        try {
+          checkAccess('look_at_screen')
+          requireAccess('computer')
+          const current = await desktop.perform({ kind: 'look_at_screen', passive: true }, signal)
+          checkAccess('look_at_screen')
+          requireAccess('computer')
+          if (!sameFrame(reference, current)) return
+        } catch {
+          signal.throwIfAborted()
+          return
+        }
+        if (!beforeResume()) return
+        return dispatch(batch, start)
+      }
+    })
+  }
+
+  async function dispatch(batch: PreparedBatch, start: number): Promise<CallToolResult> {
+    const { callId, plan, preparedInputs, strokes } = batch
     const content: CallToolResult['content'] = []
     const note = (text: string) => content.push({ type: 'text', text })
-    let attempted = 0
+    let attempted = start
+    let verified = start
     let failed = false
-    for (const [index, { action, expect }] of plan.entries()) {
+    for (let index = start; index < plan.length; index++) {
+      const { action, expect } = plan[index]!
+      // Permission and target checks still apply while settling old input.
+      // Never use this exemption for dispatch, a field operation or a capture.
+      const settling = () => index + 1 < plan.length && expect && expect.mode !== 'observe' &&
+        checks?.suspend && checks.changed?.()
+      const afterInput = (observing = false) => {
+        if (settling()) {
+          requireAccess('computer')
+          checkAccess('look_at_screen', true)
+          requireAccess('computer')
+        } else if (observing) checkAccess('look_at_screen')
+        else if (minimal || strokes) checkInputAccess(strokes)
+      }
       // A helper exception can quote input. Report only what is known about
       // delivery, keeping subsequent verification receipts separate.
       let deliveryFailure: string | undefined
@@ -437,7 +514,7 @@ export const computerTools = (
         await desktop.perform(prepared, signal, baselineFor(expect), stroke)
         signal.throwIfAborted()
         if (desktop.waitForUpdate) {
-          if (minimal || strokes) checkInputAccess()
+          afterInput()
           if (steered) deliveryFailure = 'Input sent. The update wait failed. Check the screen before continuing.'
           const started = performance.now()
           let returned = false
@@ -452,7 +529,7 @@ export const computerTools = (
           }
         }
         signal.throwIfAborted()
-        if (minimal || strokes) checkInputAccess()
+        afterInput()
         deliveryFailure = undefined
         const label = action.kind === 'pointer_path' ? `pointer_path (${action.mode}, count ${action.paths.length})` : action.kind
         if (expect?.mode === 'observe') {
@@ -462,24 +539,30 @@ export const computerTools = (
         }
         if (expect || index < plan.length - 1) {
           const started = performance.now()
-          if (checks) checkAccess('look_at_screen')
+          if (checks) afterInput(true)
           const result = await verify(desktop, expect, signal)
           signal.throwIfAborted()
-          if (checks) checkAccess('look_at_screen')
-          checks?.record(action.kind, result.outcome, result.reason)
+          if (checks) afterInput(true)
+          if (settling()) checks?.settled?.(action.kind, result)
+          else checks?.record(action.kind, result.outcome, result.reason)
           if (callId) diagnostics?.recordVerification(callId, index + 1, minimal ? maskedExpectation(expect) : expect,
             result, Math.round(performance.now() - started))
           const next = plan[index + 1]?.action
           // A pending text insertion could still arrive after inspection.
-          if (action.kind !== 'type_text' && expect && next?.kind === 'fill_field' && canResolveField(next, expect, result)) {
+          if (!settling() && action.kind !== 'type_text' && expect && next?.kind === 'fill_field' && canResolveField(next, expect, result)) {
             note(`${index + 1}. ${label} sent. Verification unknown. Checking the field independently.`)
             continue
           }
           if (result.outcome !== 'confirmed') throw new Error(expect
             ? `Input sent. Verification ${result.outcome}. Check the screen before continuing.`
             : 'Input sent without a check. Verify the screen before continuing.')
+          verified = attempted
         } else checks?.record(action.kind, 'sent')
         note(`${index + 1}. ${label} ${expect ? 'confirmed' : 'sent'}.`)
+        if (checks?.suspend && checks.changed?.() && attempted < plan.length) {
+          note(`Guidance changed. ${plan.length - attempted} input(s) withheld.`)
+          break
+        }
       } catch (error) {
         signal.throwIfAborted()
         failed = true
@@ -489,9 +572,14 @@ export const computerTools = (
         break
       }
     }
+    if (checks?.suspend && checks.changed?.() && verified > start && verified === attempted && attempted < plan.length)
+      suspend(batch, attempted)
     // An explicit observe can succeed while leaving later inputs unsent.
-    const result = { content, isError: failed, _meta: { 'tomo/replan': true, 'tomo/skipped': attempted < plan.length } }
-    return attempted ? withScreenshot(result) : result
+    const result = { content, isError: failed, _meta: {
+      'tomo/replan': true, 'tomo/skipped': attempted < plan.length, ...(start > 0 && { 'tomo/attempted': attempted - start })
+    } }
+    // A resumed dispatch gets its fresh view through the mandatory decision refresh.
+    return !start && attempted ? withScreenshot(result) : result
   }
 
   // A token identifies one inspection in this attempt. The native helper

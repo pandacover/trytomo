@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { inProcess } from '../src/main/agent/module'
 import type { Desktop } from '../src/main/computer/desktop'
-import { computerTools, type DesktopOperation, type ExecutionChecks } from '../src/main/computer/tools'
+import { computerTools, type DesktopOperation, type ExecutionChecks, type SuspendedBatch } from '../src/main/computer/tools'
 
 const fill = {
   kind: 'fill_field', application: 'Editor', window: 'Private note', name: 'Find',
@@ -11,13 +11,13 @@ const fill = {
 }
 const frame = { width: 80, height: 60, mimeType: 'image/png', data: 'YWJj' } as const
 
-function fixture() {
+function fixture(platform: Desktop['platform'] = 'windows') {
   const controller = new AbortController()
   const permissions = { input: true, screenshots: true }
   const progress: string[] = []
   const sent: DesktopOperation[] = []
   const desktop: Desktop = {
-    platform: 'windows',
+    platform,
     async perform(action) {
       sent.push(action.kind)
       if (action.kind === 'look_at_screen') return frame
@@ -49,7 +49,9 @@ function fixture() {
       await server.connect(theirs)
       await client.connect(ours)
       const name = actions.length ? 'computer' : 'look_at_screen'
-      const args = actions.length ? { actions } : {}
+      const args = !actions.length ? {} : checks.minimal
+        ? { batch: { strokes: actions } }
+        : { actions, ...(checks.strokeBatch && { independent_strokes: true }) }
       const gate = await tools.canUseTool!(`mcp__computer__${name}`, args, signal)
       expect(gate?.behavior).toBe('allow')
       return await client.callTool({ name, arguments: args })
@@ -141,5 +143,162 @@ test('a stale target blocks observation or withholds a late result, including in
       expect(f.sent).toEqual(staleAtStart ? [] : [actions.length ? 'inspect_field' : 'look_at_screen'])
       expect(f.progress).toEqual([])
     }
+  }
+})
+
+function interruptible(platform?: Desktop['platform']) {
+  const f = fixture(platform)
+  const suspended: SuspendedBatch[] = []
+  const events: string[] = []
+  let changed = false
+  f.checks.changed = () => changed
+  f.checks.checkAccess = () => { if (changed) throw new Error('Stale decision') }
+  f.checks.checkPlan = () => { if (changed) throw new Error('Stale plan') }
+  f.checks.onBatch = () => events.push('warm')
+  f.checks.checkSettlement = () => {}
+  f.checks.settled = (kind, result) => events.push(kind + ' ' + result.outcome)
+  f.checks.suspend = batch => suspended.push(batch)
+  const perform = f.desktop.perform
+  f.desktop.perform = async (action, signal, baseline, stroke) => {
+    events.push(action.kind === 'look_at_screen' ? action.passive ? 'passive' : 'capture' : stroke ?? action.kind)
+    return perform(action, signal, baseline, stroke)
+  }
+  return {
+    ...f, suspended, events,
+    revise() { changed = true },
+    refresh() { changed = false },
+    claim() {
+      events.push('claim')
+      return true
+    }
+  }
+}
+
+const line = (y: number) => [[1, y], [30, y]]
+const same = { mode: 'same', focused: true } as const
+const move = { kind: 'press_keys', combo: 'Tab', expect: same } as const
+const type = { kind: 'type_text', text: 'Private' } as const
+
+test('a verified suffix keeps the original preflight and native binding through two revisions', async () => {
+  for (const minimal of [true, false]) for (const interrupt of ['perform', 'wait', 'verify']) {
+    const f = interruptible('macos')
+    if (minimal) {
+      delete f.checks.checkPlan
+      f.checks.minimal = true
+    } else f.checks.strokeBatch = true
+    f.desktop.preflightStrokes = async paths => { f.events.push('preflight ' + paths.length) }
+    const perform = f.desktop.perform
+    f.desktop.perform = async (...args) => {
+      const result = await perform(...args)
+      if (interrupt === 'perform' && args[3] && args[3] !== 'last') f.revise()
+      return result
+    }
+    f.desktop.waitForUpdate = async () => {
+      if (interrupt === 'wait' && f.suspended.length < 2) f.revise()
+    }
+    const verify = f.desktop.verify!
+    f.desktop.verify = async (...args) => {
+      if (interrupt === 'verify' && f.suspended.length < 2) f.revise()
+      return verify(...args)
+    }
+    const lines = [line(2), line(5), line(8)]
+    const result = await f.run(minimal ? lines : lines.map(points =>
+      ({ kind: 'pointer_path', mode: 'drag', paths: [{ points }], expect: same })))
+    expect(JSON.stringify(result)).toContain('2 input(s) withheld')
+    for (const i of [0, 1]) {
+      const batch = f.suspended[i]!
+      expect(batch.completed).toHaveLength(i + 1)
+      expect(batch.pending).toHaveLength(2 - i)
+      expect(batch.pending[0]).toMatchObject({ kind: 'pointer_path', paths: [{ points: lines[i + 1] }] })
+      f.refresh()
+      const tail = await batch.resume(frame, f.claim)
+      expect(tail?._meta).toMatchObject({ 'tomo/attempted': 1, 'tomo/skipped': i === 0 })
+      expect(await batch.resume(frame, f.claim)).toBeUndefined()
+    }
+    expect(f.events).toEqual(['preflight 3', 'warm', 'first', 'pointer_path confirmed', 'passive', 'claim',
+      'next', 'pointer_path confirmed', 'passive', 'claim', 'last'])
+  }
+})
+
+test('ordinary batches resume from the first unattempted input and check again after reporting', async () => {
+  for (const newer of [true, false]) {
+    const f = interruptible()
+    f.desktop.waitForUpdate = async () => { if (!f.suspended.length) f.revise() }
+    await f.run([move, type], kind => { if (newer && kind === 'type_text') f.revise() })
+    expect(f.suspended[0]?.completed).toEqual([move])
+    expect(f.suspended[0]?.pending).toEqual([type])
+    f.refresh()
+    const result = await f.suspended[0]!.resume(frame, f.claim)
+    expect(result?._meta).toMatchObject({ 'tomo/attempted': newer ? 0 : 1, 'tomo/skipped': newer })
+    expect(f.sent).toEqual(['press_keys', 'look_at_screen', ...(newer ? [] : ['type_text' as const])])
+    expect(JSON.stringify(result)).not.toContain('Private')
+  }
+})
+
+test('revalidation fails closed on stale pixels, pending capture errors, lost access and superseding guidance', async () => {
+  for (const fault of ['pixels', 'geometry', 'no frame', 'exception', 'permission', 'target', 'guidance', 'stop']) {
+    const f = interruptible()
+    f.desktop.waitForUpdate = async () => f.revise()
+    await f.run([move, type])
+    f.refresh()
+    f.desktop.perform = async action => {
+      if (action.kind !== 'look_at_screen' || !action.passive) throw new Error('Unexpected input')
+      if (fault === 'no frame') return
+      if (fault === 'exception') throw new Error('Private')
+      if (fault === 'geometry') return { ...frame, width: frame.width + 1 }
+      if (fault === 'pixels') return { ...frame, data: 'ZGVm' }
+      if (fault === 'permission') f.permissions.input = false
+      if (fault === 'target') f.checks.checkAccess = () => { throw new Error('Private') }
+      if (fault === 'guidance') f.revise()
+      if (fault === 'stop') f.controller.abort()
+      return frame
+    }
+    const resuming = f.suspended[0]!.resume(frame, f.claim)
+    if (fault === 'stop') await expect(resuming).rejects.toThrow()
+    else expect(await resuming).toBeUndefined()
+    expect(f.events).not.toContain('claim')
+    expect(f.sent).toEqual(['press_keys'])
+  }
+})
+
+test('no continuation for a single input, failed delivery, uncertain proof or revoked settlement access', async () => {
+  for (const fault of ['single', 'failed', 'unknown', 'revoked', 'observe']) {
+    const f = interruptible()
+    const perform = f.desktop.perform
+    f.desktop.perform = async (...args) => {
+      const result = await perform(...args)
+      f.revise()
+      if (fault === 'failed') throw new Error('Private')
+      return result
+    }
+    if (fault === 'unknown') f.desktop.verify = async () => ({ verified: false, outcome: 'unknown', reason: 'unavailable' })
+    if (fault === 'revoked') f.checks.checkSettlement = () => { f.permissions.screenshots = false }
+    const observe = { ...move, expect: { mode: 'observe' } }
+    await f.run(fault === 'single' ? [move] : [fault === 'observe' ? observe : move, type])
+    expect(f.sent).toEqual(['press_keys'])
+    expect(f.suspended).toHaveLength(0)
+    expect(f.events.includes('warm')).toBe(fault !== 'single' && fault !== 'observe')
+  }
+})
+
+test('replacement can win during the final passive read and a revoked dispatch is retracted', async () => {
+  for (const wins of [true, false]) {
+    const f = interruptible()
+    f.desktop.waitForUpdate = async () => f.revise()
+    await f.run([move, type])
+    f.refresh()
+    f.checks.record = (kind, outcome) => {
+      if (outcome === 'dispatched') {
+        f.events.push('dispatch ' + kind)
+        f.revise()
+      }
+    }
+    f.checks.cancelDispatch = kind => f.events.push('cancel ' + kind)
+    const result = await f.suspended[0]!.resume(frame, () => !wins)
+    if (wins) expect(result).toBeUndefined()
+    else expect(result?._meta).toMatchObject({ 'tomo/attempted': 0, 'tomo/skipped': true })
+    expect(f.events).toEqual(['warm', 'press_keys', 'press_keys confirmed', 'passive',
+      ...(wins ? [] : ['dispatch type_text', 'cancel type_text'])])
+    expect(f.sent).toEqual(['press_keys', 'look_at_screen'])
   }
 })
