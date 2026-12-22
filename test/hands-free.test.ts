@@ -5,8 +5,9 @@ import type { Desktop } from '../src/main/computer/desktop'
 import { openNative } from '../src/main/computer/native'
 import { Pill, type PillState } from '../src/main/pill/controller'
 import { Voice, type Recognize, type VoiceBackend } from '../src/main/pill/voice'
-import { fakeApi, call, calls, text, type Responder } from './fakeResponses'
+import { fakeApi, call, calls, text, textEvents, type Responder } from './fakeResponses'
 import { useTempDirs } from './kit'
+import { withResponsesSocket } from './loopback'
 
 const { tempDir } = useTempDirs('tomo-listening-')
 async function until(predicate: () => boolean) {
@@ -32,6 +33,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
   let state!: PillState
   const image = () => Buffer.from(JSON.stringify(input)).toString('base64')
   const control = {
+    websocket: false,
     stroke: (_x: number, _signal: AbortSignal): void | Promise<void> => {},
     wait: undefined as Desktop['waitForUpdate'],
     verify: async (_signal: AbortSignal) => {},
@@ -39,7 +41,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
     input: true,
     check: async () => true,
     afterInput: () => {},
-    afterCapture: () => {},
+    afterCapture: (): void | Promise<void> => {},
     checkClick: async (_x: number, _y: number, _signal: AbortSignal) => true,
     view: () => image(),
     close: async () => {}
@@ -63,7 +65,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
       return command !== 'check' || control.check()
     },
     request: () => ({
-      auth: { kind: 'apiKey', key: 'fake' }, fetch: api.fetch, sessionsDir,
+      auth: { kind: 'apiKey', key: 'fake' }, fetch: control.websocket ? undefined : api.fetch, sessionsDir,
       permissions: { screenshots: true, input: control.input }, signal: new AbortController().signal,
       checkTarget: () => control.target,
       open: async take => {
@@ -80,7 +82,7 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
             if (action.kind === 'look_at_screen') {
               if (action.checkClicks) events.push('click reference')
               const data = control.view()
-              control.afterCapture()
+              await control.afterCapture()
               return { width: 100, height: 100, mimeType: 'image/png', data }
             }
             if (action.kind === 'click') return void input.push('click ' + action.x)
@@ -568,6 +570,123 @@ async function withMinimalMode(run: () => Promise<void>) {
     if (previous === undefined) delete process.env.TOMO_DESKTOP_MODE
     else process.env.TOMO_DESKTOP_MODE = previous
   }
+}
+
+for (const minimal of [false, true]) {
+  test(`${minimal ? 'minimal' : 'planned'} pill steers an active response with only confirmed additions and the latest permitted screen`, async () => {
+    const log = await createDiagnostics('windows', tempDir())
+    const f = setup(log)
+    f.control.websocket = true
+    const wire: Record<string, any>[] = []
+    await withResponsesSocket((send, body) => {
+      wire.push(body)
+      if (wire.length === 1) return send({ type: 'response.created', response: { id: 'original' } })
+      send({ type: 'response.steer.accepted', steer: { id: 'private-steer-id', previous_response_id: 'original' } })
+      send({ type: 'response.incomplete', response: { id: 'original', output: [], incomplete_details: { reason: 'steered' } } })
+      textEvents(['Current reply']).forEach(send)
+    }, async () => {
+      try {
+        const start = async () => {
+          f.pill.listen()
+          f.say('Read the title')
+          await until(() => wire.length === 1)
+        }
+        await (minimal ? withMinimalMode(start) : start())
+        f.emit('partial', 'private draft')
+        expect(f.pill.snapshot?.version).toBe(1)
+        let captures = 0
+        f.control.afterCapture = () => {
+          if (++captures === 1) {
+            f.input.push('changed screen')
+            f.say('Use the second window')
+          }
+        }
+        f.say('Include the date')
+        await f.settled()
+        expect(captures).toBe(2)
+        expect(wire.map(item => item.type)).toEqual(['response.create', 'response.steer'])
+        expect(wire[1]!.previous_response_id).toBe('original')
+        const update = JSON.stringify(wire[1]!.input)
+        expect(update).toMatch(/Include the date.*Use the second window/)
+        expect(update).toContain(f.image())
+        expect(update).not.toMatch(/Read the title|private draft/)
+        expect(f.state).toMatchObject({ handsFree: true, reply: 'Current reply' })
+        expect(f.pill.snapshot).toMatchObject({ attempt: 1, status: 'returned' })
+        expect(f.events.filter(e => e === 'open')).toHaveLength(1)
+        const history = await rows(log)
+        expect(history.filter(e => e.event === 'model.steer')).toMatchObject([
+          { phase: 'sent', request: 1, version: 3 }, { phase: 'accepted', request: 1 }
+        ])
+        expect(history.filter(e => e.event === 'model.start').map(e => e.version)).toEqual([1, 3])
+        expect(history.filter(e => e.event === 'model.end').map(e => e.outcome)).toEqual(['incomplete', 'completed'])
+        expect(JSON.stringify(history)).not.toMatch(/private|Read the title|Include the date|Use the second window/)
+        if (minimal) expect(readdirSync(log.directory)).toEqual(['events.jsonl'])
+        else expect(history.filter(e => e.event === 'desktop.observe').map(e => e.request)).toEqual([0, 1])
+      } finally { await f.pill.close(); await log.flush() }
+    })
+  })
+}
+
+test('a response that ends during capture leaves one fresh observation for the next full request', async () => {
+  const f = fixture()
+  f.control.websocket = true
+  const wire: Record<string, any>[] = []
+  await withResponsesSocket((send, body) => {
+    wire.push(body)
+    if (wire.length === 1) {
+      // Both events are in flight when the client starts observing. Complete
+      // the capture on the next event loop turn, after the terminal frame.
+      textEvents(['Obsolete']).forEach(send)
+      f.input.push('new pixels')
+      f.control.afterCapture = () => new Promise(resolve => setImmediate(resolve))
+      f.say('Check the date too')
+    } else textEvents(['Current']).forEach(send)
+  }, async () => {
+    try {
+      f.pill.listen()
+      f.say('Read the title')
+      await f.settled()
+      expect(wire.map(b => b.type)).toEqual(['response.create', 'response.create'])
+      expect(wire[1]!.previous_response_id).toBeUndefined()
+      const input = JSON.stringify(wire[1]!.input)
+      expect(input).toContain(f.image())
+      expect(input).toContain('Check the date too')
+      expect(input).not.toContain('Obsolete')
+      expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(2)
+      expect(f.state.reply).toBe('Current')
+    } finally { await f.pill.close() }
+  })
+})
+
+for (const end of ['scope', 'takeover', 'spoken pause', 'terminal stop']) {
+  test(end + ' during a WebSocket steering capture withholds the update and ends listening', async () => {
+    const f = fixture()
+    f.control.websocket = true
+    const wire: string[] = []
+    await withResponsesSocket((send, body) => {
+      wire.push(body.type)
+      send({ type: 'response.created', response: { id: 'original' } })
+    }, async () => {
+      try {
+        f.pill.listen()
+        f.say('Read the title')
+        await until(() => wire.length === 1)
+        f.control.afterCapture = () => {
+          if (end === 'scope') f.control.target = false
+          else if (end === 'takeover') f.take()
+          else if (end === 'spoken pause') f.emit('partial', 'stop')
+          else f.pill.stop()
+        }
+        f.say('Include the date')
+        await f.settled()
+        expect(wire).toEqual(['response.create'])
+        expect(f.pill.snapshot?.status).toBe(end === 'takeover' ? 'takeover' : end === 'terminal stop' ? 'stopped' : 'paused')
+        expect(f.state.handsFree).toBeFalse()
+        expect(f.events.filter(e => e === 'look_at_screen')).toHaveLength(2)
+        expect(f.input).toEqual([])
+      } finally { await f.pill.close() }
+    })
+  })
 }
 
 for (const minimal of [false, true]) {

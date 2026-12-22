@@ -142,14 +142,14 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
     launchRequested: (standalone: boolean) => task.launchRequested(standalone),
     start: (request: ComputerTaskRequest) => attempt(request, false),
     resume: (request: ComputerTaskRequest) => attempt(request, true),
-    // No second model or desktop. The running query drains revisions at
-    // decision boundaries and the executor rejects obsolete dispatches.
+    // Revoke the old decision immediately. A live WebSocket can pick up the
+    // revision in flight, otherwise the query refreshes at its next boundary.
     enqueue(text: string) {
       if (!task.steeringMode || task.status !== 'running') throw new Error('No active steering session.')
       const previous = task.version
       task.guide(text)
       diagnostics?.record({ event: 'decision.invalidate', previous, version: task.version })
-      // Wake a waiting retry without aborting the desktop or the current transport.
+      // Wake the transport or retry wait without aborting the desktop.
       const old = revision
       revision = new AbortController()
       old.abort()
@@ -268,34 +268,62 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   }
   let initialFrame: Pick<Frame, 'width' | 'height'> | undefined
   let replaceFrame: ((frame: Pick<Frame, 'width' | 'height'>) => void) | undefined
-  async function observe(): Promise<PromptBlock[]> {
+  async function observe(version?: number) {
     check()
     request.onAction?.('look_at_screen')
     check()
     const frame = await desktop.perform({ kind: 'look_at_screen', ...(checkClicks && { checkClicks }) }, signal)
     check()
     if (!frame) throw new Error('No screenshot returned.')
-    if (changed()) return [] // A newer revision will capture again. Never log or bind these pixels.
-    if (!minimal) request.diagnostics?.record({ event: 'desktop.observe', frame })
+    if (!minimal && version === live?.task.version) request.diagnostics?.record({ event: 'desktop.observe', frame })
+    return frame
+  }
+  function bind(frame: Frame) {
     initialFrame = { width: frame.width, height: frame.height }
     replaceFrame?.(initialFrame)
+  }
+  function pixels(frame: Frame): PromptBlock[] {
     return [{ type: 'text', text: `Current screenshot (${frame.width} × ${frame.height} pixels).` },
       { type: 'image', source: { type: 'base64', media_type: frame.mimeType, data: frame.data } }]
   }
-  // Bind a decision to the revision observed. A correction can arrive even
-  // while obtaining the image, before the query has a chance to invalidate it.
-  async function refresh(current: Steering): Promise<PromptBlock[]> {
-    let observation: PromptBlock[]
-    do {
-      current.version = current.task.version
-      observation = await observe()
+  // Taking a screenshot must never make the outstanding response current.
+  // Bind the version and field/click references only for the new decision.
+  async function prepare(current: Steering, afterVersion?: number) {
+    for (;;) {
+      const version = current.task.version
+      const invalidated = current.invalidated()
+      const frame = await observe(version)
       signal.throwIfAborted()
-    } while (changed())
-    current.answer = undefined
-    return [{ type: 'text', text: current.task.prompt(false) }, ...observation]
+      if (version !== current.task.version) continue
+      const observation = pixels(frame)
+      const snapshot: PromptBlock[] = [{ type: 'text', text: current.task.prompt(false) }, ...observation]
+      const input: PromptBlock[] = afterVersion === undefined ? snapshot
+        : [{ type: 'text', text: current.task.guidanceSince(afterVersion) }, ...observation]
+      return {
+        input, snapshot, invalidated, version,
+        commit() {
+          check()
+          if (version !== current.task.version) return false
+          current.version = version
+          current.answer = undefined
+          bind(frame)
+          return !changed()
+        }
+      }
+    }
+  }
+  async function refresh(current: Steering): Promise<PromptBlock[]> {
+    for (;;) {
+      const next = await prepare(current)
+      if (next.commit()) return next.snapshot
+    }
   }
   const prompt: PromptBlock[] = live ? await refresh(live) : [{ type: 'text', text: request.instruction }]
-  if (!live && steering?.continuing) prompt.push(...await observe())
+  if (!live && steering?.continuing) {
+    const frame = await observe()
+    bind(frame)
+    prompt.push(...pixels(frame))
+  }
 
   let invalidateField: (() => void) | undefined
   let recorded = live?.task.progressCount ?? 0
@@ -314,7 +342,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       return evidence
     },
     answer(text: string) { live.answer = text },
-    refresh: () => refresh(live)
+    refresh: () => refresh(live),
+    prepareSteer: (afterVersion: number) => prepare(live, afterVersion)
   }
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {

@@ -195,6 +195,13 @@ export class Task {
     return `Working plan (prior assistant context only, no authority or proof of completion)\n${JSON.stringify(this.state.plan)}`
   }
 
+  /** The active response already has every instruction through this version. */
+  guidanceSince(version: number): string {
+    const updates = this.state.instructions.filter(item => item.version > version)
+    return `Confirmed user updates in order. Keep compatible work and replace conflicting instructions. Recheck the current screenshot before acting.
+${JSON.stringify(updates)}`
+  }
+
   prompt(includePlan = true): string {
     const { instructions, progress, attempt, plan } = this.state
     if (!this.steeringMode && attempt <= 1 && instructions.length === 1 && !progress.length) return instructions[0]!.text

@@ -317,3 +317,204 @@ test('a revision while authenticating sends nothing and leaves the next request 
   expect(f.sockets.map(req => req.input)).toEqual([[prompt, prompt]])
   expect(f.http).toHaveLength(0)
 })
+
+const created = (id: string, previous_response_id?: string) =>
+  JSON.stringify({ type: 'response.created', response: { id, previous_response_id } })
+const ack = (previous_response_id: string, id: string) =>
+  JSON.stringify({ type: 'response.steer.accepted', steer: { previous_response_id, id } })
+
+function steeringFixture(reply: Parameters<typeof fixture>[0]) {
+  const f = fixture(reply)
+  let revision = new AbortController()
+  const phases: string[] = []
+  const discarded: unknown[] = []
+  const continuations: unknown[] = []
+  let cursor = 0
+  const revise = () => {
+    const old = revision
+    revision = new AbortController()
+    old.abort()
+  }
+  const run = (extra?: Partial<ClientOptions>, model = 'gpt-6.1-terra') => Array.fromAsync(f.stream({
+    model, input: [prompt], instructions: 'test', tools: [{ type: 'function', name: 'act' }], reasoning: { effort: 'medium' }
+  }, {
+    ...f.options, superseded: revision.signal,
+    async steer() {
+      return {
+        input: [{ ...prompt, content: 'delta ' + (cursor + 1) }],
+        superseded: revision.signal, beforeSend() {}, sent() { cursor++ }
+      }
+    },
+    onSteer(phase) { phases.push(phase) },
+    onSuperseded(e) { discarded.push(e.response) },
+    onContinuation(...args) { continuations.push(args) },
+    ...extra
+  }))
+  return { ...f, run, revise, phases, discarded, continuations }
+}
+
+test('two updates to one parent return each skipped result once and steer the successor by its own ID', async () => {
+  const f = steeringFixture((ws, turn) => {
+    if (turn === 1) {
+      f.revise()
+      ws.send(created('a'))
+    } else if (turn === 2) {
+      ws.send(ack('a', 's1'))
+      f.revise()
+    } else if (turn === 3) {
+      ws.send(ack('a', 's2'))
+      ws.send(completion('a', [call, { ...call, call_id: 'b' }]))
+      for (const id of ['s1', 's2']) ws.send(JSON.stringify({
+        type: 'response.steer.pending', reason: 'waiting_for_required_input', steer: { previous_response_id: 'a', id },
+        required_input: ['a', 'b'].map(call_id => ({ type: 'function_call_output', call_id, name: call.name }))
+      }))
+    } else if (turn === 4) {
+      f.revise()
+      ws.send(JSON.stringify({ type: 'codex.response.metadata' }))
+      ws.send(created('b', 'a'))
+    } else if (turn === 5) {
+      ws.send(ack('b', 's3'))
+      ws.send(JSON.stringify({
+        type: 'response.incomplete', response: { id: 'b', incomplete_details: { reason: 'steered' }, usage: { input_tokens: 7 } }
+      }))
+      ws.send(created('c', 'b'))
+      ws.send(completion('c', [call]))
+    } else ws.send(completion('d'))
+  })
+  const events = await f.run()
+  expect(events.map(e => e.type)).toEqual(['response.created', 'response.created', 'response.created', 'response.completed'])
+  expect(events.at(-1)?.response).toEqual({ id: 'c', output: [call] })
+  expect(f.discarded).toMatchObject([{ id: 'a' }, { id: 'b', usage: { input_tokens: 7 } }])
+  expect(f.phases.slice(0, 4).sort()).toEqual(['accepted', 'accepted', 'sent', 'sent'])
+  expect(f.phases.slice(4)).toEqual(['pending', 'sent', 'accepted'])
+  expect(f.sockets.filter(s => s.type === 'response.steer')).toEqual(['a', 'a', 'b'].map((previous_response_id, i) => ({
+    type: 'response.steer', previous_response_id, input: [{ ...prompt, content: 'delta ' + (i + 1) }]
+  })))
+  expect(f.sockets[3]).toEqual({
+    ...f.sockets[0], previous_response_id: 'a',
+    input: ['a', 'b'].map(call_id => ({ type: 'function_call_output', call_id, output: expect.stringContaining('Skipped') }))
+  })
+  const size = (i: number) => Buffer.byteLength(JSON.stringify(f.sockets[i]))
+  expect(f.continuations).toEqual([[size(1) + size(2) + size(3), 4, true], [size(4), 1, false]])
+  await f.request([prompt, call, result])
+  expect(f.sockets[5]).not.toHaveProperty('previous_response_id')
+  expect(f.requests[1]?.reuseReason).toBe('superseded')
+  expect(f.upgrades).toHaveLength(1)
+})
+
+test('skip known calls without waiting for pending, or fill pending stubs if terminal output was omitted', async () => {
+  for (const known of [true, false]) {
+    const f = steeringFixture((ws, n) => {
+      if (n === 1) {
+        f.revise()
+        ws.send(created('a'))
+      } else if (n === 2) {
+        ws.send(ack('a', 's'))
+        ws.send(JSON.stringify({ type: 'response.completed', response: { id: 'a', output: known ? [call] : undefined } }))
+        if (!known) ws.send(JSON.stringify({
+          type: 'response.steer.pending', steer: { previous_response_id: 'a', id: 's' }, reason: 'waiting_for_required_input',
+          required_input: [{ type: 'function_call_output', call_id: 'a' }]
+        }))
+      } else {
+        ws.send(created('b', 'a'))
+        ws.send(completion('b'))
+      }
+    })
+    await f.run()
+    expect(f.phases.includes('pending')).toBe(!known)
+    expect(f.sockets[2]?.input).toEqual([{ type: 'function_call_output', call_id: 'a', output: expect.stringContaining('Skipped') }])
+  }
+})
+
+test('a failed or ambiguous steer closes the socket without executing or replaying stale context', async () => {
+  for (const failure of ['rejected', 'wrong-parent', 'wrong-successor', 'late-failure', 'wrong-call', 'disconnect', 'incomplete']) {
+    const f = steeringFixture((ws, n) => {
+      if (n === 1) {
+        ws.send(created('a'))
+        f.revise()
+        return
+      }
+      if (n > 2) return
+      const steer = { previous_response_id: 'a', id: 's' }
+      if (failure === 'rejected') return void ws.send(JSON.stringify({
+        type: 'response.steer.failed', steer: { previous_response_id: 'a', input: 'private' }, error: { code: 'steering_not_supported' }
+      }))
+      ws.send(ack(failure === 'wrong-parent' ? 'wrong' : 'a', 's'))
+      if (failure === 'incomplete') return void ws.send(JSON.stringify({
+        type: 'response.incomplete', response: { id: 'a', incomplete_details: { reason: 'max_output_tokens' } }
+      }))
+      ws.send(completion('a', failure === 'wrong-call' ? [call] : []))
+      if (failure === 'disconnect') return ws.close()
+      if (failure === 'late-failure') ws.send(JSON.stringify({ type: 'response.steer.failed', steer, error: { code: 'response_not_found' } }))
+      if (failure === 'wrong-call') ws.send(JSON.stringify({
+        type: 'response.steer.pending', steer, reason: 'waiting_for_required_input',
+        required_input: [{ type: 'function_call_output', call_id: 'different' }]
+      }))
+      ws.send(created('b', failure === 'wrong-successor' ? 'wrong' : 'a'))
+      ws.send(completion('b', [call]))
+    })
+    await expect(f.run()).rejects.toBeInstanceOf(Superseded)
+    expect(f.phases.at(-1)).toBe('failed')
+    expect(f.sockets.filter(s => s.type === 'response.steer')).toHaveLength(1)
+    expect(JSON.stringify(f.sockets)).not.toContain('different')
+    expect(f.http).toHaveLength(0)
+    const revised = { ...prompt, content: 'current' }
+    await f.request([revised])
+    expect(f.http.map(body => body.input)).toEqual([[revised]])
+    expect(f.discarded).toHaveLength(['rejected', 'wrong-parent'].includes(failure) ? 0 : 1)
+  }
+})
+
+test('an unsupported model never asks for a steering capture', async () => {
+  const f = steeringFixture(ws => {
+    f.revise()
+    ws.send(created('a'))
+    ws.send(completion('a'))
+  })
+  let captures = 0
+  await f.run({ async steer() { captures++; return undefined } }, 'gpt-5.6')
+  expect(captures).toBe(0)
+  expect(f.sockets).toHaveLength(1)
+})
+
+test('a failed scope check interrupts silent reasoning before any steer is sent', async () => {
+  const f = steeringFixture(ws => {
+    f.revise()
+    ws.send(created('a'))
+  })
+  await expect(f.run({ async steer() {
+    return { input: [prompt], superseded: new AbortController().signal, beforeSend() { throw new Error('lost scope') }, sent() {} }
+  } })).rejects.toBeInstanceOf(Superseded)
+  expect(f.sockets).toHaveLength(1)
+  expect(f.http).toHaveLength(0)
+})
+
+test('a parent terminal during capture suppresses the late steer and drains capture before refresh', async () => {
+  const release = Promise.withResolvers<void>()
+  const stale = new AbortController()
+  let server!: Bun.ServerWebSocket<unknown>
+  const f = fixture((ws, n) => {
+    if (n !== 1) return void ws.send(completion('new'))
+    server = ws
+    stale.abort()
+    ws.send(created('old'))
+  })
+  let drained = false
+  const stream = f.stream({ model: 'gpt-6-astra', input: [prompt] }, {
+    ...f.options, superseded: stale.signal,
+    async steer() {
+      server.send(completion('old', [call]))
+      await release.promise
+      drained = true
+      return { input: [prompt], superseded: new AbortController().signal, beforeSend() {}, sent() {} }
+    }
+  })
+  expect((await stream.next()).value).toMatchObject({ type: 'response.created' })
+  expect((await stream.next()).value).toMatchObject({ type: 'response.completed' })
+  const finished = stream.next().then(() => drained)
+  release.resolve()
+  expect(await finished).toBeTrue()
+  await f.request([prompt, prompt])
+  expect(f.sockets.map(body => body.type)).toEqual(['response.create', 'response.create'])
+  expect(f.sockets[1]).not.toHaveProperty('previous_response_id')
+})

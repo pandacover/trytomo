@@ -4,6 +4,7 @@ import { createDiagnostics } from '../src/main/computer/diagnostics'
 import { createComputerTask } from '../src/main/computer/run'
 import { assistants, fakeApi, opts, run, sse, text, textEvents } from './fakeResponses'
 import { useTempDirs } from './kit'
+import { withResponsesSocket } from './loopback'
 
 const { tempDir } = useTempDirs('tomo-steering-')
 const busy = () => new Response('sensitive error body', { status: 503, headers: { 'retry-after': '60' } })
@@ -71,8 +72,78 @@ function steering() {
   }
   return {
     options, events, answers,
-    revise() { version++; lifetime.abort(); lifetime = new AbortController() }
+    revise() {
+      version++
+      const old = lifetime
+      lifetime = new AbortController()
+      old.abort()
+    },
+    async prepareSteer(afterVersion: number) {
+      const observed = version
+      const input = [{ type: 'text' as const, text: `update ${afterVersion} to ${observed}` }]
+      return {
+        input, snapshot: input, invalidated: lifetime.signal, version: observed,
+        commit() { current = observed; return true }
+      }
+    }
   }
+}
+
+for (const race of [false, true]) {
+  test('native steering accounts for each response and publishes only current text' +
+      (race ? ' when revised at successor completion' : ''), async () => {
+    const f = steering()
+    const sent: Record<string, any>[] = []
+    const obsolete = textEvents(['private obsolete partial'])
+    const parent = (obsolete[0]!.response as { id: string }).id
+    let completed = 0
+    const messages = await withResponsesSocket((send, body) => {
+      switch (sent.push(body)) {
+        case 1:
+          obsolete.slice(0, -1).forEach(send)
+          f.revise()
+          break
+        case 2:
+          send({ type: 'response.steer.accepted', steer: { id: 'new', previous_response_id: parent } })
+          send(obsolete.at(-1)!)
+          textEvents(['successor']).forEach(send)
+          break
+        default:
+          textEvents(['latest']).forEach(send)
+      }
+    }, () => run('initial', {
+      credentials: { kind: 'chatgpt', token: async () => 'fixture' },
+      model: 'gpt-6.2-sol', persistSession: false, includePartialMessages: true, websocket: true,
+      steering: { ...f.options.steering!, prepareSteer: f.prepareSteer },
+      onDiagnostic(event) {
+        f.events.push(event)
+        if (event.event === 'model.end' && ++completed === 2 && race) f.revise()
+      }
+    }))
+    const requests = race ? 3 : 2
+    expect(sent).toHaveLength(requests)
+    expect(sent[1]).toMatchObject({ type: 'response.steer', previous_response_id: parent })
+    expect(f.events.filter(e => e.event === 'model.steer')).toEqual([
+      { event: 'model.steer', phase: 'sent', version: 2 },
+      { event: 'model.steer', phase: 'accepted' }
+    ])
+    if (race) {
+      expect(sent[2]).not.toHaveProperty('previous_response_id')
+      expect(JSON.stringify(sent[2])).toContain('revised-3')
+    }
+    expect(f.answers).toEqual([race ? 'latest' : 'successor'])
+    expect(assistants(messages)).toHaveLength(1)
+    expect(assistants(messages)[0]!.message.usage).toMatchObject({ input_tokens: 800, output_tokens: 50 })
+    expect(messages.at(-1)).toMatchObject({
+      type: 'result', num_turns: requests, is_error: false,
+      usage: { input_tokens: 800 * requests, cache_read_input_tokens: 200 * requests,
+        output_tokens: 50 * requests, output_tokens_details: { thinking_tokens: 10 * requests } },
+      total_cost_usd: expect.closeTo(0.00212 * requests, 8)
+    })
+    expect(JSON.stringify([messages, f.events, sent])).not.toContain('private obsolete partial')
+    expect(f.events.filter(e => e.event === 'model.request').map(e => e.payloadBytes))
+      .toEqual(sent.map(frame => Buffer.byteLength(JSON.stringify(frame))))
+  })
 }
 
 for (const [kind, response] of [

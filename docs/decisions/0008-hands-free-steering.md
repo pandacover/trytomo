@@ -8,6 +8,8 @@ Accepted scope · Implemented in memory 2026-12-19 · [Architecture](../architec
 
 [ADR 0013](0013-direct-launch.md) extends this decision with opt-in direct launch of indexed apps and a separate hands-free mode that permits an early launch during speech. The original behavior below applies without those options.
 
+[ADR 0015](0015-native-steering.md) supersedes the wait for an outstanding response on supported WebSockets. Confirmed guidance still invalidates pending decisions immediately.
+
 ## Context
 
 A user can add several related requests while Tomo works, correct an earlier request, or speak again after a reply. Cancelling the entire attempt on every sentence loses useful context and keeps reopening the desktop. Running a pending batch despite a correction can create work the user just withdrew.

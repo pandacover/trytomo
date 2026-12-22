@@ -1,6 +1,7 @@
 // Retry connection failures here. Once streaming starts, query.ts handles continuation.
 import { isDeepStrictEqual } from 'node:util'
 import { exchange } from './websocket'
+import { steerResponses } from './steering'
 import type { Credentials, FetchFn, RequestReuse, SDKAssistantMessageError } from './types'
 import { ChatGptAuthError } from './chatgpt'
 
@@ -21,8 +22,18 @@ export interface ClientOptions {
   fetch?: FetchFn
   clientApp?: string
   signal: AbortSignal
-  /** Revokes unsent requests and retries only. An already sent stream can still finish. */
+  /** Revokes unsent requests and retries. Also wakes steering on an active socket. */
   superseded?: AbortSignal
+  /** Stage a new user message. Sending advances only the delta cursor, never dispatch authority. */
+  steer?: () => Promise<{
+    input: Record<string, unknown>[]
+    superseded: AbortSignal
+    beforeSend(): void
+    sent(): void
+  } | undefined>
+  onSteer?: (phase: 'sent' | 'accepted' | 'pending' | 'failed') => void
+  onSuperseded?: (terminal: ResponseEvent) => void
+  onContinuation?: (payloadBytes: number, inputItems: number, pending: boolean) => void
   reconnectIdle?: boolean
   /** Host-inserted plan position in input, for mismatch classification only. */
   workingPlanIndex?: number
@@ -414,7 +425,10 @@ export function createResponseStream() {
         const url = apiBaseURL(o.baseURL).replace(/^http/, 'ws')
         socket = new WebSocket(url + '/responses', { headers: authHeaders(token, o.clientApp) })
       }
-      const frames = exchange(socket, payload, o.signal, o.headersTimeoutMs ?? 12_000, o.idleTimeoutMs ?? idleTimeoutMs(),
+      const steering = o.steer && o.superseded && /^gpt-6(?:[.-]|$)/.test(String(body.model))
+        ? new AbortController() : undefined
+      const signal = steering ? AbortSignal.any([o.signal, steering.signal]) : o.signal
+      const frames = exchange(socket, payload, signal, o.headersTimeoutMs ?? 12_000, o.idleTimeoutMs ?? idleTimeoutMs(),
         () => {
           checkCurrent(o)
           o.onRequest?.('websocket', input, prior?.id, Buffer.byteLength(payload), {
@@ -423,7 +437,8 @@ export function createResponseStream() {
           })
           checkCurrent(o)
         })
-      for await (const e of events(frames)) {
+      const source = steering ? steerResponses(frames, socket, body, o, steering) : frames
+      for await (const e of events(source)) {
         if (!emitted) o.onOpen?.()
         emitted = true
         if (e.type === 'response.output_item.done') sawOutputItem = true
@@ -447,7 +462,7 @@ export function createResponseStream() {
       if (o.signal.aborted) throw abortError()
       if (error instanceof Superseded) {
         // A revision before send leaves no in-flight response to drain.
-        reusable = true
+        reusable = !emitted
         throw error
       }
       const signIn = signInFailure(error)
@@ -456,6 +471,10 @@ export function createResponseStream() {
         if (o.credentials.kind === 'chatgpt') o.credentials.invalidate?.()
         throw error
       }
+      // A failed continuation leaves server-side context uncertain. Start
+      // the revised decision from local history on a clean transport.
+      if (emitted && o.steer && o.superseded?.aborted && (!(error instanceof ApiError) ||
+          error.retryable || error.kind === 'invalid_request')) throw new Superseded()
       // Never replay an exposed stream here. The query handles partial text and discards partial tool calls.
       if (emitted) throw error
       if (error instanceof ApiError && !error.retryable && error.code !== 'previous_response_not_found' && error.status !== 401) throw error

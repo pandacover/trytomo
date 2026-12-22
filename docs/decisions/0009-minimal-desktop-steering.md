@@ -4,6 +4,8 @@ Accepted for opt-in evaluation · Implemented in memory 2026-12-19 · [Architect
 
 [ADR 0010](0010-strict-desktop-tools.md) supersedes the empty argument objects below with explicit redaction and requires a single `batch` wrapper for minimal computer calls.
 
+[ADR 0015](0015-native-steering.md) supersedes the wait for an outstanding response on supported WebSockets. Confirmed guidance still invalidates pending decisions immediately.
+
 ## Context
 
 The [three-arm comparison](0008-hands-free-steering.md#evolving-tasks-comparison--2026-12-19) favored C on median verified return and token use. It also required more document requests than A and had the longest individual stall. All 18 trials used synthetic fixtures. Their results apply to the frozen benchmark. A change to the default remains open.

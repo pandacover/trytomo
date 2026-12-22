@@ -180,7 +180,7 @@ export type PromptSample = (signal: AbortSignal) => Promise<{ text: string; cost
 export const reuseReasons = [
   'initial', 'matched', 'no-new-input', 'superseded', 'incomplete', 'missing-response',
   'arguments-changed', 'observation-changed', 'message-changed', 'history-changed', 'plan-changed',
-  'http', 'http-fallback', 'previous-not-found', 'idle-fallback', 'idle-reconnect'
+  'http', 'http-fallback', 'previous-not-found', 'idle-fallback', 'idle-reconnect', 'steer', 'steer-pending'
 ] as const
 
 /** Content-free transport measurements. Prompt cache usage is reported separately on model.end. */
@@ -199,6 +199,7 @@ export interface RequestReuse {
 export type QueryDiagnostic =
   | { event: 'model.start'; turn: number; version?: number }
   | { event: 'model.refresh'; version?: number }
+  | { event: 'model.steer'; phase: 'sent' | 'accepted' | 'pending' | 'failed'; version?: number }
   | { event: 'model.discard'; reason: 'superseded-response' | 'superseded-request' }
   | (RequestReuse & { event: 'model.request'; model: string; effort: Effort | null; transport: 'websocket' | 'http'; incremental: boolean;
       contextRefreshed: boolean; imageCallIds?: string[]; inputItems: number; payloadBytes: number })
@@ -215,10 +216,20 @@ export type QueryDiagnostic =
   | { event: 'tool.start'; callId: string; name: string }
   | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
 
+export interface PreparedSteer {
+  /** Delta for the active response, and full context for subsequent replay. */
+  input: ContentBlock[]
+  snapshot: ContentBlock[]
+  version: number
+  invalidated: AbortSignal
+  /** Bind the observation only if this decision is still authorized and current. */
+  commit(): boolean
+}
+
 export interface Options {
   /** Experiment: reopen a WebSocket lost between decisions, with fresh authentication and full input. */
   reconnectIdle?: boolean
-  /** Refresh the full task context between serial decisions in a transient query. */
+  /** Refresh task context during or between serial decisions in a transient query. */
   steering?: {
     /** One call per decision, with executor receipts in place of proposed arguments. */
     minimal?: boolean
@@ -231,6 +242,7 @@ export interface Options {
     changed(): boolean
     invalidated?(): AbortSignal
     version?(): number
+    prepareSteer?(afterVersion: number): Promise<PreparedSteer>
     workingPlan?(): string
     refresh(): Promise<ContentBlock[]>
     answer(text: string): void

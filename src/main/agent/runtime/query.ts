@@ -23,6 +23,7 @@ import type {
   McpServerStatus,
   McpStdioServerConfig,
   Options,
+  PreparedSteer,
   PromptSample,
   Query,
   SDKAssistantMessageError,
@@ -267,6 +268,9 @@ const inputParts = (content: SDKUserMessage['message']['content'], source: 'user
   })
 }
 
+const userMessage = (content: SDKUserMessage['message']['content']): Item =>
+  ({ type: 'message', role: 'user', content: inputParts(content, 'user') })
+
 const textOf = (blocks: ReadonlyArray<{ type: string; text?: string }>) =>
   blocks
     .filter((b) => b.type === 'text')
@@ -406,7 +410,9 @@ interface CallOutcome {
 export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }): Query => {
   const out = new Channel<SDKMessage>()
   const minimal = o.steering?.minimal === true
+  const bufferReply = minimal || !!o.steering?.prepareSteer
   let nextField: Item | undefined
+  let unsent: PreparedSteer | undefined
   const userAbort = o.abortController ?? new AbortController()
   /** Aborted by interrupt() (the reply ends with its work kept) or by the user's abort. */
   const step = new AbortController()
@@ -453,6 +459,24 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     chain.push(e)
     writer?.write([e])
     return e
+  }
+
+  function recordRefresh(content: ContentBlock[]) {
+    // A full snapshot supersedes the prior task history. Retain distinct
+    // earlier pixels and the intervening calls and receipts for reconciliation.
+    if (!persist) {
+      chain = chain.slice(chain.findLastIndex(entry => entry.kind === 'user'))
+      const entry = chain[0]
+      const previous = entry?.items[0]
+      if (o.steering?.prepareSteer && entry && previous && Array.isArray(previous.content) &&
+          previous.content.some(part => part.type === 'input_image')) {
+        // The socket may still compare against the original item by reference.
+        const content = [{ type: 'input_text', text: 'Earlier observation before the latest instructions.' },
+          ...previous.content.filter(part => part.type === 'input_image')]
+        chain[0] = { ...entry, items: [{ ...previous, content }] }
+      }
+    }
+    record('user', [userMessage(content)])
   }
 
   const servers = Object.entries(o.mcpServers ?? {}).map(([name, config]) => connectServer(name, config, toolSearch, CONNECT_TIMEOUT_MS))
@@ -705,7 +729,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   }
 
   let onModelRequest = o.onModelRequest
-  const modelCall = async (contextRefreshed: boolean): Promise<CallResult> => {
+  const modelCall = async (contextRefreshed: boolean, total: CallUsage, continued: (version: number) => void): Promise<CallResult> => {
     // Keep the accepted plan separate from masked proposals. Identify its
     // position by object identity even when fitting drops earlier turns.
     const context = inputOf(chain)
@@ -744,6 +768,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     let resumedBlock = false
     let shortened = false
     const lifetime = { signal: step.signal, superseded: o.steering?.invalidated?.() }
+    const version = o.steering?.version?.()
+    let staged: PreparedSteer | undefined
+    let inherited = (body.input as Item[]).length
     let requestAt: number | undefined
     let firstOutputMs: number | null = null
     let reported: ReturnType<typeof reportedUsage> = null
@@ -755,6 +782,39 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         pairing: outcome === 'completed' || outcome === 'incomplete' ? (minimal ? 'other' : pairing(items, byApiName)) : null
       })
       requestAt = undefined
+    }
+    // The wire cursor advances on send. Host authority stays revoked until
+    // the stream finishes with the corresponding successor. A failed steer
+    // therefore follows the ordinary full refresh path, even after acceptance.
+    const prepare = o.steering?.prepareSteer
+    const steer = prepare && version !== undefined ? async () => {
+      // A second correction can finish capture as the parent gives way
+      // to its successor. The unsent delta still starts at the same cursor.
+      const update = unsent && !unsent.invalidated.aborted ? unsent : await prepare(staged?.version ?? version)
+      unsent = update
+      return {
+        input: [userMessage(update.input)], superseded: update.invalidated,
+        beforeSend() { o.steering?.beforeRequest?.() },
+        sent() { staged = update; unsent = undefined }
+      }
+    } : undefined
+
+    function superseded(terminal: ResponseEvent) {
+      handleEvent(terminal)
+      endRequest(incomplete ? 'incomplete' : 'completed')
+      cost += callCost(model, usage)
+      addUsage(total, usage)
+      o.onDiagnostic?.({ event: 'model.discard', reason: 'superseded-response' })
+      inherited += items.length
+      for (const item of items)
+        if (item?.type === 'function_call' && typeof item.call_id === 'string') seenCalls.add(item.call_id)
+      // No streamed items, text or incomplete status carry into the successor.
+      items.length = 0
+      usage = usageOf()
+      reported = incomplete = null
+      block = -1
+      tail = pending = shown = ''
+      checking = resumedBlock = false
     }
     // The client retries a request that fails before its stream opens. A stream that breaks after
     // opening is tried again here: from scratch before any text was shown, as a continuation after.
@@ -769,6 +829,23 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
           fetch: o.fetch,
           clientApp: o.clientApp,
           ...lifetime,
+          steer,
+          onSteer: phase => o.onDiagnostic?.({
+            event: 'model.steer', phase, ...(phase === 'sent' && { version: staged?.version })
+          }),
+          onSuperseded: superseded,
+          onContinuation(payloadBytes, inputItems, pending) {
+            continued(staged!.version)
+            requestAt = performance.now()
+            firstOutputMs = null
+            o.onDiagnostic?.({
+              event: 'model.request', model, effort: mainReasoning.reasoning?.effort ?? null, transport: 'websocket',
+              incremental: true, contextRefreshed: true, inputItems, payloadBytes, socketReused: true,
+              reuseReason: pending ? 'steer-pending' : 'steer', prepareMs: 0, matchedItems: null,
+              prefixItems: inherited, fullInputItems: inherited + inputItems
+            })
+            inherited += inputItems
+          },
           reconnectIdle: o.reconnectIdle,
           workingPlanIndex: planItem ? (body.input as Item[]).indexOf(planItem) : undefined,
           onRetry(attempt, error, reason) {
@@ -838,9 +915,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       }
     }
     function showDelta(delta: string) {
-      // Minimal replies are delivered only after a complete current decision.
-      // On a dropped stream retry without forwarding untrusted partial text.
-      if (!delta || minimal) return
+      // A steered reply can be replaced even after producing text. Only
+      // publish or replay the answer to a complete, current decision.
+      if (!delta || bufferReply) return
       shown += delta
       if (o.includePartialMessages) streamEvent({ type: 'content_block_delta', index: Math.max(0, block), delta: { type: 'text_delta', text: delta } })
     }
@@ -854,7 +931,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       else if (e.type === 'response.content_part.added' && (e.part as { type?: string })?.type === 'output_text') {
         // The first text of a continuation carries on the block already shown.
         if (tail && !resumedBlock) return void (resumedBlock = true)
-        if (!o.includePartialMessages || minimal) return
+        if (!o.includePartialMessages || bufferReply) return
         block++
         streamEvent({ type: 'content_block_start', index: block, content_block: { type: 'text', text: '' } })
       } else if (e.type === 'response.output_text.delta') {
@@ -885,7 +962,9 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
     // Account for obsolete completions, but never parse them as dispatchable
     // decisions. Even malformed arguments in a discarded reply are irrelevant.
     cost += callCost(model, usage)
+    addUsage(total, usage)
     const usageKnown = reported !== null
+    if (staged && !staged.invalidated.aborted && staged.commit()) recordRefresh(staged.snapshot)
     if (o.steering?.changed()) return { items: [], text: '', calls: [], usage, usageKnown, incomplete, id }
     // A continued reply is one message: what was shown before the drop, then what came after it.
     if (tail) {
@@ -1013,7 +1092,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       })
       finish({ subtype: 'success', is_error: true, result: message })
     }
-    const asked = [{ type: 'message', role: 'user', content: inputParts(user.message.content, 'user') }]
+    const asked = [userMessage(user.message.content)]
     // Retrying the same prompt should include it only once in the conversation.
     while (chain.length >= 2) {
       const [u, failed] = chain.slice(-2) as [Entry, Entry]
@@ -1030,23 +1109,30 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       let contextRefreshed = false
       if (o.steering?.changed()) {
         nextField = undefined
-        const content = await o.steering.refresh()
+        // The parent can finish while the host captures the steer image.
+        // That image is still usable after a fresh scope and version check.
+        const ready = unsent
+        unsent = undefined
+        const content = ready && !ready.invalidated.aborted && ready.commit()
+          ? ready.snapshot : await o.steering.refresh()
         contextRefreshed = true
         freshResult = false
         step.signal.throwIfAborted()
         o.onDiagnostic?.({ event: 'model.refresh', version: o.steering.version?.() })
         if (o.steering.changed()) continue
-        // Each refresh supplies the entire instruction and evidence history.
-        // Retain the preceding decision context without accumulating duplicate
-        // snapshots and full-sized user images throughout a long session.
-        if (!persist) chain = chain.slice(chain.findLastIndex(entry => entry.kind === 'user'))
-        record('user', [{ type: 'message', role: 'user', content: inputParts(content, 'user') }])
+        recordRefresh(content)
       }
       turns++
       o.onDiagnostic?.({ event: 'model.start', turn: turns, version: o.steering?.version?.() })
       let call: CallResult
       try {
-        call = await modelCall(contextRefreshed)
+        call = await modelCall(contextRefreshed, usage, version => {
+          lastText = ''
+          freshResult = false
+          o.onDiagnostic?.({ event: 'model.refresh', version })
+          turns++
+          o.onDiagnostic?.({ event: 'model.start', turn: turns, version })
+        })
       } catch (e) {
         if (userAbort.signal.aborted) throw abortError()
         if (interrupted) return interruptedEnd()
@@ -1060,7 +1146,6 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
         const detail = e instanceof ApiError ? 'The model request failed.' : 'The model returned an invalid response.'
         return await failedCall(minimal ? detail : (e as Error)?.message ?? String(e), kind)
       }
-      addUsage(usage, call.usage)
       // An obsolete reply cannot finish this turn, ask a question or supply
       // calls. Charge its usage but leave it out of the next request.
       const discard = () => {
