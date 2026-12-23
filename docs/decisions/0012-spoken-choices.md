@@ -2,6 +2,8 @@
 
 Accepted · Implemented in memory 2026-12-20 · [Architecture](../architecture.md)
 
+> [ADR 0019](0019-pill-diagnostics.md) supersedes the pill logging rules below for submitted speech and decision screenshots.
+
 ## Context
 
 Both Moonshine and ElevenLabs can transcribe the profile name “You” as “u”. The distinction matters when choosing among “Singularity”, “Test” and “You”. In dictation the same letter may be exactly what the user wants. Provider keyterms could disclose names, cost extra or outlive the question in a hands-free stream.

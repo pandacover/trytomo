@@ -299,6 +299,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const checkClicks = live?.checkClicks && request.permissions.input
   const planned = live?.task.planning ? live : undefined
   const minimal = live?.task.steeringMode === 'minimal'
+  const viewLog = live && request.diagnostics?.captureContent ? request.diagnostics : undefined
   const visual = live?.continuousObservation ? createVisualSteering(desktop, signal, check, live) : undefined
   let recorded = live?.task.progressCount ?? 0
   let resumeReceipt: string | undefined
@@ -316,7 +317,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     const frame = await desktop.perform({ kind: 'look_at_screen', ...(passive ? { passive } : checkClicks && { checkClicks }) }, signal)
     check()
     if (!frame) throw new Error('No screenshot returned.')
-    if (!passive && !minimal && version === live?.task.version) request.diagnostics?.record({ event: 'desktop.observe', frame })
+    if (!viewLog && !passive && !minimal && version === live?.task.version)
+      request.diagnostics?.record({ event: 'desktop.observe', frame })
     return frame
   }
   function bind(frame: Frame) {
@@ -376,11 +378,21 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       const snapshot: PromptBlock[] = [{ type: 'text', text: current.task.prompt(false) + (resumeReceipt ? '\n' + resumeReceipt : '') }, ...observation]
       const input: PromptBlock[] = afterVersion === undefined ? snapshot
         : [{ type: 'text', text: current.task.guidanceSince(afterVersion) }, ...observation]
+      // A native steer can send the view before committing the successor,
+      // or be superseded without ever committing. Record each view once.
+      const source = candidate ? 'race' : initialFrame ? 'refresh' : 'initial'
+      let logged = false
+      function recordView() {
+        if (logged) return
+        logged = true
+        viewLog?.record({ event: 'desktop.observe', frame, version, source })
+      }
       return {
-        input, snapshot, invalidated, version,
+        input, snapshot, invalidated, version, sent: recordView,
         commit() {
           check()
           if (version !== current.task.version) return false
+          recordView()
           resumeReceipt = undefined
           current.version = version
           current.answer = undefined
@@ -426,7 +438,11 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const computer = computerTools(desktop, request.permissions, kind => request.onAction?.(kind), request.diagnostics,
     steering && {
       initialFrame, minimal, changed, checkAccess: checkDecision, strokeBatch: live?.strokeBatch,
-      beforeTool: visual?.beforeTool, onFrame: visual?.onFrame,
+      beforeTool: visual?.beforeTool,
+      onFrame(frame, callId) {
+        visual?.onFrame(frame)
+        viewLog?.record({ event: 'desktop.observe', frame, version: steering.version, source: 'tool', callId })
+      },
       ...(race && {
         onBatch: race.onBatch,
         suspend: batch => race.suspend(batch, steering.version),

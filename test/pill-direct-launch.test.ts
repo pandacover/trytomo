@@ -137,6 +137,39 @@ test('a reviewed voice command cannot launch into a changed foreground', async (
   await f.pill.close()
 })
 
+test('content diagnostics save only accepted voice commands for local launches and task submissions', async () => {
+  const diagnostics = await createDiagnostics('windows', tempDir(), { captureContent: true })
+  const f = fixture({ diagnostics })
+  expect(f.state.captureContent).toBeTrue()
+  f.pill.begin(true)
+  f.pill.release()
+  f.final('unreviewed draft')
+  f.pill.keysClear()
+  await until(() => f.state.editing)
+  f.pill.submit('Open Excel')
+  await f.settle()
+  f.listen()
+  f.final('Open Excalidraw')
+  await f.settle()
+  f.pill.pause()
+  f.pill.begin(true)
+  f.pill.release()
+  f.final('Draw a triangle')
+  f.pill.keysClear()
+  await f.settle()
+  await f.pill.close()
+  await diagnostics.flush()
+  const raw = await Bun.file(join(diagnostics.directory, 'events.jsonl')).text()
+  expect(raw).not.toMatch(/unreviewed draft|synthetic-board-id|synthetic-sheet-id/)
+  const submitted = raw.trim().split('\n').map(line => JSON.parse(line)).filter(r => r.event.endsWith('.submit'))
+  expect(submitted.map(r => [r.event, r.kind, r.text])).toEqual([
+    ['entry.submit', 'launch', 'Open Excel'],
+    ['listen.submit', 'instruction', 'Open Excalidraw'],
+    ['entry.submit', 'guidance', 'Draw a triangle']
+  ])
+  expect(submitted[0]).toMatchObject({ source: 'voice', edited: true })
+})
+
 test('compound command launches before handing off the rest once, without leaking IDs or the inventory', async () => {
   const f = fixture({ targets: [board, { ...sheet, name: 'Private Utility' }] })
   f.listen()

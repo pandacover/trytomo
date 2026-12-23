@@ -536,6 +536,54 @@ const rows = async (log: Diagnostics) => {
   return (await Bun.file(log.directory + '/events.jsonl').text()).trim().split('\n').map(line => JSON.parse(line))
 }
 
+test('content diagnostics associate only accepted speech with each turn and task revision', async () => {
+  const log = await createDiagnostics('windows', tempDir(), { captureContent: true })
+  const focus = Promise.withResolvers<boolean>()
+  const first = Promise.withResolvers<Response>()
+  const f = listeningSession('moonshine', log, () => first.promise,
+    call('mcp__task__ask_user', { question: 'Which size?', choices: ['Small', 'Large'] }), text('Done'))
+  f.control.check = () => focus.promise
+  f.pill.reviewVoice(false)
+  f.pill.listen()
+  f.emit('partial', 'discarded draft')
+  f.say('Draw a triangle')
+  await until(() => f.events.includes('check'))
+  f.say('Make it blue')
+  focus.resolve(true)
+  await until(() => f.requests.length === 1)
+  f.say('Actually use orange')
+  first.resolve(text('Obsolete'))
+  await f.settled()
+  f.say('Large')
+  await f.settled()
+  const task = f.pill.snapshot!
+  f.pill.endListening()
+  const history = await rows(log)
+  expect(history.find(e => e.event === 'listen.start')?.backend).toBe('moonshine')
+  const submissions = history.filter(e => e.event === 'listen.submit')
+  expect(submissions.map(e => [e.voiceTurn, e.kind, e.text, e.attempt])).toEqual([
+    [1, 'instruction', 'Draw a triangle', null],
+    [2, 'guidance', 'Make it blue', null],
+    [3, 'guidance', 'Actually use orange', 1],
+    [4, 'answer', 'Large', null]
+  ])
+  expect(submissions.map(e => [e.taskId, e.version])).toEqual(task.instructions.map(i => [task.id, i.version]))
+  expect(JSON.stringify(history)).not.toContain('discarded draft')
+})
+
+test('unsubmitted speech stays private even with content diagnostics', async () => {
+  const log = await createDiagnostics('windows', tempDir(), { captureContent: true })
+  const f = setup(log)
+  f.control.check = async () => false
+  f.pill.listen()
+  f.say('unconfirmed request')
+  await f.settled()
+  const history = await rows(log)
+  expect(history.some(e => e.event === 'listen.commit')).toBeTrue()
+  expect(history.some(e => e.event === 'listen.submit')).toBeFalse()
+  expect(JSON.stringify(history)).not.toContain('unconfirmed request')
+})
+
 for (const interrupt of ['correction', 'takeover', 'spoken pause', 'terminal stop']) {
   test(interrupt + ' mid-stroke keeps uncertain input and never replays a partial path', async () => {
     process.env.TOMO_DESKTOP_MODE = 'planned'

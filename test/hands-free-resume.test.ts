@@ -24,9 +24,13 @@ async function until(predicate: () => boolean) {
   expect(predicate()).toBeTrue()
 }
 
-for (const stop of [false, true]) {
-  test('hands-free guidance mid-drag ' + (stop ? 'yields immediately to spoken stop' : 'resumes one remaining bar and honors the addition'), async () => {
-    const log = await createDiagnostics('synthetic', tempDir())
+for (const [stop, captureContent, scenario] of [
+  [true, false, 'yields immediately to spoken stop'],
+  [false, false, 'resumes one remaining bar and honors the addition'],
+  [false, true, 'links the spoken addition to the shared view and the resumed result']
+] as const) {
+  test('hands-free guidance mid-drag ' + scenario, async () => {
+    const log = await createDiagnostics('synthetic', tempDir(), { captureContent })
     const verdict = Promise.withResolvers<Response>()
     const compete = ({ body }: Req) => body.model === 'gpt-6-luna'
       ? verdict.promise : hanging(textEvents(['Obsolete answer'], { complete: false }))
@@ -138,10 +142,24 @@ for (const stop of [false, true]) {
         expect(JSON.stringify(api.requests.slice(3).map(r => r.body.input))).not.toContain('Obsolete answer')
       }
       await log.flush()
-      expect(readdirSync(log.directory)).toEqual(['events.jsonl'])
       const diagnostics = readFileSync(join(log.directory, 'events.jsonl'), 'utf8')
-      for (const secret of [goal, addition, canvas(20).data, 'Obsolete answer']) expect(diagnostics).not.toContain(secret)
+      for (const secret of ['Unconfirmed words', canvas(20).data, 'Obsolete answer']) expect(diagnostics).not.toContain(secret)
       const rows = diagnostics.trim().split('\n').map(line => JSON.parse(line))
+      if (captureContent) {
+        const submissions = rows.filter(row => row.event === 'listen.submit')
+        expect(submissions.map(row => row.text)).toEqual([goal, addition])
+        const views = rows.filter(row => row.event === 'desktop.observe')
+        expect(views.map(row => row.source)).toEqual(['initial', 'race', 'refresh', 'tool'])
+        expect(views[1].version).toBe(submissions[1].version)
+        const requests = rows.filter(row => row.event === 'model.request')
+        expect(requests.map(row => row.latestObservation)).toEqual(views.map(row => row.screenshot))
+        expect(requests.map(row => row.version)).toEqual(views.map(row => row.version))
+        const images = views.map(row => readFileSync(join(log.directory, row.screenshot), 'base64'))
+        expect(images).toEqual([canvas(), canvas(20), canvas(20, 40), canvas(20, 40, 60)].map(frame => frame.data))
+      } else {
+        expect(readdirSync(log.directory)).toEqual(['events.jsonl'])
+        for (const secret of [goal, addition]) expect(diagnostics).not.toContain(secret)
+      }
       if (!stop) {
         expect(rows.filter(row => row.event === 'guidance.race')).toMatchObject([
           { outcome: 'resumed', version: 2, verdict: 'append', pending: 1, attempted: 1 }

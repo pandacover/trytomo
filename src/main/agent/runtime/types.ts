@@ -217,6 +217,8 @@ export type QueryDiagnostic =
   | { event: 'tool.result'; callId: string; status: 'ok' | 'denied' | 'skipped' | 'error'; content: ToolResultBlock['content'] }
 
 export interface PreparedSteer {
+  /** The native transport sent this observation before committing its response. */
+  sent?(): void
   /** Delta for the active response, and full context for subsequent replay. */
   input: ContentBlock[]
   snapshot: ContentBlock[]

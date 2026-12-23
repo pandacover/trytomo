@@ -26,7 +26,7 @@ type RunEvent = QueryDiagnostic | GuidanceEvent
   | { event: 'desktop.closed'; outcome: 'closed' | 'failed'; stopToCloseMs: number | null }
   | { event: 'desktop.ready' | 'desktop.close' }
   | { event: 'desktop.action'; kind: DesktopOperation; version: number; outcome: string; evidence?: string }
-  | { event: 'desktop.observe'; frame: Frame }
+  | { event: 'desktop.observe'; frame: Frame; version?: number; source?: 'initial' | 'refresh' | 'tool' | 'race'; callId?: string }
   | { event: 'desktop.wait'; callId: string; actionIndex: number; kind: Action['kind']; durationMs: number; outcome: 'returned' | 'failed' }
   | { event: 'desktop.verify'; callId: string; actionIndex: number; expected: string[]; result: Verification; durationMs: number }
   | { event: 'run.stop'; reason: string; source: 'physical' | 'pause' | 'stop' | 'question' | 'revision' | 'timeout' }
@@ -45,7 +45,7 @@ type InteractionEvent = HandsFreeDiagnostic
       durationMs?: number; listenId?: number; voiceTurn?: number; entryId?: number }
   | { event: 'electron.exit' | 'electron.close'; code: number | null }
   | { event: 'electron.timeout'; killRequested: boolean }
-  | { event: 'session.start'; desktop: string; input: boolean; client: 'pill' }
+  | { event: 'session.start'; desktop: string; input: boolean; client: 'pill'; captureContent?: boolean }
   | { event: 'session.ready' | 'voice.unavailable' }
   | { event: 'session.end'; outcome: 'closed' | 'failed' }
   | { event: 'entry.start'; entryId: number; source: 'typed' | 'voice'; review: boolean; taskId?: string }
@@ -54,6 +54,7 @@ type InteractionEvent = HandsFreeDiagnostic
   | { event: 'entry.error'; entryId?: number; stage: 'focus' | 'timeout' | 'recognition' | 'empty' | 'target' | 'resume' }
   | { event: 'entry.submit'; entryId: number; source: 'typed' | 'voice'; edited?: boolean; taskId: string; version: number;
       kind: 'instruction' | 'guidance' | 'answer'; text: string }
+  | { event: 'entry.submit'; entryId: number; source: 'voice'; edited?: boolean; kind: 'launch'; text: string }
   | { event: 'task.pause' | 'task.stop' | 'task.takeover' | 'task.resume'; taskId: string; version: number; attempt?: number; origin?: PauseOrigin }
   | { event: 'task.question'; taskId: string; version: number; text: string }
 
@@ -65,7 +66,7 @@ const redact = (text: string) => text
   .replace(/\bBearer\s+[^\s"']+/gi, 'Bearer [hidden]')
   .replace(/\bsk-[\w*-]{8,}/g, '[key hidden]')
 
-export async function createDiagnostics(desktop: string, root = diagnosticsRoot()) {
+export async function createDiagnostics(desktop: string, root = diagnosticsRoot(), { captureContent = false } = {}) {
   await mkdir(root, { recursive: true, mode: 0o700 })
   const directory = await mkdtemp(join(root, new Date().toISOString().replace(/:/g, '-') + '-'))
   const file = join(directory, 'events.jsonl')
@@ -73,6 +74,10 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   let pending = Promise.resolve()
   let warned = false
   let frame = 0
+  // Steered desktop operations are serial. Only the current tool can return
+  // the same frame again in its result. Never retain image data for lookup.
+  let latestObservation: string | undefined
+  let toolObservation: { callId: string; screenshot: string } | undefined
   let run = 0
   let attempt: number | undefined
   let version: number | undefined
@@ -113,10 +118,17 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       requestedAt = elapsedMs
       tools.clear()
       plans.clear()
+      latestObservation = toolObservation = undefined
     }
     if (event.event === 'desktop.observe') {
       const { width, height, data, mimeType } = event.frame
-      entry = { event: event.event, width, height, screenshot: screenshot(data, mimeType) }
+      const file = screenshot(data, mimeType)
+      entry = { event: event.event, width, height, screenshot: file,
+        version: event.version, source: event.source, callId: event.callId }
+      if (captureContent) {
+        latestObservation = file
+        if (event.source === 'tool' && event.callId) toolObservation = { callId: event.callId, screenshot: file }
+      }
     }
     if (event.event === 'run.stop') entry = { ...event, lastEvent, sinceLastEventMs: elapsedMs - lastAt }
     lastAt = elapsedMs
@@ -138,6 +150,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       }) }
     }
     if (event.event === 'model.request') {
+      if (captureContent) entry = { ...event, version, latestObservation }
       inFlight = true
       firstOutputMs = null
       request++
@@ -152,11 +165,15 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       const start = tools.get(event.callId)
       if (start !== undefined) durationMs = elapsedMs - start
       tools.delete(event.callId)
+      const observed = toolObservation?.callId === event.callId ? toolObservation.screenshot : undefined
+      toolObservation = undefined
       // Invalid arguments can also be quoted by schema validation errors.
       const content = plans.delete(event.callId) ? '[hidden]' : typeof event.content === 'string' ? event.content : event.content.map(block => {
         if (block.type === 'text') return block.text
         if (block.type !== 'image') return '[document omitted]'
-        return { screenshot: screenshot(block.source.data, block.source.media_type) }
+        const file = observed ?? screenshot(block.source.data, block.source.media_type)
+        if (captureContent) latestObservation = file
+        return { screenshot: file }
       })
       entry = { ...event, content }
     }
@@ -196,8 +213,9 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     })
   }
 
-  return { directory, desktop, record, recordInteraction, recordVerification, shutdownReporter, flush: () => pending }
+  return { directory, desktop, captureContent, record, recordInteraction, recordVerification, shutdownReporter, flush: () => pending }
 }
 
 type LocalDiagnostics = Awaited<ReturnType<typeof createDiagnostics>>
-export type Diagnostics = Omit<LocalDiagnostics, 'shutdownReporter'> & Partial<Pick<LocalDiagnostics, 'shutdownReporter'>>
+export type Diagnostics = Omit<LocalDiagnostics, 'shutdownReporter' | 'captureContent'> &
+  Partial<Pick<LocalDiagnostics, 'shutdownReporter' | 'captureContent'>>

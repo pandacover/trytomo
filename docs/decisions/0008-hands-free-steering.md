@@ -2,6 +2,8 @@
 
 Accepted scope · Implemented in memory 2026-12-19 · [Architecture](../architecture.md)
 
+> [ADR 0019](0019-pill-diagnostics.md) supersedes the pill logging rules below for submitted speech and decision screenshots.
+
 > [ADR 0018](0018-resuming-compatible-batches.md) retains immediate revocation and allows a verified remainder to resume after a compatibility check during signed-in concurrent steering.
 
 > [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.

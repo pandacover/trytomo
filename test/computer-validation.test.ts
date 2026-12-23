@@ -73,14 +73,14 @@ test('give type, range, enum and shape corrections for specific schema fields', 
 })
 
 test('expect refinements explain the failed rule while keeping private checks hidden', () => {
-  for (const [check, guidance] of [
-    [{}, 'at least one check'],
-    [{ mode: 'observe', focus: secret }, 'observe" alone'],
-    [{ mode: 'transition' }, 'application or window'],
-    [{ value: secret }, 'focus or role "text_field"']
+  for (const [check, guidance, reason] of [
+    [{}, 'at least one check', 'missing_expectation'],
+    [{ mode: 'observe', focus: secret }, 'observe" alone', 'observe_with_checks'],
+    [{ mode: 'transition' }, 'application or window', 'missing_destination'],
+    [{ value: secret }, 'focus or role "text_field"', 'missing_value_target']
   ] as const) {
     const result = feedback({ actions: [{ ...click, expect: check }] })
-    expect(result).toMatchObject({ path: 'actions[0].expect', category: 'custom' })
+    expect(result).toMatchObject({ path: 'actions[0].expect', category: 'custom', reason })
     expect(result.message).toContain(guidance)
   }
 })

@@ -21,6 +21,26 @@ const reasons = {
   custom: 'Invalid'
 } as const
 
+// Keep the same diagnosis in the log and in the repair prompt without
+// copying the proposed field value, window title or raw validator message.
+const checkAdvice = {
+  observe_with_checks: 'Use mode "observe" alone to end the batch.',
+  missing_destination: 'Identify the transition destination with application or window.',
+  missing_value_target: 'Checking value requires focus or role "text_field".',
+  missing_expectation: 'Supply an object with at least one check or use {mode:"observe"} alone to end the batch.'
+}
+
+function checkReason(value: unknown): keyof typeof checkAdvice {
+  if (value && typeof value === 'object') {
+    if ('mode' in value && value.mode === 'observe') return 'observe_with_checks'
+    if ('mode' in value && value.mode === 'transition' &&
+        !('application' in value && value.application) &&
+        !('window' in value && typeof value.window === 'string' && value.window.trim())) return 'missing_destination'
+    if ('value' in value) return 'missing_value_target'
+  }
+  return 'missing_expectation'
+}
+
 function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.core.$ZodIssue, value: unknown, minimal: boolean, strokeBatch: boolean) {
   const field = path.at(-1)
   if (minimal && (path.length < 2 || path[0] === 'strokes'))
@@ -43,15 +63,7 @@ function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.c
     switch (field) {
       case 'expect':
         if (issue.code === 'unrecognized_keys') return `Supported checks are ${checks.join(', ')}. Keep all required constraints.`
-        if (issue.code === 'custom' && value && typeof value === 'object') {
-          if ('mode' in value && value.mode === 'observe') return 'Use mode "observe" alone to end the batch.'
-          if ('mode' in value && value.mode === 'transition' &&
-            !('application' in value && value.application) &&
-            !('window' in value && typeof value.window === 'string' && value.window.trim()))
-            return 'Identify the transition destination with application or window.'
-          if ('value' in value) return 'Checking value requires focus or role "text_field".'
-        }
-        return 'Supply an object with at least one check or use {mode:"observe"} alone to end the batch.'
+        return checkAdvice[issue.code === 'custom' ? checkReason(value) : 'missing_expectation']
       case 'mode': return 'Choose same, transition or observe.'
       case 'role': return `Choose one of ${expectation.shape.role.unwrap().options.join(', ')}.`
       case 'value': return 'Use an exact non-sensitive string.'
@@ -84,7 +96,7 @@ function advice(path: PropertyKey[], kind: Input['kind'] | undefined, issue: z.c
 export interface ValidationFeedback {
   category: keyof typeof reasons | 'schema' | 'field_order' | 'pixel_order' | 'grouped_strokes' |
     'stroke_batch' | 'stroke_target' | 'missing_check' | 'shortcut' | 'coordinates' | 'distinct_points' | 'missing_frame'
-  reason?: 'missing' | 'wrong_type'
+  reason?: 'missing' | 'wrong_type' | keyof typeof checkAdvice
   actionIndex?: number
   kind?: Input['kind']
   path?: string
@@ -138,7 +150,8 @@ export function schemaFeedback(input: unknown, error: z.ZodError, minimal = fals
   }
   const label = actionIndex ? `Input ${actionIndex}${kind ? ' (' + kind + ')' : ''}. ` : ''
   const missing = value === undefined
-  const reason = category === 'invalid_type' ? (missing ? 'missing' : 'wrong_type') : undefined
+  const reason = category === 'invalid_type' ? (missing ? 'missing' : 'wrong_type')
+    : category === 'custom' && path[2] === 'expect' && path.length === 3 ? checkReason(value) : undefined
   const message = `${label}${missing ? 'Missing' : explanation} ${name || 'computer arguments'}. ${advice(path, kind, issue, value, minimal, strokeBatch)}`
   return { category, reason, actionIndex, kind, path: name || undefined, message }
 }

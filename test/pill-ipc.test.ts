@@ -158,6 +158,19 @@ test('hands-free discloses screen sampling and how to stop it only when enabled'
   expect(actions).toEqual([])
 })
 
+test('hands-free discloses local saved instructions and images only when content logging is active', async () => {
+  const { show, item } = await electronHost()
+  for (const captureContent of [true, false]) {
+    show('idle', { shortcut: 'F8', canListen: true, screenSampling: false, captureContent })
+    const choices = item('Hands-free').submenu!
+    const notice = choices.find(choice => choice.label?.includes('Local logs'))
+    if (captureContent) expect(notice).toMatchObject({
+      label: expect.stringMatching(/voice instructions and screenshots/), enabled: false
+    })
+    else expect(notice).toBeUndefined()
+  }
+})
+
 test('the Moonshine menu reflects review and discloses automatic model submission before listening', async () => {
   const { show, item, host, actions } = await electronHost()
   host.emit('message', { accounts: { backend: 'moonshine' } })

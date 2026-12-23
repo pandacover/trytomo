@@ -2,6 +2,8 @@
 
 Implemented for opt-in evaluation · 2026-12-21 · [Architecture](../architecture.md)
 
+> [ADR 0019](0019-pill-diagnostics.md) supersedes the pill logging rules below for submitted speech and decision screenshots.
+
 > [ADR 0017](0017-hands-free-defaults.md) supersedes the launch defaults recorded here.
 
 ## Context

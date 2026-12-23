@@ -775,7 +775,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       return {
         input: [userMessage(update.input)], superseded: update.invalidated,
         beforeSend() { o.steering?.beforeRequest?.() },
-        sent() { staged = update; unsent = undefined }
+        sent() { staged = update; unsent = undefined; update.sent?.() }
       }
     } : undefined
 

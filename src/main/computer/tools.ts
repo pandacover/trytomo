@@ -34,7 +34,7 @@ export interface ExecutionChecks {
   initialFrame?: Pick<Frame, 'width' | 'height'>
   /** Let a passive read finish before any operation on the serial desktop. */
   beforeTool?(): Promise<void>
-  onFrame?(frame: Frame): void
+  onFrame?(frame: Frame, callId?: string): void
   onRefresh?(replace: (frame: Pick<Frame, 'width' | 'height'>) => void): void
   /** Enables local click checks. Yield if a fresh decision also cannot establish the target. */
   onUnstableClick?(): void
@@ -235,7 +235,7 @@ export const computerTools = (
     }
     checkAccess('look_at_screen')
     if (!result) throw new Error('No screenshot returned.')
-    checks?.onFrame?.(result)
+    checks?.onFrame?.(result, permittedCallId)
     const { width, height, mimeType, data } = result
     frame = { width, height }
     return { content: [

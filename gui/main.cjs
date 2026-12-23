@@ -152,6 +152,9 @@ function listeningMenu(shown) {
       { label: local ? 'Moonshine keeps mic audio on this device' : 'Streams mic audio to ElevenLabs until ended', enabled: false },
       { label: local ? 'The mic stays on until you end listening' : 'Separate charges may apply, even during silence', enabled: false },
       { label: 'Recognized instructions go to OpenAI automatically', enabled: false },
+      ...(shown?.captureContent ? [
+        { label: 'Local logs save voice instructions and screenshots until deleted', enabled: false }
+      ] : []),
       ...(shown?.screenSampling ? [
         { label: 'Tomo checks the screen while deciding and may send updates to OpenAI', enabled: false },
         { label: 'End mic stops audio. Pause or Stop ends screen checks.', enabled: false }

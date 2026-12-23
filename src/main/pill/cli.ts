@@ -22,7 +22,8 @@ const help = `Usage: bun run pill (--look | --allow) [--voice] [--voice-backend 
 Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
 in ANY focused app. Submitted text, screenshots and results can go to OpenAI.
-Local diagnostics save submitted text, replies and screenshots unencrypted until deleted.
+Local diagnostics save submitted voice instructions and screenshots, even in minimal mode.
+Logs may include replies. Files are unencrypted and kept until deleted.
 Pass --no-diagnostics to disable logging for this launch.
 Right-click the logo to sign in and enable voice in Accounts, or opt in with --voice.
 ElevenLabs (default) streams audio with a saved key or ELEVENLABS_API_KEY. Usage
@@ -325,7 +326,7 @@ async function main() {
   process.on('SIGTERM', abort)
   const dir = await mkdtemp(join(tmpdir(), 'tomo-pill-'))
   const desktop = process.platform === 'darwin' ? 'macos' : 'windows'
-  const log = values['no-diagnostics'] ? undefined : await createDiagnostics(desktop).catch(() => {
+  const log = values['no-diagnostics'] ? undefined : await createDiagnostics(desktop, undefined, { captureContent: true }).catch(() => {
     console.warn('Cannot create the diagnostics directory. The pill will continue without logging.')
     return undefined
   })
@@ -334,7 +335,7 @@ async function main() {
     if (values['no-diagnostics']) console.log('Local diagnostics disabled for this launch.')
     if (log) {
       console.log(`Diagnostics saved in ${log.directory}`)
-      log.recordInteraction({ event: 'session.start', client: 'pill', desktop, input: !!values.allow })
+      log.recordInteraction({ event: 'session.start', client: 'pill', desktop, input: !!values.allow, captureContent: log.captureContent })
     }
     await launch({ backend, apiKey, speechKey, voiceError, voice: !!values.voice, signal: stop.signal },
       dir, !!values.allow, electron, keyterms, values.shortcut, indexApps, early, log)

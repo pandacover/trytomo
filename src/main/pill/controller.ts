@@ -29,6 +29,7 @@ export interface PillState {
   phase: 'idle' | 'listening' | 'finishing' | 'thinking' | 'working' | 'waiting' | 'paused' | 'takeover'
   handsFree: boolean
   screenSampling: boolean
+  captureContent?: boolean
   reviewVoice: boolean
   canListen: boolean
   editing: boolean
@@ -50,14 +51,14 @@ export type PauseOrigin = 'control' | 'voice-partial' | 'voice-final' | 'capture
 
 type ListenEnd = 'end-mic' | 'pause' | 'takeover' | 'stop' | 'review' | 'cancel' | 'error'
 
-// IDs are local to this launch. Keep voice events independent of the transcript,
-// captions, signal levels, provider messages and any plan supplied to the task.
+// IDs are local to this launch. Only a submitted instruction can carry text.
 export type HandsFreeDiagnostic = { listenId: number } & (
-  | { event: 'listen.start' | 'listen.audio' | 'listen.ready' }
+  | { event: 'listen.start'; backend?: VoiceBackend }
+  | { event: 'listen.audio' | 'listen.ready' }
   | { event: 'listen.detected' | 'listen.ack'; voiceTurn: number }
   | { event: 'listen.commit'; voiceTurn: number; detectedToCommitMs: number | null; acousticOnsetMs: null; control: boolean }
   | { event: 'listen.submit'; voiceTurn: number; kind: 'instruction' | 'guidance' | 'answer'
-      taskId: string; version: number; attempt: number | null }
+      taskId: string; version: number; attempt: number | null; text?: string }
   | { event: 'listen.pause'; origin: PauseOrigin; voiceTurn?: number }
   | { event: 'listen.end'; reason: ListenEnd; pending: number }
 )
@@ -119,6 +120,7 @@ export class Pill {
     this.record = ports.diagnostics?.recordInteraction
     this.view = {
       screenSampling: handsFreeDefaults().continuousObservation,
+      captureContent: !!ports.diagnostics?.captureContent,
       reviewVoice: ports.backend === 'moonshine',
       phase: 'idle', handsFree: false, canListen: false, active: false, busy: false, editing: false, resumeOnSubmit: false, shortcut: ports.shortcut,
       activity: '', question: '', transcript: '', levels: [], reply: '', error: ''
@@ -267,7 +269,7 @@ export class Pill {
     this.notice()
     const session: Listening = { id: ++this.serial, pending: [], checking: false, voiceTurn: 1 }
     this.listening = session
-    this.record?.({ event: 'listen.start', listenId: session.id })
+    this.record?.({ event: 'listen.start', listenId: session.id, backend: this.ports.backend })
     this.watchdog = setTimeout(() => {
       if (this.listening === session) this.micError('Microphone stopped responding. Check access and try again.', 'watchdog')
     }, 30_000)
@@ -321,10 +323,11 @@ export class Pill {
   private submitted(session: Listening, voiceTurn: number) {
     if (!this.record) return
     const { id, instructions, status, attempt } = this.task!.snapshot
-    const { version, kind } = instructions.at(-1)!
+    const { version, kind, text } = instructions.at(-1)!
     this.record({
       event: 'listen.submit', listenId: session.id, voiceTurn, taskId: id, version, kind,
-      attempt: status === 'running' ? attempt : null
+      attempt: status === 'running' ? attempt : null,
+      ...(this.view.captureContent && { text })
     })
   }
 
@@ -682,6 +685,11 @@ export class Pill {
           if (this.entry !== e) return
           if (!sent) return this.fail('target', 'Could not confirm the launch request. Check the app before trying again.')
           if (!command.linked) {
+            // A standalone launch has no task or subsequent recordSubmission.
+            if ((e.voice || e.review) && this.view.captureContent) this.record?.({
+              event: 'entry.submit', entryId: e.id, source: 'voice', kind: 'launch',
+              edited: e.review ? value !== e.final : undefined, text: value
+            })
             this.clearEntry('submit')
             this.notice('', 'Launch requested.')
             return this.render()
@@ -722,10 +730,12 @@ export class Pill {
     if (!this.record) return
     const { id, instructions } = this.task!.snapshot
     const { version, kind, text, choices } = instructions.at(-1)!
+    const voice = entry.voice || entry.review
+    const hidden = (this.task!.desktopMode || choices) && !(voice && this.view.captureContent)
     this.record({
-      event: 'entry.submit', entryId: entry.id, source: entry.voice || entry.review ? 'voice' : 'typed',
+      event: 'entry.submit', entryId: entry.id, source: voice ? 'voice' : 'typed',
       edited: entry.review ? text !== entry.final : undefined, taskId: id, version, kind,
-      text: this.task!.desktopMode || choices ? '[hidden]' : text
+      text: hidden ? '[hidden]' : text
     })
   }
 
