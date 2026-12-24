@@ -1,0 +1,30 @@
+# Tomo project memory
+
+For people and coding agents working on Tomo. This is a handoff for the repository. Tomo itself keeps desktop tasks in memory and does not load these notes.
+
+Read [prior experiments](EXPERIMENTS.md) before recommending another test and [known issues](KNOWN_ISSUES.md) before diagnosing a recurrence. Check [current architecture](docs/architecture.md) for decisions and [the README](README.md) for how to run the product.
+
+## What matters
+
+- The [product direction](docs/domain-language.md) is one ongoing personal conversation. Users can ask, learn, hand over work, correct it and take over without managing projects or threads. Preserve their edits when resuming. Durable recovery across restarts remains open.
+- The immediate goal is a working desktop assistant that responds to speech and screen changes while work is underway. Speech in, text replies out. Skydive is a reference for responsiveness. Measure time to the **correct visible effect**, including pauses and corrections. A fast acknowledgement or a successful tool return alone cannot establish that.
+- Improve the existing product across apps on Windows and macOS. Prefer simple changes tied to reproduced failures. Test both blocked valid actions and unintended actions. Keep CPU use low enough for the user to keep working.
+- The usual development workflow is to edit, test headlessly and push from WSL. The user normally pulls on Windows. Distinguish simulated desktop tests, signed-in model runs on synthetic screens and real native use in reports.
+
+## Where to resume
+
+Reviewed 2026-12-24 against `2ec6d5f`. Start with the question closest to the user's task.
+
+| Topic | Starting point |
+| --- | --- |
+| Consecutive decisions | The [desktop runner](src/main/computer/run.ts) defaults to Terra Medium. [Hands-free defaults](docs/decisions/0017-hands-free-defaults.md) include minimal steering, concurrent replacement, observation during inference and idle reconnect. Fast replacement has not established faster ordinary calls. Check [context reuse, latency and unknown usage](KNOWN_ISSUES.md#performance-and-context) on aborted and completed requests separately. |
+| Live steering | A correction revokes obsolete decisions immediately. A [Luna compatibility check](docs/decisions/0018-resuming-compatible-batches.md) can race Terra for eligible suspended actions. The executor stays serial. Check whether a race actually ran before attributing a pause to it. |
+| Voice | ElevenLabs is the default. Moonshine Tiny is the local option. [Larger recognizers, streaming, vocabulary and decoding changes](EXPERIMENTS.md#speech-recognition-and-app-launch) have already been compared. Separate recognition accuracy from where speech gets split into instructions. With Moonshine, app indexing defaults on and [launch during speech](docs/decisions/0013-direct-launch.md) requires opting in. |
+| Drawing and verification | [Earlier Windows batches](KNOWN_ISSUES.md#latest-windows-evidence) completed with confirmed intermediate checks. The latest failures occurred **before** the normal intermediate check. Distinguish target checks before input, delivery, readiness, [verification](docs/decisions/0002-desktop-verification.md) and visible outcome. The native cause remains open. |
+| Visual feedback | [Continuous observation](docs/decisions/0016-concurrent-steering.md) caught important scene changes and also reacted to tooltips. Compare the saved views before classifying a replacement as useful. |
+
+## Evidence across checkouts
+
+The foundation reset (`1dc2af5`) removed earlier product features. Treat results from that earlier code as historical evidence. Benchmark suites became local in `435377d`. A fresh checkout can still read the [tracked evidence](docs/architecture.md#where-to-pick-up) and recover older reports with `git show 97bbadb:scripts/asr-benchmark/report.md` when that history is present.
+
+For a new run, use the [local replay](README.md#replay-a-pill-session) and event log. Preserve only the reusable finding here or in the relevant index. Follow [the update instructions](AGENTS.md#project-memory) when the evidence changes.

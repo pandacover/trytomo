@@ -6,6 +6,14 @@
 - Use parallel subagents when independent work can meaningfully shorten delivery. Give each a clear scope, then integrate and verify the combined result.
 - After each substantial change, run the relevant checks, commit the work and push the current branch to its remote without waiting for a reminder. Verify the remote commit and report any blocker. Keep unrelated edits out of the commit. The coordinating agent handles the push when work is split across agents.
 
+# Project memory
+
+- Before substantial work, including investigations and recommendations, read [MEMORY.md](MEMORY.md). Check the relevant entries in [EXPERIMENTS.md](EXPERIMENTS.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md). Follow the evidence links and check the current implementation before assuming an old result still applies.
+- When prior discussions matter, search this project's earlier T3 conversations using the feature, symptom and older names. Read the relevant exchanges, including user corrections. If history or local reports are unavailable, use the tracked records and Git history. Identify any consequential gap instead of assuming the work was never tried.
+- Before proposing a repeat or reversal, explain what was tried, what happened and what new evidence, changed condition or unanswered question warrants another look. Pass the relevant findings and source paths to new threads and subagents.
+- After a significant discovery, decision or change of direction, update the affected entries in the same change. Record the date, evidence, scope, conclusion and remaining uncertainty. Keep MEMORY.md short, preserve contrary evidence and mark superseded findings. The coordinator consolidates parallel work. Skip routine activity logs.
+- Keep project memory safe to commit. Summarize findings without private transcripts, screenshots, credentials or machine-specific paths. Distinguish standing preferences from task-specific instructions.
+
 # Working principles
 
 1. **Keep the goal in focus.** Choose the simplest approach that fully meets the user's goal. Prefer general-purpose capabilities over app-specific workarounds. Add complexity only when a concrete requirement justifies it.

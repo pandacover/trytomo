@@ -1,0 +1,72 @@
+# Tomo experiment index
+
+Through 2026-12-24. Start with the topic, then follow the evidence before repeating a trial. [Current defaults](docs/decisions/0017-hands-free-defaults.md) supersede launch settings in older reports. See [known issues](KNOWN_ISSUES.md) for unresolved failures and the next checks.
+
+A live model can still be operating a simulated desktop. Count correct visible progress, final state, unintended effects, latency and usage separately. Benchmark suites became local in `435377d`. Report links below pin [the last tracked snapshot](https://github.com/pandacover/trytomo/tree/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts). Local-only measurements may be absent from another checkout.
+
+## Speech recognition and app launch
+
+**20–21 Dec · Keep Tiny as the local option.** ElevenLabs Scribe remains the default. The [Windows comparison][asr] and [streaming follow-up][stream] used the same 142 synthetic English clips, two voices and shared vocabulary. Most clips were already familiar. Timing used 20 paced turns per arm. Working targets were under 3% total CPU, 500 MB peak and 300 ms p95 processing after endpoint detection.
+
+| Recognizer | Exact commands / 142 | Excalidraw mentions / 16 | Speech CPU | Added p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Moonshine Tiny int8 | 94 | 5 | 0.31% | 129 ms |
+| Moonshine Base int8 | 88 | 3 | 0.51% | 187 ms |
+| Moonshine Small Streaming v2 | 82 | 3 | 2.18% | 951 ms |
+| Whisper Base.en with prompt | 101 | 9 | 4.73% | 10,188 ms |
+| Moonshine Tiny Streaming | 70 | 4 | 2.01% | 534 ms |
+| Zipformer with padding | 31 | 0 | 0.59% | 98 ms |
+
+Whisper's repeat still took 2,411 ms p95 and 6.24% CPU. Shortening its window caused repeated words. Endpoint detection alone took 630 ms median. Tiny returned 19 timed finals, with 711 ms median from speech end. All six configurations missed both isolated pause clips. These were separate commands. Test **turn boundaries** on continuous speech and confusable names before reconsidering model size. No matched live Scribe comparison.
+
+- **Implemented** · [Moderate vocabulary bias and padding](docs/decisions/0011-local-speech.md) reached 89/128 exact in both modes. Stronger hints and spelling cleanup introduced errors. Disabling idle thread spinning cut Windows speech CPU from 3.21% to 0.39% on four paced clips, with slower worst frames and unchanged results on 128 clips per mode. [Spoken choices](docs/decisions/0012-spoken-choices.md) match one current clarification locally. Scripted tests cover ambiguity and stale answers.
+- **Experimental** · [Beam search][beam] at width two improved final exact matches from 47 to 51/80 at 194 ms added p95. Width four exceeded budget. Contextual rescoring added no exact matches on 48 held-out clips. [Parakeet plus Tiny][parakeet] reached 57/80 on familiar clips but slipped from 23 to 22/32 on new ones. Neither ships.
+- **Implemented on submission** · A [synthetic app index][index] improved exact new app requests from 13 to 19/24, losing one control. [Direct launch][direct] routed 19/24 standalone requests without a model call. Real activation and correct foreground need separate checks.
+- **Early launch remains opt-in** · [Incremental decoding][incremental] started the right app early on 14/24 direct clips and would have caused 7/24 unwanted starts. [Speculative preparation][accuracy] simulated withdrawing all 11 unwanted starts. The actual controller with a fake OS port started early on 25/40 compound requests but sent 12/40 unwanted launches on challenges versus 2/40 at final only. [A real dispatch cannot be recalled](docs/decisions/0013-direct-launch.md).
+
+## Steering, planning and execution
+
+- **18–19 Dec · Implemented** · [Pause and Resume](docs/decisions/0003-steering.md) preserved manual edits after zero, partial and full simulated delivery. In [Windows Terra Medium pilots](docs/decisions/0008-hands-free-steering.md), separate decisions took 10 and 9 requests versus 6 and 4 with combined plan/action and final reply. In a separate three-bar pilot, batching took 2 and 2 versus 7 and 4. All matched synthetic pixels. A shifted-pixel control exposed a false success claim.
+- **19 Dec · Minimal steering tested, made the pill default on 22 Dec (`fc71fa5`)** · [Three approaches][council] verified all 18 evolving drawings and documents with live Terra on simulated Windows. Compared with full planning and combined decisions, simpler strokes and receipts without mandatory plans cut median verified return from 28.74 to 11.61 s for drawing and 25.86 to 20.82 s for documents. Tokens per completion fell 36%. Minimal used more document requests and had the longest stall. Revisit on longer tasks with outstanding obligations.
+- **19–20 Dec · Deferral rejected** · [Letting one stale input through][defer] showed useful text earlier on additions but lost all 12 live Terra correction pairs on simulated fields. The clean repeat reached corrected text in a median 2.67 s with immediate invalidation versus 6.17 s with deferral. On 60 synthetic WSL updates, MiniLM and Qwen3 0.6B/1.7B allowed 13, 26 and 8 of 30 unwanted edits respectively at the tested operating points. [No local classifier met both criteria](docs/decisions/0009-minimal-desktop-steering.md). Detailed counts come from the Dec 20 review. The experimental models and fixtures were removed.
+- **20 Dec · Strict tools implemented** · [Offline comparison][strict] verified the same three tasks in 13 requests per version. The schema excluded empty and mixed batches. Four invalid proposals still needed host checks. [Nine live calls](docs/decisions/0010-strict-desktop-tools.md) passed in four synthetic Windows runs. The paired Luna pilot stopped on the baseline after retracing ink despite matching final pixels. Comparative live rejection rates and cost remain open.
+- **22 Dec · Native steering remains available** · [Signed-in WSL Terra comparison](docs/decisions/0015-native-steering.md) acknowledged 20 updates in 34.5 ms median. All 16 obsolete responses still finished. Both arms verified every synthetic selection. Native won 5/12 corrected pairs. Acknowledgement alone predicted little about the next action.
+- **22 Dec · Concurrent replacement and screen sampling now default** · [Together on synthetic screens](docs/decisions/0016-concurrent-steering.md), they verified 8/8 selections versus 6/8 native. Both misses were visual-only. Median paired gain to the correct click was 507 ms across four spoken pairs. Ordinary consecutive calls showed no consistent gain. Eight aborted requests lacked usage. Isolate each option and measure real visual churn before claiming broader savings.
+- **22 Dec · Eligible interrupted batches only** · No signed-in classifier finished within 300 ms in 90 warm requests. Simultaneous Luna beat an independent Terra board decision in 8/10 trials versus 1/10 when started after Terra creation (local `scripts/latency-bench/intent/README.md`). [Implemented race](docs/decisions/0018-resuming-compatible-batches.md) resumed an addition and replaced a revision on two simulated drawings. One sample each cannot establish a speedup. Luna can release a revalidated remainder, never edit it.
+
+## Desktop accuracy and latency
+
+- **17 Dec · Live models, simulated targets** · [48/48 correct visual decisions][latency]. Median HTTP click decision was 1,685 ms for Terra versus 2,533 ms for Sol. Sol WebSocket continuation cut three-response time 21%, combining transport and history changes. Priority requests received default service. [Ordered arrays][actions] saved all three forms in both arms with 11 versus 4 input responses and 28.50 versus 14.00 s aggregate to save. One sample per task and format.
+- **17–18 Dec · Readiness** · [Retired X11 test][capture] reduced first usable fast redraw from 153 to 61 ms with change events. Both strategies captured loading frames in 10/10 two-stage cases. In [Windows simulation](docs/decisions/0002-desktop-verification.md), even 100 ms quiet ended before a 180 ms animation. [Click revalidation](docs/decisions/0014-click-revalidation.md) retargeted simulated moves. It remains optional pending native misses and false alarms.
+- **18 Dec · Destination evidence** · [Unbound optimistic typing][optimism] raised completions from 8 to 10/22 but wrong writes from 4 to 6. [Stricter destination checks][destination] cut wrong writes from 14 to 4/50 and completions from 16 to 12. [Independent named fields](docs/decisions/0006-independent-field-execution.md) improved correct edits from 10 to 18/57 per simulated platform across [two case sets][fields]. Only a final bound field edit can proceed independently after an unknown transition.
+- **18 Dec · Live macOS** · [Resolve and click tests](docs/handoffs/2026-12-18-desktop.md) showed one synchronized three-word phrase on Terra High after earlier abandonments and a cropped subtitle attempt. Different views, effort and prompts prevent attribution. Terra Medium hit 30/30 Aim Trainer targets and 26 in 60 s with zero grid misses. Model responses averaged 1,861 of 2,221 ms per grid interval. No matched external comparison.
+- **19–22 Dec · Context reuse implemented** · [Preserving unmodified null arguments](docs/architecture.md#where-to-pick-up) raised incremental sends from 1 to 22/28 in a scripted WSL click replay (`d80a375`). Five image evictions still required full sends. [Compacting duplicates before eviction](docs/decisions/0016-concurrent-steering.md) kept seven distinct references in the earlier repeated-frame case. [Reference pinning](docs/decisions/0004-visual-working-memory.md) remains proposed. Compare with [real Windows results](KNOWN_ISSUES.md#performance-and-context) before estimating latency or usage.
+
+## Earlier products and branches · superseded
+
+- **13–16 Dec** · Grouping five Tabs cut scripted requests from 7 to 3 (`63bef2d`). Mandatory target checks later blocked ordinary controls when accessibility data was incomplete. `8362912` restored model judgment while retaining protections against known drift and uncertain retries. The foundation reset (`1dc2af5`) removed the old desktop stack. [Named fields](docs/decisions/0005-desktop-fields.md) returned in `844a7d6`.
+- **16 Dec · Experimental branch** · [40/40 Windows Chromium forms][phase1] passed across eight configurations. [Initial observation][initial] saved one model call in 10/10 enabled trials. [Continuous observation][continuous] accelerated first edits but slowed one model's completion. Separate native polling raised Electron main CPU time from 250 to 2,594 ms over about 14 s. [Scripted native Windows][native] passed 30 keyboard cases and five post-fix rectangle drags in a disposable window. None tested today's sampling and batching together.
+- **17 Dec · Core prototype** · [180 scripted WSL runs][core] met expected outcomes. Direct routing cut model invocations from three to one but requested a stale edit 12 times versus four delegated and three with recovery. Revisit only with equivalent live workflows, interference and independently verified completion.
+
+[asr]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/report.md
+[stream]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/streaming.md
+[beam]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/beam/README.md
+[parakeet]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/parakeet/README.md
+[index]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/app-index/README.md
+[direct]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/direct/README.md
+[incremental]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/incremental/README.md
+[accuracy]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/asr-benchmark/accuracy/README.md
+[council]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/council/README.md
+[defer]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/deferred/README.md
+[strict]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/strict/README.md
+[latency]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/latency-bench/README.md
+[actions]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/actions/README.md
+[capture]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/capture/README.md
+[optimism]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/optimistic/README.md
+[destination]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/optimistic/destination.md
+[fields]: https://github.com/pandacover/trytomo/blob/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts/desktop-bench/fields/recovery.md
+[phase1]: https://github.com/pandacover/trytomo/blob/7fc26e0d63462583baf9160f7a5ea04629e2d6e5/docs/phase1-validation.md
+[initial]: https://github.com/pandacover/trytomo/blob/7fc26e0d63462583baf9160f7a5ea04629e2d6e5/docs/phase2-observation.md
+[continuous]: https://github.com/pandacover/trytomo/blob/7fc26e0d63462583baf9160f7a5ea04629e2d6e5/docs/phase2-continuous.md
+[native]: https://github.com/pandacover/trytomo/blob/7fc26e0d63462583baf9160f7a5ea04629e2d6e5/docs/first-action-latency.md
+[core]: https://github.com/pandacover/trytomo/blob/25d8598c074fabc936f3b2547651d888e0691385/docs/tomo-core-architecture.md
