@@ -56,7 +56,7 @@ The task API preserves work after takeover for explicit resume. The terminal cli
 
 ## Where to pick up
 
-Start with the [project handoff](../MEMORY.md), [experiment index](../EXPERIMENTS.md) and [open issues](../KNOWN_ISSUES.md). They connect later observations to the decisions below. In particular, the 24 December Windows run showed fast replacement after confirmed guidance, tooltip-triggered replanning and three failed multi-stroke batches before intermediate verification. The earlier successful drawing pilot used a simulated canvas.
+Start with the [project handoff](../MEMORY.md), [experiment index](../EXPERIMENTS.md) and [open issues](../KNOWN_ISSUES.md). The 24 December Windows run showed fast replacement after confirmed guidance, tooltip-triggered replanning and three failed multi-stroke batches before intermediate verification. A [controlled Windows helper replay](../EXPERIMENTS.md#first-stroke-of-a-windows-batch) reproduced the difference between single and batched drags with missing focus information. The live failure stage remains unknown.
 
 Benchmark scripts, trial data and experiment-only tests are local to each checkout. Historical evidence links point to the [last revision containing the suites](https://github.com/pandacover/trytomo/tree/97bbadbeec19fb91bdb58d08c02bebb1b628483f/scripts).
 

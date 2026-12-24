@@ -42,6 +42,24 @@ Whisper's repeat still took 2,411 ms p95 and 6.24% CPU. Shortening its window ca
 - **18 Dec · Live macOS** · [Resolve and click tests](docs/handoffs/2026-12-18-desktop.md) showed one synchronized three-word phrase on Terra High after earlier abandonments and a cropped subtitle attempt. Different views, effort and prompts prevent attribution. Terra Medium hit 30/30 Aim Trainer targets and 26 in 60 s with zero grid misses. Model responses averaged 1,861 of 2,221 ms per grid interval. No matched external comparison.
 - **19–22 Dec · Context reuse implemented** · [Preserving unmodified null arguments](docs/architecture.md#where-to-pick-up) raised incremental sends from 1 to 22/28 in a scripted WSL click replay (`d80a375`). Five image evictions still required full sends. [Compacting duplicates before eviction](docs/decisions/0016-concurrent-steering.md) kept seven distinct references in the earlier repeated-frame case. [Reference pinning](docs/decisions/0004-visual-working-memory.md) remains proposed. Compare with [real Windows results](KNOWN_ISSUES.md#performance-and-context) before estimating latency or usage.
 
+### First stroke of a Windows batch
+
+**24 Dec · Headless investigation at `bf20944`.** The [live failures](KNOWN_ISSUES.md#latest-windows-evidence) preceded the check between strokes. To isolate the earlier check, compile the [Windows helper](src/main/computer/windows.cs) with the [synthetic Windows provider](test/windows.test.ts). Replace OS input, window queries and UI Automation (UIA) with controlled responses. Replay each path alone and as the first of two independent drags after preflight. Compare input events, release and verification separately.
+
+The temporary harness replayed the three recorded first paths at their original sample times in a simulated 1440 × 810 view. Each path saw the same eight conditions in both modes, for 48 cases. All three paths agreed within each condition. These are simulated input events. No native canvas or real accessibility provider participated.
+
+| Condition | Single drag | First drag in a batch |
+| --- | --- | --- |
+| Stable window and focus | Completed | Completed and verified |
+| Missing focused element, missing root window handle or another root handle (three cases) | Completed | Target check stopped input before the first mouse event |
+| Same window, keyboard focus flag false | Completed | Released, then failed the keyboard focus check |
+| New obstruction before movement or rejected initial move (two cases) | No release | No release |
+| Obstruction after button down | Released on error | Released on error |
+
+An independent replay sent 44 proposals through the [executor](src/main/computer/tools.ts), JSON transport and compiled helper. Eleven conditions used the same synthetic 155 ms path alone and in a batch, each with passive observation off and with a passive read pending. All 22 pairs agreed across observation settings. Missing focus information reproduced the batch failure with a stable foreground. Covering the path or changing the foreground during the extra focus lookup also reproduced it with healthy identity data.
+
+The live logs cannot distinguish these causes. A separate simulated control that omitted only the first identity check still lost the next stroke when window evidence remained missing. Preserve a deliberate target switch as a negative control in any follow-up.
+
 ## Earlier products and branches · superseded
 
 - **13–16 Dec** · Grouping five Tabs cut scripted requests from 7 to 3 (`63bef2d`). Mandatory target checks later blocked ordinary controls when accessibility data was incomplete. `8362912` restored model judgment while retaining protections against known drift and uncertain retries. The foundation reset (`1dc2af5`) removed the old desktop stack. [Named fields](docs/decisions/0005-desktop-fields.md) returned in `844a7d6`.
