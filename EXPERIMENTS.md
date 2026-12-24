@@ -60,6 +60,30 @@ An independent replay sent 44 proposals through the [executor](src/main/computer
 
 The live logs cannot distinguish these causes. A separate simulated control that omitted only the first identity check still lost the next stroke when window evidence remained missing. Preserve a deliberate target switch as a negative control in any follow-up.
 
+### Cross-app verification ablation
+
+**24 Dec · Headless benchmark at `2d641cb`.** The [earlier typing comparison](docs/decisions/0002-desktop-verification.md#offline-optimistic-continuation--2026-12-18) found more wrong writes after relaxing checks. The [drawing failures](KNOWN_ISSUES.md#latest-windows-evidence) raised a different question. What does accessibility add for pointer input when window, geometry and visual evidence are available? Local reports are in `scripts/desktop-bench/verification-ablation/` and `scripts/desktop-bench/verification-browser/`. These ignored artifacts may be absent from other checkouts.
+
+**Matched replay.** Each policy faced the same 243 scripted cases across single and paired strokes, object moves, label edits and diagram source entry. The current arm used the [minimal executor](src/main/computer/tools.ts) with simulated Windows providers. Alternative guards used the same proposals and scored actual simulated destinations and effects. Two runs agreed on all decisions and effects. These counts describe deliberately repeated failure patterns. They cannot estimate live application reliability.
+
+| Policy | Valid tasks completed / 79 | Wrong edits / 139 disruptions | Of those, wrong text writes / 42 text disruptions |
+| --- | ---: | ---: | ---: |
+| Current | 57 | 83 | 22 |
+| Window, bounds and path | 79 | 97 | 34 |
+| Add full-frame comparison | 57 | 61 | 24 |
+| Local visual checks and action-specific accessibility | 55 | 51 | 12 |
+
+The other 14 takeover and 11 input or effect fault cases are excluded from these columns. Wrong clicks without an edit were scored separately. Holding visual regions fixed, adding accessibility reduced wrong pointer edits from 44 to 39 and valid completions from 46 to 41 of 51. For typing it reduced wrong writes from 24 to 12 and valid completions from 24 to 14 of 28. Both visual policies missed a changed document with identical pixels and changes after the last check.
+
+**Compiled Windows control.** In 228 proposals through the [Windows helper](src/main/computer/windows.cs) with synthetic OS services, a fallback for missing pointer identity recovered three more valid pairs (2 to 5 of 10) but allowed one extra wrong mouse-down (3 to 4 of 26 paired cases). Removing identity checks for queued typing increased wrong or protected destinations from 2 to 7 of 11. Retrying after an externally restored scene excluded model time. Neither real recovery latency nor the cause of the original Windows failures was established.
+
+**Independent Chromium checks.** Fixtures and guards differed across suites. Keep their counts separate.
+
+- Excalidraw 0.18.1 exposed the checked drawing tool in Chromium's accessibility tree. Switching ink to red changed 782 pixels outside the toolbar and path regions while the inspected accessibility properties stayed identical. A transparent overlay intercepted drags. In a two-field editor using Mermaid 11.17.2, focus moved to Notes without a pixel change. Replacing the correct field also changed its accessible identity. In 25 paired proposals scored against actual marks and rendered graphs, an exploratory requirement for a known tool or field label caught both initially wrong targets. It assumed English labels were available.
+- JS Paint 1.1.0 completed 10 of 12 valid tasks under adaptive checks versus 8 under current checks. Wrong actions fell from 14 to 6 of 20 hazards. A transparent button exposed a useful role. A transparent unlabelled element still intercepted input. In a Fabric.js 7.4.0 editor, both policies completed all six valid object moves. Wrong moves fell from five to three in 15 proposals. Identical object swaps fooled every guard. These were substitutes for Microsoft Paint and Canva. Neither product was exercised directly.
+
+**Conclusion.** Keep the current policy pending native evidence. A window check cannot establish tool, object or field identity. A visual change detector cannot establish that the reference was correct. Measure useful signals per action and the actual result. No real user desktop or live model participated.
+
 ## Earlier products and branches · superseded
 
 - **13–16 Dec** · Grouping five Tabs cut scripted requests from 7 to 3 (`63bef2d`). Mandatory target checks later blocked ordinary controls when accessibility data was incomplete. `8362912` restored model judgment while retaining protections against known drift and uncertain retries. The foundation reset (`1dc2af5`) removed the old desktop stack. [Named fields](docs/decisions/0005-desktop-fields.md) returned in `844a7d6`.
