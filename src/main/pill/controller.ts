@@ -55,8 +55,9 @@ type ListenEnd = 'end-mic' | 'pause' | 'takeover' | 'stop' | 'review' | 'cancel'
 export type HandsFreeDiagnostic = { listenId: number } & (
   | { event: 'listen.start'; backend?: VoiceBackend }
   | { event: 'listen.audio' | 'listen.ready' }
-  | { event: 'listen.detected' | 'listen.ack'; voiceTurn: number }
-  | { event: 'listen.commit'; voiceTurn: number; detectedToCommitMs: number | null; acousticOnsetMs: null; control: boolean }
+  | { event: 'listen.ack'; voiceTurn: number }
+  | { event: 'listen.detected'; voiceTurn: number; acousticOnsetAt?: number }
+  | { event: 'listen.commit'; voiceTurn: number; detectedToCommitMs: number | null; acousticOnsetAt?: number; control: boolean }
   | { event: 'listen.submit'; voiceTurn: number; kind: 'instruction' | 'guidance' | 'answer'
       taskId: string; version: number; attempt: number | null; text?: string }
   | { event: 'listen.pause'; origin: PauseOrigin; voiceTurn?: number }
@@ -563,7 +564,8 @@ export class Pill {
     if (this.listening?.id === id) this.record?.({ event: 'listen.ready', listenId: id })
   }
 
-  speech(id: number, kind: 'partial' | 'final' | 'error', value: string, origin: 'capture' | 'recognition' = 'recognition') {
+  speech(id: number, kind: 'partial' | 'final' | 'error', value: string,
+    origin: 'capture' | 'recognition' = 'recognition', acousticOnsetAt?: number) {
     const e = this.entry
     const session = this.listening
     if (session?.id === id) {
@@ -586,15 +588,14 @@ export class Pill {
       // receive this turn. Some recognizers deliver a final without a draft.
       if (session.detectedAt === undefined)
         session.questionVersion = this.view.question ? this.snapshot?.question?.version : undefined
-      // Only the recognizer's first nonempty partial is observable here.
-      // Never infer an acoustic onset from PCM energy, silence or final text.
+      // Only recognizer events establish detection. The onset estimate is diagnostic.
       if (kind === 'partial' && session.detectedAt === undefined) {
         session.detectedAt = performance.now()
-        this.record?.({ event: 'listen.detected', listenId: id, voiceTurn })
+        this.record?.({ event: 'listen.detected', listenId: id, voiceTurn, acousticOnsetAt })
       }
       const control = voicePause(text)
       if (kind === 'final') this.record?.({
-        event: 'listen.commit', listenId: id, voiceTurn, control, acousticOnsetMs: null,
+        event: 'listen.commit', listenId: id, voiceTurn, control, acousticOnsetAt,
         detectedToCommitMs: session.detectedAt === undefined ? null : Math.round(performance.now() - session.detectedAt)
       })
       // A standalone stop can only remove authority, even on a partial.
@@ -610,13 +611,15 @@ export class Pill {
     if (!e?.voice || id !== e.id || e.final !== undefined) return
     if (kind === 'error') return this.fail('recognition', value)
     if (kind === 'partial') {
-      if (!e.heardPartial) this.record?.({ event: 'voice.partial', entryId: id })
-      e.heardPartial = true
+      if (!e.heardPartial && value.trim()) {
+        this.record?.({ event: 'voice.partial', entryId: id, acousticOnsetAt })
+        e.heardPartial = true
+      }
       this.view.transcript = value
       this.render()
     } else if (e.released) {
       e.final = value.trim()
-      this.record?.({ event: 'voice.final', entryId: id, input: e.audio ?? 'none' })
+      this.record?.({ event: 'voice.final', entryId: id, input: e.audio ?? 'none', acousticOnsetAt })
       if (!e.final) {
         if (!e.audio) return this.fail('empty', 'No speech captured. Hold the shortcut until the microphone opens, then speak.')
         if (e.audio === 'silent') return this.fail('empty', 'The microphone was silent. Check mute and the default input in sound settings.')

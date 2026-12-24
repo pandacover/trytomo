@@ -16,6 +16,35 @@ interface Capture {
   drained: boolean
   stream?: ReturnType<Recognize>
   timeout?: ReturnType<typeof setTimeout>
+  onset: AcousticOnset
+}
+
+// Diagnostic estimate only. The worklet delivers 100 ms of 16 kHz mono PCM16
+// at a time, plus a short release tail. Keep no samples. Backdating from host
+// receipt accounts for the chunk duration, but not device or IPC latency.
+const bytesPerMs = 16 * 2
+const windowBytes = 20 * bytesPerMs
+
+class AcousticOnset {
+  at?: number
+  transcriptSeen = false
+  private candidate = 0
+  private active = 0
+  private quiet = 0
+
+  window(energy: number, start: number, continuous: boolean) {
+    if (this.transcriptSeen) return
+    // Three consecutive 20 ms windows above roughly -42 dBFS reject spikes.
+    if (energy < windowBytes / 2 * 256 ** 2) {
+      this.active = 0
+      // Ambient noise may have no matching transcript or final to reset us.
+      if (continuous && ++this.quiet >= 100) this.at = undefined
+      return
+    }
+    this.quiet = 0
+    if (!this.active) this.candidate = start
+    if (++this.active === 3) this.at ??= this.candidate
+  }
 }
 
 export class Voice {
@@ -24,7 +53,8 @@ export class Voice {
   constructor(
     private readonly recognize: Recognize,
     private readonly capture: (command: 'start' | 'listen' | 'end' | 'cancel', token: number) => void,
-    private readonly result: (token: number, kind: 'partial' | 'final' | 'error', text: string, origin?: 'capture' | 'recognition') => void,
+    private readonly result: (token: number, kind: 'partial' | 'final' | 'error', text: string,
+      origin?: 'capture' | 'recognition', acousticOnsetAt?: number) => void,
     private readonly level: (token: number, amplitude: number) => void,
     private readonly ready?: (token: number) => void
   ) {}
@@ -32,7 +62,7 @@ export class Voice {
   command(command: 'start' | 'listen' | 'end' | 'cancel', token: number) {
     if (command === 'start' || command === 'listen') {
       if (this.current) this.command('cancel', this.current.token)
-      this.current = { token, continuous: command === 'listen', ending: false, drained: false }
+      this.current = { token, continuous: command === 'listen', ending: false, drained: false, onset: new AcousticOnset() }
       this.capture(command, token)
       return
     }
@@ -74,15 +104,27 @@ export class Voice {
     }
     const pcm = Buffer.from(payload ?? '', 'base64')
     if (!pcm.length || pcm.length % 2) return this.fail(token, 'Invalid microphone audio. Try again or type.')
+    const received = performance.now()
     let energy = 0
-    for (let i = 0; i < pcm.length; i += 2) energy += pcm.readInt16LE(i) ** 2
+    for (let i = 0; i < pcm.length; i += windowBytes) {
+      const end = Math.min(i + windowBytes, pcm.length)
+      let windowEnergy = 0
+      for (let j = i; j < end; j += 2) windowEnergy += pcm.readInt16LE(j) ** 2
+      energy += windowEnergy
+      if (end - i === windowBytes)
+        session.onset.window(windowEnergy, received - (pcm.length - i) / bytesPerMs, session.continuous)
+    }
     this.level(token, Math.min(1, Math.sqrt(energy * 2 / pcm.length) / 5000))
     // A denied device or a tap that ended before it opened makes no request.
     if (session !== this.current) return
     session.stream ??= this.recognize((kind, text) => {
       if (session !== this.current) return
       if (kind === 'error') return this.fail(token, text, 'recognition')
-      if (kind !== 'final' || session.continuous || session.drained) this.result(token, kind, text)
+      if (kind === 'final' && !session.continuous && !session.drained) return
+      const { at } = session.onset
+      if (kind === 'final') session.onset = new AcousticOnset()
+      else if (text.trim()) session.onset.transcriptSeen = true
+      this.result(token, kind, text, undefined, at)
     }, session.continuous, () => {
       if (session === this.current) this.ready?.(token)
     })

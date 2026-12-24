@@ -8,11 +8,14 @@ import type { QueryDiagnostic } from '../agent/runtime'
 import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type NativeShutdown, type Verification } from './desktop'
 import type { ValidationFeedback } from './validation'
 import type { DesktopOperation, Permissions } from './tools'
+import type { PointerEvent } from './pointer-log'
+import { createVisualComparison, type VisualComparison } from './visual-change'
+import { writeReplay } from './replay'
 
 export const diagnosticsRoot = () =>
   join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'tomo-computer', 'runs')
 
-type RunEvent = QueryDiagnostic | GuidanceEvent
+type RunEvent = QueryDiagnostic | GuidanceEvent | PointerEvent
   | { event: 'computer.strokes'; status: 'proposed' | 'accepted'; count: number }
   | { event: 'computer.validation'; callId: string; status: 'accepted' }
   | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)
@@ -49,8 +52,9 @@ type InteractionEvent = HandsFreeDiagnostic
   | { event: 'session.ready' | 'voice.unavailable' }
   | { event: 'session.end'; outcome: 'closed' | 'failed' }
   | { event: 'entry.start'; entryId: number; source: 'typed' | 'voice'; review: boolean; taskId?: string }
-  | { event: 'voice.final'; entryId: number; input: 'none' | 'silent' | 'signal' }
-  | { event: 'voice.audio' | 'voice.partial' | 'voice.release' | 'voice.clear' | 'voice.review' | 'entry.cancel'; entryId: number }
+  | { event: 'voice.final'; entryId: number; input: 'none' | 'silent' | 'signal'; acousticOnsetAt?: number }
+  | { event: 'voice.partial'; entryId: number; acousticOnsetAt?: number }
+  | { event: 'voice.audio' | 'voice.release' | 'voice.clear' | 'voice.review' | 'entry.cancel'; entryId: number }
   | { event: 'entry.error'; entryId?: number; stage: 'focus' | 'timeout' | 'recognition' | 'empty' | 'target' | 'resume' }
   | { event: 'entry.submit'; entryId: number; source: 'typed' | 'voice'; edited?: boolean; taskId: string; version: number;
       kind: 'instruction' | 'guidance' | 'answer'; text: string }
@@ -77,6 +81,9 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   // Steered desktop operations are serial. Only the current tool can return
   // the same frame again in its result. Never retain image data for lookup.
   let latestObservation: string | undefined
+  let compare = createVisualComparison()
+  let revisionSource: 'visual' | 'guidance' | undefined
+  let decision: { version?: number; latestObservation?: string; revisionSource?: 'visual' | 'guidance' } | undefined
   let toolObservation: { callId: string; screenshot: string } | undefined
   let run = 0
   let attempt: number | undefined
@@ -106,7 +113,9 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   }
 
   function record(event: RunEvent) {
+    if (event.event === 'desktop.pointer' && !captureContent) return
     const elapsedMs = Math.round(performance.now() - started)
+    let comparison: (() => Promise<VisualComparison>) | undefined
     let durationMs: number | undefined
     let entry: object = event
     if (event.event === 'run.start') {
@@ -119,6 +128,8 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       tools.clear()
       plans.clear()
       latestObservation = toolObservation = undefined
+      compare = createVisualComparison()
+      revisionSource = decision = undefined
     }
     if (event.event === 'desktop.observe') {
       const { width, height, data, mimeType } = event.frame
@@ -126,10 +137,14 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       entry = { event: event.event, width, height, screenshot: file,
         version: event.version, source: event.source, callId: event.callId }
       if (captureContent) {
+        const compareInRun = compare
+        comparison = () => compareInRun({ width, height, data, mimeType }, file)
         latestObservation = file
         if (event.source === 'tool' && event.callId) toolObservation = { callId: event.callId, screenshot: file }
       }
     }
+    if (event.event === 'desktop.pointer') entry = { ...event, version, latestObservation }
+    if (event.event === 'decision.invalidate') revisionSource = event.source
     if (event.event === 'run.stop') entry = { ...event, lastEvent, sinceLastEventMs: elapsedMs - lastAt }
     lastAt = elapsedMs
     lastEvent = event.event
@@ -150,12 +165,19 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       }) }
     }
     if (event.event === 'model.request') {
-      if (captureContent) entry = { ...event, version, latestObservation }
+      if (captureContent) {
+        decision = { version, latestObservation, revisionSource }
+        entry = { ...event, ...decision }
+      }
+      revisionSource = undefined
       inFlight = true
       firstOutputMs = null
       request++
       requestedAt = elapsedMs
     }
+    // A later steer may already have sent another view. Attribute this
+    // proposal to its own request, even if the runtime then discards it.
+    if (event.event === 'model.response' && decision) entry = { ...entry, ...decision }
     if (event.event === 'model.first_output') firstOutputMs = event.firstOutputMs
     if (event.event === 'model.end') inFlight = false
     if (event.event === 'model.stream' || event.event === 'model.response' || event.event === 'model.retry' || event.event === 'model.error')
@@ -177,7 +199,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       })
       entry = { ...event, content }
     }
-    append({ elapsedMs, run, turn, request: event.event === 'model.start' ? undefined : request, durationMs, ...entry })
+    append({ elapsedMs, run, turn, request: event.event === 'model.start' ? undefined : request, durationMs, ...entry }, comparison)
     // The driver stops forwarding model events immediately on local abort.
     // Elapsed host time is known even when provider completion and usage are not.
     if (event.event === 'run.stop' && inFlight) {
@@ -187,7 +209,18 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   }
 
   function recordInteraction(event: InteractionEvent) {
-    append({ elapsedMs: Math.round(performance.now() - started), ...event })
+    const elapsedMs = Math.round(performance.now() - started)
+    if (event.event === 'listen.detected' || event.event === 'listen.commit' ||
+        event.event === 'voice.partial' || event.event === 'voice.final') {
+      const { acousticOnsetAt, ...rest } = event
+      const acousticOnsetMs = acousticOnsetAt !== undefined && Number.isFinite(acousticOnsetAt)
+        ? Math.min(elapsedMs, Math.max(0, Math.round(acousticOnsetAt - started))) : null
+      append({ elapsedMs, ...rest, acousticOnsetMs, onsetToEventMs: acousticOnsetMs === null ? null : elapsedMs - acousticOnsetMs,
+        onsetSource: acousticOnsetMs === null ? null : 'pcm-energy-estimate' })
+      return
+    }
+    append({ elapsedMs, ...event })
+    if (event.event === 'session.end' && captureContent) enqueue(async () => { await writeReplay(directory) })
   }
 
   // A pipe can outlive the timeout and even the next run's start. Don't
@@ -199,9 +232,12 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     })
   }
 
-  function append(entry: object) {
+  function append(entry: object, comparison?: () => Promise<VisualComparison>) {
     const line = JSON.stringify({ at: new Date().toISOString(), ...entry }, (_, v) => typeof v === 'string' ? redact(v) : v)
-    enqueue(() => appendFile(file, line + '\n', { mode: 0o600 }))
+    enqueue(async () => {
+      const data = comparison ? JSON.stringify({ ...JSON.parse(line), visualChange: await comparison() }) : line
+      await appendFile(file, data + '\n', { mode: 0o600 })
+    })
   }
 
   function recordVerification(callId: string, actionIndex: number, check: Expectation | undefined, raw: Verification, durationMs: number) {

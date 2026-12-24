@@ -23,7 +23,7 @@ Run on native Windows or macOS. Use a disposable primary desktop.
 --look permits screenshots and field checks for this session. --allow also permits input
 in ANY focused app. Submitted text, screenshots and results can go to OpenAI.
 Local diagnostics save submitted voice instructions and screenshots, even in minimal mode.
-Logs may include replies. Files are unencrypted and kept until deleted.
+Local replay includes pointer paths and timing. Logs may include replies. Files are unencrypted and kept until deleted.
 Pass --no-diagnostics to disable logging for this launch.
 Right-click the logo to sign in and enable voice in Accounts, or opt in with --voice.
 ElevenLabs (default) streams audio with a saved key or ELEVENLABS_API_KEY. Usage
@@ -131,7 +131,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
   const done = Promise.withResolvers<void>()
   const voice = recognize && new Voice(recognize,
     (capture, token) => write({ capture, token }),
-    (token, kind, text, origin) => pill.speech(token, kind, text, origin),
+    (token, kind, text, origin, acousticOnsetAt) => pill.speech(token, kind, text, origin, acousticOnsetAt),
     (token, level) => pill.level(token, level),
     token => pill.recognitionReady(token))
   let settings = false

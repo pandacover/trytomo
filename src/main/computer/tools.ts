@@ -13,6 +13,7 @@ import type { Diagnostics } from './diagnostics'
 import { computerBatch, expandStrokes, minimalBatch, type Input } from './inputs'
 import { parseShortcut } from './keys'
 import { PixelError, planPath, strokeExample, type PointerPath } from './paths'
+import { pointerEvent } from './pointer-log'
 import { schemaFeedback, type ValidationFeedback } from './validation'
 
 export type DesktopOperation = Action['kind'] | FieldRequest['kind']
@@ -112,6 +113,7 @@ Use this sequence only if the named edit makes sense even when the previous tran
 
 interface PreparedBatch {
   callId?: string
+  geometry?: Pick<Frame, 'width' | 'height'>
   actions: Input[]
   plan: ReturnType<typeof decode>[]
   preparedInputs: Action[]
@@ -153,7 +155,7 @@ export const computerTools = (
   desktop: Desktop,
   permissions: Permissions,
   report: (kind: DesktopOperation) => void,
-  diagnostics?: Pick<Diagnostics, 'record' | 'recordVerification'>,
+  diagnostics?: Pick<Diagnostics, 'record' | 'recordVerification' | 'captureContent'>,
   checks?: ExecutionChecks
 ): ToolModuleFactory => ({ signal }) => {
   const planning = !!checks?.checkPlan
@@ -236,6 +238,8 @@ export const computerTools = (
     checkAccess('look_at_screen')
     if (!result) throw new Error('No screenshot returned.')
     checks?.onFrame?.(result, permittedCallId)
+    if (!checks && diagnostics?.captureContent && permittedCallId)
+      diagnostics.record({ event: 'desktop.observe', frame: result, source: 'tool', callId: permittedCallId })
     const { width, height, mimeType, data } = result
     frame = { width, height }
     return { content: [
@@ -381,6 +385,8 @@ export const computerTools = (
     // one observation. Sample every stroke before asking the adapter to check
     // the entire set against the original window. Never send them as one drag.
     const preparedInputs: Action[] = []
+    // All independent strokes, including resumed ones, use the original pixels.
+    const geometry = frame && { width: frame.width, height: frame.height }
     if (steered) {
       checkInputAccess(strokes)
       for (const [index, { action }] of plan.entries()) {
@@ -436,7 +442,7 @@ export const computerTools = (
     }
     if (steered && plan.length > 1 && desktop.verify && plan[0]!.expect?.mode !== 'observe')
       checks?.onBatch?.()
-    return dispatch({ callId, actions, plan, preparedInputs, strokes }, 0)
+    return dispatch({ callId, geometry, actions, plan, preparedInputs, strokes }, 0)
   }
 
   // Keep the original native binding. A regular screenshot or another preflight
@@ -511,7 +517,18 @@ export const computerTools = (
         if (steered) deliveryFailure = action.kind === 'drag' || (action.kind === 'pointer_path' && action.mode === 'drag')
           ? 'Delivery is uncertain. Check for a partial stroke and confirm mouse release before continuing.'
           : 'Delivery is uncertain. Check for partial input before continuing.'
-        await desktop.perform(prepared, signal, baselineFor(expect), stroke)
+        // Never call a diagnostic hook between the last access check and dispatch.
+        // Record attempted coordinates even if Stop interrupts native delivery.
+        const delivery = desktop.perform(prepared, signal, baselineFor(expect), stroke)
+        if (diagnostics?.captureContent && batch.geometry) {
+          const pointer = pointerEvent(prepared, {
+            ...batch.geometry, callId, actionIndex: index + 1, stroke, resumed: start > 0
+          })
+          if (pointer) {
+            try { diagnostics.record(pointer) } catch { /* Still await native delivery. */ }
+          }
+        }
+        await delivery
         signal.throwIfAborted()
         if (desktop.waitForUpdate) {
           afterInput()

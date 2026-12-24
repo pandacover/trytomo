@@ -299,7 +299,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const checkClicks = live?.checkClicks && request.permissions.input
   const planned = live?.task.planning ? live : undefined
   const minimal = live?.task.steeringMode === 'minimal'
-  const viewLog = live && request.diagnostics?.captureContent ? request.diagnostics : undefined
+  const viewLog = request.diagnostics?.captureContent ? request.diagnostics : undefined
   const visual = live?.continuousObservation ? createVisualSteering(desktop, signal, check, live) : undefined
   let recorded = live?.task.progressCount ?? 0
   let resumeReceipt: string | undefined
@@ -411,6 +411,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const prompt: PromptBlock[] = live ? await refresh(live) : [{ type: 'text', text: request.instruction }]
   if (!live && steering?.continuing) {
     const frame = await observe()
+    viewLog?.record({ event: 'desktop.observe', frame, version: steering.version, source: 'initial' })
     bind(frame)
     prompt.push(...pixels(frame))
   }
@@ -481,6 +482,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
           // query still dispatches all calls serially.
           ...options, tools: [], websocket: true, parallelToolCalls: !!planned,
           steering: updates, reconnectIdle: live?.reconnectIdle,
+          summarizeDecisions: request.diagnostics?.captureContent,
           onDiagnostic: request.diagnostics && (event => { if (!signal.aborted) request.diagnostics?.record(event) })
         }
       })

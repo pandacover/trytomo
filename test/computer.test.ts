@@ -639,6 +639,27 @@ function events(log: Diagnostics) {
   return readFileSync(join(log.directory, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line))
 }
 
+test('ordinary tool captures with content enabled link each returned image once to the dispatch timeline', async () => {
+  const f = fixture(look(), action('click', { x: 24, y: 42 }), text('Done'))
+  const log = await createDiagnostics('windows', tempDir(), { captureContent: true })
+  f.request.diagnostics = log
+  await f.run()
+  const rows = events(log)
+  const views = rows.filter(row => row.event === 'desktop.observe')
+  const results = rows.filter(row => row.event === 'tool.result')
+  expect(views).toHaveLength(2)
+  expect(views.map(row => row.callId)).toEqual(results.map(row => row.callId))
+  expect(views.map(row => row.screenshot)).toEqual(results.map(row => row.content.at(-1).screenshot))
+  expect(readdirSync(log.directory).sort()).toEqual(['001.png', '002.png', 'events.jsonl'])
+  const pointers = rows.filter(row => row.event === 'desktop.pointer')
+  expect(pointers).toHaveLength(1)
+  expect(pointers[0]).toMatchObject({ callId: views[1].callId, latestObservation: views[0].screenshot,
+    kind: 'click', width: 800, height: 600,
+    paths: [{ points: [{ x: 24, y: 42 }] }] })
+  expect(rows.indexOf(views[0])).toBeLessThan(rows.indexOf(pointers[0]))
+  expect(rows.indexOf(pointers[0])).toBeLessThan(rows.indexOf(views[1]))
+})
+
 test('diagnostics link screenshot files to the requests that actually included them', async () => {
   const f = fixture(call('mcp__computer__look_at_screen', {}, 'screen1'), action('click', { x: 43, y: 57 }),
     type('private typed content'), action('press_keys', { combo: 'Ctrl+Z' }), look(), text('I checked.'))

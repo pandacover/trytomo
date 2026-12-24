@@ -8,6 +8,7 @@
   "scripts": {
     "computer": "bun src/main/computer/cli.ts",
     "pill": "bun src/main/pill/cli.ts",
+    "replay": "bun src/main/computer/replay.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

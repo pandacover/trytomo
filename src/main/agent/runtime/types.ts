@@ -210,7 +210,7 @@ export type QueryDiagnostic =
   | { event: 'model.first_output'; firstOutputMs: number }
   | { event: 'model.error'; kind: SDKAssistantMessageError; status: number | null }
   | { event: 'model.retry'; attempt: number; reason: string }
-  | { event: 'model.response'; id: string; text: string; calls: ToolUseBlock[]; usage: CallUsage | null; incomplete: string | null }
+  | { event: 'model.response'; summary?: string; id: string; text: string; calls: ToolUseBlock[]; usage: CallUsage | null; incomplete: string | null }
   | { event: 'computer.validation'; callId: string; status: 'rejected'; category: 'invalid_json' | 'tool_order' }
   | { event: 'plan.reply'; callId: string; status: 'accepted' | 'rejected' }
   | { event: 'tool.start'; callId: string; name: string }
@@ -257,6 +257,7 @@ export interface Options {
     answer(text: string): void
   }
   onDiagnostic?: (event: QueryDiagnostic) => void
+  summarizeDecisions?: boolean
   onPromptSample?: (sample: PromptSample) => void
   credentials?: Credentials
   /** The Responses API's base URL (default: OPENAI_BASE_URL, or https://api.openai.com/v1). */

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { screen } from './visual-screen'
+import { rgbScreen, screen } from './visual-screen'
 import type { Frame } from '../src/main/computer/desktop'
-import { createVisualChangeDetector } from '../src/main/computer/visual-change'
+import { createVisualChangeDetector, createVisualComparison } from '../src/main/computer/visual-change'
 
 async function jpeg(frame: Frame): Promise<Frame> {
   const data = await new Bun.Image(Buffer.from(frame.data, 'base64')).jpeg().toBase64()
@@ -9,6 +9,23 @@ async function jpeg(frame: Frame): Promise<Frame> {
 }
 
 for (const format of ['png', 'jpeg']) {
+  test(format + ' diagnostics locate a color change in screenshot coordinates', async () => {
+    const view = (blue: number) => {
+      const frame = rgbScreen(640, 384, (row, y) => {
+        if (y >= 192) row.fill(Buffer.from([80, 80, blue]), 320 * 3)
+      })
+      return format === 'png' ? frame : jpeg(frame)
+    }
+    const compare = createVisualComparison()
+    const original = await view(160)
+    expect(await compare(original, '001')).toEqual({ status: 'initial' })
+    expect(await compare(original, '002')).toEqual({ status: 'compared', previousScreenshot: '001', changedPercent: 0 })
+    expect(await compare(await view(40), '003')).toEqual({
+      status: 'compared', previousScreenshot: '002', changedPercent: 25,
+      bounds: { x: 320, y: 192, width: 320, height: 192 }
+    })
+  })
+
   test(format + ' ignores noise and transient motion but detects a moved control despite a blinking caret', async () => {
     const detector = createVisualChangeDetector()
     const frames = await Promise.all([screen(50), screen(50, true, 242), screen(110), screen(150), screen(250), screen(250, true)]
@@ -20,6 +37,33 @@ for (const format of ['png', 'jpeg']) {
     expect(await detector.changed(frames[0]!)).toBe(true)
   })
 }
+
+test('diagnostics count small changes below the detector area threshold and round bounds outwards', async () => {
+  const compare = createVisualComparison()
+  const frame = (value: number) => rgbScreen(321, 193, (row, y) => {
+    if (y === 2 || y === 3) row[6] = row[9] = value
+  })
+  await compare(frame(0), '001')
+  expect(await compare(frame(23), '002')).toEqual({ status: 'compared', previousScreenshot: '001', changedPercent: 0 })
+  expect(await compare(frame(47), '003')).toEqual({
+    status: 'compared', previousScreenshot: '002', changedPercent: 0.007,
+    bounds: { x: 2, y: 2, width: 3, height: 3 }
+  })
+})
+
+test('diagnostics rebase on resize and unreadable views without reporting misleading zeroes', async () => {
+  const compare = createVisualComparison()
+  const a = screen(40)
+  const b = rgbScreen(160, 96, row => row.fill(255))
+  const unreadable = { ...b, data: 'AA==' }
+  await compare(a, '001')
+  expect(await compare(b, '002')).toEqual({ status: 'geometry', previousScreenshot: '001' })
+  expect(await compare(unreadable, '003')).toEqual({ status: 'undecodable', previousScreenshot: '002' })
+  expect(await compare(unreadable, '004')).toEqual({ status: 'undecodable', previousScreenshot: '003' })
+  expect(await compare(b, '005')).toEqual({ status: 'undecodable', previousScreenshot: '004' })
+  expect(await compare(b, '006')).toEqual({ status: 'compared', previousScreenshot: '005', changedPercent: 0 })
+  expect(await createVisualComparison()(b, '007')).toEqual({ status: 'initial' })
+})
 
 test('a slow repeating animation must settle before it can keep displacing decisions', async () => {
   const a = screen(10)

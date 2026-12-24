@@ -413,6 +413,7 @@ test('hands-free IPC accepts only known pause origins and ignores a late recogni
   expect(saved).not.toMatch(/private|AQA=/)
   const rows = saved.trim().split('\n').map(line => JSON.parse(line)).filter(r => r.event.startsWith('listen.'))
   expect(rows.map(r => r.event)).toEqual(['listen.start', 'listen.audio', 'listen.ready', 'listen.detected', 'listen.pause', 'listen.end'])
+  expect(rows[3]).toMatchObject({ acousticOnsetMs: null, onsetToEventMs: null, onsetSource: null })
   expect(rows[4]).toMatchObject({ origin: 'mouse' })
 })
 
@@ -466,6 +467,48 @@ test('voice frames and release reach the recognizer through JSON IPC', async () 
     cancel() { events.push('cancel') }
   }))
   expect(events).toEqual(['audio 2', 'end', 'cancel'])
+})
+
+test('hands-free and held speech log the same estimated onset at detection and commit without retaining samples', async () => {
+  for (const continuous of [true, false]) {
+    const log = await createDiagnostics('windows', tempDir())
+    const pcm = Buffer.alloc(3200, 8).toString('base64')
+    await fixture(`
+      process.send({ action: 'ready' })
+      process.send(${continuous ? "{ action: 'listen' }" : "{ action: 'down', text: '123' }"})
+      process.on('message', ({ capture, token }) => {
+        if (capture === 'listen' || capture === 'start') {
+          process.send({ action: 'pcm', token, data: '${pcm}' })
+          if (capture === 'start') process.send({ action: 'up' })
+        }
+        if (capture === 'end') process.send({ action: 'drained', token })
+        if (capture === 'end' || capture === 'cancel') process.send({ action: 'quit' })
+      })
+    `, emit => ({
+      audio(frame) {
+        expect(Buffer.from(frame).toString('base64')).toBe(pcm)
+        emit('partial', '')
+        emit('partial', 'private draft')
+        if (continuous) emit('final', 'Stop!')
+      },
+      end() { emit('final', 'unconfirmed hold') },
+      cancel() {}
+    }), log)
+    await log.flush()
+    const saved = await Bun.file(join(log.directory, 'events.jsonl')).text()
+    expect(saved).not.toMatch(/private draft|unconfirmed hold|acousticOnsetAt/)
+    expect(saved).not.toContain(pcm)
+    const rows = saved.trim().split('\n').map(line => JSON.parse(line))
+    const events = continuous ? ['listen.detected', 'listen.commit'] : ['voice.partial', 'voice.final']
+    const speech = rows.filter(row => events.includes(row.event))
+    expect(speech.map(row => row.event)).toEqual(events)
+    for (const row of speech) {
+      expect(row.onsetSource).toBe('pcm-energy-estimate')
+      expect(row.acousticOnsetMs).toBeGreaterThanOrEqual(0)
+      expect(row.acousticOnsetMs).toBe(speech[0].acousticOnsetMs)
+      expect(row.onsetToEventMs).toBe(row.elapsedMs - row.acousticOnsetMs)
+    }
+  }
 })
 
 test('Moonshine opt-in without a speech key opens review on release and cancellation discards the draft', async () => {

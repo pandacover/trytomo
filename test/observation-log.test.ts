@@ -55,6 +55,12 @@ for (const desktopMode of ['minimal', 'planned'] as const) {
     })
     expect(result.status).toBe('returned')
     expect(checks).toBe(2)
+    expect(events.filter(r => r.event === 'model.response').map(r => r.summary)).toEqual([
+      'Inspect screen', planned ? 'Update plan · propose click' : 'Proposal · click', 'Proposal · click', 'Reply to user'
+    ])
+    expect(events.filter(r => r.event === 'desktop.pointer')).toMatchObject([
+      { kind: 'click', latestObservation: '003.png', paths: [{ points: [{ x: 25, y: 200 }] }] }
+    ])
     expect(views.map(v => v.source)).toEqual(['initial', 'tool', 'tool', 'tool'])
     expect(views.every(v => v.version === 1 && v.width === 640 && v.height === 384)).toBeTrue()
     expect(views.slice(1).map(v => v.callId)).toEqual(events.filter(e => e.event === 'tool.result').map(e => e.callId))
@@ -98,6 +104,9 @@ test('native steering logs both views sent on the same parent, before the succes
   expect(views.map(v => v.version)).toEqual([1, 2, 3])
   expect(events.filter(e => e.event === 'model.request').map(e => e.latestObservation))
     .toEqual([views[0].screenshot, views[2].screenshot])
+  expect(events.find(e => e.event === 'model.response')).toMatchObject({
+    summary: 'Reply to user', latestObservation: views[2].screenshot, version: 3, revisionSource: 'guidance'
+  })
 })
 
 test('only the shared race frame is saved, excluding the replacement target check', async () => {

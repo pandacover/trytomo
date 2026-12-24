@@ -3,6 +3,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { inProcess } from '../src/main/agent/module'
 import type { Desktop } from '../src/main/computer/desktop'
+import type { Diagnostics } from '../src/main/computer/diagnostics'
+import type { PointerEvent } from '../src/main/computer/pointer-log'
 import { computerTools, type DesktopOperation, type ExecutionChecks, type SuspendedBatch } from '../src/main/computer/tools'
 
 const fill = {
@@ -16,6 +18,12 @@ function fixture(platform: Desktop['platform'] = 'windows') {
   const permissions = { input: true, screenshots: true }
   const progress: string[] = []
   const sent: DesktopOperation[] = []
+  const pointers: PointerEvent[] = []
+  const diagnostics: Pick<Diagnostics, 'record' | 'recordVerification' | 'captureContent'> = {
+    captureContent: true,
+    record(event) { if (event.event === 'desktop.pointer') pointers.push(event) },
+    recordVerification() {}
+  }
   const desktop: Desktop = {
     platform,
     async perform(action) {
@@ -39,7 +47,7 @@ function fixture(platform: Desktop['platform'] = 'windows') {
   }
   async function run(actions: object[], report = (_kind: DesktopOperation) => {}) {
     const { signal } = controller
-    const tools = computerTools(desktop, permissions, report, undefined, checks)({
+    const tools = computerTools(desktop, permissions, report, diagnostics, checks)({
       signal, sessionId: 'test', messageId: 'test', async step() {}, async attach() {}
     })
     const server = inProcess(tools)
@@ -52,7 +60,7 @@ function fixture(platform: Desktop['platform'] = 'windows') {
       const args = !actions.length ? {} : checks.minimal
         ? { batch: { strokes: actions } }
         : { actions, ...(checks.strokeBatch && { independent_strokes: true }) }
-      const gate = await tools.canUseTool!(`mcp__computer__${name}`, args, signal)
+      const gate = await tools.canUseTool!(`mcp__computer__${name}`, args, signal, 'call-42')
       expect(gate?.behavior).toBe('allow')
       return await client.callTool({ name, arguments: args })
     } finally {
@@ -60,8 +68,83 @@ function fixture(platform: Desktop['platform'] = 'windows') {
       await server.close()
     }
   }
-  return { controller, checks, permissions, progress, sent, desktop, run }
+  return { controller, checks, permissions, progress, sent, desktop, run, diagnostics, pointers }
 }
+
+test('dispatch records only pointer geometry and parameters, excluding checks, text and keys', async () => {
+  const f = fixture()
+  const common = { event: 'desktop.pointer', width: 80, height: 60, callId: 'call-42', actionIndex: 1, resumed: false } as const
+  const target = { x: 21, y: 19 }
+  const paths = [{ points: [target] }]
+  await f.run([{ kind: 'click', ...target, expect: { focus: 'Private' } }, { kind: 'type_text', text: 'Private' }])
+  await f.run([{ kind: 'move_mouse', ...target }])
+  await f.run([{ kind: 'scroll', ...target, direction: 'down', amount: 3 }])
+  await f.run([{ kind: 'drag', ...target, from_x: 9, from_y: 11 }])
+  await f.run([{ kind: 'press_keys', combo: 'Tab' }])
+  expect(f.sent).toContain('type_text')
+  expect(f.sent).toContain('press_keys')
+  expect(f.pointers).toEqual([
+    { ...common, kind: 'click', paths, button: 'left', count: 1 },
+    { ...common, kind: 'move_mouse', paths },
+    { ...common, kind: 'scroll', paths, direction: 'down', amount: 3 },
+    { ...common, kind: 'drag', paths: [{ points: [{ x: 9, y: 11 }, target] }] }
+  ])
+})
+
+test('a multi-path dispatch retains adapter sampling and per-path timing through Stop', async () => {
+  const f = fixture()
+  let delivered: PointerEvent['paths'] = []
+  f.desktop.perform = async action => {
+    if (action.kind === 'pointer_path') {
+      delivered = action.paths
+      f.controller.abort()
+      throw new Error('Stopped')
+    }
+  }
+  await f.run([{ kind: 'pointer_path', mode: 'move', paths: [
+    { points: [[1, 3], [25, 3]], duration_ms: 64 },
+    { points: [[3, 4], [3, 9]], duration_ms: 32 }
+  ] }])
+  expect(f.pointers).toHaveLength(1)
+  const pointer = f.pointers[0]!
+  expect(pointer.mode).toBe('move')
+  expect(pointer.paths).toEqual(delivered)
+  expect(pointer.paths).not.toBe(delivered)
+  expect(pointer.paths.map(p => p.points.map(point => point.ms))).toEqual([[0, 16, 32, 48, 64], [0, 16, 32]])
+})
+
+test('disabled content, a changed click target and a revoked dispatch produce no pointer record', async () => {
+  for (const scenario of ['disabled', 'target', 'revision']) {
+    const f = fixture()
+    f.checks.checkPlan = () => {}
+    if (scenario === 'disabled') f.diagnostics.captureContent = false
+    if (scenario === 'target') f.checks.onUnstableClick = () => {}
+    if (scenario === 'revision') f.checks.record = () => { f.permissions.input = false }
+    await f.run([{ kind: 'click', x: 5, y: 6 }])
+    expect(f.sent.includes('click')).toBe(scenario === 'disabled')
+    expect(f.pointers).toHaveLength(0)
+  }
+})
+
+test('a failing pointer logger runs after dispatch and cannot interrupt delivery or verification', async () => {
+  const f = fixture()
+  const order: string[] = []
+  const perform = f.desktop.perform
+  f.desktop.perform = async (...args) => {
+    order.push('dispatch')
+    const result = await perform(...args)
+    order.push('delivered')
+    return result
+  }
+  f.diagnostics.record = event => {
+    if (event.event !== 'desktop.pointer') return
+    order.push('record')
+    throw new Error('Unavailable logger')
+  }
+  await f.run([{ kind: 'click', x: 6, y: 9, expect: { focus: 'Find' } }])
+  expect(order.slice(0, 3)).toEqual(['dispatch', 'record', 'delivered'])
+  expect(f.progress).toEqual(['click dispatched', 'click confirmed'])
+})
 
 test('a supplied frame supports the first click and a target change inside fill prevents the write', async () => {
   const f = fixture()
@@ -206,6 +289,7 @@ test('a verified suffix keeps the original preflight and native binding through 
       ({ kind: 'pointer_path', mode: 'drag', paths: [{ points }], expect: same })))
     expect(JSON.stringify(result)).toContain('2 input(s) withheld')
     for (const i of [0, 1]) {
+      expect(f.pointers).toHaveLength(i + 1)
       const batch = f.suspended[i]!
       expect(batch.completed).toHaveLength(i + 1)
       expect(batch.pending).toHaveLength(2 - i)
@@ -217,6 +301,12 @@ test('a verified suffix keeps the original preflight and native binding through 
     }
     expect(f.events).toEqual(['preflight 3', 'warm', 'first', 'pointer_path confirmed', 'passive', 'claim',
       'next', 'pointer_path confirmed', 'passive', 'claim', 'last'])
+    expect(f.pointers).toHaveLength(3)
+    for (const [index, pointer] of f.pointers.entries()) {
+      expect(pointer).toMatchObject({ kind: 'pointer_path', mode: 'drag', stroke: ['first', 'next', 'last'][index],
+        width: 80, height: 60, callId: 'call-42', actionIndex: index + 1, resumed: index > 0 })
+      expect(pointer.paths[0]!.points[0]).toEqual({ x: 1, y: lines[index]![0]![1]!, ms: 0 })
+    }
   }
 })
 

@@ -158,3 +158,57 @@ test('hands-free turns share one stream until cancellation or failure, including
   voice.receive('pcm', 3, frame)
   expect(events).toEqual(['closed', 'cancel', 'listen', 'automatic', 'audio', 'closed', 'cancel', 'error Connection lost'])
 })
+
+test('acoustic estimates require sustained energy and reset between turns, including empty finals and cancellation', () => {
+  const results: (number | undefined)[] = []
+  let emit!: Parameters<Recognize>[0]
+  const voice = new Voice(callback => {
+    emit = callback
+    return { audio() {}, end() {}, cancel() {} }
+  }, () => {}, (_, _kind, _text, _origin, onset) => results.push(onset), () => {})
+  const silence = Buffer.alloc(3200).toString('base64')
+  const loud = Buffer.alloc(3200, 8).toString('base64')
+  const quiet = (frames: number) => {
+    for (let i = 0; i < frames; i++) voice.receive('pcm', 1, silence)
+  }
+  voice.command('listen', 1)
+  // A spike and a separate 40 ms burst should not add up to sustained energy.
+  const burst = Buffer.alloc(3200)
+  burst.writeInt16LE(32767)
+  burst.fill(8, 1920)
+  voice.receive('pcm', 1, burst.toString('base64'))
+  quiet(1)
+  emit('final', 'quiet')
+  expect(results.pop()).toBeUndefined()
+
+  // The first two active windows precede the confirming frame.
+  const before = performance.now()
+  voice.receive('pcm', 1, burst.toString('base64'))
+  const after = performance.now()
+  voice.receive('pcm', 1, loud)
+  emit('partial', 'draft')
+  const first = results.pop()!
+  expect(first).toBeGreaterThanOrEqual(before - 40)
+  expect(first).toBeLessThanOrEqual(after - 40)
+  quiet(21)
+  emit('final', 'first')
+  expect(results.pop()).toBe(first)
+  emit('final', 'second without audio')
+  expect(results.pop()).toBeUndefined()
+
+  voice.receive('pcm', 1, loud)
+  quiet(21)
+  emit('final', 'unmatched noise')
+  expect(results.pop()).toBeUndefined()
+  voice.receive('pcm', 1, loud)
+  emit('final', '')
+  emit('final', 'another turn')
+  expect(results).toEqual([expect.any(Number), undefined])
+  voice.receive('pcm', 1, loud)
+  voice.command('start', 2)
+  voice.receive('pcm', 2, silence)
+  voice.command('end', 2)
+  voice.receive('drained', 2)
+  emit('final', 'new hold')
+  expect(results.pop()).toBeUndefined()
+})

@@ -6,7 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { TimedOut, orAfter, within } from '../../bounded'
 import { fieldHistory, minimalHistory, receipt, validDecisionItem } from './minimal'
-import { toolLogInput } from './toolLog'
+import { decisionSummary, toolLogInput } from './toolLog'
 import { approvalRequest, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, createResponseStream, Superseded, waitForRetry, streamResponse, type ClientOptions, type ResponseEvent } from './client'
 import { compactDesktopContext, EARLIER_OBSERVATION } from './desktopContext'
@@ -1154,7 +1154,8 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       for (const c of call.calls) content.push({ type: 'tool_use', id: c.call_id, name: c.name, input: minimal ? {} : toolLogInput(c.name, c.input, !!o.steering) })
       o.onDiagnostic?.({
         event: 'model.response', id: call.id, text: minimal ? '' : call.text, usage: call.usageKnown ? call.usage : null, incomplete: call.incomplete,
-        calls: content.filter(b => b.type === 'tool_use')
+        calls: content.filter(b => b.type === 'tool_use'),
+        ...(o.summarizeDecisions && { summary: decisionSummary(call.calls, !!call.text.trim()) })
       })
       if (discard()) continue
       for (const c of call.calls) seenCalls.add(c.providerCallId ?? c.call_id)
