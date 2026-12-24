@@ -84,6 +84,29 @@ The other 14 takeover and 11 input or effect fault cases are excluded from these
 
 **Conclusion.** Keep the current policy pending native evidence. A window check cannot establish tool, object or field identity. A visual change detector cannot establish that the reference was correct. Measure useful signals per action and the actual result. No real user desktop or live model participated.
 
+### Native and browser verification validation
+
+**24 Dec · Prototypes at `895f653`.** The [ablation](#cross-app-verification-ablation) used simulated Windows providers. This follow-up used real controls and independent measurements of resulting app state. Local harnesses and results live under `scripts/desktop-bench/verification-validation/` and `scripts/desktop-bench/verification-native/`. These are ignored in Git. No shipping checks, permissions or defaults changed.
+
+**Windows.** A private desktop exercised the task runner and compiled sections of the [Windows adapter](src/main/computer/windows.cs) against real WinForms controls and UI Automation (UIA), using local active-window and focus queries and directed messages. There was no global input or live model. The candidate required the intended canvas, tool and ink. The Windows harness supplied synthetic verification fields for independent strokes to fit the current interface. Text and scoring never used that substitution. Two runs agreed across 77 scenarios per arm.
+
+- Cases with an incorrect mouse-down fell from 19 to 4 of 66 drawing cases. Both late ink changes and late overlays still got through. Valid pairs improved from 5 to 6 of 8. Matching a bound field stopped a same-name swap but a focus switch inside delivery still sent eight characters to the wrong recipient in both arms. Valid singles fell from 8 to 6 of 8. A conflicting focus root blocked one valid single. Checking coverage after mouse-down interrupted a correctly routed drag in both modes. Four successful pairs took median 495 → 550 ms through receipt.
+- The candidate recovered batches with missing focus and a false keyboard-focus flag. Those failed at different stages under current checks. The same pre-input error could also follow an actual window change. Record active-window agreement, focus root, delivery stage and release separately. The [original failures](KNOWN_ISSUES.md#latest-windows-evidence) remain unattributed.
+- Sampling a few pixels or the edited field falsely confirmed 7 of 23 candidate confirmations. A follow-up inspecting the entire known image region and sibling field reduced this to 2 of 18. Both survivors were temporary previews. In a separate Windows Tk editor, UIA exposed a childless pane. A delayed read caught a reverted arrow resize but missed its unintended width change.
+
+**Browser execution.** The [serial executor](src/main/computer/tools.ts) ran through a browser adapter. The candidate used a separate pointer check between independent strokes, retaining field verification for text. It checked target identity, relevant tool state and pixels when available. The harness supplied expected labels, colors or regions. Cases included partial delivery, changes between gestures and user intervention. Compare each pair within its row. Hazards were chosen to challenge the checks and include input to an unintended recipient even when nothing persisted.
+
+| Headless workflow | Valid completed, current → candidate | Hazard cases with wrong actions, current → candidate |
+| --- | ---: | ---: |
+| Excalidraw strokes | 6 → 5 of 8 | 11 → 3 of 13 |
+| Mermaid source editor | 3 → 2 of 5 | 5 → 1 of 9 |
+| Fabric.js object move | 8 → 5 of 8 | 9 → 3 of 10 |
+| Fabric.js caption edit | 4 → 4 of 6 | 8 → 2 of 10 |
+
+For the four valid Excalidraw cases completed by both arms, median executor time through receipt rose from 1,234 to 1,493 ms. This includes verification and settling and excludes the separate reference, outcome check and model time. The candidate caught an ink change between strokes. A hidden color indicator and a late change still allowed wrong ink. Replacing a valid editor blocked intended input. One caption field kept the same identity while its destination object changed. The Mermaid renderer exposed the expected node labels for a stale fork, an undirected graph and a dotted line. Checking labels and exact source falsely confirmed all three. Only the independent edge check distinguished the requested diagram. Fabric.js is an object editor substitute for Canva.
+
+**Native painting control.** In a private Linux X server, mtPaint 3.50.11 exposed a checked Paint radio but no focused widget in the inspected accessibility subtree. Across 16 paired scenarios repeated in reverse order, checking tool and swatch prevented four unwanted gestures compared with window and path checks alone. Two late ink changes still reached the document. At 200% zoom a red line matched all 201 requested screen pixels but measured only 101 pixels in the saved image. The zoom control exposed its value. A four-case diagnostic restoring the reference scale on disposable canvases recovered the intended file coordinates. This tests the mechanism outside Tomo's supported platforms.
+
 ## Earlier products and branches · superseded
 
 - **13–16 Dec** · Grouping five Tabs cut scripted requests from 7 to 3 (`63bef2d`). Mandatory target checks later blocked ordinary controls when accessibility data was incomplete. `8362912` restored model judgment while retaining protections against known drift and uncertain retries. The foundation reset (`1dc2af5`) removed the old desktop stack. [Named fields](docs/decisions/0005-desktop-fields.md) returned in `844a7d6`.
