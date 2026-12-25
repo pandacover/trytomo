@@ -60,6 +60,31 @@ test('regeneration reads an interrupted log, ignores arbitrary file references a
   expect(payload(html).timeline[1].image).toBe('1001.jpg')
 })
 
+test('replay distinguishes blocked and interrupted gestures without exposing native error text', async () => {
+  const dir = tempDir()
+  const errors = [
+    { stage: 'drawing_target', reason: 'unavailable', activeMatchesFrame: true, focusRoot: 'missing',
+      baselineStage: 'focused_element', baselineDetail: 'missing', moves: 0, downs: 0, release: 'not_attempted',
+      actionIndex: 1, stroke: 'first' },
+    { stage: 'sample', reason: 'window_changed', activeMatchesFrame: false, pathIndex: 0, sampleIndex: 2,
+      moves: 2, downs: 1, release: 'failed', request: 3, proposalRequest: 1, resumed: true, actionIndex: 2 },
+    { command: 'private', stage: 'private', reason: 'private', stroke: 'private', recheckDetail: 'private',
+      actionIndex: 'private', release: 'private' }
+  ]
+  writeFileSync(join(dir, 'events.jsonl'), errors.map((error, elapsedMs) => JSON.stringify({
+    event: 'desktop.native_failure', elapsedMs, command: 'pointer_path', error: 'private', ...error
+  })).join('\n'))
+  const html = readFileSync(await writeReplay(dir), 'utf8')
+  expect(html).not.toContain('private')
+  const { timeline } = payload(html)
+  expect(timeline[0]).toMatchObject({ category: 'check', title: 'Native failure · drawing target · unavailable' })
+  expect(timeline[0].detail).toContain('Action 1 · pointer path · first stroke · Original window active · Focus root missing')
+  expect(timeline[0].detail).toContain('Baseline focused element · missing · Moves 0 · Button downs 0 · Release not attempted')
+  expect(timeline[1].detail).toContain('Request 3 · Resumed · Proposed on request 1 · Action 2')
+  expect(timeline[1].detail).toContain('Active window changed · Path 1 · Sample 3 · Moves 2 · Button downs 1 · Release failed')
+  expect(timeline[2].title).toBe('Native failure')
+})
+
 test('decision summaries use fixed labels even before schema validation', () => {
   const name = 'mcp__computer__computer'
   const actions = [{ kind: 'type_text', text: 'private' }, { kind: 'press_keys', combo: 'private' }, { kind: 'private' }, null]

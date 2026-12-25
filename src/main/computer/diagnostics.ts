@@ -8,6 +8,7 @@ import type { QueryDiagnostic } from '../agent/runtime'
 import { expectation, unknownVerification, verification, type Action, type Expectation, type Frame, type NativeShutdown, type Verification } from './desktop'
 import type { ValidationFeedback } from './validation'
 import type { DesktopOperation, Permissions } from './tools'
+import type { NativeFailureEvent } from './native-log'
 import type { PointerEvent } from './pointer-log'
 import { createVisualComparison, type VisualComparison } from './visual-change'
 import { writeReplay } from './replay'
@@ -15,7 +16,7 @@ import { writeReplay } from './replay'
 export const diagnosticsRoot = () =>
   join(process.env.XDG_STATE_HOME || join(homedir(), '.local', 'state'), 'tomo-computer', 'runs')
 
-type RunEvent = QueryDiagnostic | GuidanceEvent | PointerEvent
+type RunEvent = QueryDiagnostic | GuidanceEvent | PointerEvent | NativeFailureEvent
   | { event: 'computer.strokes'; status: 'proposed' | 'accepted'; count: number }
   | { event: 'computer.validation'; callId: string; status: 'accepted' }
   | ({ event: 'computer.validation'; callId: string; status: 'rejected' } & Omit<ValidationFeedback, 'message'>)
@@ -95,7 +96,9 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
   let firstOutputMs: number | null = null
   let lastEvent: RunEvent['event'] | undefined
   let lastAt = 0
-  const tools = new Map<string, number>()
+  const tools = new Map<string, { started: number; hideText?: boolean }>()
+  let batch: { callId: string; request: number } | undefined
+  let steered = false
   const plans = new Set<string>()
 
   // Preserve order without making desktop dispatch or Stop wait for disk I/O.
@@ -126,6 +129,8 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       inFlight = false
       requestedAt = elapsedMs
       tools.clear()
+      batch = undefined
+      steered = !!event.desktopMode
       plans.clear()
       latestObservation = toolObservation = undefined
       compare = createVisualComparison()
@@ -153,7 +158,19 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
       version = event.version
       requestedAt = elapsedMs
     }
-    if (event.event === 'computer.validation') entry = { ...event, attempt, version }
+    if (event.event === 'computer.validation') {
+      if (event.status === 'accepted') batch = { callId: event.callId, request }
+      entry = { ...event, attempt, version }
+    }
+    if (event.event === 'desktop.native_failure') {
+      // A compatible remainder can run during a newer model request.
+      const proposalRequest = event.resumed && batch && batch.callId === event.callId ? batch.request : undefined
+      entry = { ...event, attempt, version, proposalRequest }
+      // Ordinary CLI receipts can repeat arbitrary helper errors. Preserve
+      // the original tool response for the model and still save its image.
+      const tool = event.callId && tools.get(event.callId)
+      if (tool && (!steered || event.command === 'look_at_screen')) tool.hideText = true
+    }
     if (event.event === 'model.response' && event.calls.some(call => call.name === 'mcp__plan__update_plan')) {
       entry = { ...event, calls: event.calls.map(call => {
         if (call.name !== 'mcp__plan__update_plan') return call
@@ -182,16 +199,17 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     if (event.event === 'model.end') inFlight = false
     if (event.event === 'model.stream' || event.event === 'model.response' || event.event === 'model.retry' || event.event === 'model.error')
       durationMs = elapsedMs - requestedAt
-    if (event.event === 'tool.start' && !tools.has(event.callId)) tools.set(event.callId, elapsedMs)
+    if (event.event === 'tool.start' && !tools.has(event.callId)) tools.set(event.callId, { started: elapsedMs })
     if (event.event === 'tool.result') {
-      const start = tools.get(event.callId)
-      if (start !== undefined) durationMs = elapsedMs - start
+      const tool = tools.get(event.callId)
+      if (tool) durationMs = elapsedMs - tool.started
       tools.delete(event.callId)
       const observed = toolObservation?.callId === event.callId ? toolObservation.screenshot : undefined
       toolObservation = undefined
       // Invalid arguments can also be quoted by schema validation errors.
-      const content = plans.delete(event.callId) ? '[hidden]' : typeof event.content === 'string' ? event.content : event.content.map(block => {
-        if (block.type === 'text') return block.text
+      const text = (value: string) => tool?.hideText ? '[hidden]' : value
+      const content = plans.delete(event.callId) ? '[hidden]' : typeof event.content === 'string' ? text(event.content) : event.content.map(block => {
+        if (block.type === 'text') return text(block.text)
         if (block.type !== 'image') return '[document omitted]'
         const file = observed ?? screenshot(block.source.data, block.source.media_type)
         if (captureContent) latestObservation = file

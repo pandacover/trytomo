@@ -13,6 +13,7 @@ import type { Diagnostics } from './diagnostics'
 import { computerBatch, expandStrokes, minimalBatch, type Input } from './inputs'
 import { parseShortcut } from './keys'
 import { PixelError, planPath, strokeExample, type PointerPath } from './paths'
+import { nativeContext, strokePosition } from './native-log'
 import { pointerEvent } from './pointer-log'
 import { schemaFeedback, type ValidationFeedback } from './validation'
 
@@ -226,10 +227,10 @@ export const computerTools = (
     checkAccess('look_at_screen')
     let result
     try {
-      result = await desktop.perform({
+      result = await nativeContext.run({ callId: permittedCallId, kind: 'look_at_screen' }, () => desktop.perform({
         kind: 'look_at_screen', ...(forField && { for_field: true }),
         ...(checks?.onUnstableClick && { checkClicks: true })
-      }, signal)
+      }, signal))
     } catch (error) {
       signal.throwIfAborted()
       if (!minimal) throw error
@@ -404,7 +405,8 @@ export const computerTools = (
             !preparedInputs.every((action): action is PointerPath => action.kind === 'pointer_path'))
           throw invalid(0, 'stroke_target', '', 'Independent drawing requires frame and window checks. Observe before drawing one stroke at a time.')
         try {
-          await desktop.preflightStrokes(preparedInputs, signal)
+          await nativeContext.run({ callId, kind: 'pointer_path', mode: 'drag', strokeCount: actions.length },
+            () => desktop.preflightStrokes!(preparedInputs, signal))
         } catch {
           signal.throwIfAborted()
           frame = undefined
@@ -423,7 +425,8 @@ export const computerTools = (
         const started = performance.now()
         let matches = false
         try {
-          matches = await desktop.checkClick?.(first.x, first.y, signal) === true
+          matches = await nativeContext.run({ callId, kind: 'click', actionIndex: 1 },
+            () => desktop.checkClick?.(first.x, first.y, signal)) === true
         } catch {
           signal.throwIfAborted()
         }
@@ -459,7 +462,8 @@ export const computerTools = (
         try {
           checkAccess('look_at_screen')
           requireAccess('computer')
-          const current = await desktop.perform({ kind: 'look_at_screen', passive: true }, signal)
+          const current = await nativeContext.run({ callId: batch.callId, kind: 'look_at_screen', resumed: true },
+            () => desktop.perform({ kind: 'look_at_screen', passive: true }, signal))
           checkAccess('look_at_screen')
           requireAccess('computer')
           if (!sameFrame(reference, current)) return
@@ -482,6 +486,12 @@ export const computerTools = (
     let failed = false
     for (let index = start; index < plan.length; index++) {
       const { action, expect } = plan[index]!
+      const stroke = strokes ? strokePosition(index, plan.length) : undefined
+      const context = {
+        callId, kind: action.kind, actionIndex: index + 1, resumed: start > 0, stroke,
+        mode: action.kind === 'pointer_path' ? action.mode : undefined,
+        strokeCount: strokes ? plan.length : action.kind === 'pointer_path' && action.mode === 'drag' ? action.paths.length : undefined
+      }
       // Permission and target checks still apply while settling old input.
       // Never use this exemption for dispatch, a field operation or a capture.
       const settling = () => index + 1 < plan.length && expect && expect.mode !== 'observe' &&
@@ -502,13 +512,12 @@ export const computerTools = (
         if (!permissions.input) throw new Error('Desktop permission unavailable.')
         if (action.kind === 'fill_field') {
           attempted++
-          const result = await fill(action)
+          const result = await nativeContext.run(context, () => fill(action))
           failed = result.status !== 'written'
           note(`${index + 1}. fill_field ${JSON.stringify(result)}.`)
           break
         }
         const prepared = preparedInputs[index] ?? prepare(action, index)
-        const stroke = !strokes ? undefined : index === 0 ? 'first' : index === plan.length - 1 ? 'last' : 'next'
         report(action.kind)
         beforeInput(action.kind)
         // Even a failed attempt may have changed the screen.
@@ -519,7 +528,7 @@ export const computerTools = (
           : 'Delivery is uncertain. Check for partial input before continuing.'
         // Never call a diagnostic hook between the last access check and dispatch.
         // Record attempted coordinates even if Stop interrupts native delivery.
-        const delivery = desktop.perform(prepared, signal, baselineFor(expect), stroke)
+        const delivery = nativeContext.run(context, () => desktop.perform(prepared, signal, baselineFor(expect), stroke))
         if (diagnostics?.captureContent && batch.geometry) {
           const pointer = pointerEvent(prepared, {
             ...batch.geometry, callId, actionIndex: index + 1, stroke, resumed: start > 0
@@ -536,7 +545,7 @@ export const computerTools = (
           const started = performance.now()
           let returned = false
           try {
-            await desktop.waitForUpdate(signal)
+            await nativeContext.run(context, () => desktop.waitForUpdate!(signal))
             returned = true
           } finally {
             if (callId && !signal.aborted) diagnostics?.record({
@@ -557,7 +566,7 @@ export const computerTools = (
         if (expect || index < plan.length - 1) {
           const started = performance.now()
           if (checks) afterInput(true)
-          const result = await verify(desktop, expect, signal)
+          const result = await nativeContext.run(context, () => verify(desktop, expect, signal))
           signal.throwIfAborted()
           if (checks) afterInput(true)
           if (settling()) checks?.settled?.(action.kind, result)
@@ -615,7 +624,7 @@ export const computerTools = (
     if (write && request.token !== previous) return receipt({ status: 'stale' })
     if (request.kind === 'inspect_field_at' &&
         (!frame || request.x >= frame.width || request.y >= frame.height)) return receipt({ status: 'stale' })
-    const response = await requestField(request)
+    const response = await nativeContext.run({ callId: permittedCallId, kind: request.kind }, () => requestField(request))
     if (write) return withScreenshot(receipt(response))
     if (!permissions.screenshots) throw new Error('Desktop permission unavailable.')
     if (response.status === 'ready' && permissions.input) binding = request.token

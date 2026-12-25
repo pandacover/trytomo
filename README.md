@@ -171,6 +171,7 @@ After takeover, find `run.stop`. It gives the last event and the time since that
 | Last event | What was happening |
 | --- | --- |
 | `tool.start` | The tool was dispatched and hadn't returned a result. |
+| `desktop.native_failure` | A native command failed. Check the stage and any partial input before retrying. |
 | `desktop.wait` | The wait for an app update ended. Check its duration and outcome. |
 | `desktop.verify` | A local check finished. Look at its result and the next tool event. |
 | `model.request` | Tomo started a request and was waiting for a response stream. |
@@ -180,6 +181,16 @@ After takeover, find `run.stop`. It gives the last event and the time since that
 Each automatic screenshot belongs to the single batch call. The result lists which inputs ran and where execution stopped. Outside hands-free steering, match a screenshot's `tool.result` call ID to `imageCallIds` on the next `model.request` to see whether the image was included. The `transport` and `incremental` fields identify the connection and whether Tomo sent only new input. Request metadata excludes raw request bodies and authentication headers. The log includes your instruction, completed model replies, tool arguments and outcomes, including denied and skipped calls. Typed text and sensitive keys are masked in tool arguments.
 
 For timing comparisons, use `durationMs` on each `desktop.wait` event. It measures the wait after input, including communication with the native helper. It excludes input delivery, verification, screenshot capture and model time. A `returned` outcome means the wait ended normally. Check the verification and screenshot to see whether the action succeeded.
+
+#### Diagnose a native failure
+
+If a stroke never started, look for **Native failure** in the offline replay or `desktop.native_failure` in the event log. A command can fail before Tomo reaches verification. Match the event to the run, request, `callId` and one-based `actionIndex` when present. For a resumed action, `proposalRequest` links back to the original proposal. Standalone observations can fail outside a tool call.
+
+- Start with `command`, `stage` and `reason`. On Windows, `drawing_target` with `activeMatchesFrame: true` and `focusRoot: missing` means the original window was active but Tomo could not identify the focused element. A `conflict` indicates a different focus root. A `zero` means Windows returned no usable window handle. Check `baselineStage` and `baselineDetail` for a failed initial lookup, or `recheckStage` and `recheckDetail` for a later check.
+- For pointer paths, `moves`, `downs` and `completedPaths` count progress within that command. A failed `sample` after a button down can leave a partial mark. Check `release` even if the sample failed. A posted release alone cannot establish what the app drew. The log counts `pathIndex` and `sampleIndex` from zero. Replay displays both from one.
+- Missing fields mean the helper supplied no evidence. A lost connection or an older helper can leave only a generic failure. The event uses fixed labels and counts and excludes raw helper messages. Older logs cannot recover these details.
+
+#### Read verification results
 
 For a stopped batch, find `desktop.verify` by `turn`, `callId` and one-based `actionIndex`. The `expected` list names the properties requested. Its `durationMs` measures verification after the wait, excluding pre-input observations. Check `result.outcome` and `result.reason`. A missing intermediate check returns `missing_check`. An intentional `observe` ends the batch without a verification event.
 
@@ -421,7 +432,7 @@ Use `elapsedMs` within a single launch. With local logging on, the pill sets `se
 - Find the correction in `listen.submit.text`. This is the instruction Tomo accepted, including any recognition mistakes. Match the task ID to `run.start`. An instruction can precede the start of an attempt, so include earlier instructions when reconstructing a decision.
 - Check `model.request.version` and open `model.request.latestObservation` in the same directory. This identifies the most recent saved view. A request can also reference earlier views from context. Each hands-free `desktop.observe` gives the filename, dimensions, version and source. Sources are `initial`, `refresh`, `race` for a shared Luna and executor view, or `tool` for a tool capture. Use the call ID to find the corresponding tool result.
 - Read `model.response.summary` for the proposed operation. It uses action types and counts, with the request’s version, latest observation and any preceding revision source. Compare `decision.invalidate`, `model.discard`, `guidance.race` and `computer.validation` to see what Tomo replaced, resumed or rejected. The summary describes observable choices and omits the model’s private reasoning.
-- Match `desktop.pointer` to its `latestObservation`, call ID and one-based action index. The origin is the top left of the screenshot. Sample times are relative to each path. `resumed` identifies a dispatch from a suspended batch. Check delivery and verification separately. Interrupted input may cover only part of the logged path.
+- Match `desktop.pointer` to its `latestObservation`, call ID and one-based action index. The origin is the top left of the screenshot. Sample times are relative to each path. `resumed` identifies a dispatch from a suspended batch. Check delivery and verification separately. Interrupted input may cover only part of the logged path. Use [native failure details](#diagnose-a-native-failure) to see where it stopped.
 - Read `desktop.observe.visualChange` for the previous screenshot, approximate percentage changed and bounding box in screenshot pixels. Comparison restarts for each run. Changed dimensions and unreadable images have separate statuses. Small or faint differences may be missed, and a change can be unrelated to the task.
 - For a correction like “make it blue,” compare the view before the correction with the next tool screenshot. A batch may produce only one image after multiple inputs. Logging never forces a final capture, so a missing follow-up view leaves the outcome unverified.
 

@@ -9,6 +9,8 @@ import { createCompatibilityClassifier } from './compatibility'
 import { createGuidanceRace } from './guidance'
 import { sameFrame, type Desktop, type Frame } from './desktop'
 import { message, type Diagnostics } from './diagnostics'
+import { isNativeError } from './native'
+import { observeNativeFailures } from './native-log'
 import { computerTools, type DesktopOperation, type Permissions } from './tools'
 import { createVisualSteering } from './visual-steering'
 
@@ -238,6 +240,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
       takeover.abort(new Error('You took over the desktop.'))
     })
     log?.record({ event: 'desktop.ready' })
+    if (log) observeNativeFailures(desktop, log)
     if (log) desktop.onDragRelease?.((outcome, nativeStopToReleaseMs) => {
       log.record({ event: 'desktop.release', outcome, nativeStopToReleaseMs })
     })
@@ -266,7 +269,7 @@ async function run(request: ComputerRequest, steering?: Steering) {
       : status === 'paused' || status === 'waiting' || status === 'takeover' ? status
       : signal.reason === takeover.signal.reason ? 'takeover'
       : signal.reason?.name === 'TimeoutError' ? 'timeout' : 'stopped'
-    log?.record({ event: 'run.end', outcome, error: minimal ? '[hidden]' : message(outcome === 'failed' ? error : signal.reason) })
+    log?.record({ event: 'run.end', outcome, error: minimal || isNativeError(error) ? '[hidden]' : message(outcome === 'failed' ? error : signal.reason) })
     // Never start another reply if we couldn't release the previous desktop.
     if (!closing) signal.throwIfAborted()
     throw error

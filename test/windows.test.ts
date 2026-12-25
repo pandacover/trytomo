@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import type { PointerPath } from '../src/main/computer/paths'
 import { openNative } from '../src/main/computer/native'
 import { fieldWorkflow } from './field-workflow'
 import { useTempDirs } from './kit'
@@ -47,8 +48,10 @@ function windowsProvider() {
     static IntPtr GetForegroundWindow() { return foreground; }
     static WindowRect bounds = new WindowRect { right = 1500, bottom = 900 };
     static bool GetWindowRect(IntPtr window, out WindowRect rect) { rect = bounds; return true; }
-    static bool covered;
-    static IntPtr WindowFromPoint(Point point) { return covered ? IntPtr.Zero : foreground; }
+    static bool covered, hitUnavailable;
+    static IntPtr WindowFromPoint(Point point) {
+        return hitUnavailable ? IntPtr.Zero : covered ? new IntPtr(7) : foreground;
+    }
     static IntPtr GetAncestor(IntPtr window, uint flags) { return window; }
     static int GetWindowText(IntPtr window, StringBuilder text, int size) {
         var title = titles[window.ToInt32()];
@@ -130,7 +133,18 @@ function windowsProvider() {
     class AutomationElement {
         public const int IsPasswordProperty = 2, NameProperty = 3, IsEnabledProperty = 6, HasKeyboardFocusProperty = 7;
         public static readonly object NotSupported = new object();
-        public static AutomationElement FocusedElement = new AutomationElement(), RootElement = new AutomationElement();
+        static AutomationElement focus = new AutomationElement();
+        public static AutomationElement RootElement = new AutomationElement();
+        public static bool switchOnFocus;
+        public static int focusReads;
+        public static AutomationElement FocusedElement {
+            get {
+                focusReads++;
+                if (switchOnFocus) foreground = new IntPtr(2);
+                return focus;
+            }
+            set { focus = value; }
+        }
         public AutomationElement Current { get { return this; } }
         public const int ControlTypeProperty = 9, IsOffscreenProperty = 10, AutomationIdProperty = 11;
         public string AutomationId = "private id";
@@ -158,7 +172,11 @@ function windowsProvider() {
         }
         public int NativeWindowHandle = 1, ProcessId = 1;
         public int[] runtimeId = new[] { 101 };
-        public int[] GetRuntimeId() { return runtimeId; }
+        public ManualResetEvent blockIdentity;
+        public int[] GetRuntimeId() {
+            if (blockIdentity != null) blockIdentity.WaitOne();
+            return runtimeId;
+        }
         public object IsEnabled = true, HasKeyboardFocus = true, ReadOnly = false, Selected = false;
         public object IsPassword = false, Name = "Search", Value = "cats";
         public ControlType ControlType = ControlType.Edit;
@@ -190,7 +208,9 @@ function windowsProvider() {
     static short GetAsyncKeyState(int key) { return key == heldModifier ? short.MinValue : (short)0; }
     static List<Input> captured;
     static System.Action<Input> onInput;
+    static uint rejectMouse;
     static int SendInput(int count, Input[] events, int size) {
+        if (rejectMouse != 0 && events[0].u.mouse.flags == rejectMouse) return 0;
         if (!armed && !keyboardField) throw new Exception("Observation started too late");
         changed.Set(); // synchronous notification during input
         foreach (var e in events) {
@@ -215,13 +235,18 @@ function windowsProvider() {
         captured.Clear();
         onInput = null;
     }
-    static void ExpectFailure(Action action, string reason) {
+    static object Dispatch(Action action) { return Dispatch(action, new Failure()); }
+    static Failure ExpectFailure(Action action, string reason, string stage = null, string code = null) {
+        var failure = new Failure();
         try {
-            Dispatch(action);
+            Dispatch(action, failure);
         } catch (Exception e) {
             if (!e.Message.Contains(reason)) throw;
             if (armed) throw new Exception("Hooks still active after " + action.kind + " failure");
-            return;
+            var reply = json.Serialize(failure.Response(e));
+            if (stage != null && (failure.stage != stage || failure.reason != code))
+                throw new Exception("Wrong failure at " + action.kind + ": " + reply);
+            return failure;
         }
         throw new Exception("Expected " + action.kind + " to fail with " + reason);
     }
@@ -278,6 +303,14 @@ function windowsProvider() {
         Dispatch(new Action { kind = "click", x = 10, y = 20, count = 1 });
         ExpectEvents(0x8001, 2, 4);
         Dispatch(new Action { kind = "waitForUpdate" });
+        var click = new Action { kind = "click", x = 10, y = 20, count = 1 };
+        rejectMouse = 0x8001;
+        ExpectFailure(click, "rejected", "position", "rejected");
+        ExpectEvents();
+        rejectMouse = 2;
+        ExpectFailure(click, "rejected", "input", "rejected");
+        ExpectEvents(0x8001);
+        rejectMouse = 0;
         ExpectClick(10, 20, false);
         changedPixel = null;
         captured = null;
@@ -298,17 +331,71 @@ function windowsProvider() {
         var next = new Action { kind = "pointer_path", mode = "drag", stroke = "next", paths = new[] { paths[1] }, baseline = "same" };
         var last = new Action { kind = "pointer_path", mode = "drag", stroke = "last", paths = new[] { paths[2] } };
         Dispatch(look);
-        ExpectFailure(preflight, "outside");
+        var outside = ExpectFailure(preflight, "outside", "validate", "outside");
+        if (outside.pathIndex != 2 || outside.sampleIndex != 1 || outside.moves != 0 ||
+            outside.downs != 0 || outside.release != "not_attempted") throw new Exception("Lost preflight path");
         paths[2].points[1].x = 6;
         covered = true;
-        ExpectFailure(preflight, "covers");
+        ExpectFailure(preflight, "covers", "validate", "covered");
         covered = false;
+        hitUnavailable = true;
+        ExpectFailure(preflight, "covers", "validate", "unavailable");
+        hitUnavailable = false;
         Dispatch(preflight);
         if (armed) throw new Exception("Preflight armed input");
-        ExpectFailure(last, "drawing target");
+        ExpectFailure(last, "drawing target", "drawing_target", "missing");
+
+        AutomationElement.FocusedElement = null;
+        int reads = AutomationElement.focusReads;
+        var missing = ExpectFailure(first, "drawing target", "drawing_target", "unavailable");
+        if (missing.focusRoot != "missing" || missing.baselineStage != "focused_element" ||
+            missing.baselineDetail != "missing" || missing.activeMatchesFrame != true ||
+            missing.moves != 0 || missing.downs != 0 || missing.release != "not_attempted")
+            throw new Exception("Lost missing-focus evidence");
+        Dispatch(new Action { kind = "pointer_path", mode = "drag", paths = first.paths });
+        ExpectEvents(0x8001, 2, 0xa001, 4);
+        Dispatch(settle);
+        if (AutomationElement.focusReads != reads + 1) throw new Exception("Unexpected focus reads");
+
+        AutomationElement.FocusedElement = field;
+        field.runtimeId = null;
+        var identity = ExpectFailure(first, "drawing target", "drawing_target", "unavailable");
+        if (identity.baselineStage != "runtime_id" || identity.baselineDetail != "missing" || identity.focusRoot != null)
+            throw new Exception("Claimed a root without a lookup");
+        field.runtimeId = new[] { 101 };
+        field.NativeWindowHandle = 0;
+        var zero = ExpectFailure(first, "drawing target", "drawing_target", "missing");
+        if (zero.focusRoot != "zero" || zero.baselineStage != null || zero.activeMatchesFrame != true)
+            throw new Exception("Lost zero root");
         field.NativeWindowHandle = 2;
-        ExpectFailure(first, "drawing target");
+        var conflict = ExpectFailure(first, "drawing target", "drawing_target", "conflict");
+        if (conflict.focusRoot != "conflict" || conflict.activeMatchesFrame != true)
+            throw new Exception("Lost conflicting focus");
+        foreground = new IntPtr(2);
+        var switched = ExpectFailure(first, "drawing target", "drawing_target", "window_changed");
+        if (switched.focusRoot != "conflict" || switched.activeMatchesFrame != false)
+            throw new Exception("Lost foreground switch");
+        foreground = new IntPtr(1);
         field.NativeWindowHandle = 1;
+        AutomationElement.switchOnFocus = true;
+        var race = ExpectFailure(first, "Window changed", "baseline", "window_changed");
+        if (race.activeMatchesFrame != false || race.baselineStage != "foreground" || race.baselineDetail != "changed")
+            throw new Exception("Lost switch during lookup");
+        AutomationElement.switchOnFocus = false;
+        foreground = new IntPtr(1);
+        field.blockIdentity = new ManualResetEvent(false);
+        try {
+            var timeout = ExpectFailure(first, "drawing target", "drawing_target", "timeout");
+            if (timeout.baselineStage != "runtime_id" || timeout.baselineDetail != "timeout" || timeout.focusRoot != null)
+                throw new Exception("Wrong timeout evidence");
+            var busy = ExpectFailure(first, "drawing target", "drawing_target", "busy");
+            if (busy.baselineStage != "worker" || busy.baselineDetail != "busy" || busy.focusRoot != null)
+                throw new Exception("Wrong busy evidence");
+        } finally {
+            field.blockIdentity.Set();
+            checking.Wait();
+            field.blockIdentity = null;
+        }
         ExpectEvents();
         foreach (var stroke in new[] { first, next, last }) {
             Dispatch(stroke);
@@ -318,7 +405,7 @@ function windowsProvider() {
                 throw new Exception("Missing same-window proof");
         }
         // A verified target can change while the next command is in transit.
-        foreach (var change in new[] { "focus", "bounds" }) {
+        foreach (var change in new[] { "focus", "switch", "busy", "timeout", "bounds" }) {
             Dispatch(look);
             Dispatch(preflight);
             Dispatch(first);
@@ -327,10 +414,38 @@ function windowsProvider() {
             Check(same, "matched");
             if (change == "focus") {
                 field.runtimeId = new[] { 102 };
-                ExpectFailure(last, "after verification");
+                var changed = ExpectFailure(last, "after verification", "recheck", "changed");
+                if (changed.recheckStage != "target_identity" || changed.recheckDetail != "changed" ||
+                    changed.focusRoot != "same" || changed.activeMatchesFrame != true)
+                    throw new Exception("Lost recheck evidence");
+            } else if (change == "switch") {
+                AutomationElement.switchOnFocus = true;
+                var raceAfter = ExpectFailure(last, "after verification", "recheck", "changed");
+                if (raceAfter.recheckStage != "foreground" || raceAfter.activeMatchesFrame != false)
+                    throw new Exception("Stale foreground at recheck");
+                AutomationElement.switchOnFocus = false;
+                foreground = new IntPtr(1);
+            } else if (change == "busy") {
+                var pending = new TaskCompletionSource<Verification>();
+                checking = pending.Task;
+                var busy = ExpectFailure(last, "after verification", "recheck", "busy");
+                if (busy.recheckStage != "worker" || busy.recheckDetail != "busy" || busy.focusRoot != null)
+                    throw new Exception("Stale root from a busy worker");
+                pending.SetResult(new Verification());
+            } else if (change == "timeout") {
+                field.blockIdentity = new ManualResetEvent(false);
+                try {
+                    var timeout = ExpectFailure(last, "after verification", "recheck", "timeout");
+                    if (timeout.recheckStage != "runtime_id" || timeout.recheckDetail != "timeout" || timeout.focusRoot != null)
+                        throw new Exception("Stale root from timed out recheck");
+                } finally {
+                    field.blockIdentity.Set();
+                    checking.Wait();
+                    field.blockIdentity = null;
+                }
             } else {
                 bounds.top--;
-                ExpectFailure(last, "bounds changed");
+                ExpectFailure(last, "bounds changed", "position", "bounds_changed");
                 bounds.top++;
             }
             ExpectEvents();
@@ -370,12 +485,46 @@ function windowsProvider() {
         bounds.left--;
         ExpectEvents();
 
+        displayDelta++;
+        ExpectFailure(gesture, "outside", "validate", "display_changed");
+        displayDelta--;
+        rejectMouse = start;
+        var position = ExpectFailure(gesture, "rejected", "position", "rejected");
+        if (position.moves != 0 || position.downs != 0 || position.release != "not_attempted")
+            throw new Exception("Wrong positioning evidence");
+        ExpectEvents();
+        rejectMouse = 2;
+        var down = ExpectFailure(gesture, "rejected", "down", "rejected");
+        if (down.moves != 1 || down.downs != 0 || down.release != "not_attempted")
+            throw new Exception("Wrong down evidence");
+        ExpectEvents(start);
+        rejectMouse = step;
+        var sample = ExpectFailure(gesture, "rejected", "sample", "rejected");
+        if (sample.moves != 1 || sample.downs != 1 || sample.release != "posted" ||
+            sample.pathIndex != 0 || sample.sampleIndex != 1 || sample.completedPaths != 0)
+            throw new Exception("Wrong sample evidence");
+        ExpectEvents(start, 2, 4);
+        rejectMouse = 4;
+        var release = ExpectFailure(gesture, "release", "release", "rejected");
+        if (release.moves != 3 || release.downs != 1 || release.release != "failed")
+            throw new Exception("Wrong release evidence");
+        ExpectEvents(start, 2, step, step);
+        onInput = e => { if (e.u.mouse.flags == 2) covered = true; };
+        var both = ExpectFailure(gesture, "release", "sample", "covered");
+        if (both.moves != 1 || both.downs != 1 || both.release != "failed")
+            throw new Exception("Lost primary failure during cleanup");
+        ExpectEvents(start, 2);
+        rejectMouse = 0;
+        covered = false;
         onInput = e => { if (e.u.mouse.flags == start) covered = true; };
-        ExpectFailure(gesture, "covers");
+        ExpectFailure(gesture, "covers", "down", "covered");
         ExpectEvents(start);
         covered = false;
         onInput = e => { if (e.u.mouse.flags == 4) foreground = new IntPtr(3); };
-        ExpectFailure(gesture, "Completed 1 of 2");
+        var partial = ExpectFailure(gesture, "Completed 1 of 2", "position", "window_changed");
+        if (partial.pathIndex != 1 || partial.sampleIndex != 0 || partial.completedPaths != 1 ||
+            partial.moves != 3 || partial.downs != 1 || partial.release != "not_attempted")
+            throw new Exception("Lost partial path group");
         ExpectEvents(start, 2, step, step, 4);
         Dispatch(look);
         onInput = e => { if (e.u.mouse.flags == step) bounds.top++; };
@@ -1020,7 +1169,7 @@ function windowsProvider() {
         ExpectFailure(new Action { kind = "press_keys", keys = new[] { "Enter" } }, "after verification");
         Dispatch(new Action { kind = "type_text", text = "🐾" });
         busyChecks = int.MaxValue;
-        ExpectFailure(settle, "still busy");
+        ExpectFailure(settle, "still busy", "wait", "busy");
         busyChecks = 0;
         Arm();
         Dispatch(settle); // responsive app with no events
@@ -1048,14 +1197,20 @@ function windowsProvider() {
 }
 
 const { tempDir } = useTempDirs('tomo-windows-fields-')
-test.skipIf(!Bun.which('powershell.exe'))('Windows reader reports EOF and final cleanup without a monitor or OS input', async () => {
+test.skipIf(!Bun.which('powershell.exe'))('Windows reader reports structured failures, EOF and cleanup without a monitor or OS input', async () => {
   const { source, fixture } = windowsProvider()
   const loop = source.slice(source.indexOf('    static void ShutdownStatus'), source.indexOf('    static Size screen'))
   const synthetic = fixture.replace('    public static void FieldWorkflow()', `
     static readonly BlockingCollection<string> requests = new BlockingCollection<string>();
     static bool takeover = false;
     static string shortcutTime = null;
-    static void MonitorInput() { Console.WriteLine(json.Serialize(new { ready = true })); }
+    static void MonitorInput() {
+        AutomationElement.FocusedElement = null;
+        captured = new List<Input>();
+        rejectMouse = 4;
+        onInput = e => { if (e.u.mouse.flags == 2) covered = true; };
+        Console.WriteLine(json.Serialize(new { ready = true }));
+    }
     ${loop}
     public static void FieldWorkflow()`)
   expect(synthetic).not.toMatch(/DllImport|static extern|CopyFromScreen|GetProcessById/)
@@ -1066,7 +1221,31 @@ test.skipIf(!Bun.which('powershell.exe'))('Windows reader reports EOF and final 
     [TomoDesktop]::Run()
   `], Buffer.from(synthetic).toString('base64'), () => {})
   const reports: unknown[] = []
-  await desktop.close(report => reports.push(report))
+  const failures: unknown[] = []
+  const releases: string[] = []
+  desktop.onNativeFailure?.((command, failure) => failures.push({ command, ...failure }))
+  desktop.onDragRelease?.(status => releases.push(status))
+  const signal = new AbortController().signal
+  const stroke: PointerPath = {
+    kind: 'pointer_path', mode: 'drag', paths: [{ points: [{ x: 1, y: 1, ms: 0 }, { x: 2, y: 2, ms: 1 }] }]
+  }
+  try {
+    await desktop.perform({ kind: 'look_at_screen' }, signal)
+    await desktop.preflightStrokes!([stroke, stroke], signal)
+    await expect(desktop.perform(stroke, signal, 'same', 'first')).rejects.toThrow('Cannot confirm the drawing target.')
+    await expect(desktop.perform(stroke, signal)).rejects.toThrow('Windows could not release the mouse.')
+    expect(releases).toEqual(['failed'])
+    expect(failures).toMatchObject([
+      { command: 'pointer_path', stage: 'drawing_target', reason: 'unavailable', activeMatchesFrame: true,
+        baselineStage: 'focused_element', baselineDetail: 'missing', focusRoot: 'missing',
+        moves: 0, downs: 0, release: 'not_attempted' },
+      { command: 'pointer_path', stage: 'sample', reason: 'covered', activeMatchesFrame: true,
+        moves: 1, downs: 1, release: 'failed', completedPaths: 0, pathIndex: 0, sampleIndex: 1 }
+    ])
+    expect(JSON.stringify(failures[1])).not.toContain('focused_element')
+  } finally {
+    await desktop.close(report => reports.push(report))
+  }
   expect(reports).toMatchObject([{
     eofMs: expect.any(Number), cleanupStartMs: expect.any(Number), cleanupEndMs: expect.any(Number),
     exitCode: 0, closeMs: expect.any(Number)

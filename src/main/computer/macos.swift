@@ -6,9 +6,51 @@ import ScreenCaptureKit
 struct Failure: Error {
     let message: String
     let detail: String
-    init(_ message: String, detail: String = "exception") {
+    let reason: String
+    init(_ message: String, detail: String = "exception", reason: String = "failed") {
         self.message = message
         self.detail = detail
+        self.reason = reason
+    }
+}
+
+// One command on the serial worker. Keep posted event counts separate from
+// app receipt (CGEvent.post has no success result). Never include AX values.
+final class CommandTrace {
+    var stage = "command"
+    var baselineStage, baselineDetail, recheckStage, recheckDetail, focusRoot: String?
+    var activeMatchesFrame: Bool?
+    var pathCommand = false
+    var pathIndex, sampleIndex: Int?
+    var moves = 0, downs = 0, completedPaths = 0
+    var release: String?
+
+    func recheckFailure(_ message: String, stage: String?, detail: String?, contradicted: Bool) -> Failure {
+        self.stage = "recheck"
+        recheckStage = stage
+        recheckDetail = detail
+        let reason = contradicted ? "changed" : detail == "timeout" ? "timeout" : "unavailable"
+        return Failure(message, reason: reason)
+    }
+
+    func response(_ error: Error) -> Object {
+        let failure = error as? Failure
+        var info: Object = ["stage": stage, "reason": failure?.reason ?? "invalid"]
+        info["baselineStage"] = baselineStage
+        info["baselineDetail"] = baselineDetail
+        info["recheckStage"] = recheckStage
+        info["recheckDetail"] = recheckDetail
+        info["focusRoot"] = focusRoot
+        info["activeMatchesFrame"] = activeMatchesFrame
+        info["pathIndex"] = pathIndex
+        info["sampleIndex"] = sampleIndex
+        if pathCommand {
+            info["moves"] = moves
+            info["downs"] = downs
+            info["completedPaths"] = completedPaths
+            info["release"] = release
+        }
+        return ["error": failure?.message ?? "Invalid desktop action.", "failure": info]
     }
 }
 
@@ -83,7 +125,7 @@ func stop(takeover: Bool, shortcut: String? = nil) {
 func checkStop(_ seconds: Double = 0) throws {
     if stopped.wait(timeout: .now() + max(0, seconds)) == .success {
         stopped.signal()
-        throw Failure("Stopped.")
+        throw Failure("Stopped.", reason: "cancelled")
     }
 }
 // A modifier still stops the desktop immediately. Only the companion can
@@ -131,14 +173,15 @@ func optionalAttribute(_ element: AXUIElement, _ key: String, onAbsent: (String)
         return nil
     }
     guard status == .success, let result = value else {
-        throw Failure(status == .cannotComplete ? "timeout" : "unavailable", detail: axDetail(status))
+        let reason = status == .cannotComplete ? "timeout" : "unavailable"
+        throw Failure(reason, detail: axDetail(status), reason: reason)
     }
     return result
 }
 func attribute(_ element: AXUIElement, _ key: String) throws -> CFTypeRef {
     var detail = "missing"
     guard let value = try optionalAttribute(element, key, onAbsent: { detail = $0 }) else {
-        throw Failure("unavailable", detail: detail)
+        throw Failure("unavailable", detail: detail, reason: "unavailable")
     }
     return value
 }
@@ -153,7 +196,7 @@ func axDetail(_ status: AXError) -> String {
 }
 func element(_ parent: AXUIElement, _ key: String) throws -> AXUIElement {
     let value = try attribute(parent, key)
-    guard CFGetTypeID(value) == AXUIElementGetTypeID() else { throw Failure("unavailable", detail: "invalid") }
+    guard CFGetTypeID(value) == AXUIElementGetTypeID() else { throw Failure("unavailable", detail: "invalid", reason: "unavailable") }
     return value as! AXUIElement
 }
 func frontApp() throws -> AXUIElement {
@@ -184,7 +227,7 @@ func waitForUpdate(now: () -> Int = milliseconds, changed: (Int) throws -> Bool,
             continue
         }
         if final || now() >= deadline {
-            throw Failure("Input sent. The foreground app is still busy. Check the screen before continuing.")
+            throw Failure("Input sent. The foreground app is still busy. Check the screen before continuing.", reason: "busy")
         }
     }
 }
@@ -322,19 +365,25 @@ struct Frame {
         height = Int((screen.height * scale).rounded())
     }
     func point(_ x: Int, _ y: Int) throws -> CGPoint {
-        guard id == CGMainDisplayID(), screen == CGDisplayBounds(id) else { throw Failure("Display changed.") }
+        guard id == CGMainDisplayID(), screen == CGDisplayBounds(id) else { throw Failure("Display changed.", reason: "display_changed") }
         return try mapPixel(x, y)
     }
     func mapPixel(_ x: Int, _ y: Int) throws -> CGPoint {
-        guard x >= 0, x < width, y >= 0, y < height else { throw Failure("Coordinates outside the screenshot.") }
+        guard x >= 0, x < width, y >= 0, y < height else { throw Failure("Coordinates outside the screenshot.", reason: "outside") }
         return CGPoint(x: screen.minX + (CGFloat(x) + 0.5) * screen.width / CGFloat(width),
                        y: screen.minY + (CGFloat(y) + 0.5) * screen.height / CGFloat(height))
     }
-    func checkWindow() throws {
-        guard let window = window, let rect = rect, let current = try? frontWindow(),
-              CFEqual(window, current), (try? bounds(current)) == rect else {
-            throw Failure("The foreground window or its bounds changed. Check for partial input.")
+    func checkWindow(_ trace: CommandTrace? = nil) throws {
+        let message = "The foreground window or its bounds changed. Check for partial input."
+        trace?.activeMatchesFrame = nil
+        guard let window = window, let rect = rect, let current = try? frontWindow() else {
+            throw Failure(message, reason: "unavailable")
         }
+        let matches = CFEqual(window, current)
+        trace?.activeMatchesFrame = matches
+        guard matches else { throw Failure(message, reason: "window_changed") }
+        guard let currentRect = try? bounds(current) else { throw Failure(message, reason: "unavailable") }
+        guard currentRect == rect else { throw Failure(message, reason: "bounds_changed") }
     }
 }
 
@@ -845,13 +894,13 @@ func post(_ event: CGEvent) {
 func checkPill(_ point: CGPoint? = nil) throws {
     guard let pill = pillPID else { return }
     guard let app = NSWorkspace.shared.frontmostApplication, app.processIdentifier != pill
-    else { throw Failure("Focus the target app outside Tomo.") }
+    else { throw Failure("Focus the target app outside Tomo.", reason: "own_controls") }
     if let p = point {
         var hit: AXUIElement?
         var owner: pid_t = 0
         if AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(p.x), Float(p.y), &hit) == .success,
            let hit = hit, AXUIElementGetPid(hit, &owner) == .success, owner == pill {
-            throw Failure("Pointer targets Tomo.")
+            throw Failure("Pointer targets Tomo.", reason: "own_controls")
         }
     }
     try checkStop()
@@ -864,16 +913,21 @@ func mouse(_ type: CGEventType, _ point: CGPoint, _ button: CGMouseButton = .lef
     default: try checkPill()
     }
     guard let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: button)
-    else { throw Failure("Could not create mouse input.") }
+    else { throw Failure("Could not create mouse input.", reason: "event_creation") }
     if count > 0 { event.setIntegerValueField(.mouseEventClickState, value: count) }
     return event
 }
 
-func routesFor(_ paths: [Path], drag: Bool, frame: Frame) throws -> [[(point: CGPoint, time: Double)]] {
-    try paths.map { path in
-        try path.points.map { sample -> (point: CGPoint, time: Double) in
+func routesFor(_ paths: [Path], drag: Bool, frame: Frame, trace: CommandTrace) throws -> [[(point: CGPoint, time: Double)]] {
+    trace.stage = "validate"
+    return try paths.enumerated().map { index, path in
+        trace.pathIndex = index
+        return try path.points.enumerated().map { i, sample -> (point: CGPoint, time: Double) in
+            trace.sampleIndex = i
             let pos = try frame.point(sample.x, sample.y)
-            if drag && frame.rect?.contains(pos) != true { throw Failure("Drag leaves the focused window.") }
+            if drag && frame.rect?.contains(pos) != true {
+                throw Failure("Drag leaves the focused window.", reason: frame.rect == nil ? "unavailable" : "outside")
+            }
             return (pos, Double(sample.ms) / 1000)
         }
     }
@@ -883,36 +937,59 @@ func routesFor(_ paths: [Path], drag: Bool, frame: Frame) throws -> [[(point: CG
 func checkStrokeStart(_ point: CGPoint, frame: Frame) throws {
     try checkStop()
     var hit: AXUIElement?
-    guard let window = frame.window,
-          AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
-          let node = hit
-    else { throw Failure("Cannot confirm the drawing target.") }
+    let message = "Cannot confirm the drawing target."
+    guard let window = frame.window else { throw Failure(message, reason: "missing") }
+    let status = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+    guard status == .success, let node = hit else {
+        throw Failure(message, reason: status == .cannotComplete ? "timeout" : "unavailable")
+    }
     if !CFEqual(node, window) {
-        guard try CFEqual(element(node, "AXWindow"), window) else { throw Failure("Another window covers the stroke.") }
+        guard try CFEqual(element(node, "AXWindow"), window) else { throw Failure("Another window covers the stroke.", reason: "covered") }
     }
 }
 
-func follow(_ paths: [Path], drag: Bool, frame: Frame, reportRelease: Bool, stroke: Bool = false) throws {
-    let routes = try routesFor(paths, drag: drag, frame: frame)
-    var completed = 0
+func preflight(_ paths: [Path], frame: Frame, trace: CommandTrace) throws {
+    trace.stage = "validate"
+    try frame.checkWindow(trace)
+    let routes = try routesFor(paths, drag: true, frame: frame, trace: trace)
+    for (index, route) in routes.enumerated() {
+        trace.pathIndex = index
+        trace.sampleIndex = 0
+        guard let first = route.first else { throw Failure("Empty path.", reason: "invalid") }
+        try checkStrokeStart(first.point, frame: frame)
+        try checkPill(first.point)
+    }
+}
+
+func follow(_ paths: [Path], drag: Bool, frame: Frame, reportRelease: Bool, stroke: Bool = false, trace: CommandTrace) throws {
+    let routes = try routesFor(paths, drag: drag, frame: frame, trace: trace)
     do {
         for route in routes {
-            guard let first = route.first else { throw Failure("Empty path.") }
-            try frame.checkWindow()
+            trace.pathIndex = trace.completedPaths
+            trace.sampleIndex = 0
+            if drag { trace.release = "not_attempted" }
+            trace.stage = "position"
+            guard let first = route.first else { throw Failure("Empty path.", reason: "invalid") }
+            try frame.checkWindow(trace)
             try checkStop()
             post(try mouse(.mouseMoved, first.point))
+            trace.moves += 1
+            trace.stage = "release"
             let up = try mouse(.leftMouseUp, first.point)
             if drag {
+                trace.stage = "down"
                 if stroke { try checkStrokeStart(first.point, frame: frame) }
-                try frame.checkWindow()
+                try frame.checkWindow(trace)
                 try checkStop()
                 post(try mouse(.leftMouseDown, first.point))
+                trace.downs += 1
             }
             defer {
                 if drag {
                     // Release where the user took over, without returning to the planned path.
                     if (try? checkStop()) == nil, let cursor = CGEvent(source: nil) { up.location = cursor.location }
                     post(up)
+                    trace.release = "posted"
                     if reportRelease {
                         let now = ProcessInfo.processInfo.systemUptime
                         stopLock.lock()
@@ -926,23 +1003,26 @@ func follow(_ paths: [Path], drag: Bool, frame: Frame, reportRelease: Bool, stro
             }
             let start = ProcessInfo.processInfo.systemUptime
             var nextCheck = start
-            for sample in route.dropFirst() {
+            trace.stage = "sample"
+            for (index, sample) in route.enumerated().dropFirst() {
+                trace.sampleIndex = index
                 let deadline = start + sample.time
                 repeat {
                     try checkStop(min(0.05, deadline - ProcessInfo.processInfo.systemUptime))
                     if ProcessInfo.processInfo.systemUptime >= nextCheck {
-                        try frame.checkWindow()
+                        try frame.checkWindow(trace)
                         nextCheck = ProcessInfo.processInfo.systemUptime + 0.05
                     }
                 } while ProcessInfo.processInfo.systemUptime < deadline
                 try checkStop()
                 up.location = sample.point
                 post(try mouse(drag ? .leftMouseDragged : .mouseMoved, sample.point))
+                trace.moves += 1
             }
-            completed += 1
+            trace.completedPaths += 1
         }
     } catch let failure as Failure {
-        throw Failure("\(failure.message) Completed \(completed) of \(routes.count) paths.")
+        throw Failure("\(failure.message) Completed \(trace.completedPaths) of \(routes.count) paths.", reason: failure.reason)
     }
 }
 
@@ -966,7 +1046,7 @@ let modifiers: [String: CGEventFlags] = ["cmd":.maskCommand, "shift":.maskShift,
 func key(_ code: CGKeyCode, _ flags: CGEventFlags, _ text: String? = nil) throws {
     guard let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true),
           let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
-    else { throw Failure("Could not create keyboard input.") }
+    else { throw Failure("Could not create keyboard input.", reason: "event_creation") }
     down.flags = flags
     up.flags = flags
     if let text = text {
@@ -989,7 +1069,7 @@ func shortcut(_ keys: [String]) throws {
     if ["left","right","up","down"].contains(last) { flags.formUnion([.maskSecondaryFn, .maskNumericPad]) }
     try key(code, flags)
 }
-func typeText(_ text: String, window: AXUIElement?, verified: FocusTarget?) throws {
+func typeText(_ text: String, window: AXUIElement?, verified: FocusTarget?, trace: CommandTrace = CommandTrace()) throws {
     let app = try verified == nil && window == nil ? frontApp() : nil
     for character in text {
         if let target = verified {
@@ -997,12 +1077,18 @@ func typeText(_ text: String, window: AXUIElement?, verified: FocusTarget?) thro
             var stage = ""
             do {
                 _ = try target.checkSafety(&info, stage: &stage)
-                guard try target.matches(focusedTarget(&stage)) else { throw Failure("target_changed") }
-            } catch { throw Failure("Target changed or unavailable. Check for partial text.") }
+                let current = try focusedTarget(&stage)
+                stage = "target_identity"
+                guard target.matches(current) else { throw Failure("target_changed", detail: "changed") }
+            } catch {
+                let detail = (error as? Failure)?.detail ?? "exception"
+                throw trace.recheckFailure("Target changed or unavailable. Check for partial text.",
+                    stage: stage, detail: detail, contradicted: detail == "changed" || detail == "mismatch")
+            }
         } else if let window = window {
-            guard try CFEqual(window, frontWindow()) else { throw Failure("Window changed. Check for partial text.") }
+            guard try CFEqual(window, frontWindow()) else { throw Failure("Window changed. Check for partial text.", reason: "window_changed") }
         } else if let app = app {
-            guard try CFEqual(app, frontApp()) else { throw Failure("Application changed. Check for partial text.") }
+            guard try CFEqual(app, frontApp()) else { throw Failure("Application changed. Check for partial text.", reason: "changed") }
         }
         switch character {
         case "\n", "\r", "\r\n": try key(36, [])
@@ -1103,11 +1189,17 @@ final class Verifier {
 
     // Consume the binding exactly once. Recheck the predicates too, since
     // the same control can become disabled or protected without losing focus.
-    func beforeInput(baseline: String?, stroke: String? = nil, frameWindow: AXUIElement? = nil) throws -> FocusTarget? {
+    func beforeInput(baseline: String?, stroke: String? = nil, frameWindow: AXUIElement? = nil,
+                     trace: CommandTrace = CommandTrace()) throws -> FocusTarget? {
         let previous = verified
         if let previous = previous {
-            _ = verify(previous.expected, bound: previous.target)
-            guard verified != nil else { throw Failure("Target changed after verification. Check the screen.") }
+            let result = verify(previous.expected, bound: previous.target)
+            guard verified != nil else {
+                let info = result["verification"] as? Object
+                throw trace.recheckFailure("Target changed after verification. Check the screen.",
+                    stage: info?["stage"] as? String, detail: info?["detail"] as? String,
+                    contradicted: info?["outcome"] as? String == "contradicted")
+            }
             reset()
         }
         baselineIssue = nil
@@ -1122,6 +1214,8 @@ final class Verifier {
             } catch {
                 baselineIssue = (stage, (error as? Failure)?.detail ?? "exception")
             }
+            trace.baselineStage = baselineIssue?.stage
+            trace.baselineDetail = baselineIssue?.detail
         }
         if let previous = previous {
             inputWindow = previous.target.window
@@ -1134,9 +1228,21 @@ final class Verifier {
         }
         if let stroke = stroke {
             let target = stroke == "first" ? inputTarget : previous?.target
-            guard let original = frameWindow, let focused = target?.window, CFEqual(original, focused),
-                  stroke == "first" || previous?.expected.mode == "same" else {
-                throw Failure("Cannot confirm the drawing target.")
+            let matches = frameWindow.flatMap { original in target?.window.map { CFEqual(original, $0) } }
+            if let matches = matches { trace.focusRoot = matches ? "same" : "conflict" }
+            else if baselineIssue?.detail == "missing" { trace.focusRoot = "missing" }
+            guard matches == true, stroke == "first" || previous?.expected.mode == "same" else {
+                trace.stage = "drawing_target"
+                // A reused binding supplies a focus window, not a new foreground observation.
+                if previous == nil, let original = frameWindow, let active = inputWindow {
+                    trace.activeMatchesFrame = CFEqual(original, active)
+                }
+                let reason: String
+                if let matches = matches { reason = matches ? "invalid" : "conflict" }
+                else if let detail = baselineIssue?.detail, detail != "missing" {
+                    reason = detail == "timeout" ? "timeout" : "unavailable"
+                } else { reason = "missing" }
+                throw Failure("Cannot confirm the drawing target.", reason: reason)
             }
         }
         return previous?.target
@@ -1316,7 +1422,12 @@ final class Desktop {
         return ["frame": image]
     }
 
-    func perform(_ a: Action) throws -> Object {
+    func perform(_ a: Action, trace: CommandTrace = CommandTrace()) throws -> Object {
+        if a.kind == "pointer_path" || a.kind == "preflight_strokes" || a.kind == "drag" {
+            trace.pathCommand = true
+            if a.kind != "pointer_path" || a.mode == "drag" { trace.release = "not_attempted" }
+        }
+        if a.kind == "look_at_screen" { trace.stage = "capture" }
         if a.kind == "look_at_screen" && a.passive == true {
             try checkStop()
             return try screenshot(a)
@@ -1331,6 +1442,7 @@ final class Desktop {
         }
         fields.reset()
         if a.kind == "waitForUpdate" && input {
+            trace.stage = "wait"
             defer { updates.disarm() }
             try waitForUpdate(changed: updates.changed, responsive: updates.responsive)
             return ["settled": true]
@@ -1342,7 +1454,7 @@ final class Desktop {
             verifier.reset()
             return try screenshot(a)
         }
-        guard input else { throw Failure("Input permission unavailable.") }
+        guard input else { throw Failure("Input permission unavailable.", reason: "permission") }
         if a.kind == "check_click" {
             guard #available(macOS 14.0, *), let f = frame, let original = clickReference,
                   let x = a.x, let y = a.y else { return ["matches": false] }
@@ -1350,38 +1462,38 @@ final class Desktop {
         }
         if a.kind == "verify", let expected = a.expect { return verifier.verify(expected) }
         if a.kind == "preflight_strokes" {
-            guard let f = frame, let paths = a.paths else { throw Failure("Missing drawing target.") }
-            try f.checkWindow()
-            for route in try routesFor(paths, drag: true, frame: f) {
-                guard let first = route.first else { throw Failure("Empty path.") }
-                try checkStrokeStart(first.point, frame: f)
-                try checkPill(first.point)
-            }
+            trace.stage = "validate"
+            guard let f = frame, let paths = a.paths else { throw Failure("Missing drawing target.", reason: "missing") }
+            try preflight(paths, frame: f, trace: trace)
             return ["preflighted": true]
         }
         clickReference = nil
+        trace.stage = "validate"
         let actionFrame: Frame?
         if let stroke = a.stroke {
-            guard a.kind == "pointer_path", a.mode == "drag", a.paths?.count == 1 else { throw Failure("Invalid stroke.") }
+            guard a.kind == "pointer_path", a.mode == "drag", a.paths?.count == 1 else { throw Failure("Invalid stroke.", reason: "invalid") }
             actionFrame = stroke == "first" ? frame : previousFrame
         } else { actionFrame = frame }
         try updates.arm()
         try checkStop()
-        let verified = try verifier.beforeInput(baseline: a.baseline, stroke: a.stroke, frameWindow: actionFrame?.window)
+        let verified = try verifier.beforeInput(baseline: a.baseline, stroke: a.stroke, frameWindow: actionFrame?.window, trace: trace)
         try checkStop()
+        trace.stage = "input"
         switch a.kind {
         case "type_text":
             guard let text = a.text else { throw Failure("Missing text.") }
-            try typeText(text, window: verifier.inputWindow, verified: verified)
+            try typeText(text, window: verifier.inputWindow, verified: verified, trace: trace)
         case "press_keys":
             guard let keys = a.keys else { throw Failure("Missing keys.") }
             try shortcut(keys)
         default:
-            guard let f = actionFrame else { throw Failure("Take a screenshot first.") }
+            trace.stage = "validate"
+            guard let f = actionFrame else { throw Failure("Take a screenshot first.", reason: "missing") }
             frame = nil
             if a.kind == "pointer_path" {
-                guard let paths = a.paths, a.mode == "move" || a.mode == "drag" else { throw Failure("Invalid path.") }
-                try follow(paths, drag: a.mode == "drag", frame: f, reportRelease: a.reportRelease == true, stroke: a.stroke != nil)
+                guard let paths = a.paths, a.mode == "move" || a.mode == "drag" else { throw Failure("Invalid path.", reason: "invalid") }
+                try follow(paths, drag: a.mode == "drag", frame: f, reportRelease: a.reportRelease == true,
+                           stroke: a.stroke != nil, trace: trace)
                 if a.stroke == "first" || a.stroke == "next" { strokeFrame = f }
                 return [:]
             }
@@ -1397,7 +1509,7 @@ final class Desktop {
                     let y = startY + dy * i / 24
                     points.append(Sample(x: x, y: y, ms: Int64(i * 12)))
                 }
-                try follow([Path(points: points)], drag: true, frame: f, reportRelease: a.reportRelease == true)
+                try follow([Path(points: points)], drag: true, frame: f, reportRelease: a.reportRelease == true, trace: trace)
                 return [:]
             }
             if a.kind == "click" {
@@ -1405,9 +1517,12 @@ final class Desktop {
                 let button: CGMouseButton = a.button == "left" ? .left : a.button == "right" ? .right : .center
                 let down: CGEventType = button == .left ? .leftMouseDown : button == .right ? .rightMouseDown : .otherMouseDown
                 let up: CGEventType = button == .left ? .leftMouseUp : button == .right ? .rightMouseUp : .otherMouseUp
+                trace.stage = "position"
                 post(try mouse(.mouseMoved, target))
                 for i in 1...count {
+                    trace.stage = "release"
                     let release = try mouse(up, target, button, Int64(i))
+                    trace.stage = "down"
                     try checkStop(0.015)
                     post(try mouse(down, target, button, Int64(i)))
                     post(release)
@@ -1418,14 +1533,17 @@ final class Desktop {
                 let horizontal: Int32 = a.direction == "left" ? n : a.direction == "right" ? -n : 0
                 guard let event = CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 2,
                                           wheel1: vertical, wheel2: horizontal, wheel3: 0) else {
-                    throw Failure("Could not create scroll input.")
+                    throw Failure("Could not create scroll input.", reason: "event_creation")
                 }
                 event.location = target
+                trace.stage = "position"
                 post(try mouse(.mouseMoved, target))
+                trace.stage = "input"
                 try checkStop()
                 try checkPill(target)
                 post(event)
             } else if a.kind == "move_mouse" {
+                trace.stage = "position"
                 post(try mouse(.mouseMoved, target))
             } else { throw Failure("Unknown desktop action.") }
         }
@@ -1457,13 +1575,13 @@ func run() throws {
         while let line = readLine() {
             queue.async {
                 autoreleasepool {
+                    let trace = CommandTrace()
                     do {
                         let action = try JSONDecoder().decode(Action.self, from: Data(line.utf8))
-                        reply(try desktop.perform(action), unlessStopped: true)
+                        reply(try desktop.perform(action, trace: trace), unlessStopped: true)
                     } catch {
                         updates.disarm()
-                        let message = (error as? Failure)?.message ?? "Invalid desktop action."
-                        reply(["error": message], unlessStopped: true)
+                        reply(trace.response(error), unlessStopped: true)
                     }
                 }
             }

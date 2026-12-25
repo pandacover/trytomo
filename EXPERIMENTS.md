@@ -107,6 +107,12 @@ For the four valid Excalidraw cases completed by both arms, median executor time
 
 **Native painting control.** In a private Linux X server, mtPaint 3.50.11 exposed a checked Paint radio but no focused widget in the inspected accessibility subtree. Across 16 paired scenarios repeated in reverse order, checking tool and swatch prevented four unwanted gestures compared with window and path checks alone. Two late ink changes still reached the document. At 200% zoom a red line matched all 201 requested screen pixels but measured only 101 pixels in the saved image. The zoom control exposed its value. A four-case diagnostic restoring the reference scale on disposable canvases recovered the intended file coordinates. This tests the mechanism outside Tomo's supported platforms.
 
+### Native failure diagnostics
+
+**25 Dec · Windows.** Compared `9a2e48b` with [failure logging](src/main/computer/native-log.ts) in 17 paired cases on a private desktop. The minimal executor used scripted model replies, compiled [helper](src/main/computer/windows.cs) sections, scoped active-window and UIA focus queries, directed WinForms messages and injected faults. The local harness is under `scripts/desktop-bench/native-failures/windows/`. Tool status, verification results, input counts and final pixels matched in every pair.
+
+Thirteen command failures produced thirteen events. Missing focus, conflicting focus and a switch after preflight were distinct even with zero moves. A sample failure followed by a failed release preserved both facts. A false keyboard-focus flag after release remained a verification result. This validates attribution under controlled conditions. It cannot identify the cause of an earlier live run or prove which application receives global input.
+
 ## Earlier products and branches · superseded
 
 - **13–16 Dec** · Grouping five Tabs cut scripted requests from 7 to 3 (`63bef2d`). Mandatory target checks later blocked ordinary controls when accessibility data was incomplete. `8362912` restored model judgment while retaining protections against known drift and uncertain retries. The foundation reset (`1dc2af5`) removed the old desktop stack. [Named fields](docs/decisions/0005-desktop-fields.md) returned in `844a7d6`.

@@ -194,13 +194,14 @@ public static class TomoDesktop
         new Thread(MonitorInput) { IsBackground = true }.Start();
         try {
             foreach (string line in requests.GetConsumingEnumerable(stop.Token)) {
+                var failure = new Failure();
                 try {
                     var action = json.Deserialize<Action>(line);
-                    object response = Dispatch(action);
+                    object response = Dispatch(action, failure);
                     stop.Token.ThrowIfCancellationRequested();
                     Console.WriteLine(json.Serialize(response));
                 } catch (OperationCanceledException) { break; }
-                catch (Exception e) { Console.WriteLine(json.Serialize(new { error = e.Message })); }
+                catch (Exception e) { Console.WriteLine(json.Serialize(failure.Response(e))); }
             }
         } catch (OperationCanceledException) { }
         finally {
@@ -261,18 +262,67 @@ public static class TomoDesktop
         }
     }
 
-    static bool SameFrameWindow()
+    // One record per command, owned by the serial dispatcher. Never serialize
+    // Action, Target, exception text or a provider object into this record.
+    class Failure
+    {
+        public string stage = "command", reason;
+        public string baselineStage, baselineDetail, recheckStage, recheckDetail, focusRoot, release;
+        public bool? activeMatchesFrame;
+        public int? pathIndex, sampleIndex, moves, downs, completedPaths;
+
+        public void Active(IntPtr window)
+        {
+            activeMatchesFrame = window == IntPtr.Zero || frameWindow == IntPtr.Zero
+                ? (bool?)null : window == frameWindow;
+        }
+
+        public void Focus(Target target, Verification result)
+        {
+            // Never inspect a target that a timed-out UIA worker may still be writing.
+            focusRoot = null;
+            if (result.reason == "timeout") return;
+            if (target.rootRead)
+                focusRoot = target.window == IntPtr.Zero ? "zero" : frameWindow == IntPtr.Zero ? null :
+                    target.window == frameWindow ? "same" : "conflict";
+            else if (result.stage == "focused_element" && result.detail == "missing") focusRoot = "missing";
+        }
+
+        public void Record(Exception e)
+        {
+            if (reason == null) reason = e is CommandError ? ((CommandError)e).code :
+                e is OperationCanceledException ? "cancelled" : "failed";
+        }
+
+        public object Response(Exception e)
+        {
+            Record(e);
+            return new { error = e.Message, failure = this };
+        }
+    }
+
+    class CommandError : Exception
+    {
+        public readonly string code;
+        public CommandError(string code, string message) : base(message) { this.code = code; }
+    }
+
+    static string FrameIssue(Failure failure = null)
     {
         WindowRect bounds;
-        return frameWindow != IntPtr.Zero && frameWindow == GetForegroundWindow() &&
-            GetWindowRect(frameWindow, out bounds) && bounds.Equals(frameBounds);
+        if (frameWindow == IntPtr.Zero) return "missing";
+        var active = GetForegroundWindow();
+        if (failure != null) failure.Active(active);
+        if (frameWindow != active) return active == IntPtr.Zero ? "unavailable" : "window_changed";
+        if (!GetWindowRect(frameWindow, out bounds)) return "unavailable";
+        return bounds.Equals(frameBounds) ? null : "bounds_changed";
     }
 
     static bool ClickMatches(int x, int y)
     {
         stop.Token.ThrowIfCancellationRequested();
         if (clickFrame == null || x < 0 || y < 0 || x >= frameSize.Width || y >= frameSize.Height ||
-            !SameDisplay() || !SameFrameWindow()) return false;
+            !SameDisplay() || FrameIssue() != null) return false;
         // Use the original resize and pixel grid, even at fractional scales.
         // Compare just the target patch before JPEG loss. No image leaves here.
         using (var current = ReadFrame(false)) {
@@ -280,7 +330,7 @@ public static class TomoDesktop
                 for (int i = Math.Max(0, x - 4); i < Math.Min(frameSize.Width, x + 4); i++)
                     if (current.GetPixel(i, j) != clickFrame.GetPixel(i, j)) return false;
         }
-        return SameDisplay() && SameFrameWindow();
+        return SameDisplay() && FrameIssue() == null;
     }
 
     // Only the optional pill supplies this PID. Check the actual HWND here,
@@ -294,11 +344,15 @@ public static class TomoDesktop
     static void ExcludePill(IntPtr window)
     {
         if (window != IntPtr.Zero && WindowOwner(GetAncestor(window, 2)) == pillPid)
-            throw new Exception("Tomo cannot target its own controls.");
+            throw new CommandError("own_controls", "Tomo cannot target its own controls.");
     }
 
-    static object Dispatch(Action action)
+    static object Dispatch(Action action, Failure failure)
     {
+        if (action.kind == "pointer_path" || action.kind == "preflight_strokes" || action.kind == "drag") {
+            failure.moves = failure.downs = failure.completedPaths = 0;
+            if (action.kind != "pointer_path" || action.mode == "drag") failure.release = "not_attempted";
+        }
         if (action.kind == "look_at_screen" && action.passive) {
             stop.Token.ThrowIfCancellationRequested();
             if (pillPid > 0) ExcludePill(GetForegroundWindow());
@@ -306,6 +360,7 @@ public static class TomoDesktop
             // The serial worker owns both geometry values throughout capture.
             var originalScreen = screen;
             var originalSize = frameSize;
+            failure.stage = "capture";
             try { return new { frame = Capture(false) }; }
             finally { screen = originalScreen; frameSize = originalSize; }
         }
@@ -313,32 +368,38 @@ public static class TomoDesktop
         fieldBinding = null;
         if (pillPid > 0) ExcludePill(GetForegroundWindow());
         if (action.kind == "waitForUpdate") {
+            failure.stage = "wait";
             try { WaitForUpdate(); }
             finally { Disarm(); }
             return new { settled = true };
         }
         Disarm();
         if (action.kind == "check_click") {
+            failure.stage = "validate";
             try { return new { matches = ClickMatches(action.x, action.y) }; }
             catch (ExternalException) { return new { matches = false }; } // GDI or screen read unavailable
         }
         if (action.kind == "inspect_field" || action.kind == "inspect_field_at" || action.kind == "write_field") {
             if (action.kind == "write_field") ClearClickFrame();
             verifiedTarget = baseline = null;
+            failure.stage = "field";
             var report = new FieldReport();
             var status = FieldRequest(action, binding, report);
             return new { field = report.Response(status) };
         }
-        if (action.kind == "verify") return new { verification = Verify(action.expect) };
+        if (action.kind == "verify") {
+            failure.stage = "verify";
+            return new { verification = Verify(action.expect) };
+        }
         if (action.kind == "preflight_strokes") {
             // No hooks or input. Do not retain or enqueue any proposed paths.
-            ValidatePaths(action.paths, true, true);
+            ValidatePaths(action.paths, true, true, failure);
             return new { preflighted = true };
         }
         ClearClickFrame();
         try {
             if (action.kind != "look_at_screen") Arm();
-            return new { frame = Perform(action) };
+            return new { frame = Perform(action, failure) };
         } catch { Disarm(); throw; }
     }
 
@@ -357,7 +418,7 @@ public static class TomoDesktop
             if (index == 0 && clock.ElapsedMilliseconds < 1000) continue;
             if (!Busy()) return;
             if (clock.ElapsedMilliseconds >= 1000)
-                throw new Exception("Input sent. The foreground app is still busy. Check the screen before continuing.");
+                throw new CommandError("busy", "Input sent. The foreground app is still busy. Check the screen before continuing.");
         }
     }
 
@@ -369,6 +430,7 @@ public static class TomoDesktop
         public int processId;
         public int[] runtimeId;
         public string failureStage, failureDetail;
+        public bool rootRead;
     }
 
     // Only fixed comparison outcomes and UIA metadata cross the helper boundary.
@@ -917,6 +979,7 @@ public static class TomoDesktop
             if (target.runtimeId == null || target.runtimeId.Length == 0) return check.Unavailable();
             check.stage = "focus_window";
             target.window = FocusWindow(field);
+            target.rootRead = true;
             // The pre-input baseline needs identity only, never private control data.
             if (expect == null) return check.Result("matched");
             check.stage = "target_identity";
@@ -1055,7 +1118,7 @@ public static class TomoDesktop
         return raw is string ? check.Result(reason) : check.Unavailable(PropertyIssue(raw));
     }
 
-    static Verification CheckTarget(Target target, Target previous, bool typing)
+    static Verification CheckTarget(Target target, Target previous, bool typing, Failure failure = null)
     {
         if (checking != null && !checking.IsCompleted) return new Verification().Result("timeout", "busy");
         if (previous != null && target.foreground != previous.foreground)
@@ -1065,9 +1128,13 @@ public static class TomoDesktop
         checking = Task.Run(() => Inspect(check, target, previous, before, typing));
         if (!checking.Wait(1500, stop.Token))
             return new Verification { stage = check.stage ?? "worker" }.Result("timeout", "timeout");
-        if (check.verified && target.foreground != GetForegroundWindow()) {
-            check.stage = "foreground";
-            return check.Result("window_changed", "changed");
+        if (check.verified) {
+            var active = GetForegroundWindow();
+            if (failure != null) failure.Active(active);
+            if (target.foreground != active) {
+                check.stage = "foreground";
+                return check.Result("window_changed", "changed");
+            }
         }
         return check;
     }
@@ -1096,11 +1163,21 @@ public static class TomoDesktop
         return check;
     }
 
-    static void Recheck(Target previous, bool typing)
+    static void Recheck(Target previous, bool typing, Failure failure)
     {
+        failure.stage = "recheck";
         var target = new Target { expected = previous.expected, foreground = GetForegroundWindow() };
-        if (!CheckTarget(target, previous, typing).verified)
-            throw new Exception("Window or focused control changed after verification or became unavailable. Check for partial input.");
+        failure.Active(target.foreground);
+        var result = CheckTarget(target, previous, typing, failure);
+        failure.Focus(target, result);
+        if (!result.verified) {
+            failure.recheckStage = result.stage;
+            failure.recheckDetail = result.detail;
+            throw new CommandError(result.detail == "busy" ? "busy" : result.reason == "timeout" ? "timeout" :
+                result.outcome == "unknown" ? "unavailable" : "changed",
+                "Window or focused control changed after verification or became unavailable. Check for partial input.");
+        }
+        failure.stage = "input";
     }
 
     static Input Mouse(uint flags, int data = 0)
@@ -1118,8 +1195,9 @@ public static class TomoDesktop
 
     static Input Move(int x, int y)
     {
-        if (x < 0 || y < 0 || x >= frameSize.Width || y >= frameSize.Height || !SameDisplay())
-            throw new Exception("Point outside the current display. Look at the screen again.");
+        bool outside = x < 0 || y < 0 || x >= frameSize.Width || y >= frameSize.Height;
+        if (outside || !SameDisplay())
+            throw new CommandError(outside ? "outside" : "display_changed", "Point outside the current display. Look at the screen again.");
         // MOUSEEVENTF_ABSOLUTE maps the primary display to [0,65536).
         var input = Mouse(0x8001);
         input.u.mouse.x = (int)((x + 0.5) * 65536 / frameSize.Width);
@@ -1164,7 +1242,7 @@ public static class TomoDesktop
             Array.Copy(events, events.Length - held, releases, 0, held);
             Inject(releases);
         }
-        throw new Exception("Windows rejected some input. Check the app before continuing.");
+        throw new CommandError("rejected", "Windows rejected some input. Check the app before continuing.");
     }
 
     static readonly Dictionary<string, Keys> aliases = new Dictionary<string, Keys>(StringComparer.OrdinalIgnoreCase) {
@@ -1186,7 +1264,7 @@ public static class TomoDesktop
             Keys key;
             if (!aliases.TryGetValue(name, out key) && (name.Length == 0 || !char.IsLetter(name[0]) ||
                 name.Contains(",") || !Enum.TryParse(name, true, out key) || key == Keys.None || (int)key > 255))
-                throw new Exception("Unknown shortcut key.");
+                throw new CommandError("invalid", "Unknown shortcut key.");
             ushort vk = (ushort)key;
             uint flags = (vk >= 33 && vk <= 40) || vk == 45 || vk == 46 || (vk >= 91 && vk <= 93) || vk == 44 || vk == 144 ? 1u : 0u;
             events[i] = Key(vk, 0, flags);
@@ -1208,15 +1286,19 @@ public static class TomoDesktop
         return events;
     }
 
-    static void TypeText(string text, Target previous, IntPtr window)
+    static void TypeText(string text, Target previous, IntPtr window, Failure failure)
     {
         text = text.Replace("\r\n", "\n").Replace('\r', '\n');
         for (int i = 0; i < text.Length;) {
             // The value and title may change as we type. Keep checking the
             // same control and safety properties between input packets.
-            if (previous != null && i > 0) Recheck(previous, true);
-            if ((previous == null && window == IntPtr.Zero) || GetForegroundWindow() != window)
-                throw new Exception("Focus changed. Check for partial text.");
+            if (previous != null && i > 0) Recheck(previous, true, failure);
+            if (previous == null && window == IntPtr.Zero)
+                throw new CommandError("missing", "Focus changed. Check for partial text.");
+            var active = GetForegroundWindow();
+            failure.Active(active);
+            if (active != window)
+                throw new CommandError("window_changed", "Focus changed. Check for partial text.");
             char c = text[i];
             if (c == '\n' || c == '\t') {
                 Shortcut(new[] { c == '\n' ? "Enter" : "Tab" });
@@ -1233,13 +1315,17 @@ public static class TomoDesktop
         return new Point(move.u.mouse.x * screen.Width / 65536, move.u.mouse.y * screen.Height / 65536);
     }
 
-    static void CheckPathWindow(Input move, bool drag)
+    static void CheckPathWindow(Input move, bool drag, Failure failure = null)
     {
         stop.Token.ThrowIfCancellationRequested();
-        if (!SameFrameWindow())
-            throw new Exception("The foreground window or its bounds changed since the screenshot.");
-        if (drag && GetAncestor(WindowFromPoint(NativePoint(move)), 2) != frameWindow)
-            throw new Exception("Another window covers the drag path.");
+        var issue = FrameIssue(failure);
+        if (issue != null)
+            throw new CommandError(issue, "The foreground window or its bounds changed since the screenshot.");
+        if (drag) {
+            var root = GetAncestor(WindowFromPoint(NativePoint(move)), 2);
+            if (root != frameWindow)
+                throw new CommandError(root == IntPtr.Zero ? "unavailable" : "covered", "Another window covers the drag path.");
+        }
     }
 
     static long stoppedAt;
@@ -1249,53 +1335,70 @@ public static class TomoDesktop
         stop.Cancel();
     }
 
-    static void ReleaseDrag(Action action)
+    static void ReleaseDrag(Action action, Failure failure)
     {
+        failure.release = "failed";
         bool released = Inject(new[] { Mouse(4) }) == 1;
+        if (released) failure.release = "posted";
         if (action.reportRelease) {
             long now = Stopwatch.GetTimestamp(), start = Interlocked.Read(ref stoppedAt);
             long? ms = start > 0 && start <= now ? (long?)((now - start) * 1000 / Stopwatch.Frequency) : null;
             Console.WriteLine(new JavaScriptSerializer().Serialize(new { released = released, stopToReleaseMs = ms }));
         }
-        if (!released) throw new Exception("Windows could not release the mouse.");
+        if (!released) throw new CommandError("rejected", "Windows could not release the mouse.");
     }
 
-    static void ValidatePaths(PointerPath[] paths, bool drag, bool checkWindow)
+    static void ValidatePaths(PointerPath[] paths, bool drag, bool checkWindow, Failure failure)
     {
-        foreach (var path in paths) {
-            foreach (var sample in path.points) {
+        failure.stage = "validate";
+        for (int i = 0; i < paths.Length; i++) {
+            failure.pathIndex = i;
+            var points = paths[i].points;
+            for (int j = 0; j < points.Length; j++) {
+                failure.sampleIndex = j;
+                var sample = points[j];
                 var move = Move(sample.x, sample.y);
                 var p = NativePoint(move);
                 if (drag && (p.X < frameBounds.left || p.X >= frameBounds.right ||
                              p.Y < frameBounds.top || p.Y >= frameBounds.bottom))
-                    throw new Exception("Drag path outside the foreground window.");
-                if (checkWindow) CheckPathWindow(move, drag);
+                    throw new CommandError("outside", "Drag path outside the foreground window.");
+                if (checkWindow) CheckPathWindow(move, drag, failure);
             }
         }
     }
 
-    static void FollowPaths(Action action)
+    static void FollowPaths(Action action, Failure failure)
     {
+        failure.stage = "validate";
         bool drag = action.mode == "drag";
-        if (!drag && action.mode != "move") throw new Exception("Unknown pointer path mode.");
+        if (!drag && action.mode != "move") throw new CommandError("invalid", "Unknown pointer path mode.");
         int completed = 0;
         try {
             // Validate the whole group before sending any input. Hover paths
             // can reach a submenu outside the original window.
-            ValidatePaths(action.paths, drag, false);
+            ValidatePaths(action.paths, drag, false, failure);
             foreach (var path in action.paths) {
+                failure.stage = "position";
+                failure.pathIndex = completed;
+                failure.sampleIndex = 0;
+                if (drag) failure.release = "not_attempted";
                 var start = Move(path.points[0].x, path.points[0].y);
-                CheckPathWindow(start, drag);
+                CheckPathWindow(start, drag, failure);
                 Send(start);
+                failure.moves++;
                 if (drag) {
-                    CheckPathWindow(start, true);
+                    failure.stage = "down";
+                    CheckPathWindow(start, true, failure);
                     Send(Mouse(2));
+                    failure.downs++;
                 }
                 try {
                     // Each deadline is relative to the first point. Windows
                     // timer jitter must not accumulate over a long stroke.
                     var clock = Stopwatch.StartNew();
                     for (int i = 1; i < path.points.Length; i++) {
+                        failure.stage = "sample";
+                        failure.sampleIndex = i;
                         var sample = path.points[i];
                         // Check the held position even between widely spaced samples.
                         long wait;
@@ -1304,94 +1407,145 @@ public static class TomoDesktop
                                 stop.Token.ThrowIfCancellationRequested();
                             if (wait > 50) {
                                 var previous = path.points[i - 1];
-                                CheckPathWindow(Move(previous.x, previous.y), drag);
+                                failure.sampleIndex = i - 1;
+                                CheckPathWindow(Move(previous.x, previous.y), drag, failure);
+                                failure.sampleIndex = i;
                             }
                         }
                         var move = Move(sample.x, sample.y);
-                        CheckPathWindow(move, drag);
+                        CheckPathWindow(move, drag, failure);
                         move.u.mouse.flags |= 0x2000; // MOUSEEVENTF_MOVE_NOCOALESCE preserves corners
                         Send(move);
+                        failure.moves++;
                     }
+                    failure.stage = "release";
+                } catch (Exception e) {
+                    // Release still runs in finally and can throw its own error.
+                    failure.Record(e);
+                    throw;
                 } finally {
-                    if (drag) ReleaseDrag(action);
+                    if (drag) ReleaseDrag(action, failure);
                 }
-                completed++;
+                failure.completedPaths = ++completed;
             }
         } catch (OperationCanceledException) { throw; }
         catch (Exception e) {
+            failure.Record(e);
             throw new Exception(e.Message + " Completed " + completed + " of " + action.paths.Length +
                 " paths. Check for partial movement before continuing.");
         }
     }
 
-    static object Perform(Action a)
+    static string DrawingIssue(Action action, Target target)
+    {
+        if (action.mode != "drag" || action.paths.Length != 1) return "invalid";
+        if (target == null) return "missing";
+        if (target.window != frameWindow || target.foreground != frameWindow) {
+            if (target.failureDetail == "busy") return "busy";
+            if (target.failureDetail == "timeout") return "timeout";
+            if (target.failureStage != null) return "unavailable";
+            if (target.window == IntPtr.Zero || frameWindow == IntPtr.Zero) return "missing";
+            return target.foreground != frameWindow ? "window_changed" : "conflict";
+        }
+        if (action.stroke != "first" && target.expected.mode != "same") return "invalid";
+        return null;
+    }
+
+    static object Perform(Action a, Failure failure)
     {
         stop.Token.ThrowIfCancellationRequested();
         var previous = verifiedTarget;
         verifiedTarget = null;
         if (a.kind == "look_at_screen") {
             baseline = null;
+            failure.stage = "capture";
             frameWindow = GetForegroundWindow();
             if (!GetWindowRect(frameWindow, out frameBounds)) frameWindow = IntPtr.Zero;
             return Capture(a.checkClicks);
         }
-        if (previous != null) Recheck(previous, false);
+        if (previous != null) Recheck(previous, false, failure);
         baseline = null;
         var inputForeground = previous != null ? previous.foreground : GetForegroundWindow();
+        failure.Active(inputForeground);
         if (a.baseline == "same" || a.baseline == "transition") {
+            failure.stage = "baseline";
             if (previous != null) baseline = previous;
             else {
                 var before = new Target { foreground = inputForeground };
                 // A timed-out worker might still write to before. Keep only
                 // the foreground HWND if UIA could not establish identity.
                 var result = CheckTarget(before, null, false);
+                failure.Focus(before, result);
+                failure.baselineStage = result.stage;
+                failure.baselineDetail = result.detail;
                 baseline = result.verified ? before : new Target { foreground = inputForeground,
                     failureStage = result.stage, failureDetail = result.detail };
-                if (inputForeground != GetForegroundWindow())
-                    throw new Exception("Window changed before input. Check the screen before continuing.");
+                var current = GetForegroundWindow();
+                failure.Active(current);
+                if (inputForeground != current)
+                    throw new CommandError("window_changed", "Window changed before input. Check the screen before continuing.");
             }
         }
+        failure.stage = "input";
         switch (a.kind) {
             case "press_keys": Shortcut(a.keys); break;
-            case "type_text": TypeText(a.text, previous, inputForeground); break;
-            case "move_mouse": Send(Move(a.x, a.y)); break;
+            case "type_text": TypeText(a.text, previous, inputForeground, failure); break;
+            case "move_mouse":
+                failure.stage = "position";
+                Send(Move(a.x, a.y));
+                break;
             case "pointer_path":
                 if (a.stroke != null) {
                     // Same focused window is only useful for drawing if it is
                     // also the window that owned the original screenshot.
-                    var target = a.stroke == "first" ? baseline : previous;
-                    if (a.mode != "drag" || a.paths.Length != 1 || target == null ||
-                        target.window != frameWindow || target.foreground != frameWindow ||
-                        (a.stroke != "first" && target.expected.mode != "same"))
-                        throw new Exception("Cannot confirm the drawing target.");
+                    failure.stage = "drawing_target";
+                    var issue = DrawingIssue(a, a.stroke == "first" ? baseline : previous);
+                    if (issue != null) throw new CommandError(issue, "Cannot confirm the drawing target.");
                 }
-                FollowPaths(a);
+                FollowPaths(a, failure);
                 break;
             case "click":
+                failure.stage = "position";
                 Send(Move(a.x, a.y));
+                failure.stage = "input"; // Down and up share a single SendInput call.
                 uint down = a.button == "right" ? 8u : a.button == "middle" ? 32u : 2u;
                 for (int i = 0; i < a.count; i++) Send(Mouse(down), Mouse(down * 2));
                 break;
             case "scroll":
+                failure.stage = "position";
                 Send(Move(a.x, a.y));
+                failure.stage = "input";
                 bool horizontal = a.direction == "left" || a.direction == "right";
                 int sign = a.direction == "up" || a.direction == "right" ? 1 : -1;
                 Send(Mouse(horizontal ? 0x1000u : 0x800u, sign * a.amount * 120));
                 break;
             case "drag":
+                failure.stage = "validate";
                 Move(a.x, a.y); // validate both endpoints before pressing
+                failure.stage = "position";
+                failure.sampleIndex = 0;
                 Send(Move(a.from_x, a.from_y));
+                failure.moves++;
+                failure.stage = "down";
                 Send(Mouse(2));
+                failure.downs++;
                 try {
+                    failure.stage = "sample";
                     for (int i = 1; i <= 24; i++) {
+                        failure.sampleIndex = i;
                         Thread.Sleep(10);
                         Send(Move(a.from_x + (a.x - a.from_x) * i / 24, a.from_y + (a.y - a.from_y) * i / 24));
+                        failure.moves++;
                     }
+                    failure.stage = "release";
+                } catch (Exception e) {
+                    failure.Record(e);
+                    throw;
                 } finally {
-                    ReleaseDrag(a);
+                    ReleaseDrag(a, failure);
                 }
                 break;
-            default: throw new Exception("Unknown action.");
+            default: throw new CommandError("invalid", "Unknown action.");
         }
         return null;
     }

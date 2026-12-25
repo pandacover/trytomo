@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { FieldRequest, FieldResult } from './fields'
+import type { NativeCommand, NativeFailure } from './native-failure'
 import type { PointerPath } from './paths'
 
 export type Action =
@@ -184,5 +185,7 @@ export interface Desktop {
   field?(request: FieldRequest, signal: AbortSignal): Promise<FieldResult>
   /** Native mouse-up submission. A closed helper alone gives no delivery evidence. */
   onDragRelease?(report: (outcome: 'posted' | 'failed', nativeStopToReleaseMs: number | null) => void): void
+  /** Local, allowlisted failure evidence. Never substitutes for a command result. */
+  onNativeFailure?(report: (command: NativeCommand, failure: NativeFailure) => void): void
   close(report?: (snapshot: NativeShutdown) => void): Promise<void>
 }

@@ -3,6 +3,7 @@ import { readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
+import { nativeCommand, nativeFailure } from './native-failure'
 
 type Row = Record<string, any>
 type Item = {
@@ -22,6 +23,35 @@ const filename = (name: unknown) => typeof name === 'string' && /^\d+\.(png|jpg)
 const words = (value: unknown) => typeof value === 'string' ? value.replaceAll('_', ' ') : ''
 const duration = (ms: unknown) => typeof ms === 'number' ? Math.round(ms) + ' ms' : ''
 const joinText = (...values: unknown[]) => values.filter(Boolean).join(' · ')
+
+// Rebuilds can read incomplete or edited logs. Keep the same vocabulary as
+// the native transport and never fall back to a helper's error message.
+function nativeFailureItem(row: Row): Item {
+  const item: Item = { ms: row.elapsedMs, category: 'check', title: 'Native failure' }
+  const failure = nativeFailure.safeParse(row)
+  if (!failure.success) return item
+  const f = failure.data
+  const command = nativeCommand.safeParse(row.command)
+  const stroke = row.stroke === 'first' || row.stroke === 'next' || row.stroke === 'last' ? row.stroke + ' stroke' : ''
+  if (f.stage !== 'command' || f.reason !== 'failed') item.title = joinText(item.title, words(f.stage), words(f.reason))
+  item.detail = joinText(
+    Number.isSafeInteger(row.request) && row.request > 0 && 'Request ' + row.request,
+    row.resumed === true && 'Resumed',
+    Number.isSafeInteger(row.proposalRequest) && row.proposalRequest > 0 && 'Proposed on request ' + row.proposalRequest,
+    Number.isSafeInteger(row.actionIndex) && row.actionIndex > 0 && 'Action ' + row.actionIndex,
+    command.success && (command.data === 'waitForUpdate' ? 'wait for update' : words(command.data)), stroke,
+    f.activeMatchesFrame === true ? 'Original window active' : f.activeMatchesFrame === false ? 'Active window changed' : '',
+    f.focusRoot && 'Focus root ' + f.focusRoot,
+    f.baselineStage && 'Baseline ' + words(f.baselineStage), words(f.baselineDetail),
+    f.recheckStage && 'Recheck ' + words(f.recheckStage), words(f.recheckDetail),
+    f.pathIndex != null && 'Path ' + (f.pathIndex + 1),
+    f.sampleIndex != null && 'Sample ' + (f.sampleIndex + 1),
+    f.moves != null && 'Moves ' + f.moves, f.downs != null && 'Button downs ' + f.downs,
+    f.completedPaths != null && 'Completed paths ' + f.completedPaths,
+    f.release && 'Release ' + words(f.release)
+  )
+  return item
+}
 
 // Project just the evidence displayed in the replay. No arbitrary model output,
 // tool payloads, error strings, file paths or raw JSON lines enter the page.
@@ -68,6 +98,7 @@ function project(row: Row): Item | undefined {
       if (row.status === 'rejected') return item('check', 'Proposal rejected', joinText(words(row.category), words(row.reason)))
       return
     case 'desktop.click_check': return item('check', row.matches ? 'Click target matched' : 'Click withheld', time)
+    case 'desktop.native_failure': return nativeFailureItem(row)
     case 'desktop.action': return item('input', joinText(words(row.kind), row.outcome), joinText(revision, words(row.evidence)))
     case 'desktop.verify': return item('check', 'Check ' + row.result?.outcome, joinText(words(row.result?.reason), time))
     case 'desktop.access_lost': return item('check', 'Desktop access lost')

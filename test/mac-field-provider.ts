@@ -70,7 +70,8 @@ let original = tree
 func AXIsProcessTrusted() -> Bool { trusted }
 func milliseconds() -> Int { clock += delay; return clock }
 func checkStop(_ seconds: Double = 0) throws { if stopped { throw Failure("Stopped.") } }
-func bounds(_ node: Int) throws -> CGRect { CGDisplayBounds(1) }
+var geometry = CGDisplayBounds(1)
+func bounds(_ node: Int) throws -> CGRect { geometry }
 func AXUIElementGetPid(_ node: Int, _ pid: inout pid_t) -> AXError { pid = 1; return .success }
 struct NSRunningApplication {
     let processIdentifier: pid_t
@@ -98,7 +99,9 @@ func AXUIElementCopyElementAtPosition(_ node: Int, _ x: Float, _ y: Float, _ chi
     if let next = nextHit { hit = next; nextHit = nil }
     return .success
 }
+var focusReads = 0
 func AXUIElementCopyAttributeValue(_ node: Int, _ key: String, _ out: inout Any?) -> AXError {
+    if key == "AXFocusedUIElement" { focusReads += 1 }
     if key == "AXValue" {
         precondition(node == 10)
         reads += 1
