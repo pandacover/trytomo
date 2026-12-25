@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { mkdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { macApps, requestMacApp } from '../src/main/pill/apps/macos'
 import { useTempDirs } from './kit'
@@ -31,7 +32,9 @@ test('skips symbolic links, missing roots and very deep folders', async () => {
 })
 
 test('macOS requests the exact absolute bundle and rejects a replaced directory, URL or an abort', async () => {
-  const root = realpathSync(tempDir())
+  // Windows runners can supply an 8.3 temp alias. Bun realpathSync keeps
+  // the short name, while the launcher resolves the expanded directory.
+  const root = await realpath(tempDir())
   const id = join(root, 'App with $ymbols & spaces.app')
   mkdirSync(id)
   const [target] = await macApps([root])

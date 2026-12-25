@@ -12,6 +12,12 @@ export const section = (start: string, end: string) => source.slice(source.index
 
 export const syntheticAX = `
 import Foundation
+#if canImport(CoreGraphics)
+// Darwin supplies geometry conveniences here. Import only the types so
+// the fixture's synthetic display and event functions remain unambiguous.
+import struct CoreGraphics.CGPoint
+import struct CoreGraphics.CGRect
+#endif
 ${section('struct Failure', 'let outputLock')}
 typealias AXUIElement = Int
 typealias CFString = String
