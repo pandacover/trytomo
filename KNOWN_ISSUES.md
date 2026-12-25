@@ -24,7 +24,7 @@ The 24 Dec review covered one real Moonshine Tiny session, about 3 min 23 s. The
 - **25 Dec** · [Native failure diagnostics](README.md#diagnose-a-native-failure) distinguished missing focus, conflicting focus, a window switch and partial input in [private Windows tests](EXPERIMENTS.md#native-failure-diagnostics). The earlier runs lack this evidence.
 - **25 Dec live run** · All 11 accepted batches began. Ten finished, and a correction after the first release of a three-stroke batch withheld the other two. All 38 dispatched drags posted releases. The only native failure was a screen read during helper shutdown after an earlier reply. One single stroke returned a tool error after guidance arrived 78 ms into dispatch, but the release and next screenshot showed the mark landed. Check the next view before retrying. These results leave the 24 Dec cause open.
 - **25 Dec evening** · All nine failures reached `drawing_target` with `activeMatchesFrame: true` and `focusRoot: conflict`. This identifies a different nonzero root for the focused accessibility element. The logs cannot identify the other window or tell whether input would have been safe.
-- **Next check** · Compare the focused root, foreground and window under the path on successful and rejected batches. Distinguish another window in the same application, the overlay and an unrelated application. Retain deliberate target switches as controls before changing the [executor checks](src/main/computer/tools.ts).
+- **Next check** · A [controlled retry](EXPERIMENTS.md#drawing-progress-and-recovery) recovered four correct pairs and admitted four wrong ones. Recheck focus for diagnostics only. Compare the focused root, foreground and window under the path on successful and rejected batches. Distinguish another window in the same application, the overlay and an unrelated application. Retain deliberate target switches as controls before changing the [executor checks](src/main/computer/tools.ts).
 
 ### Corrections can leave old marks behind
 
@@ -51,6 +51,8 @@ The 24 Dec review covered one real Moonshine Tiny session, about 3 min 23 s. The
 - **Next check** · The [matched tests](EXPERIMENTS.md#visual-interruption-and-dispatch) found both unnecessary cancellations and a race when a decision finishes before a change is confirmed. The new handoff fixed the scripted early clicks but still replans on some harmless changes. Check which live proposals were retained or refreshed. Include remote tool-state changes, overlays and moving targets. Check valid blocks, stale dispatches, CPU and correct visible latency.
 
 ### Performance and context
+
+- **25 Dec evening** · A [prior sketch remained in context](EXPERIMENTS.md#drawing-progress-and-recovery) through a change of subject. All three new decision snapshots attached it. A reconstruction retained it on 28/28 sends. The live wire contents and its influence are unknown. Test a changed source alongside genuine same-artwork cleanup before changing recall. For copying, compare vertical landmarks and aspect ratios in proposed paths before attributing distortion to input delivery.
 
 - **25 Dec · Follow-up** · The [minimal-mode reconstruction](EXPERIMENTS.md#minimal-history-and-request-size) explains why full sends persisted after the earlier null-argument fix. Preserve masking. Use the new auth, connection and serialization metrics to locate cold delays. Measure retained references, CPU and wire bytes together.
 
