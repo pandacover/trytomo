@@ -1,10 +1,12 @@
 # Known issues
 
-Reviewed 2026-12-25. The [integrated changes](EXPERIMENTS.md#integrated-corrections) follow the live observations below. For new incidents check the build, OS, launch options, interaction mode and attempt first. Push-to-talk deliberately yields control. Hands-free can accept guidance while acting. Follow [the timeline](README.md#read-a-hands-free-timeline) from submission through decision, dispatch, delivery, verification and visible effect. A reply or mouse release alone cannot establish success.
+Reviewed 2026-12-25. The [second 25 Dec run](EXPERIMENTS.md#resume-after-a-reply) exercised the [integrated changes](EXPERIMENTS.md#integrated-corrections). For new incidents check the build, OS, launch options, interaction mode and attempt first. Push-to-talk deliberately yields control. Hands-free can accept guidance while acting. Follow [the timeline](README.md#read-a-hands-free-timeline) from submission through decision, dispatch, delivery, verification and visible effect. A reply or mouse release alone cannot establish success.
 
 ## Latest Windows evidence
 
-The 25 Dec Windows [pill replay](README.md#replay-a-pill-session) covered 5 min 7 s, 25 submitted Moonshine turns and 82 saved views. The previous first-stroke failure did not recur. The important new failures were repeated interruptions and an incomplete edit despite successful input. Both sessions used Terra Medium, minimal mode, concurrent replacement and continuous observation. The logs lack build identifiers.
+The later 25 Dec session included 22 submitted speech turns and 83 views. All 11 four-stroke batches ran and all 36 intermediate checks passed. After Resume the assistant removed a trace it had just produced. See [resume after a reply](#resume-after-a-reply--open).
+
+The first 25 Dec Windows [pill replay](README.md#replay-a-pill-session) covered 5 min 7 s, 25 submitted Moonshine turns and 82 saved views. The previous first-stroke failure did not recur. The important new failures were repeated interruptions and an incomplete edit despite successful input. Both sessions used Terra Medium, minimal mode, concurrent replacement and continuous observation. The logs lack build identifiers.
 
 The 24 Dec review covered one real Moonshine Tiny session, about 3 min 23 s. The final view showed a blue car with both wheels enlarged. A superseded color change never landed after the new correction. Spoken stop worked. The following aggregates come from private run reviews. The linked records explain the mechanisms. Raw sessions stay local.
 
@@ -26,6 +28,11 @@ The 24 Dec review covered one real Moonshine Tiny session, about 3 min 23 s. The
 - **25 Dec** · The 26 intermediate stroke checks confirmed [window and focus](src/main/computer/inputs.ts). During a later correction, an eraser click temporarily removed the filled outline. A keypress restored the drawing region two seconds later. Two old marks on the right were removed individually. On the left the region containing old and new lines was pixel-identical before the cleanup and in the final view. No check tested whether all old marks were gone.
 - **Next check** · The [overlap tests](EXPERIMENTS.md#editing-overlapping-marks) reproduced collateral deletion and harder selection after overdraw. The [new runner](docs/decisions/0021-corrections-and-edit-evidence.md) restored the earlier view in scripted replay. Check which reference and regions the model actually uses live. When replacing marks, inspect selection, removal and preservation before adding replacements. Test ambiguous overlaps and manual edits.
 
+### Resume after a reply · open
+
+- **25 Dec** · A spoken pause after a reply and a subsequent Resume reopened a prior removal instruction on a changed canvas. The tracing disappeared before physical takeover. [Paired reproduction](EXPERIMENTS.md#resume-after-a-reply) found the same model input after an interrupted reply and a returned reply. [Pill](src/main/pill/controller.ts) pauses both states. The [task prompt](src/main/agent/task.ts) retains instructions and action receipts, without a record of the prior reply. The selected pre-edit reference can predate the completed work.
+- **Next check** · Distinguish resuming interrupted input from returning to listening after a reply. Test preservation of manual changes, explicit new guidance while paused and genuinely unfinished work. A reply alone does not prove the task succeeded.
+
 ### Speech splits and recognition errors · open
 
 - **Evidence** · One continuous drawing request became three submitted finals, causing two extra replacements. Some submitted app names and corrections appear to have been misrecognized. [Earlier model trials](EXPERIMENTS.md#speech-recognition-and-app-launch) measured mostly isolated clips. A better word score alone cannot resolve turn boundaries.
@@ -33,6 +40,8 @@ The 24 Dec review covered one real Moonshine Tiny session, about 3 min 23 s. The
 - **Next check** · The [continuous speech tests](EXPERIMENTS.md#speech-timing-and-clarification) found that a pre-question utterance can match a new choice. The capture marker separated the buffered cases in Moonshine tests. Validate live boundaries with device latency, noise and focus changes. Keep corrections available as guidance without treating them as confirmations. Measure missed controls independently of word accuracy. The [estimated onset](docs/decisions/0020-local-session-replay.md) can drift with noise and buffering. Saved submissions cannot reconstruct the original audio.
 
 ### Cosmetic changes trigger replanning · open
+
+- **Later 25 Dec** · [Seven visual cancellations](EXPERIMENTS.md#resume-after-a-reply) coincided with taskbar or microphone changes. A 13.43 s gap between strokes included three such cancellations. The [detector](src/main/computer/visual-change.ts) expects a disappearing status tile to restore an earlier bright region. An intervening taskbar change and the dark artwork complicated that comparison. Test these sequences alongside intentional taskbar interaction before changing the detector.
 
 - **Evidence** · Three toolbar tooltips changed roughly 0.2% of the view each and triggered replacements after a combined 2.89 s of inference. On 23 Dec, six of seven visual invalidations followed input closely. That earlier run lacked images to classify them. [Sampling](docs/decisions/0016-concurrent-steering.md) also prevented two stale selections in simulation.
 - **25 Dec** · Of 12 visual cancellations, seven pairs of saved views differed visibly only by a tooltip and one by a microphone overlay. Those eight calls had run for 10.14 s combined. This measures discarded work, not recoverable time. The other refreshes included loading, maximization and selection. Passive samples are unavailable to establish the exact trigger.
