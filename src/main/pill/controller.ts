@@ -39,6 +39,8 @@ export interface PillState {
   shortcut: string
   activity: string
   question: string
+  // Launch-local presentation ID. Task versions alone can repeat across tasks.
+  questionVersion?: number
   transcript: string
   levels: number[]
   reply: string
@@ -74,7 +76,8 @@ interface Listening {
   voiceTurn: number
   detectedAt?: number
   questionVersion?: number
-  pending: { text: string; voiceTurn: number; launch?: Launch }[]
+  presented?: { version: number; marker: number }
+  pending: { text: string; voiceTurn: number; launch?: Launch; answerVersion?: number; overlap: boolean }[]
   candidate?: AppTarget
   probing?: symbol
   early?: Launch
@@ -108,6 +111,7 @@ export class Pill {
   private listening?: Listening
   private launching?: AbortController
   private serial = 0
+  private presentation = 0
   private resuming = false
   // The desktop and shortcut taps run in separate processes. Match their first
   // hardware event, never a time window that could swallow a real takeover.
@@ -133,6 +137,10 @@ export class Pill {
     const s = this.snapshot
     const v = this.view
     const pending = s?.question
+    const session = this.listening
+    if (session && this.ports.backend === 'moonshine' && pending && session.presented?.version !== pending.version)
+      session.presented = { version: pending.version, marker: ++this.presentation }
+    v.questionVersion = pending ? session?.presented?.marker : undefined
     v.question = pending?.choices ? pending.question + ' ' + pending.choices.join(' / ') : pending?.question ?? ''
     v.active = !!s && s.status !== 'stopped'
     v.busy = this.resuming || !!this.attempt || !!this.entry?.submitting || !!this.listening?.checking ||
@@ -175,6 +183,7 @@ export class Pill {
   }
 
   private fail(stage: 'focus' | 'target' | 'timeout' | 'empty' | 'recognition' | 'resume', message: string) {
+    if (stage === 'focus' || stage === 'target' || stage === 'resume') this.task?.clearReferences()
     this.record?.({ event: 'entry.error', entryId: this.entry?.id ?? this.listening?.id, stage })
     this.clearEntry('error')
     this.notice(message)
@@ -188,11 +197,14 @@ export class Pill {
   }
 
   private pauseTask(origin: PauseOrigin) {
+    if (origin === 'target') this.task!.clearReferences()
     this.task!.pause()
     this.taskEvent('task.pause', origin)
   }
 
   pause(origin: PauseOrigin = 'control') {
+    if (origin === 'target' || origin === 'account' || origin === 'lock-screen' || origin === 'suspend')
+      this.task?.clearReferences()
     const session = this.listening
     if (session) this.record?.({
       event: 'listen.pause', listenId: session.id, origin,
@@ -341,12 +353,12 @@ export class Pill {
       // Use the same sampling setting that was disclosed before listening.
       continuousObservation: this.view.screenSampling
     })
-    else if (s.question) this.task!.answer(s.question, first.text, 'speech')
-    else this.task!.guide(first.text)
+    else if (s.question && first.answerVersion === s.question.version) this.task!.answer(s.question, first.text, 'speech')
+    else this.task!.guide(first.text, first.overlap)
     if (first.launch) this.task!.launchRequested(standalone)
     this.submitted(session, first.voiceTurn)
     for (const addition of session.pending.splice(0)) {
-      this.task!.guide(addition.text)
+      this.task!.guide(addition.text, addition.overlap)
       this.submitted(session, addition.voiceTurn)
     }
     return resume
@@ -416,7 +428,12 @@ export class Pill {
   private async accept(session: Listening, voiceTurn: number, text: string) {
     this.notice()
     const { status, question } = this.snapshot ?? {}
-    if (question && question.version !== session.questionVersion) {
+    const local = this.ports.backend === 'moonshine'
+    const owner = session.questionVersion
+    const overlap = !!question && (local
+      ? session.presented?.version !== question.version || owner !== session.presented.marker
+      : question.version !== owner)
+    if (overlap && !local) {
       this.notice('A question appeared while you were speaking. Please answer again.')
       return this.render()
     }
@@ -426,9 +443,16 @@ export class Pill {
       this.task!.guide(text)
       this.notice('', 'Correction saved. Choose Resume to continue.')
     } else {
-      const first = { text, voiceTurn, launch: session.early }
+      const first = { text, voiceTurn, launch: session.early, overlap, answerVersion: overlap ? undefined : question?.version }
       session.early = undefined
       session.pending.push(first)
+      // Zero positively identifies speech captured with no question shown.
+      // Missing timing or an earlier question cannot authorize continuation.
+      if (overlap && owner !== 0) {
+        this.pause('recognition')
+        this.notice('Could not link speech to this question. Guidance saved. Add details or choose Resume.')
+        return this.render()
+      }
       // Acknowledge receipt even while checking focus. This does not submit
       // the instruction or authorize execution before that check completes.
       if (session.checking) return this.acknowledge(session, voiceTurn, text)
@@ -445,6 +469,11 @@ export class Pill {
       if (!first.launch) {
         const ok = await this.ports.window('check')
         if (this.listening !== session) return
+        if (!ok && first.overlap) {
+          this.pause('target')
+          this.notice('Focus changed. Correction saved. Check the target before resuming.')
+          return this.render()
+        }
         if (!ok) return this.fail('target', 'Focus the app you want Tomo to use, then start listening again.')
         if (command && (!command.linked || command.remainder) && session.pending.length === 1) {
           first.launch = this.dispatch(command.target, { listenId: session.id, voiceTurn }, 'final')
@@ -565,7 +594,7 @@ export class Pill {
   }
 
   speech(id: number, kind: 'partial' | 'final' | 'error', value: string,
-    origin: 'capture' | 'recognition' = 'recognition', acousticOnsetAt?: number) {
+    origin: 'capture' | 'recognition' = 'recognition', acousticOnsetAt?: number, questionVersion?: number) {
     const e = this.entry
     const session = this.listening
     if (session?.id === id) {
@@ -584,9 +613,12 @@ export class Pill {
       }
       if (!text) return
       const { voiceTurn } = session
-      // Only a question already visible at the first transcript event can
-      // receive this turn. Some recognizers deliver a final without a draft.
-      if (session.detectedAt === undefined)
+      // Moonshine binds the first confirmed speech window in captured PCM.
+      // Scribe has no sample offsets, so retain its first-transcript check.
+      if (this.ports.backend === 'moonshine') {
+        if (session.detectedAt === undefined) session.questionVersion = questionVersion
+        else if (questionVersion !== session.questionVersion) session.questionVersion = undefined
+      } else if (session.detectedAt === undefined)
         session.questionVersion = this.view.question ? this.snapshot?.question?.version : undefined
       // Only recognizer events establish detection. The onset estimate is diagnostic.
       if (kind === 'partial' && session.detectedAt === undefined) {

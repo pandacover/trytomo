@@ -1,6 +1,9 @@
 import type { Item } from './sessions'
 import type { PlannedCall } from './batch'
 
+// A non-object marker cannot be mistaken for a successful empty batch.
+export const WITHHELD_ARGUMENTS = JSON.stringify('[arguments withheld]')
+
 export function validDecisionItem(item: Item) {
   if (!item || (item.status !== undefined && item.status !== 'completed')) return false
   if (item.type === 'function_call' || item.type === 'reasoning') return true
@@ -20,10 +23,9 @@ export function minimalHistory(items: Item[], calls: PlannedCall[]) {
     }
     if (item.type === 'function_call') {
       const call = calls[index++]!
-      // A non-object marker cannot be mistaken for a successful empty batch.
       history.push({
         type: 'function_call', call_id: call.providerCallId, name: call.name,
-        arguments: JSON.stringify('[arguments withheld]')
+        arguments: WITHHELD_ARGUMENTS
       })
     }
   }

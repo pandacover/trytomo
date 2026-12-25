@@ -10,14 +10,17 @@ import {
 } from './desktop'
 import { canResolveField, fieldResult, fillField, inspectField, inspectFieldAt, writeField, type FieldRequest, type FieldResult } from './fields'
 import type { Diagnostics } from './diagnostics'
-import { computerBatch, expandStrokes, minimalBatch, type Input } from './inputs'
+import { compareEdit, describeEdit, type EditRegion } from './edit-evidence'
+import { computerBatch, expandStrokes, minimalBatch, type EditCheck, type Input } from './inputs'
 import { parseShortcut } from './keys'
 import { PixelError, planPath, strokeExample, type PointerPath } from './paths'
 import { nativeContext, strokePosition } from './native-log'
 import { pointerEvent } from './pointer-log'
+import type { VisualProposal } from './visual-target'
 import { schemaFeedback, type ValidationFeedback } from './validation'
 
 export type DesktopOperation = Action['kind'] | FieldRequest['kind']
+type DecisionFrame = Frame | Pick<Frame, 'width' | 'height'>
 
 /** Attempt-local continuation. Only the executor holds prepared native actions. */
 export interface SuspendedBatch {
@@ -33,11 +36,15 @@ export interface ExecutionChecks {
   suspend?(batch: SuspendedBatch): void
   cancelDispatch?(kind: DesktopOperation): void
   onBatch?(): void
-  initialFrame?: Pick<Frame, 'width' | 'height'>
-  /** Let a passive read finish before any operation on the serial desktop. */
-  beforeTool?(): Promise<void>
+  initialFrame?: DecisionFrame
+  recall?(current: Frame): { frame: Frame } | undefined
+  /** Only the attempted prefix, even if guidance or takeover interrupts delivery. */
+  onEdit?(before: Frame, inputs: Input[]): void
+  /** Drain passive reads and check the validated proposal before using the serial desktop. */
+  beforeTool?(proposal?: VisualProposal): Promise<void>
+  onPointer?(action: Action): void
   onFrame?(frame: Frame, callId?: string): void
-  onRefresh?(replace: (frame: Pick<Frame, 'width' | 'height'>) => void): void
+  onRefresh?(replace: (frame: DecisionFrame) => void): void
   /** Enables local click checks. Yield if a fresh decision also cannot establish the target. */
   onUnstableClick?(): void
   onInvalidateField?(clear: () => void): void
@@ -84,6 +91,8 @@ const actionInstructions = (platform: DesktopPlatform, { planning, strokeBatch, 
 If an edit seems risky, investigate without changing the work. For example, select an item and open its properties to read its contents and settings. Use what you learn to choose the next step.
 When continuing prior work, inspect an existing example and compare it with the source to find the first unfinished part. Preserve completed work and match the demonstrated pattern. Revisit the source if details are missing.
 Once the target and method are clear, start with a small reversible change where possible. Verify the result against the request, then continue through the remaining work. If a step fails, check for partial changes and adapt.
+When the user requests removal or replacement, inspect the selection first. Where separable, remove originals in a separate call before redrawing. Check every old location and nearby work in an unobscured view, then check the replacements and preservation again. Never assume overlapping originals disappeared. If anything else vanished or ownership is unclear, inspect before further edits. Avoid blind retries or undo.
+${minimal ? 'For precise visual edits include batch.edit alongside actions or strokes. Set intent to remove, add or change. Give tight targets (one rectangle per item) and preserve (nearby regions to protect, or []). Use x, y, width, height in the latest screenshot. A follow-up look_at_screen can recheck against the same baseline before another edit. ' : ''}Visual comparisons count pixel changes and matching traces. Selection handles, motion and overlaps can mislead. Neither delivery, focus nor pixel changes prove the requested result.
 If blocked, explain what you checked and what remains. When a decision or permission is needed from the user, ask a specific question.
 
 Use pixel coordinates in the returned image, measured from its top left. Set unused nullable fields to null, including any unused checks in the abbreviated expect examples. For a single left click, button and count can both be null.
@@ -114,11 +123,47 @@ Use this sequence only if the named edit makes sense even when the previous tran
 
 interface PreparedBatch {
   callId?: string
+  edit?: EditCheck
   geometry?: Pick<Frame, 'width' | 'height'>
   actions: Input[]
   plan: ReturnType<typeof decode>[]
   preparedInputs: Action[]
   strokes: boolean
+}
+
+interface EditObservation {
+  before: Frame
+  reference?: Frame
+  targets: EditRegion[]
+  preserve?: EditRegion[]
+  intent?: EditCheck['intent']
+}
+
+// Without explicit regions, compare the vicinity of each gesture. A click
+// does not establish the extent of a selection, nor a drag the shape drawn.
+function inferredTargets(frame: Frame, plan: PreparedBatch['plan']) {
+  const targets: EditRegion[] = []
+  function include(points: ({ x: number; y: number } | number[])[], margin: number) {
+    let x = frame.width, y = frame.height, right = 0, bottom = 0
+    for (const p of points) {
+      const px = Array.isArray(p) ? p[0]! : p.x
+      const py = Array.isArray(p) ? p[1]! : p.y
+      x = Math.min(x, Math.max(0, px - margin))
+      y = Math.min(y, Math.max(0, py - margin))
+      right = Math.max(right, Math.min(frame.width, px + margin + 1))
+      bottom = Math.max(bottom, Math.min(frame.height, py + margin + 1))
+    }
+    targets.push({ x, y, width: right - x, height: bottom - y })
+  }
+  let deletion = false
+  for (const { action } of plan) {
+    if (action.kind === 'pointer_path' && action.mode === 'drag')
+      for (const path of action.paths) include(path.points, 4)
+    if (action.kind === 'drag') include([{ x: action.from_x, y: action.from_y }, action], 4)
+    if (action.kind === 'click') include([action], 12)
+    if (action.kind === 'press_keys' && action.keys.some(k => k === 'delete' || k === 'backspace')) deletion = true
+  }
+  return targets.length || deletion ? { targets } : undefined
 }
 
 function decode(input: Input, platform: DesktopPlatform) {
@@ -164,12 +209,14 @@ export const computerTools = (
   const steered = planning || minimal
   const strokeBatch = minimal || (planning && checks.strokeBatch === true)
   let frame = checks?.initialFrame
+  let recheck: EditObservation | undefined
   let clickWithheld = false
   // Desktop calls are dispatched serially after permission checks.
   let permittedCallId: string | undefined
   let binding: string | undefined
   checks?.onInvalidateField?.(() => { binding = undefined })
   checks?.onRefresh?.(current => {
+    recheck = undefined
     binding = undefined
     frame = current
     clickWithheld = false
@@ -219,7 +266,7 @@ export const computerTools = (
     }
   }
 
-  const capture = async (forField = false): Promise<CallToolResult> => {
+  const capture = async (forField = false, observation = recheck): Promise<CallToolResult> => {
     binding = undefined
     frame = undefined
     requireAccess('look_at_screen')
@@ -242,25 +289,40 @@ export const computerTools = (
     if (!checks && diagnostics?.captureContent && permittedCallId)
       diagnostics.record({ event: 'desktop.observe', frame: result, source: 'tool', callId: permittedCallId })
     const { width, height, mimeType, data } = result
-    frame = { width, height }
+    let outcome = ''
+    if (observation) {
+      const started = performance.now()
+      const evidence = await compareEdit({ ...observation, after: result, signal })
+      checkAccess('look_at_screen')
+      outcome = ' ' + (observation === recheck ? 'Recheck against pre-edit view. ' : '') + describeEdit(evidence)
+      if (permittedCallId) diagnostics?.record({
+        event: 'desktop.edit', callId: permittedCallId, status: evidence.status,
+        durationMs: Math.round(performance.now() - started),
+        ...(diagnostics.captureContent && { evidence })
+      })
+      checkAccess('look_at_screen')
+    }
+    frame = result
     return { content: [
-      { type: 'text', text: `Screenshot (${width} × ${height} pixels).` },
+      { type: 'text', text: `Screenshot (${width} × ${height} pixels).` + outcome },
       { type: 'image', mimeType, data }
     ] }
   }
 
-  async function withScreenshot(result: CallToolResult) {
+  async function withScreenshot(result: CallToolResult, observation?: EditObservation) {
+    recheck = undefined
     // The pending revision supplies a fresh view. A superseded observation
     // is neither a capture failure nor evidence for the new instruction.
     if (!permissions.screenshots || checks?.changed?.()) return result
     try {
-      result.content.push(...(await capture()).content)
+      result.content.push(...(await capture(false, observation)).content)
     } catch {
       signal.throwIfAborted()
       if (checks?.changed?.()) return result
       result.isError = true
       result.content.push({ type: 'text', text: 'Screenshot failed. Look again before retrying any input.' })
     }
+    if (observation?.intent && permissions.screenshots) recheck = observation
     return result
   }
 
@@ -328,7 +390,7 @@ export const computerTools = (
     checks?.checkPlan?.()
   }
 
-  const execute = async (actions: Input[], strokes = false): Promise<CallToolResult> => {
+  const execute = async (actions: Input[], strokes = false, edit?: EditCheck): Promise<CallToolResult> => {
     binding = undefined
     const callId = permittedCallId
     if (!permissions.input) throw new Error('Desktop permission unavailable.')
@@ -445,7 +507,7 @@ export const computerTools = (
     }
     if (steered && plan.length > 1 && desktop.verify && plan[0]!.expect?.mode !== 'observe')
       checks?.onBatch?.()
-    return dispatch({ callId, geometry, actions, plan, preparedInputs, strokes }, 0)
+    return dispatch({ callId, geometry, actions, plan, preparedInputs, strokes, edit }, 0, frame)
   }
 
   // Keep the original native binding. A regular screenshot or another preflight
@@ -472,16 +534,21 @@ export const computerTools = (
           return
         }
         if (!beforeResume()) return
-        return dispatch(batch, start)
+        return dispatch(batch, start, reference)
       }
     })
   }
 
-  async function dispatch(batch: PreparedBatch, start: number): Promise<CallToolResult> {
+  async function dispatch(batch: PreparedBatch, start: number, decision?: DecisionFrame): Promise<CallToolResult> {
     const { callId, plan, preparedInputs, strokes } = batch
+    const before = decision && 'data' in decision ? decision : undefined
     const content: CallToolResult['content'] = []
     const note = (text: string) => content.push({ type: 'text', text })
     let attempted = start
+    function remember() {
+      if (before && attempted > start && permissions.screenshots)
+        checks?.onEdit?.(before, batch.actions.slice(start, attempted))
+    }
     let verified = start
     let failed = false
     for (let index = start; index < plan.length; index++) {
@@ -539,6 +606,7 @@ export const computerTools = (
         }
         await delivery
         signal.throwIfAborted()
+        checks?.onPointer?.(prepared)
         if (desktop.waitForUpdate) {
           afterInput()
           if (steered) deliveryFailure = 'Input sent. The update wait failed. Check the screen before continuing.'
@@ -590,6 +658,7 @@ export const computerTools = (
           break
         }
       } catch (error) {
+        if (signal.aborted) remember()
         signal.throwIfAborted()
         failed = true
         const reason = deliveryFailure ?? (error instanceof Error ? error.message : 'Input failed.')
@@ -604,8 +673,16 @@ export const computerTools = (
     const result = { content, isError: failed, _meta: {
       'tomo/replan': true, 'tomo/skipped': attempted < plan.length, ...(start > 0 && { 'tomo/attempted': attempted - start })
     } }
+    // Use the same historical view as the decision, before recording this
+    // batch. Never take another screenshot for an obsolete decision.
+    let observation: EditObservation | undefined
+    if (!start && attempted && before && steered && permissions.screenshots && !checks?.changed?.()) {
+      const regions = batch.edit ?? inferredTargets(before, plan.slice(0, attempted))
+      if (regions) observation = { before, reference: checks?.recall?.(before)?.frame, ...regions }
+    }
+    remember()
     // A resumed dispatch gets its fresh view through the mandatory decision refresh.
-    return !start && attempted ? withScreenshot(result) : result
+    return !start && attempted ? withScreenshot(result, observation) : result
   }
 
   // A token identifies one inspection in this attempt. The native helper
@@ -654,7 +731,8 @@ export const computerTools = (
       contract.shape, async args => {
         const checked = proposal.safeParse(args)
         if (!checked.success) throw new Error('Invalid computer arguments. No inputs sent.')
-        return execute(checked.data.actions, checked.data.independent_strokes === true)
+        return execute(checked.data.actions, checked.data.independent_strokes === true,
+          'edit' in args.batch ? args.batch.edit : undefined)
       })
     : tool('computer', 'Execute one or more inputs in order. Include expect on each intermediate action. Returns a fresh screenshot.',
       batch.shape, ({ actions, independent_strokes }) => execute(actions, independent_strokes))
@@ -667,12 +745,12 @@ export const computerTools = (
     server: createSdkMcpServer({ name: 'computer', preload: names, tools, strict: true }),
     canUseTool: async (name, input, stop, toolUseID) => {
       const toolName = names.find(n => name === `mcp__computer__${n}`)
-      if (toolName && checks?.beforeTool) await checks.beforeTool()
       if (!toolName || signal.aborted || stop.aborted || !allowed(toolName)) {
         binding = undefined
         return { behavior: 'deny', message: 'Desktop permission unavailable.' }
       }
       // Check every local root before MCP can strip unknown constraints.
+      let proposed: VisualProposal | undefined
       if (toolName === 'computer') {
         binding = undefined
         const strokes = minimal
@@ -684,6 +762,11 @@ export const computerTools = (
         if (!parsed.success) {
           return { behavior: 'deny', message: rejection(toolUseID, schemaFeedback(input, parsed.error, minimal, strokeBatch)) }
         }
+        // Expansion validates the minimal batch, then drops its comparison
+        // regions. They still matter if an overlay obscures a remote target.
+        const edit = minimal && input.batch && typeof input.batch === 'object' && 'edit' in input.batch
+          ? input.batch.edit as EditCheck : undefined
+        proposed = { actions: parsed.data.actions, edit }
       }
       if (toolName === 'look_at_screen' && !lookSchema.safeParse(input).success) {
         binding = undefined
@@ -693,6 +776,18 @@ export const computerTools = (
       if (schema && !schema.safeParse(input).success) {
         binding = undefined
         return { behavior: 'deny', message: 'Invalid field arguments. Check the required fields and exact values.' }
+      }
+      if (checks?.beforeTool) {
+        if (schema) {
+          const point = toolName === 'inspect_field_at' && typeof input.x === 'number' && typeof input.y === 'number'
+            ? { x: input.x, y: input.y } : undefined
+          proposed = { field: true, point }
+        }
+        await checks.beforeTool(proposed)
+        if (signal.aborted || stop.aborted || !allowed(toolName) || checks.changed?.()) {
+          binding = undefined
+          return { behavior: 'deny', message: 'Desktop decision no longer authorized.' }
+        }
       }
       if (toolName !== 'write_field') binding = undefined
       permittedCallId = toolUseID

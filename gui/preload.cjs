@@ -10,6 +10,19 @@ contextBridge.exposeInMainWorld('tomo', {
 // or access to audio bytes. Main authorizes each hold or listening session.
 if (process.argv.includes('--pill')) {
   let current
+  let questionVersion = 0
+
+  function markQuestion(job) {
+    const latency = job.stream?.getTracks()[0]?.getSettings?.().latency
+    const inputFrames = questionVersion && Number.isFinite(latency) && latency > 0
+      ? Math.ceil(latency * job.context.sampleRate) : 0
+    job.node.port.postMessage({ questionVersion, inputFrames })
+  }
+
+  ipcRenderer.on('question-version', (_, version) => {
+    questionVersion = version
+    if (current?.node) markQuestion(current)
+  })
 
   function stopTracks(job) {
     for (const track of job.stream?.getTracks() ?? []) track.stop()
@@ -45,11 +58,14 @@ if (process.argv.includes('--pill')) {
         channelCount: 1, channelCountMode: 'explicit', numberOfOutputs: 0
       })
       node.onprocessorerror = fail
+      let owner = 0
       node.port.onmessage = ({ data }) => {
         if (current !== job) return
         if (data === null) finish(job, 'drained')
-        else ipcRenderer.send('audio', job.token, data)
+        else if (typeof data === 'number') owner = data
+        else ipcRenderer.send('audio', job.token, data, owner)
       }
+      if (questionVersion) markQuestion(job)
       context.createMediaStreamSource(job.stream).connect(node)
     } catch { fail() }
   }

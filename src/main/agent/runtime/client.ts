@@ -2,7 +2,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import { exchange, ResponseSockets } from './websocket'
 import { steerResponses } from './steering'
-import type { Credentials, FetchFn, RequestReuse, SDKAssistantMessageError } from './types'
+import type { Credentials, FetchFn, Options, RequestReuse, SDKAssistantMessageError } from './types'
 import { ChatGptAuthError } from './chatgpt'
 
 export const DEFAULT_BASE_URL = 'https://api.openai.com/v1'
@@ -235,7 +235,9 @@ const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason
   const url = apiBaseURL(o.baseURL) + '/responses'
   const max = o.maxRetries ?? 8
   const waitMs = o.headersTimeoutMs ?? headersTimeoutMs()
+  const encoding = performance.now()
   const payload = JSON.stringify(body)
+  const serializeMs = Math.round(performance.now() - encoding)
   let refreshed = false
   for (let attempt = 0; ; attempt++) {
     if (attempt) started = performance.now()
@@ -249,12 +251,15 @@ const open = async (body: Record<string, unknown>, o: ClientOptions, reuseReason
     const close = () => (signal.removeEventListener('abort', onAbort), request.abort())
     let token = ''
     try {
+      const auth = performance.now()
       token = await bearer(o.credentials)
+      const authMs = Math.round(performance.now() - auth)
       if (request.signal.aborted) throw abortError()
       checkCurrent(o)
       o.onRequest?.('http', body.input, undefined, Buffer.byteLength(payload), {
         reuseReason, prefixItems: 0, matchedItems: null, fullInputItems: Array.isArray(body.input) ? body.input.length : 1,
-        prepareMs: Math.round(performance.now() - started), socketReused: false
+        prepareMs: Math.round(performance.now() - started), socketReused: false,
+        authMs, serializeMs: attempt ? 0 : serializeMs
       })
       // Request observers can synchronously revoke a pending decision.
       checkCurrent(o)
@@ -382,10 +387,40 @@ function mismatch(a: Item, b: Item, plan: boolean): RequestReuse['reuseReason'] 
   return 'history-changed'
 }
 
+/** Begin an input-free handshake during host setup. The attempt owns cleanup
+ * even if the desktop or first observation fails before a query exists. */
+export function prewarmResponses({ credentials, baseURL, clientApp, signal }:
+  Pick<ClientOptions, 'credentials' | 'clientApp' | 'signal'> & { baseURL: string }) {
+  const connection = createResponseStream()
+  const identity = credentials.kind === 'apiKey' ? credentials.key : credentials.token
+  let available = true
+  function close() {
+    available = false
+    signal.removeEventListener('abort', close)
+    connection.close()
+  }
+  signal.addEventListener('abort', close, { once: true })
+  connection.prewarm({ credentials, baseURL, clientApp, signal, concurrent: true })
+  function take(options: Options) {
+    if (!available || signal.aborted) return
+    available = false
+    const next = options.credentials
+    const same = (next?.kind === 'apiKey' ? next.key : next?.token) === identity
+    if (!same || options.fetch || !options.steering?.concurrent || options.baseURL !== baseURL || options.clientApp !== clientApp) {
+      close()
+      return
+    }
+    return connection
+  }
+  return { take, close }
+}
+
 /** Only the current socket may inherit its last completed response. */
 export function createResponseStream() {
   const sockets = new ResponseSockets()
   let warming: Promise<WebSocket> | undefined
+  let prewarmAt: number | undefined
+  let authMs: number | undefined
   let previous: Prefix | undefined
   let noPrefix: RequestReuse['reuseReason'] = 'initial'
   let http = false
@@ -395,7 +430,9 @@ export function createResponseStream() {
     http = true
   }
   async function connect(o: ClientOptions) {
+    const auth = performance.now()
     const token = await bearer(o.credentials)
+    authMs = Math.round(performance.now() - auth)
     checkCurrent(o)
     if (http) throw abortError()
     const url = apiBaseURL(o.baseURL).replace(/^http/, 'ws') + '/responses'
@@ -405,6 +442,7 @@ export function createResponseStream() {
   // until the normal request path has checked the decision's authority.
   function prewarm(o: ClientOptions) {
     if (o.fetch || http || warming || sockets.current || o.signal.aborted) return
+    prewarmAt = performance.now()
     warming = connect(o)
     // The first request handles authentication errors and fallback normally.
     void warming.catch(() => {})
@@ -420,6 +458,7 @@ export function createResponseStream() {
     if (o.reconnectIdle && idleClosed) {
       sockets.close()
       warming = previous = undefined
+      prewarmAt = undefined
       noPrefix = 'idle-reconnect'
     }
     const socketReused = sockets.current?.readyState === WebSocket.OPEN
@@ -440,7 +479,9 @@ export function createResponseStream() {
       }
     } else if (previous) reuseReason = 'no-new-input'
     const input = prior ? full.slice(prior.prefix.length) : full
+    const encoding = performance.now()
     const payload = JSON.stringify({ ...body, type: 'response.create', store: false, input, previous_response_id: prior?.id })
+    const serializeMs = Math.round(performance.now() - encoding)
     let sent = false
     let emitted = false
     let reusable = false
@@ -460,8 +501,11 @@ export function createResponseStream() {
           checkCurrent(o)
           o.onRequest?.('websocket', input, prior?.id, Buffer.byteLength(payload), {
             reuseReason, prefixItems, matchedItems, fullInputItems: full.length,
-            prepareMs: Math.round(performance.now() - started), socketReused
+            prepareMs: Math.round(performance.now() - started), socketReused, serializeMs,
+            authMs, connectMs: sockets.takeConnectMs(socket),
+            prewarmLeadMs: prewarmAt === undefined ? undefined : Math.round(started - prewarmAt)
           })
+          prewarmAt = authMs = undefined
           checkCurrent(o)
           sent = true
         })

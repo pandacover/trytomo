@@ -156,6 +156,8 @@ class Session:
         self.pending = np.empty(0, np.float32)
         self.audio = deque()
         self.speech = self.silence = 0
+        self.processed = 0
+        self.start_sample = None
         self.started = False
         self.partial = partial if continuous else None
         self.reset_prefix()
@@ -190,6 +192,11 @@ class Session:
             self.audio.append(window.copy())
             probability = self.probability(window)
             if probability >= 0.5:
+                # Count from PCM sample zero, independent of frame boundaries,
+                # pre-roll and inference time. Keep the first high window through
+                # confirmation, uncertain windows and pauses within the turn.
+                if not self.started and not self.speech:
+                    self.start_sample = self.processed
                 self.speech += WINDOW
                 self.silence = 0
                 if self.speech >= RATE * 0.1:
@@ -197,6 +204,7 @@ class Session:
             elif probability < 0.35:
                 self.speech = 0
                 self.silence += WINDOW
+            self.processed += WINDOW
 
             if self.continuous and not self.started:
                 # Keep 320 ms of pre-roll, including speech awaiting confirmation.
@@ -238,7 +246,7 @@ def main(directory):
     vad = Silero(directory)
     partial = None
     if config.get("earlyLaunch") is True and config.get("apps") and config["continuous"]:
-        partial = lambda text: send(partial=text)
+        partial = lambda text: send(partial=text, startSample=session.start_sample)
     session = Session(config["continuous"], vad.probability, model.transcribe, partial)
     listen(stream, session)
 
@@ -253,7 +261,7 @@ def listen(stream, session):
         pcm = base64.b64decode(message["audio"], validate=True)
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
         for text in session.feed(samples):
-            send(final=text)
+            send(final=text, startSample=session.start_sample)
         send(ack=True)
     # EOF cancels capture. Never flush unfinished speech here.
 

@@ -70,7 +70,7 @@ const response = z.union([
   z.strictObject({ action: z.enum(['accounts-open', 'accounts-close', 'shortcut-error']) }),
   z.strictObject({ account: z.enum(['sign-in', 'cancel-login', 'remove-key', 'voice-on', 'voice-off']) }),
   z.strictObject({ account: z.literal('save-key'), value: z.string() }),
-  z.strictObject({ action: z.literal('pcm'), token, data: z.string() }),
+  z.strictObject({ action: z.literal('pcm'), token, data: z.string(), questionVersion: z.int().nonnegative().optional() }),
   z.strictObject({ action: z.literal('drained'), token }),
   z.strictObject({ action: z.literal('mic-error'), token, text: z.string() })
 ])
@@ -131,7 +131,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
   const done = Promise.withResolvers<void>()
   const voice = recognize && new Voice(recognize,
     (capture, token) => write({ capture, token }),
-    (token, kind, text, origin, acousticOnsetAt) => pill.speech(token, kind, text, origin, acousticOnsetAt),
+    (...args) => pill.speech(...args),
     (token, level) => pill.level(token, level),
     token => pill.recognitionReady(token))
   let settings = false
@@ -240,7 +240,7 @@ export async function connect(window: ChildProcess, recognize: Recognize | undef
     }
     if (accounts && !accounts.auth && ['edit', 'resume'].includes(message.action)) return void openAccounts()
     switch (message.action) {
-      case 'pcm': return voice?.receive(message.action, message.token, message.data)
+      case 'pcm': return voice?.receive(message.action, message.token, message.data, message.questionVersion)
       case 'drained': return voice?.receive(message.action, message.token)
       case 'mic-error': return voice?.receive(message.action, message.token, message.text)
       case 'listen': if (voice) pill.listen(); return

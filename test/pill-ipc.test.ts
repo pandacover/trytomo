@@ -269,6 +269,45 @@ test('Electron keeps passive bounds, hides empty captions once and rejects stale
   expect(pill.sizes).toEqual([[70, 46], [518, 58], [70, 46]])
 })
 
+test('only the current overlay can mark a question after a paint opportunity', async () => {
+  const { pill, overlay, show, ipcMain, actions } = await electronHost()
+  const marks: number[] = []
+  const frames: (() => void)[] = []
+  const step = () => frames.splice(0).forEach(fn => fn())
+  const send = (action: string, id: number, sender = overlay.webContents) =>
+    ipcMain.emit('action', { sender, senderFrame: sender.mainFrame }, action, id)
+  let update!: (state: object) => void
+  const caption = { children: [], classList: { add() {}, contains: () => false } }
+  runInNewContext(await Bun.file(new URL('../gui/view.js', import.meta.url)).text(), {
+    window: { tomo: { surface: 'overlay', send, onState(fn: typeof update) { update = fn } } },
+    document: { getElementById: () => caption }, matchMedia: () => ({}),
+    requestAnimationFrame(fn: () => void) { frames.push(fn) }, clearTimeout, ResizeObserver: class {}
+  })
+  Object.assign(pill.webContents, { send(channel: string, value: number) {
+    if (channel === 'question-version') marks.push(value)
+  } })
+  Object.assign(overlay.webContents, { send(channel: string, value: object) {
+    if (channel === 'state') update(value)
+  } })
+  const ask = (questionVersion: number) => show('waiting', { questionVersion, handsFree: true, question: 'Which?' })
+  ask(1)
+  step()
+  send('question-shown', 1, pill.webContents)
+  expect(marks).toEqual([])
+  ask(2)
+  step()
+  ask(2)
+  send('question-shown', 1)
+  expect(marks).toEqual([0])
+  step()
+  step()
+  expect(marks).toEqual([0, 2])
+  show('working', { handsFree: true })
+  send('question-shown', 2)
+  expect(marks).toEqual([0, 2, 0])
+  expect(actions).toEqual([])
+})
+
 test('the play button and menu share one Resume for the displayed pause only', async () => {
   const { pill, overlay, show, item, ipcMain, actions, host } = await electronHost()
   const sender = pill.webContents

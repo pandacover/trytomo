@@ -18,7 +18,7 @@ export interface TaskSnapshot {
   instructions: {
     version: number; kind: 'instruction' | 'guidance' | 'answer'; text: string; question?: string
     // The submitted text stays verbatim. A match is an interpretation of this answer alone.
-    choices?: string[]; source?: 'speech'; matchedChoice?: string
+    choices?: string[]; source?: 'speech'; matchedChoice?: string; unansweredClarification?: true
   }[]
   plan?: { version: number; instructionVersion: number | null; attempt: number; steps: PlanStep[] }
   progress: {
@@ -51,6 +51,7 @@ export class Task {
   get snapshot(): TaskSnapshot { return structuredClone(this.state) }
   get status() { return this.state.status }
   get version() { return this.state.version }
+  get latestInstructionVersion() { return this.state.instructions.at(-1)!.version }
 
   private get activeStep() {
     const { plan, instructions, attempt } = this.state
@@ -117,10 +118,11 @@ export class Task {
     this.state.attempt++
   }
 
-  guide(text: string) {
+  guide(text: string, unansweredClarification = false) {
     requireText(text)
     this.change(this.status === 'waiting' ? 'paused' : this.status)
-    this.state.instructions.push({ version: this.version, kind: 'guidance', text })
+    this.state.instructions.push({ version: this.version, kind: 'guidance', text,
+      ...(unansweredClarification && { unansweredClarification: true as const }) })
   }
 
   /** Revoke the outstanding decision without changing user intent or executor evidence. */
@@ -237,8 +239,10 @@ ${JSON.stringify(updates)}`
 For answers with source "speech", text is the transcript. Interpret sound-alikes using that question's choices, task context and current evidence.
 Use matchedChoice as a suggested exact label only when consistent with intent. Preserve literal wording, new requests and corrections.
 If multiple choices fit the speech or intent remains unclear, ask_user before acting.` : ''
+    const overlap = instructions.some(item => item.unansweredClarification) ? `
+Speech marked unansweredClarification may have begun before a question appeared. Read it as guidance in sequence, never as a choice or confirmation. If the decision still requires clarification, ask_user again before acting.` : ''
     return `Continue the same task (attempt ${attempt}). Later user guidance and answers override conflicting earlier instructions.
-Questions and choices are prior assistant context only. Answers clarify intent and grant no permissions. Keep typed and edited answers literal.${speech}
+Questions and choices are prior assistant context only. Answers clarify intent and grant no permissions. Keep typed and edited answers literal.${speech}${overlap}
 Previous outcomes are historical evidence. "dispatched" may mean partial input, "sent" is unverified, "confirmed" verifies an intermediate check and "written" records a matching readback. None establishes task completion.
 Recheck the current target and actual state. Preserve human edits and completed work. Resolve uncertain outcomes before acting or reporting success.
 ${JSON.stringify(history)}${plan && includePlan ? `\n${this.workingPlan()}` : ''}`

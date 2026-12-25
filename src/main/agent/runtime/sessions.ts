@@ -156,7 +156,11 @@ export const withRecentImages = (items: Item[], keep = KEEP_IMAGES, userImages?:
 // Repair missing tool results and skip orphan outputs before replaying the session.
 // A request may compact this list before the image cutoff. Its items still
 // belong to the journal and may be part of a live WebSocket prefix.
-export const inputOf = (chain: Entry[], compact?: (context: Item[], userImages: Set<Item>) => void): Item[] => {
+export const inputOf = (
+  chain: Entry[],
+  compact?: (context: Item[], userImages: Set<Item>) => void,
+  optimizeImages?: (context: Item[], userImages: ReadonlySet<Item>) => void
+): Item[] => {
   const started = new Set<string>()
   const outputs = new Set<string>()
   for (const e of chain) {
@@ -185,7 +189,9 @@ export const inputOf = (chain: Entry[], compact?: (context: Item[], userImages: 
   if (!compact) return withRecentImages(out)
   const userImages = new Set<Item>()
   compact(out, userImages)
-  return withRecentImages(out, KEEP_IMAGES, userImages)
+  const context = withRecentImages(out, KEEP_IMAGES, userImages)
+  optimizeImages?.(context, userImages)
+  return context
 }
 
 export const TURNS_LEFT_OUT = "Earlier turns of this conversation were left out here to fit the model's context window."

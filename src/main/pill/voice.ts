@@ -2,9 +2,11 @@ export type VoiceBackend = 'elevenlabs' | 'moonshine'
 
 // A hold commits after the release tail drains. Hands-free sessions deliver
 // multiple committed turns while the microphone stays open.
-export type Recognize = (emit: (event: 'partial' | 'final' | 'error', text: string) => void,
+// Moonshine carries the question shown at capture from PCM to speech onset.
+// Zero means none was shown. An absent marker means timing is unknown.
+export type Recognize = (emit: (event: 'partial' | 'final' | 'error', text: string, questionVersion?: number) => void,
   continuous?: boolean, onReady?: () => void) => {
-  audio(data: Uint8Array): void
+  audio(data: Uint8Array, questionVersion?: number): void
   end(): void
   cancel(): void
 }
@@ -54,7 +56,7 @@ export class Voice {
     private readonly recognize: Recognize,
     private readonly capture: (command: 'start' | 'listen' | 'end' | 'cancel', token: number) => void,
     private readonly result: (token: number, kind: 'partial' | 'final' | 'error', text: string,
-      origin?: 'capture' | 'recognition', acousticOnsetAt?: number) => void,
+      origin?: 'capture' | 'recognition', acousticOnsetAt?: number, questionVersion?: number) => void,
     private readonly level: (token: number, amplitude: number) => void,
     private readonly ready?: (token: number) => void
   ) {}
@@ -87,7 +89,7 @@ export class Voice {
     this.result(token, 'error', message, origin)
   }
 
-  receive(action: 'pcm' | 'drained' | 'mic-error', token: number, payload?: string) {
+  receive(action: 'pcm' | 'drained' | 'mic-error', token: number, payload?: string, questionVersion?: number) {
     const session = this.current
     if (!session || session.token !== token || session.drained) return
     if (action === 'mic-error') {
@@ -117,18 +119,18 @@ export class Voice {
     this.level(token, Math.min(1, Math.sqrt(energy * 2 / pcm.length) / 5000))
     // A denied device or a tap that ended before it opened makes no request.
     if (session !== this.current) return
-    session.stream ??= this.recognize((kind, text) => {
+    session.stream ??= this.recognize((kind, text, version) => {
       if (session !== this.current) return
       if (kind === 'error') return this.fail(token, text, 'recognition')
       if (kind === 'final' && !session.continuous && !session.drained) return
       const { at } = session.onset
       if (kind === 'final') session.onset = new AcousticOnset()
       else if (text.trim()) session.onset.transcriptSeen = true
-      this.result(token, kind, text, undefined, at)
+      this.result(token, kind, text, undefined, at, version)
     }, session.continuous, () => {
       if (session === this.current) this.ready?.(token)
     })
     if (session !== this.current) return session.stream.cancel()
-    session.stream.audio(pcm)
+    session.stream.audio(pcm, questionVersion)
   }
 }

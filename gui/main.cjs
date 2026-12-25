@@ -254,6 +254,8 @@ process.on('message', message => {
     }
     const prior = state
     state = message.state
+    if (prior?.questionVersion && prior.questionVersion !== state.questionVersion)
+      pill.webContents.send('question-version', 0)
     reviewVoice = state.reviewVoice ?? reviewVoice
     // Cover preflight and helper startup before the desktop has its own monitor.
     const watch = !!(state.handsFree && state.busy)
@@ -306,6 +308,12 @@ async function start() {
   for (const name of ['suspend', 'lock-screen']) powerMonitor.on(name, () => pause(name))
   pill.on('blur', () => { if (editing) act('cancel') })
   ipcMain.on('action', (event, action, text) => {
+    if (action === 'question-shown') {
+      if (from(event, overlay, 'index.html') && !settings && overlay.isVisible() &&
+          state?.handsFree && state.questionVersion && state.questionVersion === text)
+        pill.webContents.send('question-version', text)
+      return
+    }
     if (!from(event, pill, 'index.html')) return
     if (settings && action !== 'stop') return revealAccounts()
     if (action === 'end-listening') return endListening()

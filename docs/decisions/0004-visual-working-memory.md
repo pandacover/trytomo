@@ -1,6 +1,8 @@
 # ADR 0004 · Retain selected visual references across app switches
 
-Proposed · Recorded 2026-12-18 · [Architecture](../architecture.md)
+Partially implemented · Recorded 2026-12-18 · [Architecture](../architecture.md)
+
+[ADR 0021](0021-corrections-and-edit-evidence.md) implements bounded, automatic pre-edit recall within a task as of 2026-12-25. Explicit model-selected references and working notes remain proposed.
 
 ## Context
 

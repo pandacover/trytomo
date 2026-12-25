@@ -7,6 +7,14 @@ export class ResponseSockets {
   #open?: () => WebSocket
   #timeoutMs = 0
   #timers = new WeakMap<WebSocket, ReturnType<typeof setTimeout>>()
+  #upgrades = new WeakMap<WebSocket, number>()
+
+  // An idle spare may finish upgrading well before it is promoted.
+  takeConnectMs(socket: WebSocket) {
+    const ms = this.#upgrades.get(socket)
+    this.#upgrades.delete(socket)
+    return ms
+  }
 
   // Don't wait for a peer to acknowledge close on an obsolete generation.
   #retire(socket?: WebSocket) {
@@ -28,13 +36,19 @@ export class ResponseSockets {
 
   connect(url: string, headers: Record<string, string>, concurrent: boolean, timeoutMs: number) {
     if (this.current) return this.current
+    const open = () => {
+      const start = performance.now()
+      const socket = new WebSocket(url, { headers })
+      socket.addEventListener('open', () => this.#upgrades.set(socket, Math.round(performance.now() - start)), { once: true })
+      return socket
+    }
     if (!concurrent) {
-      this.current = new WebSocket(url, { headers })
+      this.current = open()
       return this.current
     }
     this.#timeoutMs = timeoutMs
     this.#open = () => {
-      const socket = new WebSocket(url, { headers })
+      const socket = open()
       // A prewarmed socket can be connecting before exchange owns its timeout.
       this.#expire(socket)
       return socket

@@ -4,6 +4,7 @@ import { finalRevision, planTool } from '../agent/plan'
 import { Task, type QuestionRef, type SteeringMode } from '../agent/task'
 import { makeAgent, type PromptBlock } from '../agent/driver'
 import { DEFAULT_BASE_URL, query, type FetchFn } from '../agent/runtime'
+import { prewarmResponses } from '../agent/runtime/client'
 import type { ComputerAuth } from './auth'
 import { createCompatibilityClassifier } from './compatibility'
 import { createGuidanceRace } from './guidance'
@@ -11,11 +12,13 @@ import { sameFrame, type Desktop, type Frame } from './desktop'
 import { message, type Diagnostics } from './diagnostics'
 import { isNativeError } from './native'
 import { observeNativeFailures } from './native-log'
+import { createTaskReference } from './task-reference'
 import { computerTools, type DesktopOperation, type Permissions } from './tools'
 import { createVisualSteering } from './visual-steering'
 
 export const COMPUTER_MODEL = 'gpt-6.1-terra'
 export const COMPUTER_EFFORT = 'medium'
+const clientApp = 'tomo/computer'
 
 export interface ComputerRequest {
   instruction: string
@@ -38,6 +41,8 @@ export interface ComputerTaskRequest extends Omit<ComputerRequest, 'instruction'
 
 interface Steering {
   task: Task
+  readonly references?: ReturnType<typeof createTaskReference>
+  clearReferences(): void
   readonly checkClicks: boolean
   readonly reconnectIdle: boolean
   readonly concurrent: boolean
@@ -95,6 +100,10 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
   if (options.desktopMode !== undefined && options.desktopMode !== 'minimal' && options.desktopMode !== 'planned')
     throw new Error('Unknown desktop steering mode.')
   const task = new Task(instruction, options.desktopMode ?? options.planning)
+  // Drop the store itself on scope loss. Late dispatch receipts cannot refill
+  // it, and a later authorized attempt starts with a new one.
+  let references: ReturnType<typeof createTaskReference> | undefined
+  const clearReferences = () => { references = undefined }
   const defaults = handsFreeDefaults()
   const reconnectIdle = !!task.steeringMode && (options.reconnectIdle ?? defaults.reconnectIdle)
   const checkClicks = !!task.steeringMode && (options.checkClicks ?? process.env.TOMO_CHECK_CLICKS === '1')
@@ -122,6 +131,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
   }
   const stop = (reason?: DOMException) => {
     task.stop()
+    clearReferences()
     current?.abort(reason)
   }
 
@@ -130,6 +140,8 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
     if (!resume && task.status !== 'ready') throw new Error('Task already started.')
     if (resume && task.status === 'ready') throw new Error('Start the task first.')
     task.begin()
+    if (!request.permissions.screenshots) clearReferences()
+    else if (task.steeringMode) references ??= createTaskReference()
     diagnostics = request.diagnostics
     const cancel = () => {
       if (task.status !== 'running') return
@@ -147,6 +159,8 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
         try {
           const steering: Steering = {
             task, checkClicks, planAction, planReply, strokeBatch, continuing, version: task.version, checkTarget: request.checkTarget, pause,
+            get references() { return current === reply ? references : undefined },
+            clearReferences,
             concurrent, continuousObservation, reconnectIdle, sceneChanged: () => invalidate({ source: 'visual' }),
             invalidated: () => revision.signal,
             ask(question, choices) {
@@ -176,6 +190,8 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
       }
       return task.snapshot
     } finally {
+      // Pause can abort dispatch before the next access check runs.
+      if (!request.permissions.screenshots) clearReferences()
       current = undefined
       diagnostics = undefined
       request.signal.removeEventListener('abort', cancel)
@@ -185,6 +201,7 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
   return {
     get desktopMode() { return task.steeringMode },
     get snapshot() { return task.snapshot },
+    clearReferences,
     launchRequested: (standalone: boolean) => task.launchRequested(standalone),
     start: (request: ComputerTaskRequest) => attempt(request, false),
     resume: (request: ComputerTaskRequest) => attempt(request, true),
@@ -194,8 +211,8 @@ export function createComputerTask(instruction: string, options: ComputerTaskOpt
       if (!task.steeringMode || task.status !== 'running') throw new Error('No active steering session.')
       invalidate({ source: 'guidance', text })
     },
-    guide(text: string) {
-      task.guide(text)
+    guide(text: string, unansweredClarification = false) {
+      task.guide(text, unansweredClarification)
       current?.abort()
     },
     pause, stop: () => stop(),
@@ -233,8 +250,16 @@ async function run(request: ComputerRequest, steering?: Steering) {
     ...(task && { taskId: task.id, version: task.version, attempt: task.attempt })
   })
   signal.addEventListener('abort', stop, { once: true })
+  let prewarmed: ReturnType<typeof prewarmResponses> | undefined
   try {
     signal.throwIfAborted()
+    if (steering?.concurrent && request.permissions.screenshots && !request.fetch) {
+      const { auth } = request
+      prewarmed = prewarmResponses({
+        credentials: auth.kind === 'login' ? { kind: 'chatgpt', token: auth.account.token } : auth,
+        baseURL: DEFAULT_BASE_URL, clientApp, signal
+      })
+    }
     const desktop = await request.open(() => {
       steering?.takeover()
       takeover.abort(new Error('You took over the desktop.'))
@@ -247,8 +272,10 @@ async function run(request: ComputerRequest, steering?: Steering) {
     let result
     try {
       signal.throwIfAborted()
-      result = await reply(request, desktop, model, signal, example, steering)
+      result = await reply(request, desktop, model, signal, example, steering, prewarmed)
     } finally {
+      prewarmed?.close()
+      prewarmed = undefined
       log?.record({ event: 'desktop.close' })
       closing = true
       try {
@@ -274,12 +301,14 @@ async function run(request: ComputerRequest, steering?: Steering) {
     if (!closing) signal.throwIfAborted()
     throw error
   } finally {
+    prewarmed?.close()
     signal.removeEventListener('abort', stop)
     await log?.flush()
   }
 }
 
-async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean, steering?: Steering) {
+async function reply(request: ComputerRequest, desktop: Desktop, model: string, signal: AbortSignal, example: boolean,
+  steering?: Steering, prewarmed?: ReturnType<typeof prewarmResponses>) {
   const { auth } = request
   const login = auth.kind === 'login' ? auth.account : undefined
   const check = () => {
@@ -291,8 +320,9 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     } catch {
       // An unavailable target check cannot establish access.
     }
-    signal.throwIfAborted()
     if (!allowed || !request.permissions.screenshots) {
+      steering.clearReferences()
+      signal.throwIfAborted()
       request.diagnostics?.record({ event: 'desktop.access_lost' })
       steering.pause()
     }
@@ -303,7 +333,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
   const planned = live?.task.planning ? live : undefined
   const minimal = live?.task.steeringMode === 'minimal'
   const viewLog = request.diagnostics?.captureContent ? request.diagnostics : undefined
-  const visual = live?.continuousObservation ? createVisualSteering(desktop, signal, check, live) : undefined
+  const visual = live?.continuousObservation ? createVisualSteering(desktop, signal, check, live, request.diagnostics) : undefined
   let recorded = live?.task.progressCount ?? 0
   let resumeReceipt: string | undefined
   const changed = () => !!live && (!!resumeReceipt || live.task.status !== 'running' || live.task.version !== live.version)
@@ -311,8 +341,8 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     check()
     if (changed()) throw new Error('Decision superseded. Reconcile the latest request and view before continuing.')
   }
-  let initialFrame: Pick<Frame, 'width' | 'height'> | undefined
-  let replaceFrame: ((frame: Pick<Frame, 'width' | 'height'>) => void) | undefined
+  let initialFrame: Frame | undefined
+  let replaceFrame: ((frame: Frame) => void) | undefined
   async function observe(version?: number, passive = false) {
     check()
     request.onAction?.('look_at_screen')
@@ -325,12 +355,19 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     return frame
   }
   function bind(frame: Frame) {
-    initialFrame = { width: frame.width, height: frame.height }
+    initialFrame = frame
     replaceFrame?.(initialFrame)
   }
-  function pixels(frame: Frame): PromptBlock[] {
-    return [{ type: 'text', text: `Current screenshot (${frame.width} × ${frame.height} pixels).` },
+  function pixels(frame: Frame, label = `Current screenshot (${frame.width} × ${frame.height} pixels).`): PromptBlock[] {
+    return [{ type: 'text', text: label },
       { type: 'image', source: { type: 'base64', media_type: frame.mimeType, data: frame.data } }]
+  }
+  // A visual refresh advances the decision version without changing the user's
+  // request. Keep comparing against edits before this attempt or instruction.
+  const startedAtVersion = live?.version ?? 0
+  let instructionVersion = live?.task.latestInstructionVersion ?? 0
+  function recall(frame: Frame, instruction = instructionVersion) {
+    return live?.references?.recall(frame, Math.max(startedAtVersion, instruction))
   }
   const race = live?.concurrent && login && request.permissions.input ? createGuidanceRace({
     task: live.task, signal, invalidated: live.invalidated, changed, visual, diagnostics: request.diagnostics,
@@ -377,7 +414,12 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       signal.throwIfAborted()
       if (version !== current.task.version) continue
       visual?.onFrame(frame)
+      const instruction = current.task.latestInstructionVersion
+      const earlier = recall(frame, instruction)
       const observation = pixels(frame)
+      if (earlier) observation.unshift(...pixels(earlier.frame,
+        `Historical pre-edit reference before v${earlier.version} ${earlier.kind} (count ${earlier.count}). For comparison only. Never use it for coordinates or authorization.
+Input may have partially landed. Check the current view for remaining originals, missing work and collateral damage. Overlap can hide objects.`))
       const snapshot: PromptBlock[] = [{ type: 'text', text: current.task.prompt(false) + (resumeReceipt ? '\n' + resumeReceipt : '') }, ...observation]
       const input: PromptBlock[] = afterVersion === undefined ? snapshot
         : [{ type: 'text', text: current.task.guidanceSince(afterVersion) }, ...observation]
@@ -389,6 +431,11 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
         if (logged) return
         logged = true
         viewLog?.record({ event: 'desktop.observe', frame, version, source })
+        if (earlier) request.diagnostics?.record({
+          event: 'desktop.reference', version, sourceVersion: earlier.version,
+          kind: earlier.kind, count: earlier.count, bytes: earlier.frame.data.length,
+          sourceScreenshot: viewLog?.observationFiles?.get(earlier.frame)
+        })
       }
       return {
         input, snapshot, invalidated, version, sent: recordView,
@@ -398,6 +445,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
           recordView()
           resumeReceipt = undefined
           current.version = version
+          instructionVersion = instruction
           current.answer = undefined
           bind(frame)
           return !changed()
@@ -443,7 +491,17 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
     steering && {
       initialFrame, minimal, changed, checkAccess: checkDecision, strokeBatch: live?.strokeBatch,
       beforeTool: visual?.beforeTool,
+      onPointer: visual?.onPointer,
+      recall,
+      onEdit(before, inputs) {
+        // A correction during delivery still belongs to the dispatching version.
+        const saved = live?.references?.edit(before, inputs, live.version, instructionVersion)
+        const files = viewLog?.observationFiles
+        const source = files?.get(before)
+        if (saved && source) files?.set(saved, source)
+      },
       onFrame(frame, callId) {
+        live?.references?.checkSize(frame)
         visual?.onFrame(frame)
         viewLog?.record({ event: 'desktop.observe', frame, version: steering.version, source: 'tool', callId })
       },
@@ -483,7 +541,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
         prompt, options: {
           // Allow the model to propose plan + action together. The steering
           // query still dispatches all calls serially.
-          ...options, tools: [], websocket: true, parallelToolCalls: !!planned,
+          ...options, tools: [], websocket: true, prewarmed, parallelToolCalls: !!planned,
           steering: updates, reconnectIdle: live?.reconnectIdle,
           summarizeDecisions: request.diagnostics?.captureContent,
           onDiagnostic: request.diagnostics && (event => { if (!signal.aborted) request.diagnostics?.record(event) })
@@ -493,7 +551,7 @@ async function reply(request: ComputerRequest, desktop: Desktop, model: string, 
       options.abortController?.signal.addEventListener('abort', stream.close, { once: true })
       return stream
     },
-    sessionsDir: request.sessionsDir, clientApp: 'tomo/computer',
+    sessionsDir: request.sessionsDir, clientApp,
     baseURL: DEFAULT_BASE_URL, fetch: request.fetch,
     chatgptToken: login?.token ?? (async () => { throw new Error('No ChatGPT account configured.') }),
     chatgptRefresh: login?.refresh,

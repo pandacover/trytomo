@@ -26,9 +26,9 @@ export function strictInput(shape: z.ZodRawShape): StrictInput {
 
   function convert(node: Schema): Schema {
     const schema = resolve(node)
-    // Share repeated objects such as the verification predicates. Inline
+    // Share repeated objects and arrays such as desktop action lists. Inline
     // primitive references so descriptions never become siblings of $ref.
-    if (node.$ref && schema.type === 'object' && Object.keys(node).length === 1) {
+    if (node.$ref && (schema.type === 'object' || schema.type === 'array') && Object.keys(node).length === 1) {
       const key = node.$ref.slice('#/$defs/'.length)
       definitions[key] ??= convert(schema)
       return { $ref: node.$ref }
@@ -75,7 +75,12 @@ export function strictInput(shape: z.ZodRawShape): StrictInput {
           return Object.hasOwn(value, key) && (literal === undefined || literal === Reflect.get(value, key))
         })
       })
-      if (matches.length === 1) normalize(matches[0]!, value)
+      // A closed alternative can extend a shorter one (e.g. actions plus
+      // edit regions). Disambiguate before decoding optional nested nulls.
+      const selected = matches.length > 1 && !Array.isArray(value)
+        ? matches.filter(branch => Object.keys(value).every(key => Object.hasOwn(branch.properties ?? {}, key)))
+        : matches
+      if (selected.length === 1) normalize(selected[0]!, value)
     } else if (Array.isArray(value)) {
       const items = schema.items
       if (typeof items === 'object' && !Array.isArray(items)) for (const item of value) normalize(items, item)

@@ -75,7 +75,8 @@ function listeningSession(backend: VoiceBackend | undefined, log: Diagnostics | 
   }, (command, token) => {
     events.push(command)
     if (command === 'listen') voice.receive('pcm', token, Buffer.alloc(3200, 1).toString('base64'))
-  }, (token, kind, value) => pill.speech(token, kind, value), (token, level) => pill.level(token, level))
+  }, (token, kind, value) => pill.speech(token, kind, value, undefined, undefined, state.questionVersion ?? 0),
+  (token, level) => pill.level(token, level))
   const pill: Pill = new Pill({
     backend,
     diagnostics: log,

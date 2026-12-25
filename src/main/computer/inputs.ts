@@ -40,21 +40,30 @@ export const computerBatch = (platform?: DesktopPlatform, strokeBatch = false) =
     })
   })
 
-// Responses requires an object root. Nest two closed alternatives so
-// generation and local parsing enforce exactly one kind of batch.
+const region = z.strictObject({ ...pointShape, width: pixel.positive(), height: pixel.positive() })
+const edit = z.strictObject({
+  intent: z.enum(['remove', 'add', 'change']),
+  targets: z.array(region).min(1).max(8),
+  preserve: z.array(region).max(8)
+}).describe('Compare target and protected regions in current screenshot pixels after this batch.')
+export type EditCheck = z.infer<typeof edit>
+
+// Keep the short forms for ordinary inputs. Each closed alternative still
+// requires exactly one kind of batch, with or without a visual comparison.
 export function minimalBatch(platform: DesktopPlatform) {
   const actions = z.array(z.discriminatedUnion('kind', [...ordinaryInputs(platform), fillField])).min(1)
   const strokes = z.array(z.array(z.array(pixel).length(2)).min(2)).min(1).max(4)
     .describe('One to four independent drags, each a list of [x,y] points.')
   return z.strictObject({
-    batch: z.union([z.strictObject({ actions }), z.strictObject({ strokes })])
+    batch: z.union([z.strictObject({ actions }), z.strictObject({ strokes }),
+      z.strictObject({ actions, edit }), z.strictObject({ strokes, edit })])
   })
 }
 
 // Run only after strict parsing, then validate again as a normal computer
 // batch. Each intermediate drag needs affirmative same-window focus proof.
 export function expandStrokes({ batch }: z.infer<ReturnType<typeof minimalBatch>>): z.input<ReturnType<typeof computerBatch>> {
-  if ('actions' in batch) return batch
+  if ('actions' in batch) return { actions: batch.actions }
   const { strokes } = batch
   return {
     ...(strokes.length > 1 && { independent_strokes: true as const }),

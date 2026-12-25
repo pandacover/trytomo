@@ -135,6 +135,7 @@ function showOverlay() {
   element('overlay').hidden = false
   const caption = element('caption')
   let clear
+  let showing
   // The overlay passes clicks through. Keep the latest spoken or typed words
   // visible, and slowly page through any fixed message that exceeds the window.
   function fitText(box) {
@@ -162,7 +163,15 @@ function showOverlay() {
   })
   for (const box of caption.children) observer.observe(box)
 
-  ui.onState(({ question, transcript, error, reply }) => {
+  ui.onState(({ question, questionVersion, transcript, error, reply }) => {
+    if (questionVersion !== showing) {
+      showing = questionVersion
+      // Let the updated caption paint before marking the microphone stream.
+      // Level ticks for the same question must not restart the acknowledgement.
+      if (showing) requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (showing === questionVersion) ui.send('question-shown', questionVersion)
+      }))
+    }
     if (!(question || transcript || error || reply)) {
       if (!caption.classList.contains('visible')) return
       caption.classList.remove('visible')

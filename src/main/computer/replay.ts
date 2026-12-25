@@ -60,6 +60,7 @@ function project(row: Row): Item | undefined {
   const revision = row.version ? 'v' + row.version : ''
   const request = row.request ? 'Request ' + row.request : ''
   const time = duration(row.durationMs)
+  const timing = (label: string, value: unknown) => typeof value === 'number' && label + ' ' + duration(value)
   const item = (category: Item['category'], title: string, detail?: string): Item => ({ ms, category, title, detail })
   switch (row.event) {
     case 'session.start': return item('run', 'Session started', joinText(row.desktop, row.input ? 'Input enabled' : 'Observation only'))
@@ -81,7 +82,9 @@ function project(row: Row): Item | undefined {
         row.onsetToEventMs != null ? duration(row.onsetToEventMs) + ' from estimated onset' : 'Onset unavailable')
     case 'app.launch': return item('input', 'Launch ' + row.outcome, joinText(row.phase, time))
     case 'model.request': return item('model', joinText(request, revision),
-      joinText(row.model, row.revisionSource && 'Updated by ' + row.revisionSource, filename(row.latestObservation)))
+      joinText(row.model, row.revisionSource && 'Updated by ' + row.revisionSource, filename(row.latestObservation),
+        timing('Auth', row.authMs), timing('Connect', row.connectMs), timing('Prewarm lead', row.prewarmLeadMs),
+        timing('Prepare', row.prepareMs), timing('Serialize', row.serializeMs)))
     case 'decision.invalidate': return item('model', 'Decision invalidated', joinText(row.source, revision))
     case 'model.steer': return item('model', 'Steering ' + row.phase, revision)
     case 'model.discard': return item('model', 'Decision discarded', joinText(request, row.reason))
@@ -97,6 +100,20 @@ function project(row: Row): Item | undefined {
     case 'computer.validation':
       if (row.status === 'rejected') return item('check', 'Proposal rejected', joinText(words(row.category), words(row.reason)))
       return
+    case 'desktop.reference':
+      return item('check', 'Pre-edit reference', joinText(filename(row.sourceScreenshot),
+        Number.isSafeInteger(row.sourceVersion) && 'From v' + row.sourceVersion, revision))
+    case 'visual.preflight':
+      return item('check', row.outcome === 'refresh' ? 'Refreshing before input' : 'Retaining decision',
+        ['tooltip', 'status', 'minor', 'unsettled'].includes(row.reason) ? row.reason : '')
+    case 'desktop.edit': {
+      const evidence = row.evidence
+      const changed = (value: unknown, label: string) => Number.isSafeInteger(value) && value + ' ' + label
+      const protectedAreas = Array.isArray(evidence?.preserve) && evidence.preserve.some((r: Row) => r?.changed > 0)
+      return item('check', row.status === 'compared' ? 'Visual comparison' : 'Visual comparison unavailable',
+        joinText(request, time, changed(evidence?.changed, 'pixels changed'),
+          !evidence?.wholeView && changed(evidence?.outside, 'outside targets'), protectedAreas && 'Protected area changed'))
+    }
     case 'desktop.click_check': return item('check', row.matches ? 'Click target matched' : 'Click withheld', time)
     case 'desktop.native_failure': return nativeFailureItem(row)
     case 'desktop.action': return item('input', joinText(words(row.kind), row.outcome), joinText(revision, words(row.evidence)))

@@ -34,8 +34,31 @@ export function moonshine(keyterms: readonly string[], {
     let released = false
     let queued = 0
     const frames: number[] = []
+    // Only retain changes in question ownership, never PCM. A worker result
+    // precedes the ack for the frame which triggered it. Later frames may
+    // already be queued, including audio for a different question.
+    const changes: { sample: number; version?: number }[] = []
+    let samples = 0
+    let lastFinal = -1
+    let partialStart: number | undefined
     let child: ReturnType<typeof start> | undefined
     const timer = setTimeout(() => fail(), timeoutMs)
+
+    function owner(start: number | undefined, final: boolean) {
+      const frameEnd = samples - (queued - frames[0]!) / 2
+      const valid = start !== undefined && Number.isSafeInteger(start) && start > lastFinal && start < frameEnd &&
+        (partialStart === undefined || partialStart === start)
+      // An absent or contradictory offset cannot be repaired by a later
+      // partial, a delayed final, or the currently displayed question.
+      if (!final) partialStart = valid ? start : -1
+      else {
+        partialStart = undefined
+        if (valid) lastFinal = start
+      }
+      if (!valid || start < changes[0]!.sample) return
+      while (changes.length > 1 && changes[1]!.sample <= start) changes.shift()
+      return changes[0]?.version
+    }
 
     function start() {
       return spawn(python, args, { windowsHide: true, env, stdio: ['pipe', 'pipe', 'ignore'] })
@@ -61,7 +84,9 @@ export function moonshine(keyterms: readonly string[], {
       let event
       try { event = JSON.parse(line) }
       catch { return fail() }
-      if (!event || typeof event !== 'object' || Object.keys(event).length !== 1) return fail()
+      if (!event || typeof event !== 'object') return fail()
+      const timed = continuous && 'startSample' in event && ('partial' in event || 'final' in event)
+      if (Object.keys(event).length !== (timed ? 2 : 1)) return fail()
       if (!ready) {
         if (event.ready !== true) return fail()
         ready = true
@@ -75,10 +100,10 @@ export function moonshine(keyterms: readonly string[], {
       } else if (prefixes && frames.length && typeof event.partial === 'string') {
         // Discard stale guesses while catching up after startup. An empty
         // update also clears any previous agreement in the launch controller.
-        emit('partial', queued > 0.3 * 32000 ? '' : event.partial)
+        emit('partial', queued > 0.3 * 32000 ? '' : event.partial, owner(event.startSample, false))
       } else if (typeof event.final === 'string' && (continuous ? frames.length > 0 : released && !frames.length)) {
         if (!continuous) cancel()
-        emit('final', event.final)
+        emit('final', event.final, continuous ? owner(event.startSample, true) : undefined)
       } else fail()
     }
 
@@ -94,11 +119,14 @@ export function moonshine(keyterms: readonly string[], {
     }
 
     return {
-      audio(data) {
+      audio(data, questionVersion) {
         if (closed || released) return
         // Bound unprocessed PCM even if the OS continues accepting writes.
         queued += data.length
         if (!data.length || data.length % 2 || queued > 10 * 32000 || frames.length >= 100) return fail()
+        if (continuous && (!changes.length || changes.at(-1)!.version !== questionVersion))
+          changes.push({ sample: samples, version: questionVersion })
+        samples += data.length / 2
         frames.push(data.length)
         send({ audio: Buffer.from(data).toString('base64') })
       },

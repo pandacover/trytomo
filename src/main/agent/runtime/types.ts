@@ -1,5 +1,6 @@
 // The runtime maps Responses API items to the content blocks consumed by the app.
 import type { StrictInput } from './strict'
+import type { createResponseStream } from './client'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { Effort } from '@shared/models'
 export type { Effort }
@@ -192,6 +193,14 @@ export interface RequestReuse {
   fullInputItems: number
   /** Transport preparation through authentication and connection setup, before send. */
   prepareMs: number
+  /** Full credential lookup and upgrade durations, reported once on first use.
+   * May overlap desktop setup and each other across sockets. */
+  authMs?: number
+  connectMs?: number
+  /** Time between starting speculative authentication and entering stream(). */
+  prewarmLeadMs?: number
+  /** JSON serialization on this send. Retries may reuse the same payload. */
+  serializeMs?: number
   socketReused: boolean
 }
 
@@ -229,6 +238,8 @@ export interface PreparedSteer {
 }
 
 export interface Options {
+  /** One concurrent query may claim the host's input-free connection. */
+  prewarmed?: { take(options: Options): ReturnType<typeof createResponseStream> | undefined }
   /** Experiment: reopen a WebSocket lost between decisions, with fresh authentication and full input. */
   reconnectIdle?: boolean
   /** Refresh task context during or between serial decisions in a transient query. */

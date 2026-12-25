@@ -147,15 +147,16 @@ test('a voice correction during a passive read waits for the helper, then gets i
 
 test('a tool waits for the last read and its returned screenshot becomes the next decision baseline', async () => {
   let samples = 0
-  let clicked = false
   const first = Promise.withResolvers<void>()
   const done = Promise.withResolvers<void>()
   const f = fixture({}, async passive => {
-    if (!passive) return frame(clicked ? 'after' : 'before')
+    if (!passive) return frame(f.inputs.length ? 'after' : 'before')
     if (++samples === 1) {
       first.resolve()
       await Bun.sleep(40)
-      clicked = true
+      // The first read still precedes dispatch. A persistent change here
+      // would now correctly require another decision.
+      return frame('before')
     } else if (samples === 4) done.resolve()
     return frame('after')
   })

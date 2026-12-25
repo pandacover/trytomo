@@ -93,3 +93,25 @@ test('decision summaries use fixed labels even before schema validation', () => 
   expect(decisionSummary([{ name: 'private', input: {} }], false)).toBe('Other tool request')
   expect(decisionSummary([{ name, invalid: 'private', input: {} }], false)).toBe('Malformed tool call')
 })
+
+test('correction replay keeps earlier references separate from live views and shows collateral changes', async () => {
+  const dir = tempDir()
+  const rows = [
+    { event: 'desktop.reference', sourceVersion: 3, version: 7, sourceScreenshot: '048.jpg' },
+    { event: 'model.request', request: 2, authMs: 0, connectMs: 460, prewarmLeadMs: 350, prepareMs: 110 },
+    { event: 'visual.sample', result: 'quiet' },
+    { event: 'visual.preflight', reason: 'tooltip', outcome: 'retain' },
+    { event: 'desktop.edit', status: 'compared', evidence: {
+      changed: 120, outside: 45, preserve: [{ changed: 10 }], targets: [{ text: 'private' }]
+    } }
+  ]
+  writeFileSync(join(dir, 'events.jsonl'), rows.map((r, elapsedMs) => JSON.stringify({ ...r, elapsedMs })).join('\n'))
+  const { timeline } = payload(readFileSync(await writeReplay(dir), 'utf8'))
+  expect(timeline).toHaveLength(4)
+  expect(timeline[0].detail).toContain('048.jpg')
+  expect(timeline[0]).not.toHaveProperty('image')
+  expect(timeline[1].detail).toContain('Auth 0 ms · Connect 460 ms · Prewarm lead 350 ms · Prepare 110 ms')
+  expect(timeline[2].title).toBe('Retaining decision')
+  expect(timeline[3].detail).toContain('45 outside targets · Protected area changed')
+  expect(JSON.stringify(timeline)).not.toContain('private')
+})

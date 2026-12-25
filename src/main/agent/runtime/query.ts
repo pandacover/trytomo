@@ -9,7 +9,7 @@ import { fieldHistory, minimalHistory, receipt, validDecisionItem } from './mini
 import { decisionSummary, toolLogInput } from './toolLog'
 import { approvalRequest, desktopBatch, type PlannedCall } from './batch'
 import { ApiError, abortError, backoff, createResponseStream, Superseded, waitForRetry, streamResponse, type ClientOptions, type ResponseEvent } from './client'
-import { compactDesktopContext, EARLIER_OBSERVATION } from './desktopContext'
+import { compactDesktopContext, createDesktopImageOptimizer, EARLIER_OBSERVATION } from './desktopContext'
 import { refreshDecision } from './steering'
 import { SEARCH_HINT, lazyValidator } from './mcp'
 import { costOf, priceOf } from './pricing'
@@ -395,11 +395,13 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const onAbort = () => step.abort()
   userAbort.signal.addEventListener('abort', onAbort)
 
-  const connection = o.websocket ? createResponseStream() : undefined
+  const connection = o.websocket ? o.prewarmed?.take(o) ?? createResponseStream() : undefined
   const stream = connection?.stream ?? streamResponse
   const model = o.model ?? 'gpt-6.2-sol'
   const toolSearch = o.tools?.includes(TOOL_SEARCH) ?? false
   const persist = o.persistSession !== false
+  const optimizeImages = minimal && !persist ? createDesktopImageOptimizer() : undefined
+  if (optimizeImages) step.signal.addEventListener('abort', optimizeImages.close, { once: true })
   const sessionsDir = o.sessionsDir ?? null
 
   let chain: Entry[] = []
@@ -442,11 +444,11 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
       chain = chain.slice(chain.findLastIndex(entry => entry.kind === 'user'))
       const entry = chain[0]
       const previous = entry?.items[0]
-      if (o.steering?.prepareSteer && entry && previous && Array.isArray(previous.content) &&
-          previous.content.some(part => part.type === 'input_image')) {
-        // The socket may still compare against the original item by reference.
-        const content = [{ type: 'input_text', text: EARLIER_OBSERVATION },
-          ...previous.content.filter(part => part.type === 'input_image')]
+      const lastView = Array.isArray(previous?.content) && previous.content.findLast(part => part.type === 'input_image')
+      if (o.steering?.prepareSteer && entry && previous && lastView) {
+        // A snapshot can start with recalled images. Only its final image
+        // was current. The new snapshot owns any still-requested references.
+        const content = [{ type: 'input_text', text: EARLIER_OBSERVATION }, lastView]
         chain[0] = { ...entry, items: [{ ...previous, content }] }
       }
     }
@@ -706,7 +708,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const modelCall = async (contextRefreshed: boolean, total: CallUsage, continued: (version: number) => void, retired?: AbortSignal): Promise<CallResult> => {
     // Keep the accepted plan separate from masked proposals. Identify its
     // position by object identity even when fitting drops earlier turns.
-    const context = inputOf(chain, o.steering && !persist ? compactDesktopContext : undefined)
+    const context = inputOf(chain, o.steering && !persist ? compactDesktopContext : undefined, optimizeImages)
     if (nextField && context.at(-1)?.call_id === nextField.call_id) context[context.length - 1] = nextField
     nextField = undefined
     const plan = !minimal && o.steering?.workingPlan?.()
@@ -1285,6 +1287,7 @@ export const query = ({ prompt, options: o }: { prompt: AsyncIterable<SDKUserMes
   const shutdown = () =>
     (shut ??= (async () => {
       closed = true
+      optimizeImages?.close()
       if (connection) step.signal.removeEventListener('abort', connection.close)
       connection?.close()
       userAbort.signal.removeEventListener('abort', onAbort)

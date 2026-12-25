@@ -89,6 +89,26 @@ class WorkerTests(unittest.TestCase):
         np.testing.assert_array_equal(audio[:len(samples)], samples)
         self.assertEqual(len(audio), len(samples) + RATE // 2)
 
+    def test_final_only_offsets_follow_confirmed_speech_in_unaligned_pcm(self):
+        # Silence and a rejected onset precede the first turn. Intermediate
+        # VAD probabilities count towards elapsed samples but not confirmation.
+        idle = [0] * 100 + [1] * 3 + [0] * 16
+        turn = [1, .4, 1, 1, 1] + [0] * 15 + [1] * 4 + [0] * 16
+        stream = np.repeat(idle + turn + turn, WINDOW)
+        pcm = (stream * 32767).astype("<i2")
+        first = len(idle) * WINDOW
+        second = first + len(turn) * WINDOW
+        frames = np.split(pcm, [first + 123, second - 1])
+        lines = [json.dumps({"audio": base64.b64encode(f.tobytes()).decode()}) for f in frames]
+        with redirect_stdout(io.StringIO()) as output:
+            worker["listen"](lines, self.session(True))
+        ack = {"ack": True}
+        self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()], [
+            {"ready": True}, ack, ack,
+            {"final": "turn", "startSample": first},
+            {"final": "turn", "startSample": second}, ack,
+        ])
+
     def test_prefixes_use_the_whole_start_and_a_silence_tail_then_stop(self):
         partials = []
 
@@ -134,10 +154,11 @@ class WorkerTests(unittest.TestCase):
                                           (True, True, []), (False, True, ["Excel"])]:
             config = dict(continuous=continuous, earlyLaunch=enabled, keyterms=[], apps=apps)
             # At 1.2 s the silence gate skips inference and withdraws the prefix.
-            lines = [json.dumps(config), audio(25, 32767), audio(13, 0), audio(3, 0)]
+            lines = [json.dumps(config), audio(25, 32767), audio(13, 0), audio(3, 0),
+                     audio(4, 32767), audio(16, 0)]
             stream = SimpleNamespace(buffer=io.BytesIO("\n".join(lines).encode()))
             prefixes = continuous and enabled and bool(apps)
-            replies = iter(["Open Excel", ""] if prefixes else [""])
+            replies = iter(["Open Excel", "", "Stop"] if prefixes else ["", "Stop"])
             model = SimpleNamespace(transcribe=lambda _: next(replies))
             vad = SimpleNamespace(probability=lambda w: w[0])
             with patch.object(worker["sys"], "stdin", stream), patch.dict(
@@ -145,9 +166,14 @@ class WorkerTests(unittest.TestCase):
             ), redirect_stdout(io.StringIO()) as output:
                 worker["main"](Path("."))
             ack = {"ack": True}
-            expected = [{"partial": "Open Excel"}, ack, {"partial": ""}, ack, {"final": ""}, ack]
+            expected = [{"partial": "Open Excel", "startSample": 0}, ack,
+                        {"partial": "", "startSample": 0}, ack,
+                        {"final": "", "startSample": 0}, ack] if prefixes else [ack, ack, ack]
+            expected.append(ack)
+            if continuous:
+                expected.append({"final": "Stop", "startSample": 41 * WINDOW})
             self.assertEqual([json.loads(line) for line in output.getvalue().splitlines()],
-                             [{"ready": True}, *(expected if prefixes else [ack, ack, ack])])
+                             [{"ready": True}, *expected, ack])
 
     def test_long_commands_never_dispatch_a_prefix(self):
         for continuous in (False, True):

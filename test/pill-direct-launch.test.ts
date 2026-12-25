@@ -66,16 +66,18 @@ function fixture(options: {
     }
   })
   pill.render()
+  const speech = (kind: 'partial' | 'final', value: string) =>
+    pill.speech(token, kind, value, undefined, undefined, state.questionVersion ?? 0)
   return {
     pill, launches, events, gates, requests: api.requests,
     get state() { return state },
     listen() { pill.reviewVoice(false); pill.listen(); expect(state.handsFree).toBe(true) },
-    partial(value: string) { pill.speech(token, 'partial', value) },
+    partial(value: string) { speech('partial', value) },
     linkedPartials() {
-      pill.speech(token, 'partial', 'Open Excalidraw and draw')
-      pill.speech(token, 'partial', 'Open Excalidraw and draw a')
+      speech('partial', 'Open Excalidraw and draw')
+      speech('partial', 'Open Excalidraw and draw a')
     },
-    final(value: string) { pill.speech(token, 'final', value) },
+    final(value: string) { speech('final', value) },
     async settle() { await Bun.sleep(0); await until(() => !state.busy && state.phase !== 'finishing') }
   }
 }

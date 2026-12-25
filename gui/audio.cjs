@@ -36,7 +36,7 @@ module.exports = function microphone(contents, send, url) {
         contents.send('capture', 'start', token)
       } else if (current?.token === token) stop(command === 'cancel')
     },
-    receive(event, token, data) {
+    receive(event, token, data, questionVersion) {
       if (!current || current.token !== token || event.sender !== contents || event.senderFrame !== contents.mainFrame) return
       if (data === 'mic-error') {
         stop(true)
@@ -45,7 +45,10 @@ module.exports = function microphone(contents, send, url) {
         current = undefined
         send({ action: data, token })
       } else if (data instanceof ArrayBuffer) {
-        send({ action: 'pcm', token, data: Buffer.from(data).toString('base64') })
+        const frame = { action: 'pcm', token, data: Buffer.from(data).toString('base64') }
+        if (current.mode === 'listen' && Number.isSafeInteger(questionVersion) && questionVersion >= 0)
+          frame.questionVersion = questionVersion
+        send(frame)
       }
     }
   }

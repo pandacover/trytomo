@@ -10,6 +10,8 @@ import type { ValidationFeedback } from './validation'
 import type { DesktopOperation, Permissions } from './tools'
 import type { NativeFailureEvent } from './native-log'
 import type { PointerEvent } from './pointer-log'
+import type { HistoricalReference } from './task-reference'
+import type { EditEvidence } from './edit-evidence'
 import { createVisualComparison, type VisualComparison } from './visual-change'
 import { writeReplay } from './replay'
 
@@ -25,12 +27,17 @@ type RunEvent = QueryDiagnostic | GuidanceEvent | PointerEvent | NativeFailureEv
       planAction?: boolean; planReply?: boolean; strokeBatch?: boolean; concurrent?: boolean; continuousObservation?: boolean }
   | { event: 'decision.invalidate'; previous: number; version: number; source?: 'visual' | 'guidance' }
   | { event: 'desktop.click_check'; matches: boolean; durationMs: number }
+  | { event: 'visual.sample'; phase: 'inference' | 'late' | 'handoff'; durationMs: number
+      result: 'quiet' | 'minor' | 'pending' | 'tooltip' | 'status' | 'changed' }
+  | { event: 'visual.preflight'; reason: 'tooltip' | 'status' | 'minor' | 'unsettled'; outcome: 'retain' | 'refresh' }
   | { event: 'desktop.access_lost' }
+  | { event: 'desktop.edit'; callId: string; status: EditEvidence['status']; durationMs: number; evidence?: EditEvidence }
   | { event: 'desktop.release'; outcome: 'posted' | 'failed'; nativeStopToReleaseMs: number | null }
   | { event: 'desktop.closed'; outcome: 'closed' | 'failed'; stopToCloseMs: number | null }
   | { event: 'desktop.ready' | 'desktop.close' }
   | { event: 'desktop.action'; kind: DesktopOperation; version: number; outcome: string; evidence?: string }
   | { event: 'desktop.observe'; frame: Frame; version?: number; source?: 'initial' | 'refresh' | 'tool' | 'race'; callId?: string }
+  | { event: 'desktop.reference'; sourceScreenshot?: string; version: number; sourceVersion: number; kind: HistoricalReference['kind']; count: number; bytes: number }
   | { event: 'desktop.wait'; callId: string; actionIndex: number; kind: Action['kind']; durationMs: number; outcome: 'returned' | 'failed' }
   | { event: 'desktop.verify'; callId: string; actionIndex: number; expected: string[]; result: Verification; durationMs: number }
   | { event: 'run.stop'; reason: string; source: 'physical' | 'pause' | 'stop' | 'question' | 'revision' | 'timeout' }
@@ -109,6 +116,10 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     })
   }
 
+  // Link a recalled frame to this log only. Never retain pixels for logging
+  // or mistake another launch's numbered screenshot for this one.
+  const observationFiles = captureContent ? new WeakMap<Frame, string>() : undefined
+
   function screenshot(data: string, mimeType: string) {
     const name = String(++frame).padStart(3, '0') + (mimeType === 'image/png' ? '.png' : '.jpg')
     enqueue(() => writeFile(join(directory, name), data, { encoding: 'base64', mode: 0o600, flag: 'wx' }))
@@ -139,6 +150,7 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     if (event.event === 'desktop.observe') {
       const { width, height, data, mimeType } = event.frame
       const file = screenshot(data, mimeType)
+      observationFiles?.set(event.frame, file)
       entry = { event: event.event, width, height, screenshot: file,
         version: event.version, source: event.source, callId: event.callId }
       if (captureContent) {
@@ -267,9 +279,9 @@ export async function createDiagnostics(desktop: string, root = diagnosticsRoot(
     })
   }
 
-  return { directory, desktop, captureContent, record, recordInteraction, recordVerification, shutdownReporter, flush: () => pending }
+  return { directory, desktop, captureContent, observationFiles, record, recordInteraction, recordVerification, shutdownReporter, flush: () => pending }
 }
 
 type LocalDiagnostics = Awaited<ReturnType<typeof createDiagnostics>>
-export type Diagnostics = Omit<LocalDiagnostics, 'shutdownReporter' | 'captureContent'> &
-  Partial<Pick<LocalDiagnostics, 'shutdownReporter' | 'captureContent'>>
+export type Diagnostics = Omit<LocalDiagnostics, 'shutdownReporter' | 'captureContent' | 'observationFiles'> &
+  Partial<Pick<LocalDiagnostics, 'shutdownReporter' | 'captureContent' | 'observationFiles'>>
