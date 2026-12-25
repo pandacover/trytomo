@@ -58,7 +58,13 @@ The temporary harness replayed the three recorded first paths at their original 
 
 An independent replay sent 44 proposals through the [executor](src/main/computer/tools.ts), JSON transport and compiled helper. Eleven conditions used the same synthetic 155 ms path alone and in a batch, each with passive observation off and with a passive read pending. All 22 pairs agreed across observation settings. Missing focus information reproduced the batch failure with a stable foreground. Covering the path or changing the foreground during the extra focus lookup also reproduced it with healthy identity data.
 
-The live logs cannot distinguish these causes. A separate simulated control that omitted only the first identity check still lost the next stroke when window evidence remained missing. Preserve a deliberate target switch as a negative control in any follow-up.
+The 24 Dec live logs cannot distinguish these causes. A separate simulated control that omitted only the first identity check still lost the next stroke when window evidence remained missing. Preserve a deliberate target switch as a negative control in any follow-up.
+
+### Live Windows focus conflicts
+
+**25 Dec · Evening session reviewed at `cc07657`.** The private [pill replay](README.md#replay-a-pill-session) has no build identifier. Across two sketches in minimal mode, four then five accepted batches stopped at the [first drawing target check](src/main/computer/windows.cs). All nine [native failure events](README.md#diagnose-a-native-failure) reported a matching foreground, a conflicting focus root, zero moves and zero button downs. All 26 individual drags posted releases. The focused window is unidentified. Earlier successful batches and the [24 Dec failures](KNOWN_ISSUES.md#batched-strokes-fail-on-the-first-dispatch--open) lack a matched comparison.
+
+**Second sketch.** From submission, the first saved stroke appeared at 24.95 s and the last at 117.75 s. The reply ended at 121.79 s. The median gap between the 17 updated views was 4.65 s. Dispatch through release totaled 4.57 s. The 28 model calls took 111.45 s combined, including 23.87 s producing the five rejected proposals. Their paired before and after images were byte-identical. These durations cannot predict time saved by fixing the conflict. The initial view and two refreshes also included a historical reference from the previous sketch. Its influence on decisions is unknown.
 
 ### Cross-app verification ablation
 
